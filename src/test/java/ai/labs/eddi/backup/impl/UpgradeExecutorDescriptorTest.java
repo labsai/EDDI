@@ -28,6 +28,8 @@ import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
+import io.quarkus.security.ForbiddenException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -222,12 +224,41 @@ class UpgradeExecutorDescriptorTest {
     }
 
     @Test
+    @DisplayName("an agent write the oversight guard refuses (403) is an agent failure in the result, not an escaping exception")
+    void agentWriteRefusedByTheOversightGuardIsReported() throws Exception {
+        givenTargetAt(3);
+        // An admin changed the target's oversight after the preflight check passed: the
+        // guard's JAX-RS ForbiddenException is a 403 WebApplicationException.
+        when(agentStore.updateAgent(eq(AGENT_ID), eq(3), any(), eq(false)))
+                .thenThrow(new WebApplicationException("oversight changed", Response.Status.FORBIDDEN));
+
+        UpgradeResult result = withLlmStoreInCdi(() -> executor.executeUpgrade(sourceWithOneLlm(), AGENT_ID, null, null));
+
+        assertTrue(result.failures().stream().anyMatch(f -> "agent".equals(f.resourceType()) && f.reason().contains("refused")),
+                "a refused agent write must be reported, got: " + result.failures());
+        assertEquals(0, result.updated(), "what this run wrote is not deployed");
+    }
+
+    @Test
+    @DisplayName("an agent write the access guard refuses (Quarkus ForbiddenException) is reported the same way")
+    void agentWriteRefusedByTheAccessGuardIsReported() throws Exception {
+        givenTargetAt(3);
+        when(agentStore.updateAgent(eq(AGENT_ID), eq(3), any(), eq(false))).thenThrow(new ForbiddenException("no edit access"));
+
+        UpgradeResult result = withLlmStoreInCdi(() -> executor.executeUpgrade(sourceWithOneLlm(), AGENT_ID, null, null));
+
+        assertTrue(result.failures().stream().anyMatch(f -> "agent".equals(f.resourceType()) && f.reason().contains("refused")),
+                "a refused agent write must be reported, got: " + result.failures());
+        assertEquals(0, result.updated());
+    }
+
+    @Test
     @DisplayName("workflows and extensions are not counted when the agent's descriptor could not be moved")
     void extensionsNotCountedWhenTheAgentDescriptorBumpFails() throws Exception {
         givenTargetAt(3);
         // The agent write lands, its descriptor does not move: the deployment and the
         // next sync still resolve v3, so nothing written for v4 is delivered.
-        when(descriptorStore.updateDescriptor(eq(AGENT_ID), anyInt(), any()))
+        when(descriptorStore.updateDescriptor(eq(AGENT_ID), anyInt(), any(), any()))
                 .thenThrow(new IllegalStateException("descriptor store unavailable"));
 
         UpgradeResult result = withLlmStoreInCdi(() -> executor.executeUpgrade(sourceWithOneLlm(), AGENT_ID, null, null));
@@ -335,7 +366,7 @@ class UpgradeExecutorDescriptorTest {
      */
     private List<String> recordDescriptorMoves(String resourceId) throws Exception {
         List<String> moves = new ArrayList<>();
-        when(descriptorStore.updateDescriptor(eq(resourceId), anyInt(), any())).thenAnswer(invocation -> {
+        when(descriptorStore.updateDescriptor(eq(resourceId), anyInt(), any(), any())).thenAnswer(invocation -> {
             DocumentDescriptor descriptor = invocation.getArgument(2);
             String uri = descriptor.getResource().toString();
             moves.add(invocation.getArgument(1) + "->" + uri.substring(uri.lastIndexOf('=') + 1));
@@ -370,7 +401,7 @@ class UpgradeExecutorDescriptorTest {
      */
     private void assertDescriptorMovedTo(String resourceId, int from, int to) throws Exception {
         var captor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(descriptorStore).updateDescriptor(eq(resourceId), eq(from), captor.capture());
+        verify(descriptorStore).updateDescriptor(eq(resourceId), eq(from), captor.capture(), any());
         assertTrue(captor.getValue().getResource().toString().endsWith("?version=" + to),
                 "descriptor of " + resourceId + " should name v" + to + ", got "
                         + captor.getValue().getResource());

@@ -261,9 +261,9 @@ final class LazyToolCatalog {
     /**
      * Adds to {@code activeSpecs} the lazily-managed tools activated earlier in
      * this turn and, with {@code lazyRetention: conversation}, in the
-     * conversation's latest earlier turn — at most {@code maxToolsInContext}
-     * carried from earlier turns, the most recently activated kept. Names no longer
-     * in the catalog are skipped.
+     * conversation's latest earlier turn — at most {@code maxToolsInContext}, the
+     * most recently activated kept, in the order they were activated. Names no
+     * longer in the catalog are skipped.
      */
     static void reactivate(IConversationMemory memory, LlmConfiguration.Task task, List<ToolSpecification> lazySpecs,
                            List<ToolSpecification> activeSpecs) {
@@ -276,22 +276,51 @@ final class LazyToolCatalog {
             names.addAll(namesOf(memory.getCurrentStep().getLatestData(key)));
         }
         if (names.isEmpty() && RETENTION_CONVERSATION.equals(retention(task)) && memory.getPreviousSteps() != null) {
-            List<String> carried = namesOf(memory.getPreviousSteps().getLatestData(key));
-            int cap = task.getMaxToolsInContext() > 0 ? task.getMaxToolsInContext() : 20;
-            names.addAll(carried.size() > cap ? carried.subList(carried.size() - cap, carried.size()) : carried);
+            names.addAll(namesOf(memory.getPreviousSteps().getLatestData(key)));
         }
         if (names.isEmpty()) {
             return;
         }
-        Set<String> wanted = new HashSet<>(names);
+        // The record is in activation order, most recent last; a record written
+        // before the ceiling existed can hold more than it, so the most recent are
+        // kept.
+        int cap = LazyToolCeiling.cap(task);
+        boolean trimmed = names.size() > cap;
+        if (trimmed) {
+            names = new ArrayList<>(names.subList(names.size() - cap, names.size()));
+        }
+        Map<String, ToolSpecification> byName = new HashMap<>();
+        for (ToolSpecification spec : lazySpecs) {
+            byName.putIfAbsent(spec.name(), spec);
+        }
         Set<String> active = new HashSet<>();
         for (ToolSpecification spec : activeSpecs) {
             active.add(spec.name());
         }
-        for (ToolSpecification spec : lazySpecs) {
-            if (wanted.contains(spec.name()) && active.add(spec.name())) {
-                activeSpecs.add(spec);
+        // In the recorded order, not the catalog's: that order is the recency the
+        // ceiling unloads by.
+        for (String name : names) {
+            ToolSpecification spec = byName.get(name);
+            if (spec == null || DiscoverToolsTool.NAME.equals(name)) {
+                continue;
             }
+            if (active.add(name)) {
+                activeSpecs.add(spec);
+            } else {
+                // Already active (a resume's frozen snapshot): the record is newer, so
+                // its order is the recency, and a recently rediscovered tool must not
+                // keep an older position than the ceiling unloads by.
+                for (int i = 0; i < activeSpecs.size(); i++) {
+                    if (name.equals(activeSpecs.get(i).name())) {
+                        activeSpecs.add(activeSpecs.remove(i));
+                        break;
+                    }
+                }
+            }
+        }
+        if (trimmed) {
+            // What is stored matches what is sent, not the longer record it came from.
+            remember(memory, task, lazySpecs, activeSpecs);
         }
     }
 

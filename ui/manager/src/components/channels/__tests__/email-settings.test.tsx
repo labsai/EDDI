@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
 import { screen, fireEvent } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
-import { EmailPlatformFields, EmailSecurityNotes } from "@/components/channels/email-settings";
+import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules, type EmailTargetRuleValues } from "@/components/channels/email-settings";
 import { EMAIL_DEFAULT_INPUT_TEMPLATE } from "@/lib/email-channel";
 
 /** The form wired to real state, so a sequence of edits accumulates. */
@@ -125,14 +125,21 @@ describe("EmailPlatformFields — conversation mode", () => {
     expect(screen.getByTestId("email-problem-smtpHostRequired")).toBeInTheDocument();
   });
 
-  it("switching back to trigger drops every reply key", async () => {
+  it("switching back to trigger drops every reply key, and keeps the SMTP relay for the self-test", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     renderWithProviders(<Harness initial={{ ...BASE, smtpHost: "smtp.example.com", aiDisclosure: "", honorReplyTo: "true" }} onChange={onChange} />);
 
     await user.selectOptions(screen.getByTestId("email-mode"), "trigger");
 
-    expect(onChange).toHaveBeenLastCalledWith({ mode: "trigger", transport: "imap", connection: "mailbox", host: "imap.example.com", address: "support@example.com" });
+    expect(onChange).toHaveBeenLastCalledWith({
+      mode: "trigger",
+      transport: "imap",
+      connection: "mailbox",
+      host: "imap.example.com",
+      address: "support@example.com",
+      smtpHost: "smtp.example.com",
+    });
   });
 
   it("switching the disclosure off writes an empty value and warns; on again restores the default", async () => {
@@ -185,5 +192,121 @@ describe("EmailSecurityNotes", () => {
     renderWithProviders(<EmailSecurityNotes conversation />);
     expect(screen.getByTestId("email-dkim-note").textContent).toContain("DKIM");
     expect(screen.getByTestId("email-bounce-note").textContent).toContain("email-suppressions/clear");
+  });
+});
+
+describe("EmailPlatformFields — addressing", () => {
+  it("shows the backend default actWhen, writes a choice, and checks the aliases", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithProviders(<Harness initial={{ address: "invoices@example.com" }} onChange={onChange} />);
+
+    expect(screen.getByTestId("email-act-when")).toHaveValue("always");
+    await user.selectOptions(screen.getByTestId("email-act-when"), "addressed");
+    expect(onChange).toHaveBeenLastCalledWith({ address: "invoices@example.com", actWhen: "addressed" });
+
+    await user.type(screen.getByTestId("email-aliases"), "invoices@example.com");
+    expect(screen.getByTestId("email-problem-aliasIsAddress")).toBeInTheDocument();
+    await user.clear(screen.getByTestId("email-aliases"));
+    await user.type(screen.getByTestId("email-aliases"), "ap@example.com");
+    expect(screen.queryByTestId("email-problem-aliasIsAddress")).toBeNull();
+    expect(onChange).toHaveBeenLastCalledWith({ address: "invoices@example.com", actWhen: "addressed", aliases: "ap@example.com" });
+  });
+
+  it("shows a stored actWhen the way the backend reads it: case and surrounding spaces ignored", () => {
+    // The backend matches the id case-insensitively after trimming, so " Addressed "
+    // runs as addressed; the selector must not fall back to its first option.
+    renderWithProviders(<EmailPlatformFields advancedOpen platformConfig={{ actWhen: " Addressed " }} onChange={vi.fn()} />);
+    expect(screen.getByTestId("email-act-when")).toHaveValue("addressed");
+  });
+});
+
+describe("EmailTargetRules", () => {
+  function RulesHarness({ onChange }: { onChange: (rules: EmailTargetRuleValues) => void }) {
+    const [rules, setRules] = useState<EmailTargetRuleValues>({ mentions: ["finance"] });
+    return (
+      <EmailTargetRules
+        target={rules}
+        index={0}
+        onChange={(next) => {
+          setRules(next);
+          onChange(next);
+        }}
+      />
+    );
+  }
+
+  it("edits the three lists as comma-separated text, keeps what is typed, drops an emptied key and the @ of a handle", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithProviders(<RulesHarness onChange={onChange} />);
+
+    const mentions = screen.getByTestId("email-target-mentions-0");
+    expect(mentions).toHaveValue("finance");
+    await user.type(mentions, ", @ap-team");
+    expect(mentions).toHaveValue("finance, @ap-team");
+    expect(onChange).toHaveBeenLastCalledWith({ mentions: ["finance", "ap-team"] });
+
+    await user.type(screen.getByTestId("email-target-addresses-0"), "invoices+finance@example.com");
+    await user.type(screen.getByTestId("email-target-allowed-senders-0"), "*@supplier.com");
+    expect(onChange).toHaveBeenLastCalledWith({
+      mentions: ["finance", "ap-team"],
+      addresses: ["invoices+finance@example.com"],
+      allowedSenders: ["*@supplier.com"],
+    });
+
+    await user.clear(mentions);
+    expect(onChange).toHaveBeenLastCalledWith({ addresses: ["invoices+finance@example.com"], allowedSenders: ["*@supplier.com"] });
+  });
+});
+
+describe("EmailPlatformFields — sending and S/MIME", () => {
+  const TRIGGER = { mode: "trigger", connection: "mailbox", host: "imap.example.com", address: "support@example.com" };
+
+  it("shows the SMTP relay in trigger mode too, as used only for the self-test", () => {
+    renderWithProviders(<EmailPlatformFields platformConfig={TRIGGER} onChange={vi.fn()} />);
+    expect(screen.getByTestId("email-smtp-host")).toBeInTheDocument();
+    expect(screen.getByTestId("email-smtp-trigger-hint")).toBeInTheDocument();
+    expect(screen.queryByTestId("email-replies-section")).toBeNull();
+    // No SMTP host is needed in trigger mode.
+    expect(screen.queryByTestId("email-problem-smtpHostRequired")).toBeNull();
+  });
+
+  it("hides the S/MIME settings when the caller does not handle emailControl", () => {
+    renderWithProviders(<EmailPlatformFields platformConfig={TRIGGER} onChange={vi.fn()} />);
+    expect(screen.queryByTestId("email-smime-section")).toBeNull();
+  });
+
+  it("defaults to signing on and writes required with the connection", async () => {
+    const user = userEvent.setup();
+    const onEmailControlChange = vi.fn();
+    function ControlHarness() {
+      const [control, setControl] = useState<Record<string, unknown> | null>(null);
+      return (
+        <EmailPlatformFields
+          platformConfig={TRIGGER}
+          onChange={vi.fn()}
+          emailControl={control}
+          onEmailControlChange={(next) => {
+            setControl(next);
+            onEmailControlChange(next);
+          }}
+        />
+      );
+    }
+    renderWithProviders(<ControlHarness />);
+
+    expect(screen.getByTestId("email-smime-sign")).toHaveValue("true");
+    await user.selectOptions(screen.getByTestId("email-smime-sign"), "required");
+    expect(onEmailControlChange).toHaveBeenLastCalledWith({ smime: { sign: "required" } });
+    expect(screen.getByTestId("email-problem-smimeConnectionRequired")).toBeInTheDocument();
+
+    await user.type(screen.getByTestId("email-smime-connection"), "cert");
+    expect(onEmailControlChange).toHaveBeenLastCalledWith({ smime: { sign: "required", connection: "cert" } });
+    expect(screen.queryByTestId("email-problem-smimeConnectionRequired")).toBeNull();
+
+    await user.selectOptions(screen.getByTestId("email-smime-sign"), "false");
+    expect(onEmailControlChange).toHaveBeenLastCalledWith({ smime: { sign: false, connection: "cert" } });
+    expect(screen.getByTestId("email-smime-connection")).toBeDisabled();
   });
 });

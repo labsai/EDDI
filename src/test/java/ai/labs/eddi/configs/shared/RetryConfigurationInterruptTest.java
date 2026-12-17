@@ -8,12 +8,15 @@ import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -52,5 +55,36 @@ class RetryConfigurationInterruptTest {
 
         assertInstanceOf(LifecycleException.LifecycleInterruptedException.class, thrown.get(), String.valueOf(thrown.get()));
         assertTrue(flag.get(), "the interrupt flag must be restored for cooperative cancellation upstream");
+    }
+
+    @Test
+    @DisplayName("a zero backoff does not retry on an interrupted thread")
+    void zeroBackoffStopsOnAnInterruptedThread() throws Exception {
+        var config = new RetryConfiguration();
+        config.setMaxAttempts(3);
+        config.setBackoffDelayMs(0L);
+        var attempts = new AtomicInteger();
+        var thrown = new AtomicReference<Throwable>();
+        var flag = new AtomicBoolean();
+
+        Thread worker = new Thread(() -> {
+            try {
+                RetryConfiguration.executeWithRetry(() -> {
+                    attempts.incrementAndGet();
+                    // The attempt was interrupted but surfaced as a retryable failure.
+                    Thread.currentThread().interrupt();
+                    throw new SocketTimeoutException("read timed out");
+                }, config, "test");
+            } catch (Throwable t) {
+                thrown.set(t);
+            }
+            flag.set(Thread.currentThread().isInterrupted());
+        });
+        worker.start();
+        worker.join(5_000);
+
+        assertEquals(1, attempts.get(), "an interrupted thread must not start another attempt");
+        assertInstanceOf(LifecycleException.LifecycleInterruptedException.class, thrown.get(), String.valueOf(thrown.get()));
+        assertTrue(flag.get(), "the interrupt flag stays set");
     }
 }

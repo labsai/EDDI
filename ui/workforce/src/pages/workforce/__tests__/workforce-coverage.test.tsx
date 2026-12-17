@@ -227,8 +227,9 @@ describe("Workforce Coverage Tests", () => {
         "conv-123",
         { input: "Hello" },
         expect.anything(),
+        { idempotencyKey: expect.any(String) },
       );
-      
+
       await waitFor(() => {
         expect(screen.getAllByText(/Hello from agent/i).length).toBeGreaterThan(0);
       });
@@ -354,8 +355,10 @@ describe("Workforce Coverage Tests", () => {
       } as any);
 
       renderWithProviders(<ConversationViewer groupId="grp1" conversationId="conv1" onClose={vi.fn()} />);
-      expect(screen.getByText(/Something went wrong\./i)).toBeInTheDocument();
-      expect(screen.getByText(/timeout/i)).toBeInTheDocument();
+      // A turn that did not answer said nothing (the backend sends no content
+      // for it): its outcome and reason are shown, never a body.
+      expect(screen.queryByText(/Something went wrong\./i)).not.toBeInTheDocument();
+      expect(screen.getByTestId("board-error-entry")).toHaveTextContent("Failed — timeout");
     });
 
     it("renders SKIPPED entry", () => {

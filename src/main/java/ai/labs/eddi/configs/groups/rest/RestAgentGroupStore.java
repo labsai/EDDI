@@ -4,9 +4,12 @@
  */
 package ai.labs.eddi.configs.groups.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.engine.groups.lessons.ILessonHistoryStore;
@@ -18,8 +21,10 @@ import ai.labs.eddi.configs.groups.model.TeamBudgetConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionStyle;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.DiscussionStylePresets;
+import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
@@ -70,6 +75,13 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     /** Field-injected so direct construction in tests keeps the secure default. */
     @ConfigProperty(name = "eddi.groups.team-budget.admin-only-edits", defaultValue = "true")
     boolean teamBudgetAdminOnlyEdits = true;
+
+    /**
+     * USE on a Slack integration named by {@code hitlConfig.notify.slack}.
+     * Field-injected so the constructor keeps its shape; null in hand-built tests.
+     */
+    @Inject
+    SlackNotifyAccess slackNotifyAccess;
 
     @Inject
     public RestAgentGroupStore(IAgentGroupStore groupStore, IDocumentDescriptorStore documentDescriptorStore, IJsonSchemaCreator jsonSchemaCreator,
@@ -122,9 +134,21 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         return restVersionInfo.readDescriptors(filter, index, limit);
     }
 
+    /**
+     * The group as stored for an {@code eddi-admin}, and with every plaintext
+     * credential redacted for anyone else — a literal in
+     * {@code lessonConfig.consolidation.parameters} or a SERVICE judge's
+     * {@code parameters} stored before those were refused at save. The same rule
+     * {@code RestLlmStore.readLlm} applies. The engine reads groups from
+     * {@link IAgentGroupStore}, so a discussion or a consolidation run still gets
+     * the stored value.
+     */
     @Override
     public AgentGroupConfiguration readGroup(String id, Integer version) {
-        return restVersionInfo.read(id, version);
+        AgentGroupConfiguration stored = restVersionInfo.read(id, version);
+        return resourceAccessGuard != null && resourceAccessGuard.isAdmin()
+                ? stored
+                : ConfigSecretRedactor.redact(stored, AgentGroupConfiguration.class);
     }
 
     /**
@@ -186,6 +210,37 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         TeamBudgetEditPolicy.check(old != null ? old.getTeamBudget() : null, after, teamBudgetAdminOnlyEdits, resourceAccessGuard);
     }
 
+    /**
+     * The group's own LLM settings (context-window summaries, stance summaries,
+     * lesson consolidation, judges) name a provider too: a restricted one, or
+     * content logging, needs an administrator unless the replaced version already
+     * had it — see {@link LlmProviderAuthorPolicy}.
+     */
+    private void requireMayAuthorProvider(AgentGroupConfiguration candidate, AgentGroupConfiguration stored) {
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(candidate, stored, "group");
+        }
+    }
+
+    private AgentGroupConfiguration readQuietly(String id, Integer version) {
+        try {
+            return groupStore.read(id, version);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // Field-injected so the direct constructions in tests keep compiling; null
+    // there, which skips the check.
+    @Inject
+    LlmProviderAuthorPolicy llmProviderAuthorPolicy;
+
+    private void requireSlackNotifyUse(AgentGroupConfiguration configuration) {
+        if (slackNotifyAccess != null && configuration != null && configuration.getHitlConfig() != null) {
+            slackNotifyAccess.requireUseAtSave(configuration.getHitlConfig().getNotify());
+        }
+    }
+
     private void requireUse(String agentId) {
         if (agentId != null && !agentId.isBlank()) {
             resourceAccessGuard.requireAgentUseAccess(agentId.trim());
@@ -193,16 +248,50 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     }
     @Override
     public Response updateGroup(String id, Integer version, AgentGroupConfiguration groupConfiguration) {
+        // EDIT first: the team-budget and carry-over checks below read the stored
+        // version, and their answers would otherwise tell a caller with no rights
+        // here what it holds.
+        restVersionInfo.requireEditAccess(id);
+        // A document read through the redacted view must not be stored with the
+        // marker in place of the credential.
+        RedactionMarkerGuard.requireNone(groupConfiguration);
         requireUseOnMembers(groupConfiguration);
+        // Resolved once: the version the checks read is the version updated.
+        version = restVersionInfo.validateParameters(id, version);
+        requireSlackNotifyUse(groupConfiguration);
         requireTeamBudgetChangeAllowed(id, version, groupConfiguration);
+        requireMayAuthorProvider(groupConfiguration, readQuietly(id, version));
         Response response = restVersionInfo.update(id, version, groupConfiguration);
+        advanceDescriptor(id, response);
         syncDescriptor(id, groupConfiguration);
         return response;
     }
 
+    /**
+     * Moves the descriptor to the version just written and records the update. Here
+     * rather than left to {@code DocumentDescriptorFilter}, which runs only after
+     * an HTTP request: the MCP group tools call this store in-process, and their
+     * versions had neither a descriptor nor a change-log row. On an HTTP request
+     * the filter finds the descriptor moved and leaves it. A failure is logged, not
+     * thrown: the version is written.
+     */
+    private void advanceDescriptor(String id, Response response) {
+        if (response == null || response.getLocation() == null) {
+            return;
+        }
+        try {
+            documentDescriptorStore.advanceDescriptor(id, response.getLocation(), ChangeKind.UPDATE);
+        } catch (Exception e) {
+            LOG.warnf(e, "Wrote group %s but could not move its descriptor to the new version", sanitize(id));
+        }
+    }
+
     @Override
     public Response createGroup(AgentGroupConfiguration groupConfiguration) {
+        RedactionMarkerGuard.requireNone(groupConfiguration);
         requireUseOnMembers(groupConfiguration);
+        requireMayAuthorProvider(groupConfiguration, null);
+        requireSlackNotifyUse(groupConfiguration);
         TeamBudgetEditPolicy.check(null, groupConfiguration == null ? null : groupConfiguration.getTeamBudget(), teamBudgetAdminOnlyEdits,
                 resourceAccessGuard);
         Response response = restVersionInfo.create(groupConfiguration);
@@ -223,9 +312,11 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     public Response duplicateGroup(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
         AgentGroupConfiguration config = restVersionInfo.read(id, version);
+        RedactionMarkerGuard.requireNone(config);
         // The copy is the caller's group: VIEW on the source is not USE on the agents
         // it runs, so the copy is held to the same check a create is.
         requireUseOnMembers(config);
+        requireMayAuthorProvider(config, null);
         TeamBudgetEditPolicy.check(null, config == null ? null : config.getTeamBudget(), teamBudgetAdminOnlyEdits, resourceAccessGuard);
         Response response = restVersionInfo.create(config);
         // Sync descriptor for the duplicate too
@@ -361,12 +452,13 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
                 // would leave the group unowned.
                 resourceAccessGuard.stampNewDescriptor(descriptor);
                 try {
-                    documentDescriptorStore.createDescriptor(resourceId, version, descriptor);
+                    documentDescriptorStore.createDescriptor(resourceId, version, descriptor, ChangeKind.CREATE);
                 } catch (IResourceStore.ResourceStoreException ignored) {
                     // Another request/response filter may have created the descriptor
                     // after our lookup but before createDescriptor. Apply the same data
                     // to the existing descriptor instead of treating this as a failure.
-                    documentDescriptorStore.setDescriptor(resourceId, version, descriptor);
+                    // NONE: whoever created it first recorded the CREATE.
+                    documentDescriptorStore.setDescriptor(resourceId, version, descriptor, ChangeKind.NONE);
                 }
                 return;
             }
@@ -384,7 +476,9 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
 
             if (changed) {
                 descriptor.setLastModifiedOn(new Date(System.currentTimeMillis()));
-                documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor);
+                // NONE: mirrors the group's own name onto its descriptor; the save itself is
+                // recorded as the version's UPDATE by advanceDescriptor.
+                documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor, ChangeKind.NONE);
             }
         } catch (Exception e) {
             LOG.warnf(e, "Failed to sync group descriptor name/description for id=%s", sanitize(resourceId));

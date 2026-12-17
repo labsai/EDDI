@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
@@ -53,7 +54,10 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.TurnCostMeter;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.quarkus.security.ForbiddenException;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -458,6 +462,121 @@ class ConversationServiceResumeTest {
     }
 
     // =========================================================================
+    // Owner binding: an owner's admission covers only the pause it was checked on
+    // =========================================================================
+
+    @Nested
+    @DisplayName("resumeConversation — owner-bound decisions")
+    class OwnerBoundDecisions {
+
+        private void casSucceedsAndRestores() throws Exception {
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+        }
+
+        private ConversationMemorySnapshot toolPause(Instant pausedAt, ToolApprovalsConfig.Deciders deciders) {
+            var snapshot = createResumeSnapshot();
+            snapshot.setHitlPausedAt(pausedAt);
+            snapshot.setHitlPauseType("TOOL_CALL");
+            var effective = new ToolApprovalsConfig();
+            effective.setDeciders(deciders);
+            var batch = new PendingToolCallBatch();
+            batch.setEffectiveToolApprovals(effective);
+            snapshot.setHitlPendingToolCalls(batch);
+            return snapshot;
+        }
+
+        private void assertRefusedAndRestored(Class<? extends Exception> refusal, HitlDecision decision) throws Exception {
+            assertThrows(refusal, () -> conversationService.resumeConversation(CONVERSATION_ID, decision, null));
+            verify(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+            verify(agentFactory, never()).getAgent(any(), anyString(), anyInt());
+            verify(conversationCoordinator, never()).submitInOrder(any(), any());
+        }
+
+        @Test
+        @DisplayName("an owner checked on one pause cannot settle a newer one: refused as a changed pause, the pause restored")
+        void ownerBound_committedPauseDiffers_refusedAndRestored() throws Exception {
+            casSucceedsAndRestores();
+            doReturn(toolPause(Instant.ofEpochMilli(2_000L), ToolApprovalsConfig.Deciders.ROLE_ONLY))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.bindOwnerCheck(HitlDecision.pauseIdOf(Instant.ofEpochMilli(1_000L)));
+
+            assertRefusedAndRestored(IConversationService.PauseMismatchException.class, decision);
+        }
+
+        @Test
+        @DisplayName("an owner checked while nothing was paused cannot settle the pause the CAS commits")
+        void ownerBound_noPauseChecked_refusedAndRestored() throws Exception {
+            casSucceedsAndRestores();
+            var snapshot = createResumeSnapshot();
+            snapshot.setHitlPausedAt(Instant.ofEpochMilli(2_000L));
+            doReturn(snapshot).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.bindOwnerCheck(HitlDecision.NO_PAUSE_CHECKED);
+
+            assertRefusedAndRestored(IConversationService.PauseMismatchException.class, decision);
+        }
+
+        @Test
+        @DisplayName("an owner-bound decision on a committed ROLE_ONLY tool pause is refused (403), the pause restored")
+        void ownerBound_roleOnlyCommittedPause_forbiddenAndRestored() throws Exception {
+            casSucceedsAndRestores();
+            var pausedAt = Instant.ofEpochMilli(1_000L);
+            doReturn(toolPause(pausedAt, ToolApprovalsConfig.Deciders.ROLE_ONLY))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.bindOwnerCheck(HitlDecision.pauseIdOf(pausedAt));
+
+            assertRefusedAndRestored(ForbiddenException.class, decision);
+        }
+
+        @Test
+        @DisplayName("an owner-bound decision on the pause it was checked on proceeds")
+        void ownerBound_samePause_proceeds() throws Exception {
+            casSucceedsAndRestores();
+            var pausedAt = Instant.ofEpochMilli(1_000L);
+            doReturn(toolPause(pausedAt, ToolApprovalsConfig.Deciders.OWNER_OR_ROLE))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            doReturn(mock(IConversation.class)).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.bindOwnerCheck(HitlDecision.pauseIdOf(pausedAt));
+
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), any());
+        }
+
+        @Test
+        @DisplayName("an unbound decision (admin, approver, timeout) settles a ROLE_ONLY pause as before")
+        void unbound_roleOnlyPause_proceeds() throws Exception {
+            casSucceedsAndRestores();
+            doReturn(toolPause(Instant.ofEpochMilli(2_000L), ToolApprovalsConfig.Deciders.ROLE_ONLY))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            doReturn(mock(IConversation.class)).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), any());
+            verify(conversationMemoryStore, never()).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+        }
+    }
+
+    // =========================================================================
     // REJECTED resume: lifecycle not re-executed, state ends READY
     // =========================================================================
 
@@ -592,6 +711,61 @@ class ConversationServiceResumeTest {
             ArgumentCaptor<Callable<Void>> callableCaptor = ArgumentCaptor.forClass(Callable.class);
             verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), callableCaptor.capture());
             callableCaptor.getValue().call();
+        }
+
+        /** A resume whose turn ends the conversation (STOP_CONVERSATION). */
+        private StandaloneDynamicAgents resumeThatEnds(boolean writeLands) throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            @SuppressWarnings("unchecked")
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            conversationService.standaloneDynamicAgents = instance;
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            lenient().when(conversationMemoryStore.storeConversationMemorySnapshotIfState(any(), any())).thenReturn(writeLands);
+            var snapshot = createResumeSnapshot();
+            snapshot.setConversationState(ConversationState.IN_PROGRESS);
+            doReturn(snapshot).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            var memoryRef = new AtomicReference<IConversationMemory>();
+            doAnswer(inv -> {
+                memoryRef.set(inv.getArgument(0));
+                return conversation;
+            }).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            doAnswer(inv -> {
+                memoryRef.get().setConversationState(ConversationState.ENDED);
+                return null;
+            }).when(conversation).resume(any(HitlDecision.class));
+
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> callableCaptor = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), callableCaptor.capture());
+            callableCaptor.getValue().call();
+            return standalone;
+        }
+
+        @Test
+        @DisplayName("a resumed turn that ends the conversation tears down its standalone sub-agents once ENDED is stored")
+        void committedEndingResumeTearsDownSubAgents() throws Exception {
+            StandaloneDynamicAgents standalone = resumeThatEnds(true);
+
+            verify(standalone).cleanup(eq(CONVERSATION_ID), any(IConversationMemory.class));
+            verify(standalone).cleanup(CONVERSATION_ID);
+        }
+
+        @Test
+        @DisplayName("a resumed end whose write is refused (a concurrent writer won) tears nothing down")
+        void refusedEndingResumeTearsNothingDown() throws Exception {
+            StandaloneDynamicAgents standalone = resumeThatEnds(false);
+
+            verify(standalone, never()).cleanup(anyString(), any(IConversationMemory.class));
+            verify(standalone, never()).cleanup(anyString());
         }
 
         @Test

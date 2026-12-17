@@ -57,6 +57,14 @@ public class RestSecretStore implements IRestSecretStore {
     /** See {@link VaultGrantRequests#MAX_ALLOWED_AGENTS}. */
     private static final int MAX_ALLOWED_AGENTS = VaultGrantRequests.MAX_ALLOWED_AGENTS;
 
+    /**
+     * Appended to the adopt-master-key answer when the checksum key was replaced:
+     * the GDPR erasure tombstone key is derived from it.
+     */
+    static final String ERASURE_KEY_RESET_NOTE = "The keyed-checksum key was replaced, and the GDPR erasure tombstone key is derived "
+            + "from it: guarded writes, erasures and permanent conversation deletes now fail closed until the stored "
+            + "'tombstone-key-check' row is resolved (see the GDPR guide, 'The tombstone key').";
+
     private final ISecretProvider secretProvider;
     private final SecretResolver secretResolver;
     private final VaultGrantImpactAnalyzer grantImpactAnalyzer;
@@ -297,6 +305,17 @@ public class RestSecretStore implements IRestSecretStore {
                     after = expected == null
                             ? secretProvider.updateGrant(ref, grant, body.description())
                             : secretProvider.updateGrant(ref, grant, body.description(), expected);
+                } catch (ISecretProvider.GrantConflictException e) {
+                    throw e; // refused, so nothing was written: nothing to evict
+                } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+                    // A write that failed may still have committed, its acknowledgement
+                    // lost: a narrowed grant left cached would keep admitting the removed
+                    // agent, on this node too, until the TTL. A spurious eviction costs one
+                    // metadata read. (With the host list written, the finally evicts more.)
+                    if (!hostsWritten) {
+                        secretResolver.invalidateGrant(ref);
+                    }
+                    throw e;
                 } finally {
                     if (hostsWritten) {
                         // Invalidated for the host list, unlike the grant below: the list is
@@ -309,17 +328,16 @@ public class RestSecretStore implements IRestSecretStore {
                         secretResolver.invalidateCache(ref);
                     }
                 }
-                // For the agent grant alone, deliberately NOT invalidating the
-                // SecretResolver cache.
-                //
-                // storeSecret has to, because the plaintext behind the cached entry may
-                // have changed. Here it cannot have: the value is untouched, so every
-                // cached entry is still correct. And the cache plays no part in the
-                // grant decision — VaultGrantChecker calls
-                // ISecretProvider.getMetadata, which reads persistence directly on
-                // every call, so the new grant is in force for the very next
-                // deployment either way. Invalidating would only force a needless
-                // decrypt for every agent already using the key.
+                // The agent grant is checked at every resolution against a cached copy
+                // of the grant (#1179), so the new one must reach every node's cache
+                // now: a narrowed grant that waited for the TTL would leave a removed
+                // agent resolving the secret for minutes, and a widened one would keep
+                // refusing the agent just added. Only the grant cache: the value and the
+                // host list are unchanged, so the clients built from the secret stay, and
+                // other agents' MCP sessions are not closed. The event reaches the cluster.
+                if (!hostsWritten) {
+                    secretResolver.invalidateGrant(ref);
+                }
             }
 
             return Response.ok(grantResponse(ref, before, after, impact, dryRun)).build();
@@ -679,7 +697,8 @@ public class RestSecretStore implements IRestSecretStore {
                             + (adoption.tenantsNeedingReset().isEmpty()
                                     ? "No tenant holds unreadable DEKs."
                                     : "Reset each tenant listed in tenantsNeedingReset with POST /secretstore/secrets/{tenantId}/reset?confirm=true — "
-                                            + "their secrets were sealed under the lost key.")))
+                                            + "their secrets were sealed under the lost key.")
+                            + (adoption.checksumKeyReset() ? " " + ERASURE_KEY_RESET_NOTE : "")))
                     .build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to adopt the master key", e);

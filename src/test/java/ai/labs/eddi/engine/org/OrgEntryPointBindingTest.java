@@ -61,6 +61,9 @@ class OrgEntryPointBindingTest {
      */
     private static final Pattern METHOD_BODY = Pattern.compile("(?m)\\{\\s*$");
     private static final Pattern PLATFORM = Pattern.compile("(?m)^@PlatformPlane\\(\"([^\"]+)\"\\)\\s*$");
+    private static final Pattern ORG_BOUND = Pattern.compile("(?m)^@OrgBound\\s*$");
+    /** The end of whatever precedes a class's own annotations. */
+    private static final Pattern BEFORE_HEADER = Pattern.compile("(?m)^(import .*;|package .*;|\\}|\\s*\\*/)\\s*$");
 
     /** Classes that implement an IRest* interface without being a resource. */
     private static final List<String> NOT_RESOURCES = List.of("RestInterfaceFactory",
@@ -110,7 +113,7 @@ class OrgEntryPointBindingTest {
             }
             entryPoints++;
             boolean bound = isOrgBound(s);
-            boolean platform = PLATFORM.matcher(s.text()).find();
+            boolean platform = PLATFORM.matcher(classHeader(s)).find();
             if (!bound && !platform) {
                 unclassified.add(s.name());
             }
@@ -131,7 +134,7 @@ class OrgEntryPointBindingTest {
             if (!isEntryPoint(s)) {
                 continue;
             }
-            Matcher m = PLATFORM.matcher(s.text());
+            Matcher m = PLATFORM.matcher(classHeader(s));
             if (m.find()) {
                 found.put(s.name(), m.group(1));
             }
@@ -142,7 +145,27 @@ class OrgEntryPointBindingTest {
     }
 
     private static boolean isOrgBound(Source s) {
-        return s.text().contains("\n@OrgBound\n") || s.text().contains("\n@OrgBound\r\n");
+        return ORG_BOUND.matcher(classHeader(s)).find();
+    }
+
+    /**
+     * The annotation block directly before the top-level class declaration. The
+     * class-level bindings are read from here only, so a look-alike annotation on a
+     * method or any other declaration never classifies a class.
+     */
+    private static String classHeader(Source s) {
+        String text = s.text();
+        Matcher cls = TOP_LEVEL_CLASS.matcher(text);
+        if (!cls.find()) {
+            return text;
+        }
+        String before = text.substring(0, cls.start());
+        int from = 0;
+        Matcher end = BEFORE_HEADER.matcher(before);
+        while (end.find()) {
+            from = end.end();
+        }
+        return before.substring(from);
     }
 
     /**
@@ -204,6 +227,18 @@ class OrgEntryPointBindingTest {
     private static boolean bindsFirst(String text, int bodyStart) {
         String rest = text.substring(bodyStart).stripLeading();
         return rest.startsWith("OrgJobs.run(") || rest.startsWith("OrgJobs.call(") || rest.startsWith("return OrgJobs.call(");
+    }
+
+    private static final String HEAD = "package x;\n\nimport a.B;\n\n";
+
+    @Test
+    void aMethodLevelLookAlikeDoesNotClassifyAClass() {
+        Source methodOnly = new Source("RestFoo", HEAD + "@Path(\"/foo\")\npublic class RestFoo implements IRestFoo {\n\n@OrgBound\n"
+                + "@PlatformPlane(\"a reason that is long enough\")\n    public void b() {\n    }\n}\n");
+        assertTrue(!isOrgBound(methodOnly), "an @OrgBound on a method must not classify the class");
+        assertTrue(!PLATFORM.matcher(classHeader(methodOnly)).find(), "a @PlatformPlane on a method must not classify the class");
+        Source classLevel = new Source("RestBar", HEAD + "/** doc. */\n@Path(\"/bar\")\n@OrgBound\npublic class RestBar implements IRestBar {\n}\n");
+        assertTrue(isOrgBound(classLevel));
     }
 
     /** Code that runs outside resource methods (plan Appendix A.12). */

@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.TurnAuditBuffer;
+import ai.labs.eddi.engine.health.TurnExecutions;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
 import ai.labs.eddi.engine.lifecycle.exceptions.ConversationPauseException;
@@ -24,6 +25,7 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.PropertyValues;
@@ -67,8 +69,8 @@ public class Conversation implements IConversation {
 
     /**
      * The longTerm properties as they stood when this turn started — the baseline
-     * {@link #storePropertiesPermanently()} diffs against so untouched memories are
-     * not rewritten on every turn. A new {@code Conversation} is built per turn
+     * {@link #storePropertiesPermanently(Set)} diffs against so untouched memories
+     * are not rewritten on every turn. A new {@code Conversation} is built per turn
      * ({@code Agent#continueConversation}), so the constructor snapshot is exactly
      * "state at the start of this turn"; {@code init()} re-captures after the store
      * load.
@@ -81,6 +83,15 @@ public class Conversation implements IConversation {
      * are persisted regardless of the diff.
      */
     private final Map<String, Property> longTermBaseline = new HashMap<>();
+
+    /**
+     * The longTerm properties as they were when this turn started — whether or not
+     * the document they came from is trusted as persisted
+     * ({@link #longTermBaseline} stays empty after a pause or an error). It tells a
+     * key this turn changed from one it merely carries over, which only the first
+     * may overwrite a newer stored value with.
+     */
+    private final Map<String, Property> longTermAtTurnStart = new HashMap<>();
 
     /** Serialized properties at the start of this turn — the undo baseline. */
     private Map<String, Map<String, Object>> propertiesAtTurnStart;
@@ -143,6 +154,21 @@ public class Conversation implements IConversation {
      * onto the next one, so the bound holds across pauses and reloads.
      */
     private int revisionRoundsUsed;
+    /**
+     * Whether this run starts a new step of an existing conversation (not a rerun,
+     * not the start): only such a turn inherits the email gate's {@code everyTurn}
+     * pause from the conversation (EmailApprovalGate#preRunRequested).
+     */
+    private boolean newTurn;
+    /** Whether this run is the conversation's {@code CONVERSATION_START} turn. */
+    private boolean startTurn;
+
+    /**
+     * Agent Health: the execution ids of the undone steps this turn's new step
+     * discards, collected before the redo cache is dropped — see
+     * {@link TurnExecutions}.
+     */
+    private List<String> discardedExecutions;
 
     /**
      * Conversation output written when a rejection revised the answer: the
@@ -218,18 +244,19 @@ public class Conversation implements IConversation {
      * pre-diff behaviour, which is safe because {@code upsert} is idempotent.
      */
     private void captureRestoredLongTermBaseline() {
-        longTermBaseline.clear();
+        captureLongTermBaseline();
         if (conversationMemory == null) {
             return;
         }
         ConversationState restoredState = conversationMemory.getConversationState();
         if (!priorTurnPersistedLongTermProperties(restoredState)) {
+            // Not trusted as persisted: only the turn-start values stay (see
+            // longTermAtTurnStart).
+            longTermBaseline.clear();
             LOGGER.debugf("[MEMORY] Conversation %s restored in state %s — the previous turn never ran "
                     + "storePropertiesPermanently(), so its longTerm properties are treated as unpersisted.",
                     sanitize(conversationMemory.getConversationId()), restoredState);
-            return;
         }
-        captureLongTermBaseline();
     }
 
     private static boolean priorTurnPersistedLongTermProperties(ConversationState restoredState) {
@@ -244,6 +271,7 @@ public class Conversation implements IConversation {
      */
     private void captureLongTermBaseline() {
         longTermBaseline.clear();
+        longTermAtTurnStart.clear();
         if (conversationMemory == null) {
             return;
         }
@@ -256,6 +284,7 @@ public class Conversation implements IConversation {
                 longTermBaseline.put(key, valueCopy(property));
             }
         });
+        longTermAtTurnStart.putAll(longTermBaseline);
     }
 
     /**
@@ -296,10 +325,13 @@ public class Conversation implements IConversation {
         // enableMemoryTools)
         loadUserProperties(conversationMemory, context);
 
+        startTurn = true;
         try {
             var lifecycleData = prepareLifecycleData("", context, null);
             executeConversationStep(lifecycleData, null);
         } finally {
+            startTurn = false;
+            TurnExecutions.stamp(conversationMemory.getCurrentStep(), discardedExecutions);
             recordAgentVersion();
             checkActionsForConversationEnd();
         }
@@ -433,6 +465,14 @@ public class Conversation implements IConversation {
 
             Map<String, Object> contested = new LinkedHashMap<>();
             for (UserMemoryEntry entry : entries) {
+                if (IUserMemoryStore.isEngineKey(entry.key())) {
+                    // Stored before such keys were refused (A6): loaded, it would replace
+                    // the engine's own property — a planted summary_through_step hid the
+                    // whole history from the model. Ignored, never deleted here.
+                    LOGGER.warnf("[MEMORY] Ignoring the memory '%s' of user '%s': keys starting with '%s' belong to the engine",
+                            sanitize(entry.key()), sanitize(userId), IUserMemoryStore.ENGINE_KEY_PREFIX);
+                    continue;
+                }
                 Property prop = entryToProperty(entry);
                 if (entry.assessment() == UserMemoryEntry.Assessment.CONTESTED) {
                     contested.put(entry.key(), true);
@@ -510,25 +550,36 @@ public class Conversation implements IConversation {
      */
     private static final List<String> RERUN_RESTART_TASK_TYPES = List.of("langchain", "output", "quickReplies");
 
+    /**
+     * Step data a rerun drops before re-executing that is not a rendered result:
+     * the model's own claim of how the conversation went
+     * ({@code report_conversation_outcome}). The rerun replaces the run that made
+     * it, so the claim must come from the new run or not at all — else Agent Health
+     * would record the old run's claim on the replacement turn.
+     */
+    private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME);
+
     @Override
     public void rerun(final Map<String, Context> contexts) throws ConversationNotReadyException, LifecycleException {
-        runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_RESTART_TASK_TYPES);
+        runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
     }
 
     @Override
     public void say(final String message, final Map<String, Context> contexts) throws LifecycleException, ConversationNotReadyException {
-        runStep(message, contexts, true, new LinkedList<>(), new LinkedList<>());
+        runStep(message, contexts, true, new LinkedList<>(), List.of(), new LinkedList<>());
     }
 
     /**
      * @param clearedResultTypes
      *            task-type results to drop from the current step before executing
+     * @param clearedStepKeys
+     *            further step data to drop from the current step before executing
      * @param restartTaskTypes
      *            the pipeline restarts at the first task matching one of these;
      *            empty means "run every task"
      */
     private void runStep(String message, Map<String, Context> contexts, boolean startNewStep,
-                         List<String> clearedResultTypes, List<String> restartTaskTypes)
+                         List<String> clearedResultTypes, List<String> clearedStepKeys, List<String> restartTaskTypes)
             throws ConversationNotReadyException, LifecycleException {
 
         // Auto-recover from transient interrupted state
@@ -540,14 +591,24 @@ public class Conversation implements IConversation {
 
         checkIfConversationInProgress();
 
+        // A step the email gate rejected keeps its input away from every model: a rerun
+        // would rebuild the request from that very step, with no new approval asked.
+        // The sender's next mail is a new step and is gated on its own.
+        if (!startNewStep && conversationMemory.getCurrentStep() != null && conversationMemory.getCurrentStep()
+                .getData(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + EmailApprovalGate.WITHHELD_BY) != null) {
+            throw new ConversationNotReadyException("The last step was rejected by the email approval gate and cannot be re-run.");
+        }
+
         try {
             setConversationState(ConversationState.IN_PROGRESS);
+            newTurn = startNewStep;
 
             if (startNewStep) {
                 startNextStep();
                 // The turn's starting point for undo — see recordPropertyChanges.
                 propertiesAtTurnStart = conversationMemory instanceof ConversationMemory cm ? cm.serializedProperties() : null;
             }
+            clearedStepKeys.forEach(conversationMemory.getCurrentStep()::removeData);
             var lifecycleData = prepareLifecycleData(message, contexts, clearedResultTypes);
             executeConversationStep(lifecycleData, restartTaskTypes);
 
@@ -561,6 +622,7 @@ public class Conversation implements IConversation {
             // Recorded last, after the pipeline, so a step's existing data keeps its
             // positions — detailed snapshots are read by index — and on every run: a
             // rerun re-executes the step, possibly on another version than the first.
+            TurnExecutions.stamp(conversationMemory.getCurrentStep(), discardedExecutions);
             recordAgentVersion();
             checkActionsForConversationEnd();
 
@@ -606,7 +668,77 @@ public class Conversation implements IConversation {
                     conversationMemory.getConversationId());
             return;
         }
-        storePropertiesPermanently();
+        commitLongTermPropertiesAfterTheTurn();
+    }
+
+    /**
+     * Writes the turn's long-term properties to the user memory store — but only
+     * once the turn itself is stored (A5).
+     * <p>
+     * They used to be written here, inside the pipeline, before the conversation
+     * write; when that write then failed (a document over MongoDB's 16 MB, a
+     * PostgreSQL data error, a fence, a conflict) the turn did not exist, yet the
+     * memories it set did. Now the write is handed to the turn's committer
+     * ({@link IConversationMemory#deferUntilCommitted}), which runs it right after
+     * a successful store (every path that stores a turn does, see
+     * {@code ConversationStepRunner#commitDeferredWork}). The stored document still
+     * names the keys owed ({@code pendingLongTermWrites}, recorded on every exit of
+     * the turn): if the write fails, or the node dies before it, the next turn
+     * finds them and writes them — upserts are idempotent. After a successful write
+     * the committer clears them. A memory that cannot defer (none in production) is
+     * written at once, as before.
+     */
+    private void commitLongTermPropertiesAfterTheTurn() throws IResourceStore.ResourceStoreException {
+        if (propertiesHandler.getUserMemoryStore() == null) {
+            return;
+        }
+        Set<String> owed = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
+        if (!conversationMemory.deferUntilCommitted(() -> {
+            if (conversationMemory.isLeaseLost()) {
+                LOGGER.warnf("Not writing the long-term properties of conversation %s: this node's lease on it is lost",
+                        conversationMemory.getConversationId());
+                return;
+            }
+            storePropertiesPermanently(owed);
+        })) {
+            storePropertiesPermanently(owed);
+            return;
+        }
+        // The keys this turn rewrites are no longer contested (the write records them
+        // as ACCEPTED); decided now so the stored document agrees. A make-up write is
+        // not: the store may still refuse it (the slot changed or was removed), and
+        // then
+        // nothing was accepted, so the marker is lifted only when the write confirms it
+        // (see storePropertiesPermanently). The owed markers stay in the stored
+        // document
+        // until the write has succeeded (S5).
+        Set<String> rewritten = longTermKeysToWrite(owed);
+        rewritten.removeIf(key -> isMakeUp(owed, key, conversationMemory.getConversationProperties().get(key)));
+        liftContestedMarkers(rewritten);
+    }
+
+    /**
+     * Whether the write of {@code key} is a make-up write: owed by an earlier turn
+     * and not changed by this one.
+     */
+    private boolean isMakeUp(Set<String> owed, String key, Property property) {
+        return owed.contains(key) && property != null && property.equals(longTermAtTurnStart.get(key));
+    }
+
+    /**
+     * The longTerm properties {@link #storePropertiesPermanently} writes: those
+     * changed since the baseline or owed by an earlier turn, except the keys the
+     * user memory store refuses.
+     */
+    private Set<String> longTermKeysToWrite(Set<String> owed) {
+        Set<String> keys = new LinkedHashSet<>();
+        conversationMemory.getConversationProperties().forEach((key, property) -> {
+            if (property != null && property.getScope() == Scope.longTerm && !IUserMemoryStore.isRefusedWriteKey(key)
+                    && (owed.contains(key) || !property.equals(longTermBaseline.get(key)))) {
+                keys.add(key);
+            }
+        });
+        return keys;
     }
 
     /**
@@ -649,6 +781,7 @@ public class Conversation implements IConversation {
 
     private void startNextStep() {
         clearStaleToolPauseState();
+        discardedExecutions = TurnExecutions.executionIdsOf(conversationMemory.getRedoCache());
         ((ConversationMemory) conversationMemory).startNextStep();
     }
 
@@ -690,19 +823,34 @@ public class Conversation implements IConversation {
         if (!parsedAttachments.isEmpty()) {
             var extraction = AttachmentContextExtractor.resolveAndGuard(
                     parsedAttachments, propertiesHandler.getAttachmentStore(),
-                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn());
+                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn(),
+                    propertiesHandler.getAttachmentPartResolver());
 
-            if (!extraction.errors().isEmpty()) {
+            // Supplied attachments replace a rerun's earlier ones, even when every one is
+            // refused: a refused replacement must not leave the previous run's file, or its
+            // notes, readable by this run's tasks. Overwritten by exact key, since
+            // removeData is a prefix match and would also drop attachments:shared etc.
+            boolean replacesEarlier = currentStep.getData(MemoryKeys.ATTACHMENTS.key()) != null
+                    || currentStep.getData(MemoryKeys.ATTACHMENT_ERRORS.key()) != null;
+            if (!extraction.errors().isEmpty() || replacesEarlier) {
                 extraction.errors().forEach(err -> LOGGER.warnv("Attachment issue in conversation {0}: {1}",
-                        conversationMemory.getConversationId(), err));
+                        conversationMemory.getConversationId(), sanitize(err)));
                 var errorData = new Data<>(MemoryKeys.ATTACHMENT_ERRORS.key(), extraction.errors());
                 errorData.setPublic(false);
                 currentStep.storeData(errorData);
             }
-            if (!extraction.attachments().isEmpty()) {
+            if (!extraction.attachments().isEmpty() || replacesEarlier) {
                 var data = new Data<>(MemoryKeys.ATTACHMENTS.key(), extraction.attachments());
                 data.setPublic(true);
                 currentStep.storeData(data);
+            }
+            // The text extracted from the earlier run's files goes with them: the history
+            // and the conversation log read it from this step, so a replacement whose files
+            // are refused (or yield no text) would otherwise still hand it to the model.
+            if (currentStep.getData(MemoryKeys.ATTACHMENT_EXTRACTS.key()) != null) {
+                var extracts = new Data<List<String>>(MemoryKeys.ATTACHMENT_EXTRACTS.key(), List.of());
+                extracts.setPublic(false);
+                currentStep.storeData(extracts);
             }
         }
 
@@ -775,6 +923,12 @@ public class Conversation implements IConversation {
         TurnAuditBuffer auditBuffer = TurnAuditBuffer.install(conversationMemory);
         try {
             executeWorkflows(lifecycleData, lifecycleTaskTypes);
+            // The answer exists: a streaming client that leaves from now on must not
+            // cancel (and so discard) a turn that is only being stored.
+            var eventSink = conversationMemory.getEventSink();
+            if (eventSink != null) {
+                eventSink.onGenerationFinished();
+            }
         } catch (ConversationStopException unused) {
             endConversation();
         } catch (ConversationPauseException e) {
@@ -817,10 +971,10 @@ public class Conversation implements IConversation {
         }
         // A turn whose outcome is discarded must not commit its side effects.
         // ConversationService discards the snapshot of a cancelled or abandoned turn,
-        // but storePropertiesPermanently() writes straight to the user-memory store,
-        // so without this guard such a turn still upserts whatever longTerm properties
-        // it managed to set before stopping — the same "a failed turn must not persist
-        // partial state" rule the ERROR path already follows.
+        // and the longTerm write only happens once the snapshot is stored (see
+        // commitLongTermPropertiesAfterTheTurn) — this guard also keeps such a turn
+        // from deferring one: the same "a failed turn must not persist partial state"
+        // rule the ERROR path already follows.
         if (!paused && !isTurnDiscarded()) {
             try {
                 postConversationLifecycleTasks();
@@ -953,7 +1107,7 @@ public class Conversation implements IConversation {
      * travels with the conversation document, and the next turn that completes
      * cleanly writes it even though the value now equals its baseline.
      */
-    private void storePropertiesPermanently() throws IResourceStore.ResourceStoreException {
+    private void storePropertiesPermanently(Set<String> owed) throws IResourceStore.ResourceStoreException {
         IUserMemoryStore store = propertiesHandler.getUserMemoryStore();
         if (store == null)
             return;
@@ -969,26 +1123,31 @@ public class Conversation implements IConversation {
         // marker instead. Entries are removed one by one as the store accepts them,
         // and whatever is left is written back — a store failure halfway through the
         // loop therefore retries only the keys that were not written.
-        Set<String> pending = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
+        Set<String> pending = new LinkedHashSet<>(owed);
         // The groups this conversation belongs to — a group-visible property must
         // carry them, or no reader (the writer included) can ever match it.
         List<String> groupIds = ConversationGroups.resolveGroupIds(conversationMemory, propertiesHandler.getGroupMembershipCheck());
         Set<String> written = new LinkedHashSet<>();
+        Map<String, Long> owedSince = new LinkedHashMap<>(conversationMemory.getPendingLongTermWritesSince());
+        // Read once, and only when a make-up write needs it (rare): see
+        // isNewerElsewhere.
+        List<UserMemoryEntry> stored = null;
         try {
             for (Map.Entry<String, Property> propertyEntry : conversationMemory.getConversationProperties().entrySet()) {
                 Property property = propertyEntry.getValue();
                 if (property == null || property.getScope() != Scope.longTerm) {
                     continue;
                 }
-                if (IUserMemoryStore.isReservedKey(propertyEntry.getKey())) {
+                if (IUserMemoryStore.isRefusedWriteKey(propertyEntry.getKey())) {
                     // GDPR bookkeeping (the Art. 18 flag is loaded like any global entry)
-                    // is never written back from a turn: the store refuses it, and a
-                    // property setter naming such a key would otherwise fail every turn
-                    // of the agent instead of just this one write.
+                    // and the engine's own conversation:* properties are never written
+                    // back from a turn: the store refuses them, and a property setter
+                    // naming such a key would otherwise fail every turn of the agent
+                    // instead of just this one write.
                     if (!property.equals(longTermBaseline.get(propertyEntry.getKey()))) {
-                        LOGGER.warnf("Not persisting longTerm property '%s' of conversation %s: keys starting with '%s' are reserved "
-                                + "for GDPR bookkeeping", sanitize(propertyEntry.getKey()), sanitize(conversationId),
-                                IUserMemoryStore.RESERVED_KEY_PREFIX);
+                        LOGGER.warnf("Not persisting longTerm property '%s' of conversation %s: keys starting with '%s' or '%s' are "
+                                + "reserved for GDPR bookkeeping and the engine", sanitize(propertyEntry.getKey()), sanitize(conversationId),
+                                IUserMemoryStore.RESERVED_KEY_PREFIX, IUserMemoryStore.ENGINE_KEY_PREFIX);
                     }
                     pending.remove(propertyEntry.getKey());
                     continue;
@@ -1001,6 +1160,24 @@ public class Conversation implements IConversation {
                 }
                 // Apply visibility at persistence boundary only
                 Visibility vis = ConversationGroups.persistedVisibility(property, config, groupIds);
+                boolean makeUp = writeOwed && isMakeUp(owed, propertyEntry.getKey(), property);
+                if (makeUp) {
+                    // A make-up write: owed by an earlier turn (its write failed, or the node
+                    // stopped before it), not changed in this one. The value may have been
+                    // written since by another conversation of this user — then that newer
+                    // value stands (F4). A key this turn changed keeps last-writer-wins.
+                    if (stored == null) {
+                        stored = store.getAllEntries(userId);
+                    }
+                    if (isNewerElsewhere(stored, propertyEntry.getKey(), property, vis, groupIds, agentId,
+                            owedSince.get(propertyEntry.getKey()))) {
+                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: the stored value is newer or "
+                                + "already the same", sanitize(propertyEntry.getKey()), sanitize(conversationId));
+                        propertiesHandler.countLongTermWrite("skipped_newer");
+                        pending.remove(propertyEntry.getKey());
+                        continue;
+                    }
+                }
                 if (vis == Visibility.self && property.getVisibility() == Visibility.group) {
                     LOGGER.debugf("[MEMORY] longTerm property '%s' has group visibility but conversation '%s' belongs to no group — "
                             + "storing it as self.", sanitize(propertyEntry.getKey()), sanitize(conversationId));
@@ -1010,7 +1187,23 @@ public class Conversation implements IConversation {
                 // be a fact the user just gave it, and the write makes it the value's
                 // writer, so the agent is shown the value again.
                 UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds);
-                store.upsert(entry);
+                if (makeUp) {
+                    // Only if the slot still holds what was read (null: it was empty): a value
+                    // another conversation wrote between the read and this write is newer
+                    // than the owed one, so it stands — a plain upsert here overwrote it. An
+                    // entry deleted in between (by the user, an erasure, retention) stays
+                    // deleted: writing it back could restore erased data. The slot is looked
+                    // up by the entry's own key, the one the store checks.
+                    if (!store.upsertIfUnchanged(entry, slotEntry(stored, entry.key(), vis, agentId))) {
+                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: the stored entry changed "
+                                + "or was removed after it was read", sanitize(propertyEntry.getKey()), sanitize(conversationId));
+                        propertiesHandler.countLongTermWrite("skipped_newer");
+                        pending.remove(propertyEntry.getKey());
+                        continue;
+                    }
+                } else {
+                    store.upsert(entry);
+                }
                 pending.remove(propertyEntry.getKey());
                 written.add(propertyEntry.getKey());
             }
@@ -1019,12 +1212,95 @@ public class Conversation implements IConversation {
             pending.clear();
         } finally {
             conversationMemory.setPendingLongTermWrites(pending);
+            owedSince.keySet().retainAll(pending);
+            conversationMemory.setPendingLongTermWritesSince(owedSince);
             liftContestedMarkers(written);
         }
 
         // The turn's writes are now the new baseline — a resume that persists twice
         // within the same Conversation must not rewrite them a second time.
         captureLongTermBaseline();
+    }
+
+    /**
+     * Whether an owed make-up write of {@code key} must not be made: the user
+     * memory store already holds this value, or a value updated after this
+     * conversation changed the key ({@code changedAt}; a marker without a time
+     * counts as old). Only the entry the write would replace is compared — the
+     * global one for a global write, this agent's own otherwise. "Already holds
+     * this value" means the same value with the same visibility (and, for a
+     * {@code group} write, the same groups): a row with the right value that the
+     * owed write would move from {@code self} to {@code group} is not yet written,
+     * since its intended readers still cannot see it, and neither is a matching row
+     * that is not {@code ACCEPTED}, since the write would accept it.
+     */
+    static boolean isNewerElsewhere(List<UserMemoryEntry> stored, String key, Property property, Visibility visibility,
+                                    List<String> groupIds, String agentId, Long changedAt) {
+        if (stored == null) {
+            return false;
+        }
+        long since = changedAt != null ? changedAt : 0L;
+        UserMemoryEntry entry = slotEntry(stored, key, visibility, agentId);
+        if (entry != null) {
+            // Scalars are compared as text (the stores decode numbers to whatever type
+            // they like); lists and maps as decoded values, since ["a, b"] and
+            // ["a", "b"] print alike.
+            Object owedValue = PropertyValues.valueOf(property);
+            boolean container = owedValue instanceof Collection<?> || owedValue instanceof Map<?, ?>
+                    || entry.value() instanceof Collection<?> || entry.value() instanceof Map<?, ?>;
+            boolean sameValue = container
+                    ? Objects.equals(entry.value(), owedValue)
+                    : String.valueOf(entry.value()).equals(String.valueOf(owedValue));
+            // The write would also leave the row ACCEPTED: a matching row that is still
+            // CONTESTED (or SUPERSEDED) is not yet what the write would store, so it is
+            // only skipped for being newer, like any other row.
+            if (sameValue && sameDestination(entry, visibility, groupIds) && entry.assessment() == UserMemoryEntry.Assessment.ACCEPTED) {
+                return true;
+            }
+            return entry.updatedAt() != null && entry.updatedAt().toEpochMilli() > since;
+        }
+        return false;
+    }
+
+    /**
+     * The entry among {@code stored} that a write of {@code key} with
+     * {@code visibility} by {@code agentId} replaces — the shared global one for a
+     * global write, the agent's own non-global one otherwise (the stores' upsert
+     * identity) — or {@code null} if there is none.
+     */
+    static UserMemoryEntry slotEntry(List<UserMemoryEntry> stored, String key, Visibility visibility, String agentId) {
+        if (stored == null) {
+            return null;
+        }
+        for (UserMemoryEntry entry : stored) {
+            if (entry == null || !key.equals(entry.key())) {
+                continue;
+            }
+            boolean sameSlot = visibility == Visibility.global
+                    ? entry.visibility() == Visibility.global
+                    : entry.visibility() != Visibility.global && Objects.equals(agentId, entry.sourceAgentId());
+            if (sameSlot) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether {@code entry} already sits where an owed write of {@code visibility}
+     * would put it: the same visibility and, for {@code group}, the same groups in
+     * any order.
+     */
+    private static boolean sameDestination(UserMemoryEntry entry, Visibility visibility, List<String> groupIds) {
+        if (entry.visibility() != visibility) {
+            return false;
+        }
+        if (visibility != Visibility.group) {
+            return true;
+        }
+        Set<String> owedGroups = groupIds != null ? new HashSet<>(groupIds) : Set.of();
+        Set<String> storedGroups = entry.groupIds() != null ? new HashSet<>(entry.groupIds()) : Set.of();
+        return owedGroups.equals(storedGroups);
     }
 
     /**
@@ -1042,9 +1318,9 @@ public class Conversation implements IConversation {
      * write the user-memory store is still owed, unioned with whatever was already
      * owed. Called on EVERY exit of a turn (see
      * {@link #executeConversationStep}/{@link #resume}) — on the clean path
-     * {@link #storePropertiesPermanently()} immediately consumes and clears the
-     * marker; on a pause/error/cancel it survives on the conversation document and
-     * the next completed turn honours it.
+     * {@link #commitLongTermPropertiesAfterTheTurn} hands the marker to the write
+     * that runs once the turn is stored and clears it; on a pause/error/cancel it
+     * survives on the conversation document and the next completed turn honours it.
      */
     private void recordPendingLongTermWrites() {
         if (conversationMemory == null) {
@@ -1055,12 +1331,29 @@ public class Conversation implements IConversation {
             return;
         }
         Set<String> pending = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
+        Map<String, Long> since = new LinkedHashMap<>(conversationMemory.getPendingLongTermWritesSince());
+        long now = System.currentTimeMillis();
         properties.forEach((key, property) -> {
             if (property != null && property.getScope() == Scope.longTerm && !property.equals(longTermBaseline.get(key))) {
-                pending.add(key);
+                boolean newlyOwed = pending.add(key);
+                // When this conversation changed it: a later make-up write yields to a
+                // value another conversation wrote after this time (F4). A key this turn
+                // merely carries over (the baseline is empty after a pause or an error)
+                // keeps the time it was first owed.
+                if (property.equals(longTermAtTurnStart.get(key))) {
+                    // An older marker without a time (saved before the times were kept)
+                    // stays without one, which counts as old.
+                    if (newlyOwed) {
+                        since.putIfAbsent(key, now);
+                    }
+                } else {
+                    since.put(key, now);
+                }
             }
         });
+        since.keySet().retainAll(pending);
         conversationMemory.setPendingLongTermWrites(pending);
+        conversationMemory.setPendingLongTermWritesSince(since);
     }
 
     /**
@@ -1093,7 +1386,7 @@ public class Conversation implements IConversation {
 
     /** Spend and usage records the secret-context scrub leaves alone. */
     private static final Set<String> ACCOUNTING_KEYS = Set.of(MemoryKeys.AUDIT_COST, MemoryKeys.AUDIT_METERED_COST,
-            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
+            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_DELEGATED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
 
     private boolean isSecretContextKey(String dataKey) {
         return dataKey.startsWith(KEY_CONTEXT + ":") && secretContextKeys.contains(dataKey.substring(KEY_CONTEXT.length() + 1));
@@ -1320,7 +1613,10 @@ public class Conversation implements IConversation {
                     || MemoryKeys.PROPERTIES_EXTRACTED.key().equals(key)) {
                 writable.setResult(List.of());
                 writable.setPossibleResults(null);
-            } else if (searched && !key.startsWith(KEY_PROPERTIES + ":")) {
+            } else if (searched && !key.startsWith(KEY_PROPERTIES + ":") && !ACCOUNTING_KEYS.contains(key)) {
+                // Accounting records are numbers the engine wrote, not client text: a
+                // secret that happens to read "0.125" must not turn a recorded cost into
+                // a placeholder every spend reader then skips.
                 Object cleaned = scrubSecretInputFrom(datum.getResult(), needles, tokens);
                 if (cleaned != null) {
                     writable.setResult(cleaned);
@@ -1481,10 +1777,43 @@ public class Conversation implements IConversation {
                 IData<?> current = keepReplacements ? step.getData(datum.getKey()) : null;
                 step.storeData(current != null ? current : datum);
             });
+            if (first) {
+                // The gate a mail turn carries is recorded on the conversation, so its
+                // later turns without one (a self-continuation, a scheduled check-back)
+                // are gated as it was (EmailApprovalGate#of).
+                EmailApprovalGate.record(conversationMemory, data);
+                pauseBeforeRunIfEmailGateAsks(data, executableWorkflow.getWorkflowId());
+            }
             first = false;
             ILifecycleManager lifecycleManager = executableWorkflow.getLifecycleManager();
             lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
         }
+    }
+
+    /**
+     * The email approval gate's pause before the agent runs (email plan v3 §8.1,
+     * {@code firstContact} / {@code everyTurn}): once the turn's input and context
+     * are on the step and before its first task — for a new conversation before
+     * {@code CONVERSATION_START}, so nothing of the agent runs and no model is
+     * called. A RULE pause on the first workflow at task index {@code -1}: the
+     * resume continues at index 0, i.e. runs the whole turn. The marker tells the
+     * resume (and the timeout bookmark) that this was the email gate's pause.
+     */
+    private void pauseBeforeRunIfEmailGateAsks(List<IData<?>> data, String firstWorkflowId) throws ConversationPauseException {
+        EmailApprovalGate.Policy gate = EmailApprovalGate.preRunRequested(conversationMemory, data, newTurn);
+        if (gate == null) {
+            return;
+        }
+        // The marker says whether the held turn is the conversation's start: a rejected
+        // start ends the conversation (rejectBeforeRun).
+        conversationMemory.getCurrentStep()
+                .storeData(new Data<>(EmailApprovalGate.PRE_RUN_MARKER, startTurn
+                        ? EmailApprovalGate.PRE_RUN_START
+                        : EmailApprovalGate.INHERITED_PRE_RUN_REASON.equals(gate.pauseReason())
+                                ? EmailApprovalGate.PRE_RUN_INHERITED
+                                : Boolean.TRUE));
+        String reason = gate.pauseReason() != null && !gate.pauseReason().isBlank() ? gate.pauseReason() : EmailApprovalGate.DEFAULT_PRE_RUN_REASON;
+        throw new ConversationPauseException(firstWorkflowId, -1, reason, ConversationPauseException.PauseOrigin.RULE);
     }
 
     /**
@@ -2025,6 +2354,25 @@ public class Conversation implements IConversation {
             // gracefully (Task 9). Only RULE pauses short-circuit on REJECTED.
             boolean toolPause = "TOOL_CALL".equals(conversationMemory.getHitlPauseType());
 
+            // The email gate's pause before the agent ran (pauseBeforeRunIfEmailGateAsks):
+            // nothing of the turn has run, so there is no draft to revise or edit. A
+            // rejection answers with the target's rejectedReply (none in trigger mode);
+            // an approval runs the whole turn from its first task.
+            IData<Object> emailPreRunMarker = toolPause ? null : currentStep.getData(EmailApprovalGate.PRE_RUN_MARKER);
+            boolean emailPreRun = emailPreRunMarker != null;
+            if (emailPreRun) {
+                currentStep.removeData(EmailApprovalGate.PRE_RUN_MARKER);
+                if (decision.getVerdict() == HitlDecision.HitlVerdict.REJECTED) {
+                    rejectBeforeRun(currentStep, EmailApprovalGate.PRE_RUN_START.equals(emailPreRunMarker.getResult()));
+                    return;
+                }
+                // The pre-run decision under its own key: hitlDecision is rewritten by every
+                // later resume of this step (a tool pause of the approved turn), and the
+                // mail channel must still read this approval as the one of the mail.
+                currentStep.addConversationOutputString(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.APPROVED_OUTPUT_VALUE);
+                decision.setEditedAnswer(null);
+            }
+
             // onRejection: REVISE — the answer a rule pause kept for revision. Taken
             // off the step on every decision; its round count carries over to any
             // later pause of this turn.
@@ -2121,6 +2469,13 @@ public class Conversation implements IConversation {
                 setConversationState(ConversationState.ERROR);
                 throw new LifecycleException("Paused workflow '" + pausedWorkflowId + "' no longer exists (config drift)");
             }
+            // The answer exists, as in executeConversationStep: a streaming client that
+            // leaves from now on must not cancel (and so discard) a turn that is only
+            // being stored — its approved tool calls have already run.
+            var eventSink = conversationMemory.getEventSink();
+            if (eventSink != null) {
+                eventSink.onGenerationFinished();
+            }
         } catch (ConversationStopException unused) {
             endConversation();
         } catch (ConversationPauseException e) {
@@ -2185,6 +2540,38 @@ public class Conversation implements IConversation {
             }
             if (outputProvider != null)
                 outputProvider.renderOutput(conversationMemory);
+        }
+    }
+
+    /**
+     * A rejected email pre-run pause: the turn ends without running, answered with
+     * the target's {@code rejectedReply} when it has one, and marked so the email
+     * reply path sends that text rather than a generic one.
+     * <p>
+     * A rejected <em>start</em> — the conversation was held before
+     * {@code CONVERSATION_START} — also ends the conversation: its start never ran,
+     * so it must not stay READY for a later mail of the thread (or the sender's
+     * correlation) to continue as if it had. The next mail starts a fresh one.
+     */
+    private void rejectBeforeRun(IWritableConversationStep currentStep, boolean heldStart) {
+        EmailApprovalGate.Policy gate = EmailApprovalGate.of(conversationMemory);
+        String reply = gate != null ? gate.rejectedReply() : null;
+        if (reply != null && !reply.isBlank()) {
+            var rejectionData = new Data<>(MemoryKeys.OUTPUT_PREFIX, List.of(reply));
+            rejectionData.setPublic(true);
+            currentStep.storeData(rejectionData);
+            currentStep.addConversationOutputList(MemoryKeys.OUTPUT_PREFIX, List.of(reply));
+        }
+        currentStep.addConversationOutputString(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.REJECTED_OUTPUT_VALUE);
+        // A person (or the expiry) kept this turn's input away from the agent, so no
+        // later turn may hand it to a model as history either: the step is withheld
+        // exactly like an input a guardrail refused (the LLM history, the rolling
+        // summary and the recall tool all read this flag).
+        currentStep.storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + EmailApprovalGate.WITHHELD_BY, Boolean.TRUE));
+        clearHitlStatusMarker(currentStep);
+        clearHitlBookmark();
+        if (heldStart) {
+            endConversation();
         }
     }
 

@@ -5,11 +5,17 @@
 package ai.labs.eddi.engine.hitl;
 
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
@@ -40,6 +46,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class HitlAccessGuard {
 
     private static final Logger LOGGER = Logger.getLogger(HitlAccessGuard.class);
+
+    /** {@code ConversationPauseException.PauseOrigin.TOOL_CALL}, as persisted. */
+    private static final String TOOL_CALL_PAUSE = "TOOL_CALL";
 
     private final SecurityIdentity identity;
     private final OwnershipValidator ownershipValidator;
@@ -134,20 +143,76 @@ public class HitlAccessGuard {
      * right to run the agent does not. Admins and approvers decide by their role,
      * unchanged.
      *
+     * <p>
+     * An owner's admission is bound to the pause it was checked against
+     * ({@link HitlDecision#bindOwnerCheck}): the resume refuses the decision when
+     * the pause its compare-and-set commits is a different one, so a decision
+     * without a {@code pauseId} cannot be checked against one pause and settle a
+     * newer one. Admins and approvers are not bound.
+     *
+     * @param decision
+     *            the decision about to be passed to the resume; receives the owner
+     *            binding
      * @return the conversation owner's userId, as
      *         {@link #requireConversationHitlAccess} returns it
      * @throws ForbiddenException
      *             if the caller may not resume this conversation.
      */
-    public String requireConversationResumeAccess(String conversationId) {
+    public String requireConversationResumeAccess(String conversationId, HitlDecision decision) {
         String ownerId = requireConversationHitlAccess(conversationId);
         if (ownershipValidator.isAdmin(identity) || ownershipValidator.isApprover(identity)) {
             return ownerId;
         }
+        String checkedPauseId = requireOwnerMayDecide(conversationId);
         if (conversationAccessGuardInstance != null && conversationAccessGuardInstance.isResolvable()) {
             conversationAccessGuardInstance.get().requireConversationTurnAccess(conversationId);
         }
+        decision.bindOwnerCheck(checkedPauseId);
         return ownerId;
+    }
+
+    /**
+     * Refuses the owner (a caller who is neither admin nor approver) a decision on
+     * a tool-call pause whose effective {@code toolApprovals.deciders} is
+     * {@code ROLE_ONLY}.
+     * <p>
+     * The pause exists because the model — possibly steered by injected content —
+     * wants to run a gated call in this user's turn; letting that same user approve
+     * it, arguments included, makes the gate advisory. Read from the paused batch's
+     * persisted {@code effectiveToolApprovals}, the exact config that gated it.
+     * Only the decision is refused: the owner keeps the pending-approval listing
+     * and the approval-status reads ({@link #requireConversationHitlAccess}), and
+     * may still cancel. A conversation whose pause cannot be read is refused rather
+     * than decided unchecked; a missing one is left for the resume to 404.
+     *
+     * @return the id of the pause that was checked
+     *         ({@link HitlDecision#pauseIdOf}), or
+     *         {@link HitlDecision#NO_PAUSE_CHECKED} when the conversation was not
+     *         awaiting a decision
+     */
+    private String requireOwnerMayDecide(String conversationId) {
+        ConversationMemorySnapshot paused;
+        try {
+            ConversationMemoryTail tail = conversationService.getConversationMemoryTail(conversationId);
+            paused = tail != null ? tail.snapshot() : null;
+        } catch (ResourceNotFoundException e) {
+            return HitlDecision.NO_PAUSE_CHECKED;
+        } catch (ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not read the pause of conversation %s to check who may decide it", sanitize(conversationId));
+            throw new ForbiddenException("Access denied: unable to verify who may decide this approval");
+        }
+        if (paused == null || paused.getConversationState() != ConversationState.AWAITING_HUMAN) {
+            return HitlDecision.NO_PAUSE_CHECKED;
+        }
+        if (TOOL_CALL_PAUSE.equals(paused.getHitlPauseType())) {
+            PendingToolCallBatch batch = paused.getHitlPendingToolCalls();
+            if (batch != null && ToolApprovalsConfig.roleOnly(batch.getEffectiveToolApprovals())) {
+                LOGGER.infof("Owner decision on tool-call pause of conversation %s refused: deciders=ROLE_ONLY", sanitize(conversationId));
+                throw new ForbiddenException("Access denied: this agent's tool calls are approved by an approver or an administrator, "
+                        + "not by the conversation's owner");
+            }
+        }
+        return HitlDecision.pauseIdOf(paused.getHitlPausedAt());
     }
 
     /**

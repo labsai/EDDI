@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.modules.llm.impl.LlmTelemetryListener;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaService;
@@ -222,6 +223,22 @@ public class ToolExecutionService {
     }
 
     /**
+     * Thrown by the execution a caller hands to {@link #executeToolWrapped} when
+     * the tool refused the call before doing anything (an httpcall whose arguments
+     * cannot be placed in its request). The call is then accounted as what it was,
+     * a call that never ran: not charged, not cached, its quota reservation given
+     * back, and counted as a failure rather than a success. The model receives the
+     * message verbatim, so it must hold only what the model may see.
+     */
+    public static final class RefusedBeforeRunning extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public RefusedBeforeRunning(String modelMessage) {
+            super(modelMessage, null, false, false);
+        }
+    }
+
+    /**
      * Returns the cost tracker for budget checking.
      */
     public ToolCostTracker getCostTracker() {
@@ -354,6 +371,21 @@ public class ToolExecutionService {
         String toolName = invocation.dispatchName();
         long startTime = System.currentTimeMillis();
 
+        // The escalation guard (email plan v3 §5.3), first and unconditionally: a turn
+        // a mail started never changes a channel integration or its senders, and never
+        // decides an approval. Every tool source passes through here — the LLM tool
+        // loop, the HITL resume loop, mcpcalls — so this is the boundary; the
+        // save-time check in EmailAgentToolsInspector is best effort on top of it.
+        // A configuration tool passes only as the approved execution of a gated call
+        // of this very conversation (ToolLoopResumer binds ApprovedCallScope).
+        Optional<String> escalation = EscalationGuard.refuseTool(toolName, ApprovedCallScope.isActiveFor(conversationId));
+        if (escalation.isPresent()) {
+            meterRegistry.counter("eddi.tool.execution.escalation_refused", "tool", toolName).increment();
+            LOGGER.warnf("Refused tool %s in conversation %s: the turn was started by an email", sanitize(toolName),
+                    sanitize(conversationId));
+            return "Error: " + escalation.get();
+        }
+
         // Caching additionally requires a scope tag to partition the entry by. When
         // one cannot be resolved the cache is skipped on both the read and the write
         // side, so an unattributable result is neither served nor stored.
@@ -413,7 +445,10 @@ public class ToolExecutionService {
             }
             String result;
             try {
-                result = executeBounded(toolExecution, timeoutMs);
+                // Bound on the thread the tool runs on (executeBounded may hand it to a
+                // worker): what tells an approved call's own requests from those of a
+                // conversation it runs inline (ApprovedCallScope#approvesHere).
+                result = executeBounded(() -> ApprovedCallScope.inConversation(conversationId, toolExecution), timeoutMs);
             } catch (ToolTimedOut | InterruptedException unknownOutcome) {
                 // Outcome unknown: the worker may still finish the side effect (an interrupt
                 // abandons it exactly as a timeout does). Keep the count.
@@ -429,7 +464,10 @@ public class ToolExecutionService {
             }
 
             // 4. Cache result (TTL from the canonical slug, key from the dispatch name)
-            if (cacheable) {
+            // A failure is not an answer: a tool that reports one in-band (an "Error:"
+            // string) must not have it replayed for the whole TTL. ToolFailureException
+            // is the explicit signal and never reaches this line.
+            if (cacheable && !isInBandFailure(result)) {
                 cacheService.put(cacheScopeTag, invocation, arguments, result);
             }
 
@@ -589,6 +627,10 @@ public class ToolExecutionService {
      * </ul>
      */
     static String describeFailure(String toolName, long executionTime, Throwable failure) {
+        RefusedBeforeRunning refused = causeOfType(failure, RefusedBeforeRunning.class);
+        if (refused != null) {
+            return refused.getMessage();
+        }
         ToolFailureException toolFailure = causeOfType(failure, ToolFailureException.class);
         if (toolFailure != null) {
             LOGGER.debugf("Tool '%s' reported a failure (%dms): %s", sanitize(toolName), executionTime, sanitize(toolFailure.getMessage()));
@@ -797,5 +839,13 @@ public class ToolExecutionService {
             super("tool execution exceeded " + timeoutMs + "ms", null, false, false);
             this.timeoutMs = timeoutMs;
         }
+    }
+
+    /**
+     * The in-band failure convention of built-in tools: a result starting
+     * {@code Error:}.
+     */
+    static boolean isInBandFailure(String result) {
+        return result != null && result.startsWith("Error:");
     }
 }

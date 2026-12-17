@@ -304,8 +304,8 @@ class CacheFactoryTest {
         @Test
         @DisplayName("caches that are not rate-sized keep their configured capacity")
         void nonRateSizedCachesKeepConfiguredSize() {
-            assertEquals(10_000L, evictionMaximumOf(factory.getCache("tool-results", Duration.ofMinutes(5))));
-            assertEquals(1_000L, evictionMaximumOf(factory.getCache("slack-event-dedup", Duration.ofHours(24))),
+            assertEquals(10_000L, evictionMaximumOf(factory.getCache("userConversations", Duration.ofMinutes(5))));
+            assertEquals(1_000L, evictionMaximumOf(factory.getCache("an-unlisted-cache", Duration.ofHours(24))),
                     "an unlisted cache must stay on the 1_000 default however long its TTL is");
         }
 
@@ -452,6 +452,59 @@ class CacheFactoryTest {
         assertTrue(capacity > 100_000L);
     }
 
+    /**
+     * S3: unlisted, the Slack event cache stayed at 1,000 entries for its 10
+     * minutes while every channel message took one key and every processed message
+     * a second — keys were evicted before Slack's retries (after 1 and 5 minutes)
+     * arrived, and a retry was processed twice.
+     */
+    @Test
+    @DisplayName("the Slack event dedup cache is rate-sized for its 10-minute window, not the 1,000 default")
+    void slackDedupCacheIsSizedForItsWindow() {
+        Duration window = Duration.ofMinutes(10);
+        assertTrue(CacheFactory.hasExplicitSize("slack-event-dedup"));
+        long capacity = evictionMaximumOf(factory.getCache("slack-event-dedup", window));
+        long steadyState = (long) CacheFactory.SLACK_PEAK_DEDUP_KEYS_PER_SECOND * window.toSeconds();
+        assertEquals(CacheFactory.maximumSizeFor("slack-event-dedup", window), capacity);
+        assertTrue(capacity >= (long) (steadyState * CacheFactory.RATE_SIZED_EVICTION_HEADROOM),
+                "capacity " + capacity + " must hold the peak window with head-room");
+        assertEquals(120_000L, capacity);
+    }
+
+    /**
+     * Within a Bot Connector token's lifetime, activity-id dedup is the only replay
+     * control: at a fixed 10,000 entries for 10 minutes, a key was evicted once the
+     * deployment took more than about 17 activities a second.
+     */
+    @Test
+    @DisplayName("the Teams activity dedup cache is rate-sized for its 10-minute window")
+    void teamsDedupCacheIsSizedForItsWindow() {
+        Duration window = Duration.ofMinutes(10);
+        assertTrue(CacheFactory.hasExplicitSize(CacheFactory.TEAMS_ACTIVITY_DEDUP));
+        long capacity = evictionMaximumOf(factory.getCache(CacheFactory.TEAMS_ACTIVITY_DEDUP, window));
+        long steadyState = (long) CacheFactory.TEAMS_PEAK_DEDUP_KEYS_PER_SECOND * window.toSeconds();
+        assertEquals(CacheFactory.maximumSizeFor(CacheFactory.TEAMS_ACTIVITY_DEDUP, window), capacity);
+        assertTrue(capacity >= (long) (steadyState * CacheFactory.RATE_SIZED_EVICTION_HEADROOM),
+                "capacity " + capacity + " must hold the peak window with head-room");
+        assertEquals(120_000L, capacity);
+    }
+
+    @Test
+    @DisplayName("the Slack thread non-participation cache is sized, node-local, and its removals reach the other nodes")
+    void slackNonParticipantCacheIsInvalidatedAcrossTheCluster() {
+        assertTrue(CacheFactory.hasExplicitSize("slack-thread-nonparticipants"));
+        assertEquals(10_000L, CacheFactory.maximumSizeFor("slack-thread-nonparticipants", Duration.ofMinutes(5)));
+        assertTrue(CacheFactory.INVALIDATED.contains("slack-thread-nonparticipants"));
+        assertNull(CacheFactory.SHARED_BUCKETS.get("slack-thread-nonparticipants"), "a copy of database state, not shared state");
+    }
+
+    @Test
+    @DisplayName("the Teams activity dedup cache is shared through the DEDUP bucket and sized like the webhook one")
+    void teamsDedupCacheIsShared() {
+        assertEquals("DEDUP", CacheFactory.SHARED_BUCKETS.get(CacheFactory.TEAMS_ACTIVITY_DEDUP));
+        assertEquals("teams-activity-dedup", CacheFactory.TEAMS_ACTIVITY_DEDUP);
+    }
+
     @Test
     @DisplayName("in cluster mode the webhook dedup cache is shared through the DEDUP bucket, like Slack's")
     void webhookDedupCacheIsSharedInAClusterThroughTheDedupBucket() {
@@ -508,5 +561,82 @@ class CacheFactoryTest {
 
         assertNull(cache.get("greeting"));
         assertEquals("b", cache.get("support"));
+    }
+
+    @Nested
+    @DisplayName("tool results — bounded by the characters they hold")
+    class WeighedToolResults {
+
+        private record Result(String text) implements IWeighedValue {
+            @Override
+            public int weight() {
+                return text.length();
+            }
+        }
+
+        @Test
+        @DisplayName("the tool-result cache is built with the character bound, not an entry count")
+        void builtWithTheCharacterBound() {
+            assertEquals(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS, evictionMaximumOf(factory.getCache("tool-results")));
+            assertTrue(((CacheImpl<?, ?>) factory.getCache("tool-results")).backingCache().policy().eviction().orElseThrow()
+                    .isWeighted());
+        }
+
+        @Test
+        @DisplayName("a few large results cannot pin more than the bound: older ones are evicted")
+        void largeResultsAreEvictedPastTheBound() {
+            factory.toolResultsMaxChars = 10_000;
+            ICache<String, Result> cache = factory.getCache("tool-results");
+
+            for (int i = 0; i < 20; i++) {
+                cache.put("key-" + i, new Result("x".repeat(2_000)));
+            }
+
+            int kept = cache.sizeExact();
+            assertTrue(kept <= 5, "20 results of 2,000 characters under a 10,000-character bound, kept " + kept);
+        }
+
+        @Test
+        @DisplayName("small results are charged a floor, so the entry count stays bounded as before")
+        void smallResultsKeepTheEntryBound() {
+            long maxSize = CacheFactory.maximumSizeFor("tool-results", null);
+            int floor = CacheFactory.minimumWeight(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS, maxSize);
+            assertTrue(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS / floor <= maxSize,
+                    "at most " + maxSize + " entries charged the floor fit the weight bound, floor " + floor);
+            assertEquals(floor, CacheFactory.weightOf("k", new Result("4"), floor));
+            assertEquals(floor + 1, CacheFactory.weightOf("k", new Result("x".repeat(floor)), floor));
+            assertEquals(floor, CacheFactory.weightOf("k", "not weighed", floor));
+        }
+
+        @Test
+        @DisplayName("filled with small results, the weighed cache holds no more entries than its count bound")
+        void smallResultsNeverExceedTheCount() {
+            long maxSize = CacheFactory.maximumSizeFor("tool-results", null);
+            ICache<String, Result> cache = factory.getCache("tool-results");
+
+            for (int i = 0; i < maxSize + 500; i++) {
+                cache.put("k" + i, new Result("4"));
+            }
+            ((CacheImpl<?, ?>) cache).backingCache().cleanUp();
+
+            int kept = cache.sizeExact();
+            assertTrue(kept <= maxSize, "kept " + kept + " small results under a count bound of " + maxSize);
+        }
+
+        @Test
+        @DisplayName("the floor is the weight over the count rounded up, and never below one")
+        void minimumWeightRoundsUp() {
+            assertEquals(6_711, CacheFactory.minimumWeight(67_108_864, 10_000));
+            assertEquals(10, CacheFactory.minimumWeight(100, 10));
+            assertEquals(1, CacheFactory.minimumWeight(5, 10));
+            assertEquals(5, CacheFactory.minimumWeight(5, 0), "a count bound of zero is taken as one");
+        }
+
+        @Test
+        @DisplayName("a weighed cache name does not change the count bound of the others")
+        void otherCachesStayCountBounded() {
+            assertEquals(0, factory.maximumWeightFor("userConversations"));
+            assertEquals(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS, factory.maximumWeightFor("tool-results"));
+        }
     }
 }

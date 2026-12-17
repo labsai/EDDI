@@ -17,7 +17,8 @@
       "unparsedJudgment": "解析できなかった判定",
       "minorityReport": "少数意見",
       "finalAnswer": "最終回答",
-      "phase": "フェーズ"
+      "phase": "フェーズ",
+      "roundResult": "ラウンドの結果"
     }
   },
   "Workforce": {

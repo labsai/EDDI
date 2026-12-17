@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.audit.rest;
 
+import ai.labs.eddi.configs.changes.ChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.internal.RestAgentEngine;
@@ -138,6 +141,93 @@ class AdminActionAuditFilterTest {
         assertEquals(200, entry.output().get("status"));
         assertNull(entry.conversationId(), "no conversation, so no chain position");
         verify(request, never()).getEntityStream();
+    }
+
+    @Test
+    @DisplayName("a configuration write links its changeset and signs the digest of its note; another administrative write does neither")
+    void aConfigurationWriteSignsItsNote() {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        when(changes.current()).thenReturn(new ChangeContext("admin-ann", ChangeOrigin.API, null, null, "why", "cs-1", null, null));
+        filter.changeContext = changes;
+        when(ledger.noteDigest("why", "cs-1")).thenReturn("v1:key:digest");
+        when(request.getMethod()).thenReturn("PUT");
+        when(response.getStatus()).thenReturn(200);
+
+        when(uriInfo.getPath()).thenReturn("/llmstore/llms/abc123");
+        filter.filter(request, response);
+        AuditEntry configWrite = recorded();
+        assertEquals("cs-1", configWrite.input().get("changesetId"));
+        assertEquals("v1:key:digest", configWrite.input().get("noteDigest"));
+        assertFalse(configWrite.input().containsValue("why"), "the note itself is never recorded");
+
+        clearInvocations(ledger);
+        when(uriInfo.getPath()).thenReturn("/groupstore/groups/g1/budget");
+        filter.filter(request, response);
+        AuditEntry other = recorded();
+        assertFalse(other.input().containsKey("changesetId"));
+        assertFalse(other.input().containsKey("noteDigest"));
+        verify(ledger, never()).noteDigest(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"POST /descriptorstore/descriptors/d1/shares", "PUT /descriptorstore/descriptors/d1/shares",
+            "DELETE /descriptorstore/descriptors/d1/shares/grant-1", "POST /groupstore/templates/t1/instantiate",
+            "POST /administration/agents/setup"})
+    @DisplayName("a sharing change or an entry point, whose rows carry the note, links its changeset and signs the note too")
+    void aWriteWhoseNoteIsRecordedSignsIt(String call) {
+        String[] parts = call.split(" ", 2);
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        when(changes.current()).thenReturn(new ChangeContext("admin-ann", ChangeOrigin.API, null, null, "why", "cs-1", null, null));
+        filter.changeContext = changes;
+        when(ledger.noteDigest("why", "cs-1")).thenReturn("v1:key:digest");
+        when(request.getMethod()).thenReturn(parts[0]);
+        when(uriInfo.getPath()).thenReturn(parts[1]);
+        when(response.getStatus()).thenReturn(200);
+
+        filter.filter(request, response);
+
+        AuditEntry entry = recorded();
+        assertEquals("cs-1", entry.input().get("changesetId"));
+        assertEquals("v1:key:digest", entry.input().get("noteDigest"));
+        assertFalse(entry.input().containsValue("why"), "the note itself is never recorded");
+    }
+
+    @Test
+    @DisplayName("without a signing key a sharing change still links its changeset, with no digest")
+    void aSharingChangeWithoutASigningKeyLinksOnlyItsChangeset() {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        when(changes.current()).thenReturn(new ChangeContext("admin-ann", ChangeOrigin.API, null, null, "why", "cs-1", null, null));
+        filter.changeContext = changes;
+        when(ledger.noteDigest("why", "cs-1")).thenReturn(null);
+        when(request.getMethod()).thenReturn("POST");
+        when(uriInfo.getPath()).thenReturn("/descriptorstore/descriptors/d1/shares");
+        when(response.getStatus()).thenReturn(200);
+
+        filter.filter(request, response);
+
+        AuditEntry entry = recorded();
+        assertEquals("cs-1", entry.input().get("changesetId"));
+        assertFalse(entry.input().containsKey("noteDigest"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/apicallstore/apicalls/discover-endpoints", "/mcpcallsstore/mcpcalls/discover-tools",
+            "/agentstore/agents/descriptors", "/ragstore/rags/r1/search"})
+    @DisplayName("a POST that only reads carries neither changeset nor digest, even with a context in effect")
+    void aReadOnlyPostLinksNothing(String path) {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        when(changes.current()).thenReturn(new ChangeContext("admin-ann", ChangeOrigin.API, null, null, "why", "cs-1", null, null));
+        filter.changeContext = changes;
+        when(request.getMethod()).thenReturn("POST");
+        when(uriInfo.getPath()).thenReturn(path);
+        when(response.getStatus()).thenReturn(200);
+
+        filter.filter(request, response);
+
+        AuditEntry entry = recorded();
+        assertFalse(entry.input().containsKey("changesetId"));
+        assertFalse(entry.input().containsKey("noteDigest"));
+        verify(ledger, never()).noteDigest(any(), any());
     }
 
     @Test

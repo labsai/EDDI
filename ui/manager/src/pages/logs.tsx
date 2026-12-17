@@ -134,8 +134,9 @@ function formatTimestamp(ts: number | string | undefined, withDate = false): str
 }
 
 /** Plain-text line used by export and per-row copy: unambiguous date + zone. */
-function logLine(entry: { timestamp?: number | string; level?: string; message?: string }): string {
-  return `[${toIsoWithOffset(entry.timestamp)}] [${entry.level}] ${entry.message}`;
+function logLine(entry: { timestamp?: number | string; level?: string; message?: string; exception?: string }): string {
+  const line = `[${toIsoWithOffset(entry.timestamp)}] [${entry.level}] ${entry.message}`;
+  return entry.exception ? `${line}\n${entry.exception}` : line;
 }
 
 // ==================== Tab type ====================
@@ -254,7 +255,8 @@ function LiveTab() {
     return entries.filter(
       (e) =>
         (e.message ?? "").toLowerCase().includes(q) ||
-        (e.loggerName ?? "").toLowerCase().includes(q)
+        (e.loggerName ?? "").toLowerCase().includes(q) ||
+        (e.exception ?? "").toLowerCase().includes(q)
     );
   }, [entries, textSearch]);
 
@@ -286,12 +288,18 @@ function LiveTab() {
     URL.revokeObjectURL(url);
   }, [filteredEntries]);
 
-  // Auto-scroll to bottom (newest last — standard log tail UX)
+  // Auto-scroll to bottom (newest last — standard log tail UX).
+  //
+  // Keyed on the newest visible line, not on how many lines there are: the view
+  // is capped, so once it is full a new line pushes the oldest out and the count
+  // never changes again — the effect stopped firing and the tail stopped
+  // following. `entries` is newest first.
+  const newestKey = filteredEntries.length > 0 ? logEntryKey(filteredEntries[0]!) : "";
   useEffect(() => {
     if (autoScroll && scrollRef.current && !paused) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [entries.length, autoScroll, paused]);
+  }, [newestKey, autoScroll, paused]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -422,6 +430,7 @@ function LiveTab() {
       {/* Log entries */}
       <div
         ref={scrollRef}
+        data-testid="live-log-scroll"
         className="flex-1 overflow-auto rounded-xl border border-border bg-card"
         onScroll={(e) => {
           // Disable auto-scroll if user scrolls away from bottom
@@ -616,7 +625,8 @@ function HistoryTab() {
       result = result.filter(
         (e) =>
           (e.message ?? "").toLowerCase().includes(q) ||
-          (e.loggerName ?? "").toLowerCase().includes(q)
+          (e.loggerName ?? "").toLowerCase().includes(q) ||
+          (e.exception ?? "").toLowerCase().includes(q)
       );
     }
     return result;
@@ -794,8 +804,16 @@ function HistoryTab() {
       <div className="mt-2 text-end text-xs text-muted-foreground">
         {logs &&
           (filteredLogs.length !== logs.length
-            ? t("logs.filteredCount", "{{shown}} of {{total}} entries", { shown: filteredLogs.length, total: logs.length })
+            ? t("logs.filteredCountLoaded", "{{shown}} of {{total}} loaded entries", { shown: filteredLogs.length, total: logs.length })
             : t("logs.entryCount", "{{count}} entries", { count: logs.length }))}
+        {logs && hasMore && (levelFilter || textSearch.trim()) && (
+          <p className="mt-0.5" data-testid="history-filter-scope-note">
+            {t(
+              "logs.filterLoadedOnly",
+              "The level filter and the counts cover only the entries loaded so far; older entries may still match. Load older entries to search further back.",
+            )}
+          </p>
+        )}
       </div>
     </div>
   );
@@ -862,11 +880,16 @@ function LogRow({
 }) {
   const [expanded, setExpanded] = useState(false);
   const { t } = useTranslation();
-  const isStacktrace = entry.message ? hasStacktrace(entry.message) : false;
-  const { main, frames } = isStacktrace
-    ? splitStacktrace(entry.message ?? "")
-    : { main: entry.message, frames: "" };
-  const frameCount = isStacktrace ? countFrames(frames) : 0;
+  // The server's own exception field wins; a stacktrace embedded in the
+  // message (older entries, other loggers) is still split out as before.
+  const exception = entry.exception;
+  const isStacktrace = exception ? true : entry.message ? hasStacktrace(entry.message) : false;
+  const { main, frames } = exception
+    ? { main: entry.message, frames: exception }
+    : isStacktrace
+      ? splitStacktrace(entry.message ?? "")
+      : { main: entry.message, frames: "" };
+  const frameCount = isStacktrace ? countFrames(`\n${frames}`) : 0;
 
   const handleCopy = useCallback(() => {
     const failed = () => toast.error(t("common.copyFailed", "Failed to copy to clipboard"));

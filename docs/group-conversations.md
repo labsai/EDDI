@@ -61,7 +61,7 @@ curl -X POST /groups/<groupId>/conversations \
   -d '{"question": "What is the best architecture for our new service?"}'
 ```
 
-**Save-time limits** (a config over any of them is rejected with `400`): at most 100 members, `maxRounds` at most 50, `maxTurns` at most 1000, `maxReworks` 0 to 5.
+**Save-time limits** (a config over any of them is rejected with `400`): at least one and at most 100 members, `maxRounds` at most 50, `maxTurns` at most 1000, `maxReworks` 0 to 5. A group stored with no members by an older version still loads; starting a discussion on it is refused before anything runs: REST answers **`422`**, the stream sends a `group_error` event, the MCP tools return an error. A group whose members cannot take a turn (every member an undeployed or unknown agent) still runs, records each turn `SKIPPED`, and ends `COMPLETED` with `outcome: NO_ANSWER`, `outcomeReason: NO_MEMBER_ANSWERED` (see [Discussion outcomes](#discussion-outcomes)).
 
 **One agent, one seat.** A member is addressed everywhere by its `agentId` —
 its member conversation, display name, vote weight, `participants` lists and
@@ -192,6 +192,10 @@ consume the per-turn budget.
 **No claim or complete tools.** The wave loop owns every task-state transition;
 a second writer racing it would corrupt the state machine that decides what runs
 next. Filing is the only agent-side write.
+
+`taskListConfig` also carries `onUnparseableVerdict` (`PASS` by default, `FAIL`
+recommended), which governs the VERIFY phase rather than the tools — see
+[TASK_FORCE Configuration](#task_force-configuration).
 
 
 ## Transcript windowing
@@ -347,7 +351,11 @@ peer-hidden until their phase completes (commit-reveal).
   `Option A: …` lines from the newest synthesis — instruct that synthesis to
   emit them (the default synthesis prompt does not). The line may be written the
   way models write it: `**Option A:** …`, `- Option B: …`, `1. Option C) …`,
-  `Option D. …`, in any letter case.
+  `Option D. …`, in any letter case. The labels must run in sequence — A, B, C…
+  or 1, 2, 3… — because a ballot may vote by label and the label is resolved by
+  position: a synthesis with a gap, a repeat, an option line over 1,000
+  characters or a label with no text (the last one included) yields no options,
+  and the vote does not run. At most 32 options are read.
 - **Ties and quorum failures** go to `tiePolicy`: `MODERATOR_DECIDES` runs one
   moderator turn choosing among the unresolved options (method
   `vote+moderator-tiebreak`); `NO_DECISION` (default) records an honest
@@ -645,12 +653,99 @@ A claim older than `eddi.groups.cadence.claim-ttl` (default `PT24H`) is
 reclaimed — the stranded discussion is cancelled and put through the *ordinary*
 failure writeback, so pulled tasks return to `PENDING` and the claim clears.
 Cancel happens before release, so a reclaimed run cannot keep spending against a
-budget nobody is tracking. Set the TTL non-positive to disable reclaiming, for
+budget nobody is tracking. The writeback reads the discussion *after* the cancel:
+if an approval resumed it in the meantime, the cancel only signals the running
+leg, so the claim stays held until that leg ends and the run is written back from
+its final task list by the ordinary rule for the state it ended in. A run that
+ended `COMPLETED` keeps its `VERIFIED` tasks; one that ended `CANCELLED` (what a
+signalled leg usually reaches) returns every pulled task to `PENDING` unless
+`stoppedRunKeepsFinishedTasks` is on (below).
+
+A stored terminal state is not enough to release a run, here or anywhere a
+cadence run is written back: the run's tasks go back to the backlog only once no
+leg of its discussion is still running. In a cluster a cancel that cannot reach
+the node running the leg (the node does not answer) stores `CANCELLED` directly;
+that stops the leg's next write, but not the work it already has in flight or its
+tool calls. Until that leg ends — its node's group lease is released, or expires
+if the node died — the claim, or the parked run, keeps its tasks `IN_PROGRESS`,
+so no later run picks them up while it is still working on them. When the lease
+store cannot be read the leg counts as running, and a cadence run never runs
+without its lease: where NATS is unreachable at the start of a leg, the leg fails
+(its tasks return, a later fire retries) rather than run invisibly to this check,
+and a leg whose lease is lost while it runs is cancelled at once — the holder
+declares the lease lost before it expires for the other nodes. A run stored
+before this rule existed is recognised by its team's workspace (it holds the
+claim or is parked) when its leg starts, so a resume of it needs the lease too.
+
+One limit remains, by design: a cancel is a signal, not proof that the work has
+stopped. A member call in flight is cancelled and the leg stops at its next
+check, but a worker the task-force engine abandons after its bounded drain, or a
+tool call already sent, can outlive the lease by that margin. Group discussion
+writes carry no fencing token (see [Clustering](clustering.md)), so nothing
+stronger than the lease exists to wait on.
+A discussion that completed
+normally may therefore be written back one fire later than before, while its
+leg finishes releasing the lease.
+
+Set the TTL non-positive to disable reclaiming, for
 an operator who would rather wedge than risk abandoning a pause; the counter is
 `eddi_team_cadence_claims_reclaimed_total`. Creating a cadence on a group that
 combines `requiresApproval` phases with `WAIT_INDEFINITELY` logs a warning —
 that combination is what makes the backstop reachable — but is not rejected: it
 is legitimate for a team whose approver really is always available.
+
+**A paused run need not hold the team.** By the rule above, one run waiting on a
+person blocks every later fire of that team until somebody decides or the claim
+TTL reclaims it — and the reclaim then returns all its work to `PENDING`. Two
+group switches change that, both off by default:
+
+```json
+"hitlConfig": {
+  "granularity": "TASK",
+  "timeoutPolicy": "AUTO_REJECT",
+  "approvalTimeout": "PT8H",
+  "approvalCompletesBacklogTask": true,
+  "maxPausedCadenceRuns": 2,
+  "stoppedRunKeepsFinishedTasks": true
+}
+```
+
+- **`maxPausedCadenceRuns`** (`0`–`10`, absent = `0` = today's rule). A fire that
+  finds the running discussion paused (`AWAITING_APPROVAL` or
+  `AWAITING_HUMAN_INPUT`) *parks* it and starts a new run. A parked run keeps
+  the backlog tasks it pulled (they stay `IN_PROGRESS`, so the new run cannot
+  take them, nor can a task that depends on one), keeps its original claim time
+  (so the claim TTL still reclaims a pause nobody decides), and is written back
+  on its own when its discussion ends — an approval that lands on it the next
+  morning resumes it as usual. The new run pulls only tasks nobody holds; with
+  none free the fire is skipped as `No executable backlog tasks` and nothing is
+  parked. A run that is still working is never parked. Once that many runs are
+  parked, fires are skipped again, and the skip reason says so. Parked runs are
+  listed in the workspace's `parkedRuns` (`discussionId`, `claimedAt`,
+  `pulledTaskIds`); the park is persisted in the same revision-checked write as
+  the new run's claim, so two pods firing at once still start one run. Counter:
+  `eddi_team_cadence_runs_parked_total`. Every parked run can be resumed and
+  spend, so the cap is also a spend bound: up to `maxPausedCadenceRuns + 1` runs
+  of one team can be in flight, each under its cadence's `maxCostPerRun` and all
+  under the team's monthly budget.
+- **`stoppedRunKeepsFinishedTasks`** (boolean, default `false`). A run that ends
+  without completing — an `AUTO_REJECT` or `ABORT` timeout, a cancel, a claim-TTL
+  reclaim, a failure, or a person's reject at a `TASK` pause — keeps the tasks it
+  had finished: `VERIFIED` ones stay verified, and ones a person approved stay
+  `COMPLETED` when `approvalCompletesBacklogTask` is on too (same rule, same
+  metrics as a completed run). Only the rest, including the tasks still
+  waiting for a decision, return to `PENDING`, untouched and without retry
+  feedback. A reject at a `PHASE` pause keeps today's rule — that person declined
+  the phase's whole output — and so does a discussion that was deleted, which has
+  no task list to keep anything from. A discussion that fails to read for any
+  other reason is not treated as deleted: its run keeps its claim and its tasks
+  stay `IN_PROGRESS` while each fire retries the read; past the claim TTL it is
+  also cancelled, and it is written back once it reads as ended. Deleting such a
+  discussion releases its run. The run itself still ends where it stopped:
+  nothing continues unattended after a timeout.
+
+Both are read from the group's current version (an unreadable config reads as the
+defaults, logged), and both are validated on save.
 
 **Monthly budget.** A team can also carry a calendar-month dollar cap, `teamBudget`, that covers
 its cadence runs and its ad-hoc discussions alike: a fire of a team whose budget is spent is
@@ -785,6 +880,8 @@ A discussion can carry shared files. `POST /groups/{groupId}/conversations` (and
 }
 ```
 
+Over MCP, `discuss_with_group` takes the same entries as its `attachments` argument (a JSON array string) and applies the same limits; like REST, it refuses a `storageRef`. See [MCP server → Sending files](mcp-server.md#sending-files-attachments).
+
 Inline `data` is stored in the blob store owned by the group conversation, so it is granted to members and reaped with the conversation. Hosted `url` references pass through as-is. A ref carrying neither is skipped, as is a `url` ref with no `mimeType`.
 
 **How members receive them.** On a member's **first** turn the orchestrator grants that member's private conversation access to the group's blobs and injects them as `attachment_*` context — from there the ordinary single-agent attachment path applies (multimodal forwarding for vision models, PDF/text extraction otherwise). On **later** turns the member's own conversation history carries them: `AttachmentForwarder` notes the earlier attachments and the `readAttachment` tool is auto-enabled for any conversation that has them, independently of `builtInToolsWhitelist`. A recruited member gets the same grant on its own first turn, and a nested `GROUP` member propagates the whole set down.
@@ -817,6 +914,29 @@ create_group(
 Depth tracking prevents infinite recursion (`eddi.groups.max-depth`, default: 3).
 A group that would contain itself through its GROUP members (directly or via
 other groups) is rejected when it is saved.
+
+A sub-group runs inside its parent's budgets, not beside them. It gets the turns
+the parent has left (`min(its own maxTurns, the parent's remaining turns)`), and
+the turns it spends are charged back to the parent's count; a GROUP member whose
+parent has no turn left is recorded `SKIPPED` ("Turn budget exhausted") without
+starting a sub-discussion. A cancel of the parent reaches the sub-group too: it
+stops before its next member turn. A sub-group that fails, or ends without any
+member answering, is a `FAILED` turn of its GROUP member — not an answer.
+
+Each GROUP-member turn runs a fresh child discussion, which is **closed** as soon
+as its answer has been read: its member conversations end and the agents its
+members created are cleaned up under its `lifecyclePolicy`, as for any closed
+discussion. Its shared artifacts are deleted with it, as on any close: what the
+parent keeps is the child's answer text, and the child's transcript stays as the
+trace. A child stays readable, but it cannot be driven on its own — `continue`
+and `followup` on a discussion with `depth > 0` are refused with `409 Conflict`
+by the plain REST endpoints, and refused by the MCP tools too. The streaming
+`continue/stream` endpoint has already opened its SSE stream when it checks, so
+it answers `200` and ends the stream with a single `group_error` event carrying
+the same refusal text. If the discussion cannot be read to check its depth, the
+request fails rather than running. A child is held to its parent's budget only while the parent runs
+it (the team budget admits and charges the root discussion), so a continuation of
+the child would have spent outside it. Continue the parent instead.
 
 ## Custom Phases
 
@@ -1035,10 +1155,49 @@ same wave once its dependency completes, and is verified with it.
 - **Feedback is model text.** The verifier's feedback reaches the member as part of its input, as every group
   member already reads its peers' contributions. It is never template source.
 
-**An unparseable verdict** (the verifier did not return the JSON array) still auto-verifies every task of that
-pass, as before. The verdict is the first balanced JSON array in the reply that parses, so prose around it —
-including bracketed asides such as `Checked [details]: [...]` — no longer makes it unparseable. It is no longer silent: it is logged as a warning naming the group and counted by
+**A verifier that does not answer** — not deployed, skipped, failed (its provider is down) or timed out —
+verifies nothing: every task of that pass is failed with the note *"Not verified: the verifier did not answer"*
+(and reworked, within `maxReworks`, unless the verifier's turn was `SKIPPED` — not deployed, a pause the group
+cannot honour — which would be skipped again, so the tasks are failed once and no rework starts). A missing
+verdict is never a pass.
+
+**An unparseable verdict** (the verifier answered, but with no JSON array of verdict objects, or with two of
+them) auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the
+reply that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
+`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. A second
+such array does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and the
+policy below applies. It is no longer silent: it is logged as a warning naming the group and counted by
 `eddi_group_verify_unparseable_total`. A steady rate means the moderator's model ignores the verdict format.
+
+That default fails open: a verifier that a reviewed result talks out of the format approves everything. Set
+`taskListConfig.onUnparseableVerdict` to `FAIL` (**recommended** wherever the verifier is the check that matters)
+to fail those tasks instead — with `maxReworks` they then go back for another attempt. Under `FAIL`, a verdict
+entry with no `passed` field also counts as not passed, where the default reads it as a pass, and a task a
+readable verdict does not name is failed too (the default leaves it `COMPLETED`, unchecked). The VERIFICATION
+transcript entry renders the verdict as applied, with a line for every task the policy failed.
+
+**Two tasks shown with the same label** (`Review\nlogs` and `Review logs` both show as "Review logs") cannot be
+told apart by the verifier, so a verdict naming that label settles neither by name. Under either policy, a
+`"passed": false` on it fails every task shown that way (each goes back for rework), and a `"passed": true` on it
+approves none of them — the VERIFICATION transcript entry says so (*"Not applied — 2 tasks are shown with this
+label"*) instead of reporting a pass. Such a reply is still a readable verdict, so the `PASS` default never
+auto-verifies those tasks: they stay `COMPLETED`, unchecked, like a task the verdict did not name (under `FAIL`
+they are failed).
+
+```json
+{ "style": "TASK_FORCE", "taskListConfig": { "onUnparseableVerdict": "FAIL" } }
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
+
+Task results reach the verifier, and a dependency's result reaches the task that depends on it, inside a
+` ``` ` fence (a fence inside the result is broken), under the line that tells the model fenced text is quoted
+from other participants. The same holds for the engine's other prompts that quote members — the bid prompt
+(each task's subject and description sit in one fenced block, the subject on one line, which is the form a bid
+echoes), the convergence and verdict judges, the facilitator's briefing, the dissent round and the window
+summarizer (the previous rolling summary included).
 
 #### Pre-Configured Tasks
 
@@ -1208,7 +1367,7 @@ Guardrails for dynamic agent creation are configured per-group via `AgentGroupCo
 | `allowCreation` | `false` | Allow creating new agents (vs. only recruiting existing) |
 | `allowRecruitment` | `false` | Allow recruiting already-deployed agents into the discussion |
 | `allowDelegation` | `true` | Allow delegating sub-tasks to other agents |
-| `maxCreatedAgentsPerDiscussion` | `5` | Cap on new agents created per discussion — counted across **all** members, not per member; a torn-down agent frees its slot |
+| `maxCreatedAgentsPerDiscussion` | `5` | Cap on new agents created per discussion — counted across **all** members, not per member, including members whose turns run in parallel (each creation claims its slot on the live discussion before the agent is set up); a torn-down agent frees its slot |
 | `maxRecruitedAgentsPerDiscussion` | `10` | Cap on recruited agents per discussion |
 | `delegationTimeoutSeconds` | `60` | How long a delegating agent waits for its delegate's turn. Non-positive falls back to the default |
 | `maxDelegationsPerTask` | `3` | Cap on delegations per task |
@@ -1217,7 +1376,7 @@ Guardrails for dynamic agent creation are configured per-group via `AgentGroupCo
 | `lifecyclePolicy` | `ephemeral` | `ephemeral`, `keep-deployed`, `undeploy-only`, or `agent-decides` (stored and returned in this form; upper-case `KEEP_DEPLOYED` is accepted on input too) |
 | `inheritParentModel` | `true` | Created agents inherit the parent's provider, model and API-key **reference** — see below |
 | `allowedProviders` | `null` (any) | Whitelist of LLM providers |
-| `allowedModels` | `null` (any) | Per-provider model whitelist |
+| `allowedModels` | `null` (the parent's model only) | Per-provider model whitelist. Without one, a sub-agent runs on the parent's own provider and model — any other choice is refused; list a model here to allow it |
 
 Dynamic agents are tracked in `GroupConversation.dynamicMembers`, `createdAgentIds`, and `retainedAgentIds`.
 
@@ -1235,11 +1394,26 @@ agents that have keys instead.
 - `teardown_agent` undeploys (and optionally deletes) only an agent that is both
   in the conversation's created list **and** carries a `dynamicOrigin` in its own
   configuration naming the calling conversation or its discussion.
-  `create_sub_agent` stamps that marker on the agent's first version; an agent a
+  `create_sub_agent` stamps that marker on the version it deploys; an agent a
   person built has none, so it can never be torn down by a tool. Only the engine
-  writes the marker: an agent update (`PUT`, a merge import, an upgrade) keeps the
-  stored value whatever the body says, and a duplicate or a ZIP import that
-  creates a new agent drops it.
+  writes the marker: `POST /agentstore/agents` drops it from every body (a marker
+  naming someone else's conversation would put the agent in that user's sub-agent
+  cap and that conversation's cleanup), an agent update (`PUT`, a merge import, an
+  upgrade) keeps the stored value whatever the body says, and a duplicate or a ZIP
+  import that creates a new agent drops it. `create_sub_agent` creates its agent
+  through that same endpoint and then records the marker in-process as the next
+  version (so a sub-agent starts at version 2), which is the one it deploys. A
+  `PUT` that read the unmarked version 1 is then refused as modified rather than
+  erasing the marker.
+- If the marker cannot be recorded, or a later setup step fails, the setup rolls
+  back **on a best-effort basis**. It deletes the agent first. If that delete is
+  refused and the agent still exists (typically because someone saved a newer
+  version in the meantime), the rollback stops there: the agent, its workflow,
+  its extension documents and a vaulted API key created for it are all kept,
+  because the surviving agent may still reference them. Such an agent may carry
+  no marker. The log says `Rollback for '<name>' kept the dependent documents and
+  the vaulted secret`; review those resources and remove them by hand. A crash
+  between the create and the stamp is not recovered either.
 - End-of-discussion cleanup applies the same marker: it deletes only agents whose
   `dynamicOrigin` names this discussion, leaves agents marked for another one
   alone, and only **undeploys** — never deletes — an agent with no marker (one
@@ -1256,18 +1430,38 @@ agents that have keys instead.
   same rule as recruitment above; agents this conversation or its discussion
   created are exempt — "created" meaning tracked **and** carrying a
   `dynamicOrigin` that names this conversation or its discussion.
+- `recruit_agent` and the facilitator's `RECRUIT` move refuse an agent the engine
+  created: one on the discussion's `createdAgentIds`, or any agent whose
+  configuration carries a `dynamicOrigin`, wherever it was created (an
+  unreadable configuration counts as created). A recruit votes with full weight
+  and counts toward quorum, and `create_sub_agent` writes the new agent's system
+  prompt from the creating member — so creating and then recruiting would let one
+  member add voters that say what it wants. Recruit agents deployed independently.
 
 #### Model and credential inheritance
 
 `createSubAgent` takes `provider` and `model` as optional arguments. What is not
 given is inherited from the creating agent, in this order:
 
-1. **Provider** — the parent's, when `inheritParentModel` is on.
+1. **Provider** — the parent's, when `inheritParentModel` is on or no
+   `allowedModels` is configured.
 2. **Model** — the parent's, but only if the effective provider is *still* the
    parent's. An anthropic parent creating an `ollama` sub-agent does not hand it
    a Claude model name.
-3. **API key** — the parent's `${vault:...}` **reference**, again only when the
-   provider matches, because a vault reference names one provider's secret.
+3. **API key** — the parent's `${vault:...}` **reference**, only when
+   `inheritParentModel` is on and the provider matches, because a vault reference
+   names one provider's secret. With `inheritParentModel: false` the key is
+   never inherited, not even for the parent's own provider. The provider and
+   model still default to the parent's when no `allowedModels` is configured
+   (items 1 and 2); with `allowedModels` set, nothing at all is inherited.
+
+**Without `allowedModels`, the parent's model is the only model.** A sub-agent
+with another provider or model is refused with a message naming
+`dynamicAgents.allowedModels`; when the parent's configuration cannot be read,
+only the defaults (which inherit no key) are accepted. Before, an absent
+`allowedModels` meant "any model", so a steered model could put a sub-agent on
+the provider's most expensive model on the parent's key. An explicit allow-list
+works as before.
 
 **Only a vault reference is inherited, never a plaintext key.** When the vault is
 unconfigured, `vaultApiKey` falls back to storing the key in clear; copying such a
@@ -1285,6 +1479,249 @@ values after inheritance and defaults are applied, not the raw arguments. Omitti
   provider, so that provider must itself appear in `allowedModels`. A config
   restricting `openai` to `gpt-4o-mini` will not silently build an *anthropic*
   agent running `gpt-4o-mini`.
+
+#### Cost ceilings across delegations
+
+A delegated turn — `converse_with_agent`, or `create_sub_agent`'s initial message
+— runs in a conversation of its own, and its spend is held to the caller's
+ceilings:
+
+- **Passed down.** What the caller has left under its effective ceiling
+  (`maxCostPerConversationUsd`, tightened by a schedule's `maxCostPerFire` or by a
+  delegation that reached the caller) — after its recorded spend, the allowances
+  other delegations of the turn still hold, and what the calling tool loop has
+  spent in this run and not yet recorded — travels as the reserved context
+  `delegationMaxCostUsd`; the callee's turn is held to it, or to its own ceiling
+  when that is tighter. A caller with nothing left does not delegate at all.
+- **Charged back.** After the turn, what the callee's conversation spent is added
+  to the caller's current step as `audit:delegated_cost`, which every
+  conversation total and ceiling counts — the tool loop stops at its next round
+  once it is over. The tenant's monthly counter is not charged again: the
+  callee's own turn already was.
+
+A new callee conversation's start turn and its message turn share one allowance:
+what the start turn spent is subtracted before the message turn is sent. A message
+that is skipped on a continued conversation is not charged. A delegation that times out is charged what the callee had recorded when the caller gave up, and the rest of the allowance it handed down is held for the remainder of that caller turn, so the same money is not handed out twice in the turn. That hold is not persisted: spend the callee makes after the caller's turn has ended is not charged back to the caller's conversation (it is still metered to the tenant, and the callee stays held to the allowance passed down).
+
+A delegated turn that pauses for human approval (`AWAITING_HUMAN`) is not over: a reviewer can resume it within the allowance it was handed. It is charged what it spent so far, and the rest of its allowance stays held for the caller's turn, as for a timeout. A start turn that pauses is reported as `PAUSED_FOR_APPROVAL` with the conversation id, and the message is not sent — also when the start used up the whole allowance.
+
+A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) holds the whole allowance for the rest of the caller's turn, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
+
+**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so in five cases the caller's ceiling can be exceeded by the allowance of a delegation whose outcome it never saw — and in three of them repeatedly:
+
+- a later caller turn, while a timed-out callee is still spending (above): each later turn can hand the same money out again while that callee runs;
+- a later caller turn, while a paused callee waits for its reviewer: the hold ends with the caller's turn (a delegated turn whose write was never confirmed, `outcome_unknown` or `store_failure`, is settled as a pause, since it may have been stored paused), so a later turn can hand the same money out again, and what the callee spends once resumed is not charged back to the caller (a later continuation reads its baseline after the resume);
+- the caller's own next model rounds in the same turn: the tool loop's per-round check counts recorded spend, not holds, so after a timeout the model keeps the turn and can spend up to the held amount while the callee may too;
+- a nested delegation: when the callee's own delegation timed out and the callee then returned, the caller charges only what the callee recorded, not the allowance the callee still holds for its own callee, and releases its own hold; this can repeat for every further delegation of the turn, up to `maxDelegationsPerTask`.
+- a delegation cut off by the tool's own execution timeout (`defaultToolTimeoutMs` or a `toolTimeoutsMs` entry shorter than the delegation timeout; with the defaults, 120 s against 60 s, it is not): the caller's turn goes on without waiting for the cancelled call to settle, so what the callee had spent is charged to the caller's live memory only, and is lost if the caller's step was stored first. Keep a delegating tool's execution timeout above its `delegationTimeoutSeconds`.
+
+The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing these gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation. Until then these five cases are a known limit of the ceiling, accepted by the maintainers; the fix (an outstanding allowance per delegation that is persisted, counted by the round check, by later caller turns and by a nested delegation's caller, and settled when the callee's turn finishes) is tracked in [issue #1615](https://github.com/labsai/EDDI/issues/1615). Do not rely on `maxCostPerConversationUsd` or `maxCostPerFire` as a hard cap for an agent that delegates while these cases can occur; the tenant's monthly budget still meters every callee turn.
+
+#### Sub-agents outside a group discussion
+
+`create_sub_agent` also works in a standalone conversation. There, its agents are
+torn down — undeployed and permanently deleted — when the conversation that
+created them **ends** (an explicit end, `CONVERSATION_END`) or is **deleted**,
+unless the model retained them with `retain_agent`. Only an agent whose
+`dynamicOrigin` names that conversation and no discussion, and is not marked
+retained there (`retain: true` at creation, or `retain_agent` since; `unretain_agent`
+clears it), is touched — and the
+end finds such agents by that origin too, so one a turn created but never stored
+is not missed — provided the end can read the conversation's snapshot, since only
+the snapshot says which agents the model retained. When the snapshot cannot be
+read (a store failure, or the conversation is already gone), the origin search
+does not run, and an agent no stored turn names stays deployed after the end until
+an administrator undeploys and deletes it (the log names the conversation). Nothing is torn down before the end has stored `ENDED`: an end that
+fails first leaves the conversation open and its agents in place. An ended
+conversation creates no further sub-agents, and neither does a conversation's opening
+(`CONVERSATION_START`) turn, which runs before the conversation has an id an agent's
+origin could name: the tool refuses there and works from the next turn. A user may
+have at most `eddi.dynamic-agents.standalone.max-live-per-user` (default 20)
+such agents deployed at once, across all their conversations; at the cap the
+tool refuses with a message naming `teardown_agent`.
+
+Retaining and tearing down are coordinated **cluster-wide**: the teardown holds
+the agent's lease (`subagent.<agentId>`, in the same lease store that serialises
+conversation turns) while it reads the retain flag, undeploys and deletes, and
+`retain_agent` / `unretain_agent` take the same lease to write the flag. A retain
+that cannot get it within a short wait is refused with "the agent is being torn
+down or changed elsewhere, try again"; a teardown that cannot get it leaves that
+agent for the next cleanup instead of deleting it unprotected. Teardown fails safe
+in three more cases, keeping the agent: the cluster lease is degraded (NATS
+unreachable, so the lease manager hands out an unfenced, node-local handle; retain
+and unretain are then refused too, with "cluster coordination is unavailable, try
+again"), the lease is lost before the undeploy or before
+the delete, or the agent was retained or changed while it was undeployed (the flag
+and version are read again right before the delete). An agent kept at that point is
+intact but only briefly unavailable: teardown marks its deployment records undeployed
+before it removes the agent from the runtime, in every environment it is deployed to,
+and puts those records back when it keeps the agent, so the deployment sweep deploys
+it again on its next pass. That recovery depends on putting the records back: a
+record that cannot be restored (logged as an error naming the agent, version and
+environment), or a process that stops between marking and restoring, leaves the
+kept agent recorded undeployed, which the sweep does not redeploy and the per-user
+cap does not count. Restore the deployment record or deploy the agent again by
+hand. A record that cannot be read or marked stops the teardown before anything is
+undeployed. Two windows remain, both accepted: the agent store offers no
+version-checked permanent delete, so a delete that takes longer than the lease's
+safety margin (two heartbeats between its local validity and its server-side
+expiry) could overlap a retain on another node; and an ordinary save of the
+sub-agent by someone allowed to edit it does not take the agent's lease, so a save
+that commits after the teardown's last version check and before the delete is
+deleted with the agent. With clustering off, a per-node
+lock does the same job. The per-user cap, by contrast, stays
+best-effort across nodes (see `eddi.dynamic-agents.standalone.max-live-per-user`
+in the [configuration reference](configuration-reference.md)).
+
+A teardown skipped at purge time (the lease could not be taken) is not retried: the purge deletes the memory snapshot
+the retention check reads, so a non-retained agent left behind stays deployed, and counts against its owner's cap,
+until an administrator undeploys and deletes it.
+
+A permanent delete can also succeed only in part, or not at all, or stop
+half-way. On MongoDB it removes the agent's current version and then its
+version history, with no transaction between the two, and the teardown then
+deletes the agent's deployment records; any step can fail, and the process can
+die between any two. So before it changes anything, every teardown that deletes
+permanently — the automatic one, `teardown_agent(delete=true)` and a
+discussion's ephemeral cleanup — records an **intent**: a durable
+**pending-delete marker** holding the agent id, the deployment records it is
+about to mark undeployed, and nothing else (no user or conversation id). If the
+intent cannot be written, nothing is deleted that time:
+`eddi_subagents_pending_delete_total{outcome="intent_failed"}` counts it, and
+none of the three changes anything: each writes its intent before it touches a
+deployment record, so the automatic teardown and the ephemeral cleanup keep the
+agent deployed for a later cleanup, and `teardown_agent(delete=true)` answers
+that nothing was changed and the agent stays deployed and tracked. Each deployment
+record the automatic teardown marks undeployed is stamped with the intent's
+write token, and only while it still says deployed: an undeploy decided after
+the teardown read the record is left as it is.
+
+All three hold the agent's guard (the `subagent.<agentId>` cluster lease that
+`retain_agent`, `unretain_agent` and the sweep below take) from before they read
+the agent until the delete is settled, and read its configuration — origin and
+retain flag together — from the primary under it, so a retain stored a moment
+ago on another node is seen even when a lagging replica does not show it yet.
+An agent that cannot be read there is not touched that time. The ephemeral
+cleanup writes its intent before it marks any deployment record undeployed, and
+`teardown_agent` checks the guard again once its marker write is done and then
+clears the write tokens an earlier teardown left on the agent's undeployed
+records (one conditional write that changes no status), so even a sweep that
+read its marker before the cancellation cannot deploy them again.
+
+A discussion's ephemeral cleanup that cannot finish an agent — its guard held
+elsewhere or the lease manager degraded (NATS unreachable), the lease lost
+part-way, the agent unreadable, the intent not written, the undeploy failing, or
+the delete failing with the configuration still there or its outcome unknown —
+leaves it in the discussion's created list and logs a WARN naming it. Closing
+the discussion leaves it at that (a closed discussion cannot be closed again),
+and **deleting the group conversation refuses** (`409`, the document kept) for
+as long as any such agent is left, so retrying the delete runs the cleanup again
+until it goes through; an agent already deleted counts as cleaned up, so an
+agent that stays unreadable can be released by deleting it by hand. The one
+exception is a discussion whose group configuration no longer exists: its
+lifecycle policy cannot be read, so the delete goes ahead and the created agents
+are left as they are for an administrator. A lease lost part-way starts nothing
+irreversible: lost before the undeploy, nothing changes; lost after it, the agent
+stays undeployed and is not deleted, and the intent is withdrawn. Under
+`agent-decides` the agent's own retain flag decides — written at once by
+`retain_agent` and `unretain_agent` under the same guard — and the discussion's
+retained list only for an agent created before the flag existed.
+
+When the teardown finishes, it settles its intent: nothing left, and the marker
+is dropped; the agent kept (its configuration survived a failed delete, or it
+was retained or changed meanwhile), and its records go back and the intent is
+withdrawn; the configuration gone but the history or the records left over (the
+history delete is retried once on the spot), and the marker is rewritten to
+name what is left. Once the current version is gone the agent cannot run, so the
+teardown counts it as deleted, and `teardown_agent` answers that some stored
+data is still being removed. If the teardown cannot settle its intent — the
+process died, the store refused the update — the intent stays, and the sweep
+treats it exactly like a delete whose outcome is unknown (below): nothing is
+left for an administrator to find by hand.
+
+Every node retries due markers every
+`eddi.dynamic-agents.pending-delete.sweep-interval` (default 5m), at most
+`max-per-sweep` per pass; an intent is first due ten minutes after it was
+written, well past the teardown that wrote it. A node claims a marker for ten
+minutes; the claim is not renewed, so a pass starts no new retry after five
+minutes and leaves the rest of its batch to a later sweep. Each marker is
+retried holding the agent's guard — the cluster lease that teardown, retain and
+unretain take — and read again under it, so a sweep never runs beside a
+teardown of the same agent on any node; when the guard is held elsewhere, the
+marker is left for a later sweep (`outcome="deferred"`, no attempt counted).
+Markers are removed only once every leftover is gone. Failed retries back off
+(1, 2, 4 … minutes, at most 6 hours), and after `max-attempts` (default 10) the
+marker stays, marked exhausted, with an ERROR naming the agent for an
+administrator.
+
+A retry never removes a current version. It reads from the primary whether the
+agent id has one, removes only the version history and only while there is none
+(on PostgreSQL in one statement), and reads again before it removes the
+deployment records. A marker whose delete is confirmed and whose id has a
+configuration again is left alone and dropped with a warning. No path writes a
+permanently deleted agent id again today — an import or a new agent gets a fresh
+id — so this guards against a future one. Only the history removal is one
+statement with its check, and only on PostgreSQL: on MongoDB the history
+removal, and on both databases the removal of the deployment records, follow
+their check as a separate step, so a write of the id from another node in
+between is not excluded.
+
+An intent the teardown did not settle — and a delete that failed while the read
+from the primary that would tell whether the current version is gone failed as
+well — is resolved by the sweep from the primary. Until then the agent stays
+undeployed (its records could name a configuration that no longer exists) and
+does not count against its user's
+`eddi.dynamic-agents.standalone.max-live-per-user` cap; `teardown_agent` keeps
+it tracked like a failed delete and answers that the delete could not be
+confirmed. If the configuration is gone, the sweep finishes the cleanup as
+above. If it is still there, the delete never removed it, and the sweep puts
+back each deployment record the automatic teardown had marked undeployed — so
+the agent is served again and its conversation's cleanup can find it — and
+drops the marker (`outcome="survived"`). A record is put back only while it
+still says undeployed and still carries the intent's write token, in one
+conditional write: any deploy or undeploy of that record since — by an
+operator, the REST API or `teardown_agent` — removed the token, and that newer
+decision stands. Each record leaves the marker as soon as it is handled, so a
+retry after a partial failure never writes it a second time. Only the automatic
+teardown names records to put back: `teardown_agent` and the ephemeral cleanup
+undeployed on purpose, so an agent of theirs that survives stays undeployed, and
+their intent (or, for an undeploy without delete, `teardown_agent` itself)
+cancels whatever an earlier failed teardown of the same agent had left to put
+back. `teardown_agent` does that before it undeploys anything: with
+`delete=true` the intent replaces the earlier list in the same write, and an
+undeploy without delete first empties the list. If that write fails, it answers
+with an error that nothing was changed, so no earlier restore can deploy again
+an agent it undeployed. The cancellation stands even when the undeploy then
+fails: the explicit decision is the newer one. Outcomes are counted on
+`eddi_subagents_pending_delete_total` (see [Metrics](metrics.md)).
+
+**A surviving configuration is not retried by the sweep.** When the sweep finds
+an intent's configuration still there, it only puts back what the automatic
+teardown named and drops the marker; it never retries a delete. Whoever tracks
+the agent does: a discussion's ephemeral cleanup and `teardown_agent` keep a
+survivor in their created list (the cleanup withdraws its intent itself when the
+delete fails with the configuration intact), and a group conversation cannot be
+deleted while one is left. A survivor of a discussion deleted without its group
+configuration (above) has no such owner left: remove its configuration by hand.
+
+**Exhausted markers.** A marker that ends exhausted is never retried again. The
+ERROR log names the agent (`Gave up … sub-agent '<agentId>'`) and the marker's
+id, which is the agent id, in `subagentpendingdeletes` (MongoDB) or
+`subagent_pending_deletes` (PostgreSQL). The counter
+`eddi_subagents_pending_delete_total{outcome="exhausted"}` deliberately carries
+no agent label, so alert on it and take the agent from the log or from the
+store's exhausted markers. If the agent's configuration exists, it survived its
+delete: redeploy it only if it should serve (`teardown_agent` and the ephemeral
+cleanup undeploy on purpose). Otherwise remove its version history
+and deployment records by hand. Either way, delete the marker afterwards.
+
+**Rolling upgrades on PostgreSQL.** The write token lives in the
+`deployments.write_token` column, which this release adds. A node still running
+an earlier build writes deployment records without clearing that column, so an
+undeploy it performs does not cancel the restore of a record a teardown on an
+upgraded node stamped, and a later sweep can deploy that record again. Finish
+the upgrade of every node before you rely on this. MongoDB is unaffected, since
+every ordinary write replaces the whole record and drops the token.
 
 ### Tenant Quota Enforcement
 
@@ -1334,6 +1771,95 @@ summarizer's.
 
 > **Timeout guidance**: 180s covers thinking models (e.g. `claude-sonnet-5`) and synthesis phases comfortably. For tool-calling agents with multiple tool loops, consider `300`–`600`. The timeout is per agent turn, not per phase.
 
+**`RETRY` after a timeout** first asks the timed-out turn to stop (its member
+conversation is cancelled) and waits up to 5 seconds for it to end; only then is the
+turn asked again. The cancel is cooperative: it takes effect at the turn's next task
+boundary, and a model call that is already running is not interrupted. So a retry after
+a timeout happens only when the first attempt stops within that wait; otherwise the turn
+is recorded `TIMED_OUT` and not retried — a second request would queue behind the first
+in the same member conversation and be billed twice. A timed-out turn may still finish
+later: its reply then lands in the member's private conversation history, where the
+member's next turn sees it as earlier context (it is not a transcript entry). A parallel
+phase's one deadline covers that wait for every retry it allows, and a cancel during the
+wait ends it at once.
+
+### Turn outcomes
+
+Every member turn ends with an `outcome`, stored on its transcript entry and checked by
+everything that reads the transcript — a peer's prompt, the vote tally, stances, the
+convergence judge, the synthesized answer:
+
+| `outcome` | Meaning | Content |
+|---|---|---|
+| `ANSWERED` | The member answered (an abstention is an answer without content) | the answer |
+| `SKIPPED` | The turn did not run by design: agent not deployed or unavailable, a HUMAN member in an automated sub-round, a member pause the group cannot honour, the turn or depth limit, a cancel (`errorReason` "Cancelled"), a sub-group that was cancelled | none |
+| `FAILED` | The turn ran and failed: the member's provider or pipeline failed (its conversation ended in `ERROR` without output), an exception, a sub-group that failed or ended without an answer | none |
+| `TIMED_OUT` | The turn exceeded `agentTimeoutSeconds` | none |
+
+A turn that is not `ANSWERED` never carries content, so it cannot be quoted as a
+position, counted as a vote or taken as the answer. A `FAILED` turn counts against
+`onAgentFailure` like any failure: `RETRY` asks again, `ABORT` fails the discussion.
+In a `PARALLEL` phase, `ABORT` does not fail the discussion: the failed turn is recorded
+as `FAILED`, and the phase continues with its other speakers. A quota refusal still
+fails the discussion there.
+Its `errorReason` is a short fixed text (for example *"Agent failed to produce an
+answer (its conversation ended in ERROR)"*); provider, driver and exception text goes
+to the server log only. Entries stored by an older version carry no `outcome` and
+read as `ANSWERED` (or `SKIPPED`/`FAILED` for `SKIPPED`/`ERROR` entries) — except an
+entry holding the old failure placeholder text, which reads as `FAILED` without
+content; a stored `synthesizedAnswer` holding that text reads as no answer.
+
+### Discussion outcomes
+
+`COMPLETED` alone does not mean the group answered. When a round ends, the
+discussion records `outcome` and `outcomeReason` (REST, MCP, and the `group_complete`
+event). Both describe the **latest round**: a continued discussion reports how its last
+round ended, not the discussion as a whole.
+
+| `outcome` | State | When |
+|---|---|---|
+| `ANSWERED` | `COMPLETED` | A synthesized answer, or a decision record of a deciding type (a vote with a winner, a verdict, an agreement); for a style without a synthesis phase, at least one member's answered contribution. `outcomeReason` is `null`, or `TURN_LIMIT_REACHED` / `COST_CEILING_REACHED` when the round was cut short on its way to the answer. A decision record of type `NONE` (dissents only, no quorum, a tie, an unreadable verdict) is not an answer |
+| `NO_ANSWER` | `COMPLETED` | `SYNTHESIS_FAILED` (the synthesizer's turn did not answer, also when every member was skipped), `TURN_LIMIT_REACHED` (the turn limit, or a nested group's inherited budget, cut the round — also when it skipped every member), `COST_CEILING_REACHED`, `SYNTHESIS_NOT_RUN`, `NO_DECISION` (a vote or verdict ended without a decision — a tie, no quorum — in a style with no synthesis phase), `NO_MEMBER_ANSWERED` (every member turn was skipped: agents not deployed or unknown). A cut-short round keeps what cut it: `COST_CEILING_REACHED` is not reported as `TURN_LIMIT_REACHED` |
+| `NO_ANSWER` | `REJECTED` | `REJECTED_BY_HUMAN` (a person rejected the result at an approval gate), `APPROVAL_TIMED_OUT` (the gate timed out and `AUTO_REJECT` rejected it) |
+| `FAILED` | `FAILED`, or `COMPLETED` | `NO_MEMBER_ANSWERED` — member turns failed or timed out and nobody answered (a provider outage); `DISCUSSION_ERROR` — the run failed with an error; `NO_PROGRESS` — a TASK approval cycle made no progress. The state is `FAILED` only when no round of the discussion ever answered; a later round (`continue`) that fails leaves it `COMPLETED`, so it can be continued once the provider is back, and its created and retained agents are kept |
+
+`outcome` is `null` while a round runs or is paused, after a cancel, and on
+discussions stored by an older version. A run that reaches its end returns its document
+whatever the outcome — `POST …/conversations` answers `201`, `continue` `200`, even
+when `outcome` is `FAILED`; an error that stops a run (an `ABORT` policy, an engine
+failure) answers `5xx` as before.
+
+### The turn limit keeps the synthesis turn
+
+`maxTurns` counts every member turn. One turn per remaining `SYNTHESIS` phase is
+reserved: the phases before it stop one turn earlier, so a 10-member `ROUND_TABLE`
+with `maxRounds: 5` (50 turns, the default limit) still ends with its synthesis. A
+parallel batch is counted before it runs, so nested GROUP members in it share what
+really remains. When the limit cuts a discussion short, a `System` `SKIPPED` entry says
+so in the transcript (*"Turn limit (protocol.maxTurns) reached — …"*) and
+`outcomeReason` is `TURN_LIMIT_REACHED`.
+
+### Cancel
+
+A cancel is checked before every member or engine turn — phase speakers, the
+convergence judge, the facilitator, dissent and vote tie-break turns, task-force
+planning, verification and bids — and before every phase repeat.
+`POST …/cancel` (and the MCP `cancel_group_discussion`) sends `CANCEL_GRACEFUL`: the
+turn already running finishes, nothing new starts, and the discussion becomes
+`CANCELLED` once that turn returns. A discussion deleted while it runs is stopped with
+`CANCEL_IMMEDIATE`: the running turns are released at once (each closed with a
+`SKIPPED` "Cancelled" entry and `speaker_complete`), their member conversations are
+cancelled, and no fresh member conversation is started for a deleted discussion. A
+nested sub-group receives the cancel of its parent.
+
+The cancel response tells the truth: **`202 Accepted`** with the conversation (still
+`IN_PROGRESS` or `SYNTHESIZING`) while the running discussion is stopping — watch for
+the `cancelled` event or poll; **`200`** with the conversation once it is no longer
+running — read `state`: `CANCELLED`, or `COMPLETED`/`FAILED` if it finished before the
+cancel landed. The MCP tool answers `{"status":"CANCELLING"}` while it stops — also when the
+state cannot be read, since an accepted cancel does not prove the run has stopped — otherwise
+the state it ended in (`CANCELLED`, `COMPLETED`, `FAILED`, …).
+
 ## REST API
 
 | Method | Path | Description |
@@ -1355,7 +1881,7 @@ summarizer's.
 | `POST` | `/groups/{groupId}/conversations/{id}/continue` | Continue with a new question (same transcript) |
 | `POST` | `/groups/{groupId}/conversations/{id}/continue/stream` | Continue, streaming |
 | `POST` | `/groups/{groupId}/conversations/{id}/close` | Close the conversation to further rounds |
-| `POST` | `/groups/{groupId}/conversations/{id}/cancel` | Cancel a running or paused discussion. A caller who is only an `eddi-approver` may cancel only a paused one and gets the resulting state, not the transcript — see [HITL](hitl.md#who-may-decide) |
+| `POST` | `/groups/{groupId}/conversations/{id}/cancel` | Cancel a running or paused discussion: `202` while a running discussion is stopping, `200` once it is no longer running — read `state` (see [Cancel](#cancel)). A caller who is only an `eddi-approver` may cancel only a paused one and gets the resulting state, not the transcript — see [HITL](hitl.md#who-may-decide) |
 | `POST` | `/groups/{groupId}/conversations/{id}/approve` | Approve/reject a HITL pause. Returns as soon as the decision is recorded — the resumed run continues asynchronously, so the response typically shows `IN_PROGRESS`; poll the conversation or use `/approve/stream` |
 | `POST` | `/groups/{groupId}/conversations/{id}/approve/stream` | Approve and stream the resumed run |
 | `POST` | `/groups/{groupId}/conversations/{id}/human-input` | Submit a HUMAN member's turn (I6). Asynchronous like `/approve`: the discussion resumes in the background (`IN_PROGRESS`). The owner or an admin gets the conversation back; any other submitter only `{groupConversationId, accepted, state}` (the MCP `submit_group_human_input` likewise). The resumed discussion does not carry a non-owner submitter's identity |
@@ -1385,7 +1911,7 @@ speaker and phase pairs.
 | `group_start` | The discussion begins (carries group id and question) |
 | `phase_start` / `phase_complete` | A phase opens / closes |
 | `round_start` | A continuation round (round 2+) of the whole discussion begins — see `POST .../continue`. Phase repeats fire `phase_start` instead |
-| `speaker_start` / `speaker_complete` | A member's turn opens / closes. `complete` carries the content, or — when the turn produced none — no content and an `outcome` of `TIMEOUT`, `SKIPPED` or `ERROR`. Every started turn is closed, including a parallel member released by the batch deadline |
+| `speaker_start` / `speaker_complete` | A member's turn opens / closes. `complete` carries the content, or — when the turn did not answer — no content and an `outcome` of `TIMEOUT` (turn outcome `TIMED_OUT`), `SKIPPED` or `ERROR` (turn outcome `FAILED`), on sequential, peer-targeted and parallel phases alike. Every started turn is closed, including a parallel member released by the batch deadline |
 | `token` | Declared but never emitted today: member turns are not streamed, so a client sees a member's answer whole in `speaker_complete`. Do not build on it |
 | `synthesis_start` / `synthesis_complete` | The synthesis phase opens / closes |
 | `convergence_checked` / `convergence_reached` | A convergence judge ran / declared the phase converged (I2) |
@@ -1401,7 +1927,7 @@ speaker and phase pairs.
 | `awaiting_approval` / `hitl_resume` | A HITL pause was committed / released |
 | `member_pause_skipped` | A member turn was skipped rather than paused |
 | `cancelled` | The discussion was cancelled |
-| `group_complete` | Terminal — carries the final state and the synthesized answer |
+| `group_complete` | Terminal — carries the final `state`, `outcome` and `outcomeReason` (see [Discussion outcomes](#discussion-outcomes)); `state` is `FAILED` with `outcome` `FAILED` when no member answered. The REST stream leaves `synthesizedAnswer` out: read it from the conversation |
 | `group_error` | Terminal failure, with a curated (never raw) message |
 
 These events belong to the stream of the request that started or continued the
@@ -1440,7 +1966,7 @@ split is internal.
 | `get_group_approval_status` | Pause coordinates for one discussion — HITL tool set |
 | `submit_group_human_input` | Submit a HUMAN member's turn (I6) — HITL tool set |
 | `approve_group_phase` | Approve or reject a HITL pause — HITL tool set |
-| `cancel_group_discussion` | Cancel a running discussion — HITL tool set |
+| `cancel_group_discussion` | Cancel a running discussion — HITL tool set. `{"status":"CANCELLING"}` while a running discussion finishes its current turn, otherwise the state it ended in |
 | `add_team_task` | File a task on a standing team's backlog (I13) |
 | `list_team_backlog` | Read a standing team's backlog |
 | `list_group_templates` | List the preset group templates (I10) |

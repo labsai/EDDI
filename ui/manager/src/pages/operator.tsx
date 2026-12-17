@@ -72,6 +72,13 @@ export function OperatorPage() {
    */
   const [canaryWarning, setCanaryWarning] = useState<string | null>(null);
   /**
+   * Where the background read canary is, exposed as `data-read-canary` on the
+   * page so the operator E2E can wait for its outcome before asserting that no
+   * warning appeared. The canary reports a pass silently, so without it the
+   * absence of a warning cannot be told apart from a canary still running.
+   */
+  const [readCanaryStatus, setReadCanaryStatus] = useState<"idle" | "running" | "pass" | "fail">("idle");
+  /**
    * Set when a reconfigure could not retire the operator it replaced, so the old
    * agent is probably still deployed. Its own state rather than `activationError`:
    * that one renders inside the activation form, which is already closed by the
@@ -288,6 +295,7 @@ export function OperatorPage() {
             // live and usable RIGHT NOW. The LLM probes (read canary + live
             // write probe) verify in the background and report as they land.
             setCanaryWarning(null);
+            setReadCanaryStatus("running");
             toast.success(
               outcome.config.scope === "read_write" && outcome.policyVerified
                 ? t("operator.toast.activatedGateVerified",
@@ -297,6 +305,7 @@ export function OperatorPage() {
             );
             void runPostActivationProbes(outcome, {
               onReadResult: (result) => {
+                setReadCanaryStatus(result.ok ? "pass" : "fail");
                 if (result.ok) {
                   setCanaryWarning(null);
                 } else {
@@ -597,8 +606,14 @@ export function OperatorPage() {
     );
   }
 
+  // Height-locked to the viewport only from lg up, where chat and status sit side
+  // by side and the chat scrolls internally. Below lg they stack: locking the
+  // height there made them share one viewport, and the chat (min-h-0) was
+  // squeezed to nothing, its composer overlapping the status card. So the
+  // stacked page grows and <main> scrolls, and the chat panel gets its own
+  // height (see operator-tabpanel-chat).
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 py-4">
+    <div className="flex flex-col gap-4 py-4 lg:h-full lg:min-h-0" data-testid="operator-page" data-read-canary={readCanaryStatus}>
       <header className="flex items-center gap-3">
         <Sparkles className="h-6 w-6 text-primary" />
         <div>
@@ -607,7 +622,10 @@ export function OperatorPage() {
         </div>
       </header>
 
-      <RegisteredOperatorHealth config={config!} status={status.data} />
+      {/* Not while an upgrade runs: it undeploys and deletes the very agent the
+          cached config still names, and the banner would report that as a fault
+          ("not deployed", "no longer exists") with a button to redeploy it. */}
+      {!activate.isPending && <RegisteredOperatorHealth config={config!} status={status.data} />}
       <UnregisteredOperators config={config} registeredHealthy={registeredHealthy} />
 
       {/* No upgrade of an unverified agent: the upgrade is a replacement that
@@ -732,7 +750,7 @@ export function OperatorPage() {
           gate verdict are exactly the context someone reviewing past
           conversations wants, and moving it would make the tabs feel like two
           different screens. Only the left cell swaps. */}
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[1fr_20rem]">
+      <div className="grid gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[1fr_20rem]">
         {/* Rendered only while showing. `hidden` is display:none, which does NOT
             unmount — the list and one full-transcript read per row fired on
             every operator page load for a tab nobody had opened (measured: 17
@@ -747,7 +765,7 @@ export function OperatorPage() {
             role="tabpanel"
             aria-labelledby="operator-tab-history"
             tabIndex={0}
-            className="min-h-0 min-w-0 overflow-y-auto"
+            className="max-h-[70dvh] min-h-0 min-w-0 overflow-y-auto lg:max-h-none"
           >
             <OperatorHistory
               agentId={config!.agentId!}
@@ -772,7 +790,7 @@ export function OperatorPage() {
           id="operator-tabpanel-chat"
           role="tabpanel"
           aria-labelledby="operator-tab-chat"
-          className={tab === "chat" ? "flex min-h-0 min-w-0 flex-col" : "hidden"}
+          className={tab === "chat" ? "flex h-[70dvh] min-h-[24rem] min-w-0 flex-col lg:h-auto lg:min-h-0" : "hidden"}
         >
         <OperatorChat
           messages={chat.messages}
