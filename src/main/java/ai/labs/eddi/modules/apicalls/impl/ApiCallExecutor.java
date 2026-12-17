@@ -425,6 +425,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                             // A retry, after an attempt that was sent and may have taken effect
                             // (its response is in the template data the retry renders). That
                             // attempt's outcome stands; the retry is reported as not sent.
+                            ToolArgumentBodyEscaper.countRefusal(refused);
                             LOGGER.warnf("ApiCall (%s): retry %d not sent, its arguments were refused: %s", LogSanitizer.sanitize(call.getName()),
                                     amountOfExecutions, LogSanitizer.sanitize(refused.getMessage()));
                             result.putAll(sentResult);

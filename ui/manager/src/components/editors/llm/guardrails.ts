@@ -596,8 +596,10 @@ export function regexPatternProblems(patterns: unknown): RegexLineProblem[] {
 
 /**
  * Whether a guardrail's patterns must block Save: a regex-filter with a line the
- * engine rejects. The backend ignores such a line at run time, so a blocking
- * filter whose lines are all invalid screens nothing — it fails open.
+ * engine rejects. The backend does not check patterns when a configuration is
+ * saved, only when the agent is deployed (LlmTask.configure ->
+ * RegexFilterGuardrail.validate), so without this the mistake surfaces as a
+ * failed deploy, away from the editor.
  */
 export function blockingRegexProblem(g: GuardrailConfig): RegexLineProblem | undefined {
   if (g.type !== "regex-filter") return undefined;

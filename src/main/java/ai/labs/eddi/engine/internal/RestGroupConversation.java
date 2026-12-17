@@ -912,7 +912,8 @@ public class RestGroupConversation implements IRestGroupConversation {
      */
     private void reportWorkerFailure(GroupDiscussionEventListener listener, SseChannel channel, String text) {
         try {
-            listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(text));
+            // admitted: the server took the continuation before the worker failed.
+            listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(text, true));
         } catch (Throwable reportFailed) {
             LOGGER.debugf("Reporting a failed continuation failed: %s", reportFailed.getMessage());
         } finally {

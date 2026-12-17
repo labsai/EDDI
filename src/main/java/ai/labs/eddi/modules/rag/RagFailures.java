@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.rag;
 
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreFullException;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.exception.AuthenticationException;
 import dev.langchain4j.exception.ModelNotFoundException;
 import dev.langchain4j.exception.RateLimitException;
@@ -70,6 +71,11 @@ public final class RagFailures {
             return scrub(failure.getMessage());
         }
         if (failure instanceof OperatorFailureException) {
+            return scrub(failure.getMessage());
+        }
+        if (failure instanceof SecretResolver.SecretNotGrantedException) {
+            // A vault grant refusal (#1179) is EDDI's own sentence: it names the
+            // secret's reference, never its value, and says what to fix.
             return scrub(failure.getMessage());
         }
         if (isOrCausedBy(failure, AuthenticationException.class)) {
@@ -143,7 +149,25 @@ public final class RagFailures {
      */
     public static boolean endsRun(Throwable failure) {
         return failure instanceof VectorSpaceMismatchException || isOrCausedBy(failure, AuthenticationException.class)
-                || isOrCausedBy(failure, ModelNotFoundException.class) || isOrCausedBy(failure, SQLException.class);
+                || isOrCausedBy(failure, ModelNotFoundException.class) || storeWideSqlFailure(failure);
+    }
+
+    /**
+     * A SQL failure about the store, not about one row: everything but a data
+     * exception (SQLState class {@code 22}, e.g. a NUL character PostgreSQL
+     * refuses) and an integrity violation (class {@code 23}). Those reject one
+     * document; the run goes on with the next one, which may well be fine.
+     */
+    private static boolean storeWideSqlFailure(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
+            if (current instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                return state == null || !(state.startsWith("22") || state.startsWith("23"));
+            }
+            current = current.getCause() == current ? null : current.getCause();
+        }
+        return false;
     }
 
     private static boolean isOrCausedBy(Throwable failure, Class<? extends Throwable> type) {

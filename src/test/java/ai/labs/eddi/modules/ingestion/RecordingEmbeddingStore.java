@@ -4,9 +4,12 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
+import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.exception.UnsupportedFeatureException;
+import dev.langchain4j.store.embedding.EmbeddingMatch;
 import dev.langchain4j.store.embedding.EmbeddingSearchRequest;
 import dev.langchain4j.store.embedding.EmbeddingSearchResult;
 import dev.langchain4j.store.embedding.EmbeddingStore;
@@ -15,6 +18,7 @@ import dev.langchain4j.store.embedding.filter.Filter;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -25,13 +29,21 @@ import java.util.UUID;
  * correctness — {@code removeAll(Filter)} on a metadata key actually removes
  * the matching segments — so a test can assert that re-ingesting a document
  * <em>replaced</em> its chunks rather than appending a second copy beside them.
+ *
+ * <p>
+ * Updates metadata in place like the in-memory and pgvector stores do, unless
+ * {@link #withoutMetadataUpdates()} makes it refuse the way every other store
+ * would.
  */
-public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment> {
+public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment>, SegmentMetadataUpdates {
 
     private final List<TextSegment> segments = new ArrayList<>();
     private final List<Filter> removeFilters = new ArrayList<>();
     private boolean removalSupported = true;
     private boolean removalFails;
+    private boolean metadataUpdatesSupported = true;
+    private int metadataUpdates;
+    private int metadataFailuresLeft;
 
     /** Simulates a backend whose driver cannot delete by metadata. */
     public RecordingEmbeddingStore withoutRemovalSupport() {
@@ -45,10 +57,92 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
-    /** The backend recovered: deletes work again. */
+    /** Ends {@link #withFailingRemoval}: the backend is well again. */
     public RecordingEmbeddingStore withWorkingRemoval() {
         this.removalFails = false;
         return this;
+    }
+
+    /** Simulates a store that cannot change metadata in place. */
+    public RecordingEmbeddingStore withoutMetadataUpdates() {
+        this.metadataUpdatesSupported = false;
+        return this;
+    }
+
+    /** Simulates a store that fails the next metadata update, then recovers. */
+    public RecordingEmbeddingStore failNextMetadataUpdate() {
+        this.metadataFailuresLeft = 1;
+        return this;
+    }
+
+    private boolean failAfterNextMetadataUpdate;
+
+    /**
+     * Applies the next metadata update and then fails, as a store whose
+     * acknowledgement is lost after the write landed.
+     */
+    public RecordingEmbeddingStore failAfterNextMetadataUpdate() {
+        this.failAfterNextMetadataUpdate = true;
+        return this;
+    }
+
+    private Runnable beforeNextMetadataUpdate;
+
+    /**
+     * Runs {@code action} just before the next metadata update is applied — a
+     * writer that gets in between a run's ownership check and its update.
+     */
+    public RecordingEmbeddingStore beforeNextMetadataUpdate(Runnable action) {
+        this.beforeNextMetadataUpdate = action;
+        return this;
+    }
+
+    /** How many metadata updates were applied. */
+    public int metadataUpdates() {
+        return metadataUpdates;
+    }
+
+    @Override
+    public int updateMetadata(Map<String, String> match, Map<String, String> values) {
+        if (!metadataUpdatesSupported) {
+            throw new UnsupportedFeatureException("Not supported yet.");
+        }
+        SegmentMetadataUpdates.requireValid(match, values);
+        if (metadataFailuresLeft > 0) {
+            metadataFailuresLeft--;
+            throw new IllegalStateException("vector store is unwell");
+        }
+        if (beforeNextMetadataUpdate != null) {
+            Runnable action = beforeNextMetadataUpdate;
+            beforeNextMetadataUpdate = null;
+            action.run();
+        }
+        metadataUpdates++;
+        int changed = 0;
+        for (int i = 0; i < segments.size(); i++) {
+            TextSegment segment = segments.get(i);
+            Metadata metadata = segment.metadata();
+            boolean matches = match.entrySet().stream()
+                    .allMatch(condition -> condition.getValue().equals(metadata.getString(condition.getKey())));
+            if (!matches) {
+                continue;
+            }
+            Metadata copy = metadata.copy();
+            values.forEach((key, value) -> {
+                if (value == null) {
+                    copy.remove(key);
+                } else {
+                    copy.put(key, value);
+                }
+            });
+            segments.set(i, TextSegment.from(segment.text(), copy));
+            changed++;
+        }
+        if (failAfterNextMetadataUpdate) {
+            failAfterNextMetadataUpdate = false;
+            throw new IllegalStateException("connection reset after the update was applied");
+        }
+        return changed;
     }
 
     public List<TextSegment> segments() {
@@ -124,8 +218,23 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         segments.clear();
     }
 
+    private boolean searchable;
+
+    /**
+     * Makes {@link #search} answer every stored segment, in storage order and with
+     * score 1, up to the request's maximum — ignoring its filter. Off by default.
+     */
+    public RecordingEmbeddingStore searchingEverything() {
+        this.searchable = true;
+        return this;
+    }
+
     @Override
     public EmbeddingSearchResult<TextSegment> search(EmbeddingSearchRequest request) {
-        return new EmbeddingSearchResult<>(List.of());
+        if (!searchable) {
+            return new EmbeddingSearchResult<>(List.of());
+        }
+        return new EmbeddingSearchResult<>(segments.stream().limit(request.maxResults())
+                .map(segment -> new EmbeddingMatch<>(1.0, UUID.randomUUID().toString(), null, segment)).toList());
     }
 }

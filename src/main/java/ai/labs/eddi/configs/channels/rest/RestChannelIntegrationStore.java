@@ -68,12 +68,14 @@ import java.net.URI;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -669,6 +671,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // resolved version instead makes such a stale save the update's 409.
             Integer baseVersion = id == null || version == null ? version : restVersionInfo.validateParameters(id, version);
             validateUniqueRoutingKeys(channelConfiguration, id);
+            refuseBorrowedSlackIdentity(channelConfiguration, id);
             ChannelIntegrationConfiguration stored = storedConfiguration(id, baseVersion);
             refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
@@ -778,6 +781,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         requireUseOnTargets(channelConfiguration);
         synchronized (uniquenessLock) {
             validateUniqueRoutingKeys(channelConfiguration, null);
+            refuseBorrowedSlackIdentity(channelConfiguration, null);
             refuseLegacyConnectorTakeover(channelConfiguration, null);
             validateUniqueName(channelConfiguration, null);
             if (isEmail(channelConfiguration)) {
@@ -815,6 +819,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // channelId was cleared above, but a type routed by another key (an
             // application id) would otherwise duplicate straight into a collision.
             validateUniqueRoutingKeys(config, null);
+            refuseBorrowedSlackIdentity(config, null);
             validateUniqueName(config, null);
             if (isEmail(config)) {
                 // Refused for an email integration: the copy would poll the same mailbox.
@@ -1550,6 +1555,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         if (channelCredentials != null) {
             List<String> connectionErrors = channelCredentials.validateForSave(descriptor, config.getPlatformConfig());
+            if (connectionErrors.isEmpty() && isEmail(config)) {
+                // Email is not connection-backed, but its mailbox login is the named
+                // connection's: naming one is using it.
+                connectionErrors = channelCredentials.requireUsableConnection(config.getPlatformConfig());
+            }
             if (!connectionErrors.isEmpty()) {
                 throw new BadRequestException(String.join(" ", connectionErrors));
             }
@@ -1894,6 +1904,66 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
+     * Refuses a Slack integration that declares a workspace ({@code teamId}), or
+     * names a vault bot token, that another Slack integration already declares or
+     * names, unless the caller may edit that other integration.
+     * <p>
+     * The workspace part of a Slack user's id comes from {@code teamId}, honoured
+     * only when Slack says the integration's bot token belongs to it
+     * ({@code SlackWorkspaceVerifier}). The editor chooses the token as well, and a
+     * vault reference is just a name: naming another integration's token reference
+     * made Slack vouch for that integration's workspace, and the editor could act
+     * as its users (B-d2). A team that runs several channel integrations of one
+     * Slack app edits all of them, so it is not refused; an administrator never is.
+     * The message names neither the other integration nor the value: no enumeration
+     * oracle.
+     */
+    private void refuseBorrowedSlackIdentity(ChannelIntegrationConfiguration config, String excludeId) {
+        if (resourceAccessGuard == null || config.getPlatformConfig() == null || !"slack".equalsIgnoreCase(config.getChannelType())) {
+            return;
+        }
+        String teamId = blankToNull(config.getPlatformConfig().get("teamId"));
+        Set<SecretReference> tokenReferences = vaultReferences(config.getPlatformConfig().get("botToken"));
+        if (teamId == null && tokenReferences.isEmpty()) {
+            return;
+        }
+        forEachOtherIntegration(excludeId, "Slack workspace", (descriptor, existing) -> {
+            if (existing.getPlatformConfig() == null || !"slack".equalsIgnoreCase(existing.getChannelType())) {
+                return;
+            }
+            boolean sameTeam = teamId != null && teamId.equals(blankToNull(existing.getPlatformConfig().get("teamId")));
+            boolean sameToken = !tokenReferences.isEmpty()
+                    && !Collections.disjoint(tokenReferences, vaultReferences(existing.getPlatformConfig().get("botToken")));
+            if ((sameTeam || sameToken) && !resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)) {
+                channelTypes.recordRejected("slack", "workspace_not_yours");
+                throw new BadRequestException("Another Slack integration you may not edit already declares this platformConfig.teamId or "
+                        + "uses this platformConfig.botToken reference. Ask its owner to share it with you for editing, or an "
+                        + "administrator to save it.");
+            }
+        });
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
+     * The secrets {@code value} names, as the vault looks them up: every
+     * {@code ${vault:…}} / {@code ${eddivault:…}} reference anywhere in it (the
+     * resolver expands references inside a longer value too), each as its tenant
+     * and key, so {@code ${vault:x}}, {@code ${vault:default/x}} and
+     * {@code ${eddivault:x}} are one secret. Comparing the written strings let
+     * another spelling of an integration's token reference through.
+     */
+    private static Set<SecretReference> vaultReferences(String value) {
+        Set<SecretReference> references = new HashSet<>();
+        for (var match : SecretReference.scanner().findAll(value)) {
+            references.add(SecretReference.of(match));
+        }
+        return references;
+    }
+
+    /**
      * Refuses a {@code channelId} a deployed agent's legacy
      * {@code ChannelConnector} already serves. The router lets a standalone
      * integration take precedence over a legacy connector for the same channel, so
@@ -2003,6 +2073,12 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      */
     private void forEachOtherIntegration(String excludeId, String subject,
                                          Consumer<ChannelIntegrationConfiguration> check) {
+        forEachOtherIntegration(excludeId, subject, (descriptor, existing) -> check.accept(existing));
+    }
+
+    /** {@link #forEachOtherIntegration}, with each integration's descriptor. */
+    private void forEachOtherIntegration(String excludeId, String subject,
+                                         BiConsumer<DocumentDescriptor, ChannelIntegrationConfiguration> check) {
         List<DocumentDescriptor> descriptors;
         try {
             descriptors = documentDescriptorStore.readDescriptors(
@@ -2031,7 +2107,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 continue;
             }
             if (existing != null) {
-                check.accept(existing);
+                check.accept(descriptor, existing);
             }
         }
     }

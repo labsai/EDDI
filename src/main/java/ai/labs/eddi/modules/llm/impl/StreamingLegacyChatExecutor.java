@@ -186,7 +186,7 @@ class StreamingLegacyChatExecutor {
         // the task and never reaches this path, and the JSON-format fallback only runs
         // after a refusal that arrives before any token.
         var bridge = new ToolLoopStreamingChatModel(streamingModel, eventSink, policy, modelType(task, effectiveType), PATH_LEGACY, meterRegistry)
-                .forwardingJsonRounds();
+                .forwardingJsonRounds().leavingInterruptedPartialToCaller();
         LegacyChatExecutor.ChatResult result;
         try {
             result = legacyChatExecutor.execute(bridge, messages, task != null ? task : new LlmConfiguration.Task(), jsonPolicy, maxOutputTokens,
@@ -205,6 +205,15 @@ class StreamingLegacyChatExecutor {
             if (partial == null && !(e instanceof LifecycleException.LifecycleInterruptedException) && timedOut(e)
                     && hasActiveTimeoutPolicy(task)) {
                 return emptyTimeout();
+            }
+            if (partial == null) {
+                // An attempt the turn deadline abandoned mid-stream: its own thread was
+                // interrupted and records nothing, so the fragment the client already got
+                // is recorded here, on the pipeline thread.
+                String abandoned = bridge.textOfLatestCall();
+                if (!abandoned.isEmpty()) {
+                    policy.partialTextSink().accept(abandoned);
+                }
             }
             throw e;
         }

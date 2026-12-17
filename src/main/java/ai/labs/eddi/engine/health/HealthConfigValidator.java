@@ -27,12 +27,16 @@ import java.util.regex.Pattern;
  * ({@code UpgradeExecutor}, via {@code RestAgentStore.validateSettings}), and
  * when a {@code create} or {@code merge} import reads the archive's agent,
  * before anything is written ({@code RestImportService}). The field shipped
- * with these checks, so on import they refuse only what no save ever accepted.
- * <b>A rule tightened later must not be applied to imports as a refusal</b>:
- * exports made before it would stop importing — report it instead. Whatever
- * still reaches the store unchecked (written before an import was checked, or
- * by hand) is read leniently: an unknown outcome is ignored and an out-of-range
- * window falls back to the deployment default ({@link HealthConfigPolicy}).
+ * with these checks in its first release, so on import they refuse only what no
+ * released save accepted; the one exception is the identifier-name list
+ * ({@link #looksLikeIdentifier}), widened before any release carried the field,
+ * so an export from a pre-release build with such a reference name and without
+ * {@code hashRefs} is refused. <b>A rule tightened after a release must not be
+ * applied to imports as a refusal</b>: exports made before it would stop
+ * importing — report it instead. Whatever still reaches the store unchecked
+ * (written before an import was checked, or by hand) is read leniently: an
+ * unknown outcome is ignored and an out-of-range window falls back to the
+ * deployment default ({@link HealthConfigPolicy}).
  */
 public final class HealthConfigValidator {
 
@@ -69,12 +73,25 @@ public final class HealthConfigValidator {
      */
     static final Set<String> IDENTIFIER_WORDS = Set.of("email", "mail", "phone", "mobile", "msisdn", "telephone", "tel", "fax", "ssn", "iban",
             "bic", "passport", "address", "street", "postcode", "zip", "zipcode", "dob", "birthday", "birthdate", "surname", "firstname",
-            "lastname", "fullname", "username", "creditcard", "cardnumber", "pan", "taxid", "nino");
-    /** Multi-word identifiers ({@code e_mail}, {@code first_name}, …). */
+            "lastname", "fullname", "username", "creditcard", "cardnumber", "pan", "taxid", "nino", "cardno", "accountnumber", "userid");
+    /**
+     * Words that name a personal identifier only on their own: the whole reference
+     * name {@code name}, {@code card} or {@code account} matches, while
+     * {@code productName}, {@code planName}, {@code cardType} and {@code accountId}
+     * name business objects and do not. The personal forms of these words are
+     * phrases ({@link #IDENTIFIER_PHRASES}).
+     */
+    static final Set<String> WHOLE_NAME_WORDS = Set.of("name", "card", "account");
+    /**
+     * Multi-word identifiers ({@code e_mail}, {@code first_name},
+     * {@code customerName}, …).
+     */
     static final List<List<String>> IDENTIFIER_PHRASES = List.of(List.of("e", "mail"), List.of("first", "name"), List.of("last", "name"),
             List.of("full", "name"), List.of("user", "name"), List.of("credit", "card"), List.of("card", "number"), List.of("tax", "id"),
             List.of("national", "id"), List.of("social", "security"), List.of("date", "of", "birth"), List.of("zip", "code"),
-            List.of("post", "code"), List.of("ip", "address"));
+            List.of("post", "code"), List.of("ip", "address"), List.of("user", "id"), List.of("customer", "number"), List.of("customer", "no"),
+            List.of("account", "no"), List.of("account", "number"), List.of("card", "no"), List.of("customer", "name"),
+            List.of("contact", "name"));
     /**
      * Word boundaries: non-letters, a lower-case letter before an upper-case one
      * ({@code customerEmail}), and the end of an upper-case acronym before a
@@ -105,6 +122,9 @@ public final class HealthConfigValidator {
             return false;
         }
         List<String> words = words(name);
+        if (words.size() == 1 && WHOLE_NAME_WORDS.contains(words.get(0))) {
+            return true;
+        }
         for (String word : words) {
             if (IDENTIFIER_WORDS.contains(word)) {
                 return true;

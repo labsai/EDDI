@@ -7,6 +7,7 @@ import {
   KNOWN_TOOL_SOURCES,
 } from "@/lib/hitl-tool-approvals";
 import { requiresApprovalTimeout, isValidIsoDuration } from "@eddi/app-kit/lib/hitl-config";
+import { useReportInvalid } from "@eddi/app-kit/components/editors/editor-validity";
 import { noProgressPolicyLabel } from "@eddi/app-kit/lib/hitl-labels";
 import {
   MAX_PAUSE_REASON_LENGTH,
@@ -28,12 +29,21 @@ export function ToolApprovalsEditor({
   disabled,
   agentTimeoutPolicy,
   onChange,
+  onValidityChange,
   idPrefix = "hitl-tool",
 }: {
   value: ToolApprovalsConfig;
   disabled?: boolean;
   agentTimeoutPolicy?: string | null;
   onChange: (updates: Partial<ToolApprovalsConfig>) => void;
+  /**
+   * Told whether a field holds a value that cannot be saved. The timeout and
+   * the counters are written to the config only once valid, so a save would
+   * store the previous (or seeded) value while the field shows the typed one:
+   * a page that saves outside `ConfigEditorLayout` refuses while this is true.
+   * Inside one, the layout is told through `useReportInvalid` as well.
+   */
+  onValidityChange?: (invalid: boolean) => void;
   idPrefix?: string;
 }) {
   const { t } = useTranslation();
@@ -91,6 +101,22 @@ export function ToolApprovalsEditor({
     maxAutoApprovalsPerTurn: numberOrNull(maxAutoDraft),
   };
   const errors = validateToolApprovals(preview);
+  const invalid = !disabled && Object.values(errors).some(Boolean);
+  // Inside a config editor (a per-task override in the LLM editor) the layout
+  // disables Save with this reason; the agent page is told through onValidityChange.
+  useReportInvalid(
+    invalid
+      ? t(
+          "agentDetail.toolApprovalsFixBeforeSave",
+          "Fix the tool approval field marked in red (for example the timeout, as an ISO-8601 duration such as PT15M) before saving.",
+        )
+      : null,
+  );
+  useEffect(() => {
+    onValidityChange?.(invalid);
+  }, [invalid, onValidityChange]);
+  // Hidden (gating switched off) or gone: nothing of it is saved.
+  useEffect(() => () => onValidityChange?.(false), [onValidityChange]);
 
   const showDemotionWarn = toolApprovalsInheritsAutoApprove(agentTimeoutPolicy, value);
 

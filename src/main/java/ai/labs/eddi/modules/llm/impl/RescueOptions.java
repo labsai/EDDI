@@ -7,9 +7,11 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ResponseValidation;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.Task;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
@@ -81,7 +83,12 @@ public record RescueOptions(String wrapField, Map<String, Object> wrapDefaults, 
         wrapField = wrapField == null || wrapField.isBlank() ? null : wrapField;
         wrapDefaults = wrapDefaults == null ? Map.of() : wrapDefaults;
         fieldAliases = fieldAliases == null ? Map.of() : fieldAliases;
-        recoverFields = recoverFields == null ? List.of() : List.copyOf(new LinkedHashSet<>(recoverFields));
+        // A null entry (a stored config that skipped save validation: a ZIP import, a
+        // direct store write) is dropped: List.copyOf refuses it, which failed every
+        // turn of the agent.
+        recoverFields = recoverFields == null
+                ? List.of()
+                : List.copyOf(new LinkedHashSet<>(recoverFields.stream().filter(Objects::nonNull).toList()));
     }
 
     /**
@@ -135,7 +142,7 @@ public record RescueOptions(String wrapField, Map<String, Object> wrapDefaults, 
 
     /** As {@link #of(Task)} from the pieces. */
     public static RescueOptions of(ResponseValidation validation, Map<String, String> fieldAliases) {
-        Map<String, String> aliases = fieldAliases == null ? Map.of() : Map.copyOf(fieldAliases);
+        Map<String, String> aliases = withoutNulls(fieldAliases);
         if (validation == null || !validation.isEnabled()) {
             return aliases.isEmpty() ? NONE : new RescueOptions(null, null, DEFAULT_WRAP_MAX_CHARS, false, aliases, null);
         }
@@ -149,6 +156,23 @@ public record RescueOptions(String wrapField, Map<String, Object> wrapDefaults, 
         }
         return new RescueOptions(wrap ? wrapField : null, validation.getWrapDefaults(), validation.getWrapMaxChars(), doubleEscape,
                 aliases, recover);
+    }
+
+    /**
+     * The aliases without an entry whose alias or target is null, which
+     * {@code Map.copyOf} would refuse on every turn.
+     */
+    private static Map<String, String> withoutNulls(Map<String, String> fieldAliases) {
+        if (fieldAliases == null || fieldAliases.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> kept = new LinkedHashMap<>();
+        fieldAliases.forEach((alias, target) -> {
+            if (alias != null && target != null) {
+                kept.put(alias, target);
+            }
+        });
+        return Map.copyOf(kept);
     }
 
     /**

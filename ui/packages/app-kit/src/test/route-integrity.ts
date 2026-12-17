@@ -126,6 +126,21 @@ export function parseRouteTree(source: string): ParsedRoute[] {
   return roots;
 }
 
+/**
+ * The routes the data router declares BESIDE the app's catch-all in
+ * app-router.tsx (`{ path: "…", element: … }`): pages rendered outside the app's
+ * providers, such as the Manager's public owner report page. They are real
+ * routes, so a link to one is not dead. The catch-all itself (`"*"`) is the
+ * route `<App />` hands on to app.tsx's table, and is skipped.
+ */
+export function parseRouterTable(source: string): ParsedRoute[] {
+  const routes: ParsedRoute[] = [];
+  for (const m of source.matchAll(/\bpath:\s*["'`]([^"'`]+)["'`]/g)) {
+    if (m[1] !== "*") routes.push({ path: m[1] });
+  }
+  return routes;
+}
+
 // ─── Which files an app ships ────────────────────────────────────
 
 const KIT_SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -398,7 +413,11 @@ export function describeRouteIntegrity(options: RouteIntegrityOptions): ParsedRo
   // a live route, so retiring a page by commenting it out (or writing a JSDoc
   // example containing a <Route>) kept every link to it passing while the link
   // was already dead at runtime.
-  const routes = parseRouteTree(stripComments(readFileSync(appFile, "utf8")));
+  const routerFile = join(srcDir, "app-router.tsx");
+  const routes = [
+    ...(existsSync(routerFile) ? parseRouterTable(stripComments(readFileSync(routerFile, "utf8"))) : []),
+    ...parseRouteTree(stripComments(readFileSync(appFile, "utf8"))),
+  ];
   const files = appSourceFiles(srcDir);
   const { checkable, unresolvable } = collectTargets(files);
   const inApp = checkable.filter((t) => {

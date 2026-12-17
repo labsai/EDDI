@@ -218,6 +218,46 @@ class InputParserTest {
         }
 
         @Test
+        @DisplayName("the phrase index does not grow with the language values a client sends")
+        void phraseIndexIsBoundedByTheDictionaryLanguages() throws Exception {
+            var german = mock(IDictionary.class);
+            when(german.getLanguageCode()).thenReturn("de");
+            when(german.getPhrases()).thenReturn(List.of());
+            var anyLanguage = mock(IDictionary.class);
+            when(anyLanguage.getLanguageCode()).thenReturn(null);
+            when(anyLanguage.getPhrases()).thenReturn(List.of());
+            var parser = new InputParser(List.of(german, anyLanguage));
+
+            for (int i = 0; i < 200; i++) {
+                parser.parse("hello", "lang-" + i, Collections.emptyList());
+            }
+            parser.parse("hello", "de", Collections.emptyList());
+            parser.parse("hello", "", Collections.emptyList());
+
+            // One index for the declared language, one shared by every other value.
+            assertEquals(2, parser.phraseIndexCount());
+        }
+
+        @Test
+        @DisplayName("a language no dictionary declares still gets the language-less dictionaries' phrases, a declared one its own too")
+        void sharedIndexHoldsTheRightPhrases() throws Exception {
+            var germanWord = mock(IDictionary.IWord.class);
+            var germanPhrase = mock(IDictionary.IPhrase.class);
+            when(germanPhrase.getWords()).thenReturn(List.of(germanWord));
+            var german = mock(IDictionary.class);
+            when(german.getLanguageCode()).thenReturn("de");
+            when(german.getPhrases()).thenReturn(List.of(germanPhrase));
+            var parser = new InputParser(List.of(german));
+
+            parser.parse("hallo", "fr", Collections.emptyList());
+            parser.parse("hallo", "es", Collections.emptyList());
+            verify(german, never()).getPhrases();
+
+            parser.parse("hallo", "de", Collections.emptyList());
+            verify(german).getPhrases();
+        }
+
+        @Test
         @DisplayName("dictionary with null language code is always used")
         void nullLanguageCodeUsed() throws Exception {
             var dictionary = mock(IDictionary.class);

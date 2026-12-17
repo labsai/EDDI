@@ -31,6 +31,13 @@ name: Collate Changelog
 # PR, so a maintainer's PAT would need a second human every night. This is the
 # same requirement auto-approve-copilot.yml documents for AUTO_APPROVE_BOT_TOKEN.
 #
+# Store it as a secret of the `repo-automation` ENVIRONMENT, which the job names,
+# not as a repository secret: this workflow can be dispatched from any branch,
+# and a repository secret is handed to whatever copy of the file that branch
+# carries. The environment admits `main` and release tags only (see
+# docs/release-versioning.md, "Environments"), so a dispatch from another branch
+# does not get the token.
+#
 # A GitHub App works too, but an App installation token expires in about an
 # hour, so it cannot be a stored secret — it has to be minted per run with
 # actions/create-github-app-token and passed in place of the secret below.
@@ -59,6 +66,8 @@ jobs:
     # A fork's scheduled run would have neither the fragments nor anywhere to
     # push them.
     if: github.repository == 'labsai/EDDI'
+    # Holds CHANGELOG_BOT_TOKEN; see the TOKEN note in the header.
+    environment: repo-automation
     permissions:
       contents: write       # git push for the PR branch
       pull-requests: write  # gh pr create

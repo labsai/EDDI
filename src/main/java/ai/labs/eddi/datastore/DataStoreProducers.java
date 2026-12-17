@@ -22,10 +22,12 @@ import ai.labs.eddi.configs.variables.mongo.GlobalVariableStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.mongo.MongoUserMemoryStore;
 import ai.labs.eddi.datastore.mongo.GridFsAttachmentStore;
+import ai.labs.eddi.datastore.mongo.GridFsBlobBackend;
 import ai.labs.eddi.datastore.mongo.MongoResourceStorageFactory;
 import ai.labs.eddi.datastore.postgres.PostgresAuditStore;
 import ai.labs.eddi.datastore.postgres.PostgresBrandingStore;
 import ai.labs.eddi.datastore.postgres.PostgresAttachmentStore;
+import ai.labs.eddi.datastore.postgres.PgChunksBlobBackend;
 import ai.labs.eddi.datastore.postgres.PostgresConversationCheckpointStore;
 import ai.labs.eddi.datastore.postgres.PostgresConversationMemoryStore;
 import ai.labs.eddi.datastore.postgres.PostgresDatabaseLogs;
@@ -45,6 +47,9 @@ import ai.labs.eddi.datastore.postgres.PostgresUserConversationStore;
 import ai.labs.eddi.datastore.postgres.PostgresUserMemoryStore;
 import ai.labs.eddi.datastore.postgres.PostgresAgentTriggerStore;
 import ai.labs.eddi.engine.audit.AuditStore;
+import ai.labs.eddi.datastore.mongo.MongoDocumentJobStore;
+import ai.labs.eddi.datastore.postgres.PostgresDocumentJobStore;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.MongoDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.PostgresDocumentSpendStore;
@@ -107,6 +112,8 @@ import ai.labs.eddi.engine.ratings.mongo.ConversationRatingStore;
 import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentGrantMigration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.blob.BlobBackend;
+import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.memory.IConversationCheckpointStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MongoConversationCheckpointStore;
@@ -118,6 +125,9 @@ import ai.labs.eddi.modules.ingestion.mongo.MongoIngestedFileStore;
 import ai.labs.eddi.datastore.postgres.PostgresIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.mongo.MongoIngestionStateStore;
 import ai.labs.eddi.datastore.postgres.PostgresIngestionStateStore;
+import ai.labs.eddi.datastore.postgres.PostgresProviderCooldownStore;
+import ai.labs.eddi.modules.llm.impl.IProviderCooldownStore;
+import ai.labs.eddi.modules.llm.mongo.MongoProviderCooldownStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.mongo.MongoScheduleStore;
 import ai.labs.eddi.engine.tenancy.ITenantQuotaStore;
@@ -187,7 +197,11 @@ import ai.labs.eddi.secrets.persistence.PostgresSecretPersistence;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
+import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+
+import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * CDI producer that selects the correct datastore implementation at
@@ -226,6 +240,13 @@ public class DataStoreProducers {
     @ApplicationScoped
     public IIngestionStateStore ingestionStateStore(Instance<MongoIngestionStateStore> mongo,
                                                     Instance<PostgresIngestionStateStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IProviderCooldownStore providerCooldownStore(Instance<MongoProviderCooldownStore> mongo,
+                                                        Instance<PostgresProviderCooldownStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 
@@ -398,6 +419,12 @@ public class DataStoreProducers {
 
     @Produces
     @ApplicationScoped
+    public IDocumentJobStore documentJobStore(Instance<MongoDocumentJobStore> mongo, Instance<PostgresDocumentJobStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
     public ITeamBudgetStore teamBudgetStore(Instance<MongoTeamBudgetStore> mongo, Instance<PostgresTeamBudgetStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
@@ -471,6 +498,27 @@ public class DataStoreProducers {
                                             Instance<GridFsAttachmentStore> mongo,
                                             Instance<PostgresAttachmentStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    /**
+     * The blob backend large attachments are written to, and read back by locator.
+     * Only this database's backend is listed, and it is created on first use, so
+     * the other database's bean is never touched. An impossible
+     * {@code eddi.attachments.blob.backend} throws here, which
+     * {@code BlobBackendStartupCheck} turns into a failed startup.
+     */
+    @Produces
+    @Singleton
+    public BlobBackendSelector blobBackendSelector(
+                                                   @ConfigProperty(name = "eddi.attachments.blob.backend",
+                                                                   defaultValue = BlobBackendSelector.AUTO) String configured,
+                                                   Instance<GridFsBlobBackend> gridFs,
+                                                   Instance<PgChunksBlobBackend> pgChunks) {
+        String writeBackend = BlobBackendSelector.resolve(configured, datastoreType);
+        Map<String, Supplier<BlobBackend>> available = isPostgres()
+                ? Map.of(BlobBackendSelector.PG_CHUNKS, pgChunks::get)
+                : Map.of(BlobBackendSelector.GRIDFS, gridFs::get);
+        return new BlobBackendSelector(writeBackend, available);
     }
 
     /** The active attachment store, as the grant backfill sees it. */

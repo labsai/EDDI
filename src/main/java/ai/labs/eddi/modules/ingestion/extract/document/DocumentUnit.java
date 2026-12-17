@@ -39,7 +39,11 @@ package ai.labs.eddi.modules.ingestion.extract.document;
  *            characters of text divided by four, summed over the pages; an
  *            estimate, and an underestimate for pages of pictures
  * @param imageCount
- *            images found in the unit; always 0 until images are extracted
+ *            figures the unit's pages draw — embedded images that are neither
+ *            smaller than 48 pixels on an edge, nor rules, nor repeated across
+ *            the document — counted the first time any agent takes images from
+ *            the document ({@link DocumentManifest#imagesCounted()}); 0 until
+ *            then
  * @param tableCount
  *            tables found in the unit; always 0 until tables are detected
  * @param audioCount

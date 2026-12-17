@@ -48,8 +48,22 @@ public final class DocumentsConfigValidator {
     public static final Set<String> LIVE_KEYS = Set.of(
             // --- WP-0.1: the block exists; no key is available yet ---
             // --- WP-1.2: converseWithAgent(…, attachments) ---
-            "sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth"
-    // --- end WP-1.2 ---
+            "sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth",
+            // --- end WP-1.2 ---
+            // --- WP-2a.6: describeDocument / readDocumentUnit, the split they show ---
+            "structure=OFF", "structure=ON_DEMAND", "split.strategy", "split.pagesPerUnit", "split.maxUnitTokens", "split.minUnitTokens",
+            "split.maxUnits",
+            // --- end WP-2a.6 ---
+            // --- WP-2b.2b: embedded images in a unit's blocks ---
+            "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx",
+            // --- end WP-2b.2b ---
+            // --- WP-2b.3: ordered blocks, AUTO_EXPAND ---
+            "structure=AUTO_EXPAND", "unitForm",
+            // --- end WP-2b.3 ---
+            // --- WP-5a.2: the personal library and its four tools (scopes self and global)
+            // ---
+            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global"
+    // --- end WP-5a.2 ---
     );
 
     /**
@@ -68,7 +82,7 @@ public final class DocumentsConfigValidator {
             Map.entry("tables.image", Set.of("NEVER", "LOW_CONFIDENCE", "ALWAYS")),
             Map.entry("tables.format", Set.of("MARKDOWN", "CSV", "JSON")),
             Map.entry("embeddedFiles.extract", Set.of("NONE")),
-            Map.entry("library.promote", Set.of("TOOL")),
+            Map.entry("library.promote", Set.of("TOOL", "NEVER")),
             Map.entry("library.scopes", Set.of("self", "global", "team")),
             Map.entry("large.onReady", Set.of("NONE", "NOTE")),
             Map.entry("large.summary.images", Set.of("CAPTIONS", "KEY", "ALL")));

@@ -188,7 +188,8 @@
       "toolsAllBuiltIn": "Tous les outils intégrés",
       "toolsMemory": "Mémoire",
       "toolsShowMore": "Afficher {{hidden}} de plus",
-      "toolsShowFewer": "Afficher moins"
+      "toolsShowFewer": "Afficher moins",
+      "noPromptStep": "Cet agent n'a pas d'étape LLM dans son premier workflow, il n'y a donc pas de prompt système à modifier ici."
     },
     "settings": {
       "hitlApprovalPointsNote": "Ces paramètres définissent le comportement d'une approbation. Les points d'une discussion qui en requièrent une se configurent par phase dans le Manager.",

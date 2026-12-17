@@ -177,7 +177,8 @@ class HealthOutcomeEvaluatorTest {
     class Feed {
 
         @Test
-        @DisplayName("the first pass reads the feed from the retention on, judges each conversation and moves the watermark to a minute ago")
+        @DisplayName("the first pass reads the feed from the retention on, one window per query, judges each conversation and moves the "
+                + "watermark to a minute ago")
         void firstPassBackfills() {
             when(turns.conversationsUpdatedBetween(any(), any(), any(), anyInt()))
                     .thenReturn(List.of(new ConversationActivity("c1", NOW.minus(Duration.ofDays(2)))));
@@ -185,7 +186,8 @@ class HealthOutcomeEvaluatorTest {
 
             HealthOutcomeEvaluator.Result result = evaluator.run(NOW.plusSeconds(60));
 
-            verify(turns).conversationsUpdatedBetween(NOW.minus(Duration.ofDays(90)), null, NOW.minus(HealthOutcomeEvaluator.GRACE),
+            Instant oldest = NOW.minus(Duration.ofDays(90));
+            verify(turns).conversationsUpdatedBetween(oldest, null, oldest.plus(HealthOutcomeEvaluator.BACKFILL_WINDOW),
                     HealthOutcomeEvaluator.FEED_PAGE);
             HealthOutcome s = upserted().get(0);
             assertEquals(HealthOutcomes.ASSUMED_RESOLVED, s.outcome());
@@ -196,6 +198,29 @@ class HealthOutcomeEvaluatorTest {
             assertEquals(1, result.conversations());
             assertEquals(1, result.sessions());
             assertEquals(1.0, registry.get(HealthMetrics.OUTCOME_SESSIONS).counter().count());
+        }
+
+        @Test
+        @DisplayName("a feed far behind reads one backfill window per query, window after window within the pass, and the replay no "
+                + "further than the watermark — never everything up to now in one query")
+        void backfillIsReadWindowByWindow() {
+            Instant watermark = NOW.minus(Duration.ofDays(10));
+            cursor = HealthFeedCursor.at(watermark);
+            Instant until = NOW.minus(HealthOutcomeEvaluator.GRACE);
+            when(turns.conversationsUpdatedBetween(any(), any(), any(), anyInt())).thenReturn(List.of());
+
+            evaluator.run(NOW.plusSeconds(60));
+
+            verify(turns).conversationsUpdatedBetween(watermark.minus(Duration.ofMinutes(15)), null, watermark.plusMillis(1),
+                    HealthOutcomeEvaluator.FEED_PAGE);
+            Instant window = watermark;
+            for (int i = 0; i < 10; i++) {
+                Instant to = window.plus(HealthOutcomeEvaluator.BACKFILL_WINDOW);
+                verify(turns).conversationsUpdatedBetween(window, null, to.isBefore(until) ? to : until, HealthOutcomeEvaluator.FEED_PAGE);
+                window = to;
+            }
+            verify(turns, never()).conversationsUpdatedBetween(eq(watermark), isNull(), eq(until), anyInt());
+            assertEquals(HealthFeedCursor.at(until), cursor, "an empty history is crossed in one pass");
         }
 
         @Test
@@ -657,7 +682,8 @@ class HealthOutcomeEvaluatorTest {
                 return List.of();
             }).when(turns).conversationsUpdatedBetween(any(), any(), any(), anyInt());
             evaluator.run(NOW.plusSeconds(60));
-            assertEquals(List.of("due", "feed"), order);
+            assertEquals("due", order.get(0));
+            assertTrue(order.size() > 1 && order.subList(1, order.size()).stream().allMatch("feed"::equals), order.toString());
         }
     }
 
@@ -734,6 +760,47 @@ class HealthOutcomeEvaluatorTest {
                     "the session at 900 runs past the 1,000 rows read");
             assertTrue(upserted().stream().allMatch(s -> s.turns() == 150));
             assertTrue(deleted().isEmpty());
+        }
+
+        @Test
+        @DisplayName("a due session longer than the cap writes nothing and is put back, so it does not head every due page")
+        void overlongDueSessionIsPutBack() {
+            List<HealthTurn> rows = new ArrayList<>();
+            Instant start = NOW.minus(Duration.ofDays(3));
+            for (int i = 0; i < 1_200; i++) {
+                rows.add(turn("c1", i, start.plusSeconds(60L * i), i > 0, false, "user"));
+            }
+            serve(rows);
+            Instant due = NOW.minus(Duration.ofHours(1));
+            HealthOutcome stored = new HealthOutcome("c1", 0, "agent", 1, "user", "api", true, start, start.plusSeconds(600), 1, 0.01, 0, "OPEN",
+                    null, true, LocalDate.ofInstant(start, ZoneOffset.UTC), due, 0, List.of(), start);
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(stored));
+            evaluator.maxRangeTurns(1_000);
+
+            assertEquals(0, evaluator.evaluate("c1", 0));
+
+            verify(outcomes).scheduleDue("c1", List.of(0), NOW.plus(HealthOutcomeEvaluator.DUE_RETRY_MAX));
+            assertTrue(upserted().isEmpty(), "nothing is written for the cut session");
+            assertTrue(deleted().isEmpty(), "the stored row stays");
+        }
+
+        @Test
+        @DisplayName("an over-long session that is not due is left alone")
+        void overlongSessionNotDueIsLeftAlone() {
+            List<HealthTurn> rows = new ArrayList<>();
+            Instant start = NOW.minus(Duration.ofDays(3));
+            for (int i = 0; i < 1_200; i++) {
+                rows.add(turn("c1", i, start.plusSeconds(60L * i), i > 0, false, "user"));
+            }
+            serve(rows);
+            HealthOutcome stored = new HealthOutcome("c1", 0, "agent", 1, "user", "api", true, start, start.plusSeconds(600), 1, 0.01, 0, "OPEN",
+                    null, true, LocalDate.ofInstant(start, ZoneOffset.UTC), NOW.plus(Duration.ofHours(1)), 0, List.of(), start);
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(stored));
+            evaluator.maxRangeTurns(1_000);
+
+            evaluator.evaluate("c1", null);
+
+            verify(outcomes, never()).scheduleDue(eq("c1"), eq(List.of(0)), any());
         }
 
         @Test

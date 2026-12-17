@@ -123,6 +123,14 @@ public class VectorSpaceGuard {
      * clear the flag the other still relies on.
      */
     private final Map<String, Integer> underMaintenance = new ConcurrentHashMap<>();
+    /**
+     * Where each knowledge base's rebuild mark was written, by knowledge base id:
+     * the location a {@code ${vars:…}} store parameter resolved to when the mark
+     * was set. {@link #unmarkRebuilding} puts the previous record back there, not
+     * at whatever the variable names by the time a refused re-embed takes the mark
+     * back.
+     */
+    private final Map<String, Identity> markedAt = new ConcurrentHashMap<>();
 
     /**
      * The key of a knowledge base's re-embed claim in the state store's run table.
@@ -508,7 +516,7 @@ public class VectorSpaceGuard {
             return;
         }
         if ("pgvector".equals(config.getStoreType())) {
-            int declared = declaredPgVectorDimension(config);
+            int declared = declaredPgVectorDimension(variables, config);
             Integer real = realColumnDimension(ragConfigId, config);
             int expected = real != null ? real : declared;
             if (expected > 0 && expected != actual) {
@@ -576,6 +584,14 @@ public class VectorSpaceGuard {
         if (identity == null) {
             return;
         }
+        // The location the mark was written at, not the one the configuration names
+        // now: a store variable changed since would otherwise clear the mark at a store
+        // that was not rebuilt, and leave the rebuilt one marked with nothing tracking
+        // it.
+        Identity marked = markedAt.remove(ragConfigId);
+        if (marked != null) {
+            identity = marked;
+        }
         VectorSpace configured = configured(config);
         // The size first, the model last: the model write is what removes the rebuild
         // mark, so a failure before it leaves the knowledge base refused until the
@@ -601,6 +617,25 @@ public class VectorSpaceGuard {
      *         configuration
      */
     public String markRebuilding(String ragConfigId, RagConfiguration config) {
+        return mark(ragConfigId, config, null);
+    }
+
+    /**
+     * {@link #markRebuilding} for a re-embed that holds the knowledge base's claim:
+     * the mark is committed only while {@code claim} is still the re-embed claim,
+     * in the state store's own write. A re-embed whose claim was reaped and taken
+     * over while it waited — on a grant lookup, a slow store — cannot leave a
+     * completed knowledge base marked as being rebuilt after its successor cleared
+     * the mark.
+     *
+     * @throws IllegalStateException
+     *             when the claim is no longer held; nothing was written
+     */
+    public String markRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String claim) {
+        return mark(ragConfigId, config, claim);
+    }
+
+    private String mark(String ragConfigId, RagConfiguration config, String claim) {
         Identity identity = identityOf(variables, ragConfigId, config);
         if (identity == null) {
             return null;
@@ -612,7 +647,16 @@ public class VectorSpaceGuard {
         String held = previous == null ? "" : previous;
         // A re-embed that did not finish: what it saw before is still the truth.
         String before = isRebuilding(held) ? held.substring(REBUILDING_PREFIX.length()) : held;
-        write(identity.modelKey(), REBUILDING_PREFIX + before);
+        String marked = REBUILDING_PREFIX + before;
+        if (claim == null) {
+            write(identity.modelKey(), marked);
+        } else {
+            if (!stateStore.recordStoreFingerprintUnderClaim(identity.modelKey(), marked, reembedClaimKey(ragConfigId), claim)) {
+                throw new IllegalStateException("the re-embed claim expired and another re-embed took the knowledge base over");
+            }
+            recorded.put(identity.modelKey(), marked);
+        }
+        markedAt.put(ragConfigId, identity);
         return held;
     }
 
@@ -621,11 +665,55 @@ public class VectorSpaceGuard {
      * for a re-embed that was refused before a single vector was removed.
      */
     public void unmarkRebuilding(String ragConfigId, RagConfiguration config, String previous) {
-        Identity identity = identityOf(variables, ragConfigId, config);
-        if (identity == null || previous == null) {
+        // The record that was marked, not the one the configuration names now: a store
+        // variable changed meanwhile would otherwise leave the marked record rebuilding
+        // and write the previous value over another knowledge base location's record.
+        Identity marked = markedAt.remove(ragConfigId);
+        if (previous == null) {
             return;
         }
-        write(identity.modelKey(), previous);
+        String location;
+        if (marked != null) {
+            location = marked.modelKey();
+        } else {
+            Identity identity = identityOf(variables, ragConfigId, config);
+            if (identity == null) {
+                return;
+            }
+            location = identity.modelKey();
+        }
+        write(location, previous);
+    }
+
+    /**
+     * {@link #unmarkRebuilding} for a re-embed that holds the knowledge base's
+     * claim: the previous record is written back only while {@code claim} is still
+     * the re-embed claim, in the state store's own write (see
+     * {@link #markRebuildingUnderClaim}), at the location this re-embed marked. The
+     * tracked entry is dropped only after that write succeeded, and only while it
+     * still names that location, so a re-embed that took the claim over and marked
+     * its own location keeps its mark.
+     *
+     * @return whether the record was put back; {@code false} when the claim is no
+     *         longer held (nothing was written and the tracked entry is kept) or
+     *         nothing is tracked
+     */
+    public boolean unmarkRebuildingUnderClaim(String ragConfigId, RagConfiguration config, String previous, String claim) {
+        if (previous == null) {
+            markedAt.remove(ragConfigId);
+            return false;
+        }
+        Identity marked = markedAt.get(ragConfigId);
+        if (marked == null) {
+            return false;
+        }
+        String location = marked.modelKey();
+        if (!stateStore.recordStoreFingerprintUnderClaim(location, previous, reembedClaimKey(ragConfigId), claim)) {
+            return false;
+        }
+        recorded.put(location, previous);
+        markedAt.remove(ragConfigId, marked);
+        return true;
     }
 
     private static String rebuildingMessage(String ragConfigId) {
@@ -785,23 +873,79 @@ public class VectorSpaceGuard {
         }
     }
 
+    /**
+     * Records the space {@code previous} is configured for, when nothing is
+     * recorded for its location yet — called by an update that changes the
+     * embedding model of a knowledge base in place, <em>before</em> the update is
+     * stored. The record is otherwise only created by the first use, from the
+     * configuration in force then, so a model changed before the first use since
+     * the upgrade was adopted instead of refused, and old and new vectors mixed. A
+     * record or a rebuild mark that exists is left alone: the write is conditional
+     * on the record still being absent, so one that another writer stored since the
+     * read is never replaced.
+     *
+     * <p>
+     * Throws when the record cannot be established, so the caller leaves the old
+     * configuration in force instead of storing a change the guard does not know
+     * about.
+     *
+     * @throws VectorSpaceMismatchException
+     *             when a re-embed holds the rebuild mark
+     * @throws OperatorFailureException
+     *             when the state store cannot be read or written
+     */
+    public void adoptPreviousIfAbsent(String ragConfigId, RagConfiguration previous) {
+        try {
+            Identity identity = identityOf(variables, ragConfigId, previous);
+            if (identity == null) {
+                return;
+            }
+            String current = read(identity.modelKey(), true);
+            if (isRebuilding(current)) {
+                // A re-embed claimed the knowledge base after the caller's check: a model
+                // stored now would be recorded for vectors the old one is still making.
+                throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
+            }
+            if (VectorSpace.decode(current) != null) {
+                return;
+            }
+            VectorSpace before = configured(previous);
+            if (!writeIfAbsent(identity.modelKey(), before.withDimension(null).encode())) {
+                // A record appeared since the read, and stays - unless it is the
+                // rebuild mark of a re-embed that started in between.
+                if (isRebuilding(read(identity.modelKey(), true))) {
+                    throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
+                }
+                return;
+            }
+            LOGGER.infof("Knowledge base %s had no recorded vector space when its embedding model was changed; recorded the previous "
+                    + "one, %s, so the change is refused until the knowledge base is re-embedded", LogSanitizer.sanitize(ragConfigId),
+                    before.describe());
+        } catch (VectorSpaceMismatchException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not record the previous vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
+            throw new OperatorFailureException("The embedding space the knowledge base is configured for now could not be recorded, so "
+                    + "the change of embedding model was not stored: without that record the new model would be adopted and its vectors "
+                    + "mixed with the old ones. Nothing was changed; try again.");
+        }
+    }
+
     private void adopt(String ragConfigId, RagConfiguration config, Identity identity, VectorSpace configured) {
         // The record was seen absent a moment ago, possibly in this node's cache: read
         // it
         // again from the store right before writing, so a rebuild mark or a record
-        // another node wrote meanwhile is not replaced by an ordinary one. (The state
-        // store has no compare-and-set, so a write landing in the few milliseconds
-        // between this read and the write below is not excluded.)
-        String current = null;
-        boolean read = false;
+        // another node wrote meanwhile is not replaced by an ordinary one; the write
+        // below is conditional on the record still being absent, which closes the
+        // window between this read and it.
+        String current;
         try {
             current = read(identity.modelKey(), true);
-            read = true;
         } catch (RuntimeException e) {
-            LOGGER.warnf(e, "Could not record the vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
-        }
-        if (!read) {
-            return;
+            // Not absorbed: a write must not go ahead on a record that could not be read.
+            // (adoptAfterRetrieval, which only follows a search, catches it.)
+            LOGGER.warnf(e, "Could not read the vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
+            throw unreadable();
         }
         if (isRebuilding(current)) {
             refused("maintenance");
@@ -816,10 +960,28 @@ public class VectorSpaceGuard {
             return;
         }
         try {
-            write(identity.modelKey(), configured.withDimension(null).encode());
+            // Conditional: a record another node wrote since the read above is not
+            // replaced.
+            if (!writeIfAbsent(identity.modelKey(), configured.withDimension(null).encode())) {
+                String winner = read(identity.modelKey(), true);
+                if (isRebuilding(winner)) {
+                    refused("maintenance");
+                    throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
+                }
+                VectorSpace recordedByOther = VectorSpace.decode(winner);
+                if (recordedByOther != null && !configured.sameModelAs(recordedByOther)) {
+                    refused("space");
+                    throw new VectorSpaceMismatchException(mismatchMessage(ragConfigId, recordedByOther, configured));
+                }
+                return;
+            }
+        } catch (VectorSpaceMismatchException | OperatorFailureException e) {
+            throw e;
         } catch (RuntimeException e) {
+            // The winning record (or the conditional write itself) could not be read or
+            // made: the write is refused like a fresh read that failed.
             LOGGER.warnf(e, "Could not record the vector space of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
-            return;
+            throw unreadable();
         }
         if (adoptionLogged.add(identity.modelKey())) {
             LOGGER.infof("Knowledge base %s has no recorded vector space (it was created before EDDI tracked it). "
@@ -853,6 +1015,19 @@ public class VectorSpaceGuard {
         recorded.put(key, value);
     }
 
+    /**
+     * Records the value only while nothing is recorded; {@code false}: a record
+     * exists.
+     */
+    private boolean writeIfAbsent(String key, String value) {
+        if (!stateStore.recordStoreFingerprintIfAbsent(key, value)) {
+            recorded.invalidate(key);
+            return false;
+        }
+        recorded.put(key, value);
+        return true;
+    }
+
     private void refused(String reason) {
         if (meterRegistry != null) {
             meterRegistry.counter(REFUSED_METRIC, "reason", reason).increment();
@@ -867,17 +1042,38 @@ public class VectorSpaceGuard {
                 + "/reembed), which removes its vectors and ingests its sources again.";
     }
 
-    private static int declaredPgVectorDimension(RagConfiguration config) {
+    /**
+     * The vector size {@code storeParameters.dimension} declares for a pgvector
+     * knowledge base, global variables resolved as the store factory resolves them
+     * before it parses the value: the default when unset, {@code -1} when it is not
+     * a number.
+     *
+     * @throws OperatorFailureException
+     *             when a variable cannot be resolved now
+     */
+    public int declaredPgVectorDimension(RagConfiguration config) {
+        return declaredPgVectorDimension(variables, config);
+    }
+
+    private static int declaredPgVectorDimension(GlobalVariableResolver resolver, RagConfiguration config) {
         Map<String, String> params = config.getStoreParameters();
         String raw = params == null ? null : params.get("dimension");
+        if (raw != null && resolver != null && raw.contains("${")) {
+            try {
+                raw = resolver.resolveValue(raw);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not resolve storeParameters.dimension of knowledge base '%s': %s",
+                        LogSanitizer.sanitize(config.getName()), LogSanitizer.sanitize(String.valueOf(e.getMessage())));
+                throw unresolved();
+            }
+        }
         if (raw == null || raw.isBlank()) {
             return PGVECTOR_DEFAULT_DIMENSION;
         }
         try {
             return Integer.parseInt(raw.trim());
         } catch (NumberFormatException e) {
-            // A reference that this check cannot resolve; the store's own parsing
-            // reports it.
+            // Not a number even once resolved; the store's own parsing reports it.
             return -1;
         }
     }

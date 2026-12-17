@@ -121,6 +121,23 @@ class SlackDirectMessageTokenTest {
         verify(router, never()).getBotTokenForSigner(any(), any(), any());
     }
 
+    @Test
+    @DisplayName("an @mention in a channel no integration owns gets no help text with the signer's token: the fallback is for DMs")
+    void unownedChannelStaysSilent() throws Exception {
+        when(router.resolveTarget("slack", "C0RANDOM", "can you help?")).thenReturn(null);
+        var event = dm("<@UBOT> can you help?");
+        event.put("channel", "C0RANDOM");
+        event.put("channel_type", "channel");
+        event.put("type", "app_mention");
+
+        handler.handleEventAsync("Ev" + IDS.incrementAndGet(), event, "UBOT", SIGNED_BY_APP_A);
+
+        verify(router, timeout(3000)).resolveTarget("slack", "C0RANDOM", "can you help?");
+        Thread.sleep(200);
+        verify(slackApi, never()).postMessage(eq("Bearer xoxb-signer"), any(), any(), anyString());
+        verify(router, never()).getBotTokenForSigner(any(), any(), any());
+    }
+
     private static Map<String, Object> dm(String text) {
         var event = new HashMap<String, Object>();
         event.put("type", "message");

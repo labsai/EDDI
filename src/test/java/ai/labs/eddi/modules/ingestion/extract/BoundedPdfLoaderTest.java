@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.io.RandomAccessReadBuffer;
@@ -69,6 +70,16 @@ public class BoundedPdfLoaderTest {
                 () -> new PdfStructureExtractor().manifest(XREF_STREAM_BOMB, "ref", SplitConfig.defaults(),
                         ExtractionLimits.defaults())));
         assertTrue(structure.getMessage().contains("declares more than"), structure.getMessage());
+    }
+
+    @Test
+    @DisplayName("the bomb is refused when a unit's blocks are read, too")
+    void xrefStreamBombThroughBlocks() {
+        var extractor = new PdfStructureExtractor();
+        var unit = extractor.manifest(PdfFixtures.plain(2), "root-1", SplitConfig.defaults(), ExtractionLimits.defaults()).units().getFirst();
+        var blocks = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(UnreadableDocumentException.class,
+                () -> extractor.blocks(XREF_STREAM_BOMB, unit, BlockOptions.textOnly(), ExtractionLimits.defaults())));
+        assertTrue(blocks.getMessage().contains("declares more than"), blocks.getMessage());
     }
 
     @ParameterizedTest(name = "lenient = {0}")

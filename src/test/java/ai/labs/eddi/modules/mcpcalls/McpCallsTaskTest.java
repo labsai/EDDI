@@ -20,6 +20,7 @@ import ai.labs.eddi.modules.llm.impl.McpToolProviderManager;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.impl.McpToolProviderManager.McpToolsResult;
 import ai.labs.eddi.modules.mcpcalls.impl.McpCallsTask;
+import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.junit.jupiter.api.BeforeEach;
@@ -129,11 +130,11 @@ class McpCallsTaskTest {
         void execute_noToolsDiscovered_returnsEarly() throws LifecycleException {
             MemoryContext ctx = TestMemoryFactory.createWithActions(List.of("trigger"));
             McpCallsConfiguration config = createConfigWithCall("trigger", "myTool");
-            when(mcpToolProviderManager.discoverTools(anyList())).thenReturn(null);
+            when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(null);
 
             task.execute(ctx.memory(), config);
 
-            verify(mcpToolProviderManager).discoverTools(anyList());
+            verify(mcpToolProviderManager).discoverTools(anyList(), any());
             verifyNoInteractions(memoryItemConverter);
         }
 
@@ -143,7 +144,7 @@ class McpCallsTaskTest {
             MemoryContext ctx = TestMemoryFactory.createWithActions(List.of("unrelated_action"));
             McpCallsConfiguration config = createConfigWithCall("specific_action", "myTool");
             McpToolsResult toolsResult = createToolsResult("myTool");
-            when(mcpToolProviderManager.discoverTools(anyList())).thenReturn(toolsResult);
+            when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(toolsResult);
             when(memoryItemConverter.convert(ctx.memory())).thenReturn(new HashMap<>());
 
             task.execute(ctx.memory(), config);
@@ -156,15 +157,20 @@ class McpCallsTaskTest {
         @DisplayName("executes tool on matching action")
         void execute_matchingAction_executesTool() throws Exception {
             MemoryContext ctx = TestMemoryFactory.createWithActions(List.of("trigger"));
+            String agentId = "0123456789abcdef01234567";
+            when(ctx.memory().getAgentId()).thenReturn(agentId);
             McpCallsConfiguration config = createConfigWithCall("trigger", "myTool");
             McpToolsResult toolsResult = createToolsResult("myTool");
-            when(mcpToolProviderManager.discoverTools(anyList())).thenReturn(toolsResult);
+            // Only the conversation's own agent gets the tools: an access for no agent,
+            // or one outside agent grants, would skip the secret grant check.
+            when(mcpToolProviderManager.discoverTools(anyList(), eq(SecretAccess.agent(agentId)))).thenReturn(toolsResult);
             when(memoryItemConverter.convert(ctx.memory())).thenReturn(new HashMap<>());
             when(jsonSerialization.serialize(anyMap())).thenReturn("{}");
             when(toolsResult.executors().get("myTool").execute(any(), any())).thenReturn("result");
 
             task.execute(ctx.memory(), config);
 
+            verify(mcpToolProviderManager).discoverTools(anyList(), eq(SecretAccess.agent(agentId)));
             verify(toolsResult.executors().get("myTool")).execute(any(), any());
         }
 
@@ -174,7 +180,7 @@ class McpCallsTaskTest {
             MemoryContext ctx = TestMemoryFactory.createWithActions(List.of("any_action"));
             McpCallsConfiguration config = createConfigWithCall("*", "myTool");
             McpToolsResult toolsResult = createToolsResult("myTool");
-            when(mcpToolProviderManager.discoverTools(anyList())).thenReturn(toolsResult);
+            when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(toolsResult);
             when(memoryItemConverter.convert(ctx.memory())).thenReturn(new HashMap<>());
             when(jsonSerialization.serialize(anyMap())).thenReturn("{}");
             when(toolsResult.executors().get("myTool").execute(any(), any())).thenReturn("done");
@@ -191,7 +197,7 @@ class McpCallsTaskTest {
             McpCallsConfiguration config = createConfigWithCall("trigger", "blockedTool");
             config.setToolsWhitelist(List.of("allowedTool")); // blockedTool not in whitelist
             McpToolsResult toolsResult = createToolsResult("blockedTool");
-            when(mcpToolProviderManager.discoverTools(anyList())).thenReturn(toolsResult);
+            when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(toolsResult);
             when(memoryItemConverter.convert(ctx.memory())).thenReturn(new HashMap<>());
 
             task.execute(ctx.memory(), config);
@@ -206,7 +212,7 @@ class McpCallsTaskTest {
             McpCallsConfiguration config = createConfigWithCall("trigger", "blockedTool");
             config.setToolsBlacklist(List.of("blockedTool"));
             McpToolsResult toolsResult = createToolsResult("blockedTool");
-            when(mcpToolProviderManager.discoverTools(anyList())).thenReturn(toolsResult);
+            when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(toolsResult);
             when(memoryItemConverter.convert(ctx.memory())).thenReturn(new HashMap<>());
 
             task.execute(ctx.memory(), config);
@@ -226,7 +232,7 @@ class McpCallsTaskTest {
             config.setMcpCalls(List.of(call));
 
             McpToolsResult toolsResult = createToolsResult("myTool");
-            when(mcpToolProviderManager.discoverTools(anyList())).thenReturn(toolsResult);
+            when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(toolsResult);
             when(memoryItemConverter.convert(ctx.memory())).thenReturn(new HashMap<>());
 
             task.execute(ctx.memory(), config);

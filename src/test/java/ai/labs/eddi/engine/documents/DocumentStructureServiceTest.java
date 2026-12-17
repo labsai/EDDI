@@ -203,6 +203,16 @@ class DocumentStructureServiceTest {
         }
 
         @Test
+        void aPdfAboveTheMemoryGuard_isReportedAsTooLarge_notAsNotFound() throws Exception {
+            doThrow(new IAttachmentStore.AttachmentTooLargeForMemoryException(50_000_000L, 20_971_520L)).when(store).load(PDF, OWNER);
+
+            SelectorException e = assertThrows(SelectorException.class, () -> service.manifest(PDF, OWNER, SplitConfig.defaults()));
+
+            assertEquals(Reason.UNREADABLE, e.reason());
+            assertTrue(e.getMessage().contains("too large"), e.getMessage());
+        }
+
+        @Test
         void withoutAStore_isNotFound() {
             var none = new DocumentStructureService((IAttachmentStore) null, extractor, null);
             assertEquals(Reason.NOT_FOUND, assertThrows(SelectorException.class, () -> none.manifest(PDF, OWNER, null)).reason());
@@ -314,10 +324,11 @@ class DocumentStructureServiceTest {
     }
 
     @Test
-    void deploymentSplit_isTheBuiltInDefaultWhileNoSplitKeyIsLive() {
+    void deploymentSplit_followsTheOperatorDefaults_nowThatSplitKeysAreLive() {
         var settings = DocumentSettings.of(Map.of("split.pagesPerUnit", "3"), DocumentBounds.none());
         var s = new DocumentStructureService(store, extractor, settings);
 
-        assertEquals(SplitConfig.defaults(), s.deploymentSplit());
+        assertEquals(new SplitConfig(SplitStrategy.AUTO, 3, 12_000, 500, 60), s.deploymentSplit());
+        assertEquals(SplitConfig.defaults(), new DocumentStructureService(store, extractor, DocumentSettings.none()).deploymentSplit());
     }
 }

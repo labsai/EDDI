@@ -58,6 +58,16 @@ class ObservableStreamingChatModel implements StreamingChatModel {
     private final boolean logResponses;
     private final List<ChatModelListener> listeners;
 
+    /** Whether requests are logged; for tests of the registry's wiring. */
+    boolean logsRequests() {
+        return logRequests;
+    }
+
+    /** Whether responses are logged; for tests of the registry's wiring. */
+    boolean logsResponses() {
+        return logResponses;
+    }
+
     ObservableStreamingChatModel(StreamingChatModel delegate, String modelType, boolean logRequests, boolean logResponses,
             ChatModelListener telemetryListener) {
         this(delegate, modelType, logRequests, logResponses, telemetryListener, null);
@@ -248,6 +258,13 @@ class ObservableStreamingChatModel implements StreamingChatModel {
             @Override
             public void onCompleteToolCall(CompleteToolCall completeToolCall) {
                 handler.onCompleteToolCall(completeToolCall);
+            }
+
+            // A provider event langchain4j does not map (Bedrock's tool-call input
+            // deltas, for one) still shows the stream is alive.
+            @Override
+            public void onUnmappedRawEvent(Object rawEvent) {
+                handler.onUnmappedRawEvent(rawEvent);
             }
 
             private void accumulate(String partialResponse) {

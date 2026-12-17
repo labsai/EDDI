@@ -41,6 +41,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.health.HealthTurnRecorder;
+import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
@@ -684,9 +685,10 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
 
         /**
-         * Whether the caller had stopped waiting by {@code nowEpochMs}. Asked once,
-         * when the queued turn is about to run; a {@code true} answer marks the turn as
-         * {@linkplain #wasDroppedForCaller() dropped for its caller}.
+         * Whether the caller had stopped waiting by {@code nowEpochMs}. Asked when the
+         * queued turn is about to run, and once more when it has been registered as in
+         * flight (the store reads between the two take time); a {@code true} answer
+         * marks the turn as {@linkplain #wasDroppedForCaller() dropped for its caller}.
          */
         boolean callerHasGivenUp(long nowEpochMs) {
             long givesUpAt = callerGivesUpAtEpochMs;
@@ -770,6 +772,13 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     @Override
     public ConversationResult startConversation(Environment environment, String agentId, String userId, Map<String, Context> context)
+            throws AgentNotReadyException, ResourceStoreException, ResourceNotFoundException {
+        return startConversation(environment, agentId, userId, context, false);
+    }
+
+    @Override
+    public ConversationResult startConversation(Environment environment, String agentId, String userId, Map<String, Context> context,
+                                                boolean startedByAdminSchedule)
             throws AgentNotReadyException, ResourceStoreException, ResourceNotFoundException {
 
         long startTime = System.nanoTime();
@@ -864,7 +873,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             var conversationMemory = conversation.getConversationMemory();
             conversationMemory.setResolutionProvenance(resolutionPrincipal.provenance());
             conversationMemory.setOrigin(resolutionPrincipal.origin());
-            ConversationContinuations.recordBookingCaller(conversationMemory, startCaller);
+            ConversationContinuations.recordBookingCaller(conversationMemory, startCaller, false, startedByAdminSchedule);
             conversationMemory.setToolCeiling(resolutionPrincipal.toolCeiling());
             // Settle point of the CONVERSATION_START turn, which runs inline and never
             // reaches admitTurn's completion callback (an LLM greeting costs too).
@@ -896,6 +905,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             cacheConversationState(conversationId, conversationMemory.getConversationState());
             if (conversationMemory.getConversationState() == ConversationState.AWAITING_HUMAN) {
                 counterHitlPause.increment();
+                commitStartPausePlan(conversationId, conversationMemory, environment);
                 conversationHitlService.scheduleHitlTimeout(conversationId, conversationMemory);
             }
             var conversationUri = createURI(RESOURCE_URI, conversationId);
@@ -934,6 +944,52 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
             releaseTurn(startTurn);
             recordMetrics(timerConversationStart, counterConversationStart, startTime);
+        }
+    }
+
+    /**
+     * Binds a pause raised by the CONVERSATION_START turn to the conversation it
+     * was just stored as.
+     * <p>
+     * The pause bookmark is written before the first store, and the plan hash in it
+     * covers the conversation id, which only that store creates. Hashed without the
+     * id, the pause could never be decided: every approve, reject and timeout
+     * re-derives the hash from the loaded conversation, gets another value and is
+     * refused as "plan changed". So the hash is committed again with the id and the
+     * document written a second time, before the timeout is armed and before anyone
+     * is told the conversation exists.
+     * <p>
+     * If that write does not land, the conversation is discarded and the start
+     * fails: a pause nobody can decide is worse than no conversation.
+     */
+    private void commitStartPausePlan(String conversationId, IConversationMemory conversationMemory, Environment environment)
+            throws ResourceStoreException {
+        boolean stored;
+        try {
+            HitlPlanHash.commit(conversationMemory, conversationId);
+            stored = conversationStepRunner.storeStartPause(conversationId, conversationMemory, environment);
+        } catch (ResourceStoreException | RuntimeException e) {
+            discardUnboundStartPause(conversationId, conversationMemory);
+            throw e;
+        }
+        if (!stored) {
+            discardUnboundStartPause(conversationId, conversationMemory);
+            throw new ResourceStoreException(
+                    "Could not bind the approval raised by the first turn to its conversation: the stored conversation changed in between");
+        }
+    }
+
+    private void discardUnboundStartPause(String conversationId, IConversationMemory conversationMemory) {
+        LOGGER.errorf("Could not store the plan hash of the pause on the first turn of conversation %s — discarding the conversation",
+                sanitize(conversationId));
+        // The greeting's long-term memories go with it, as when the descriptor fails.
+        conversationStepRunner.discardDeferredWork(conversationMemory);
+        try {
+            conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
+            conversationStateCache.remove(conversationId);
+        } catch (Exception cleanupFailure) {
+            LOGGER.errorf(cleanupFailure, "Could not discard conversation %s after its first-turn pause could not be bound",
+                    sanitize(conversationId));
         }
     }
 
@@ -1740,7 +1796,7 @@ public class ConversationService implements IConversationService, UserErasurePar
     void recordBookingCaller(IConversationMemory memory, InputData inputData) {
         if (callerIdentityContext != null) {
             ConversationContinuations.recordBookingCaller(memory, callerIdentityContext.current(),
-                    inputData != null && inputData.getContinuationNumber() != null);
+                    inputData != null && inputData.getContinuationNumber() != null, inputData != null && inputData.isStartedByAdminSchedule());
         }
     }
 
@@ -2159,6 +2215,11 @@ public class ConversationService implements IConversationService, UserErasurePar
                         "Conversation is awaiting human approval — a reviewer must resolve it via"
                                 + " POST /agents/" + conversationId + "/resume (or cancel) before new input is accepted");
             }
+            if (rerunOnly && conversationMemory.getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
+                throw new NothingToRerunException("The last turn of conversation " + conversationId + " was interrupted. An interrupted"
+                        + " turn usually stores nothing, so a rerun would repeat the turn before it; rerun is refused in this state."
+                        + " Send the message again instead.");
+            }
 
             // S6: a conversation already over eddi.conversations.max-document-bytes cannot
             // store another turn. Refused here, before the pipeline, instead of after every
@@ -2403,7 +2464,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             releaseTurn(admittedTurn);
             throw e;
         } catch (AgentMismatchException | AgentNotReadyException | ConversationEndedException | IllegalArgumentException
-                | ConversationTooLargeException e) {
+                | NothingToRerunException | ConversationTooLargeException e) {
             // IllegalArgumentException: a malformed conversation id, refused by the store
             // before any lookup. A client mistake (the REST layer answers 400), not a
             // fault worth an ERROR stack trace.
@@ -3460,6 +3521,9 @@ public class ConversationService implements IConversationService, UserErasurePar
         String conversationId = memory.getConversationId();
         AgentConfiguration.UserMemoryConfig config = memory.getUserMemoryConfig();
         List<String> groupIds = ConversationGroups.resolveGroupIds(memory, groupMembershipCheck());
+        // What an undo or redo writes back is this conversation's value, with its taint
+        // (UserMemoryEntry#origin), as the turn itself would have written it.
+        String origin = TurnOrigin.ofConversation(memory.getOrigin(), userId);
         changes.forEach((key, beforeAfter) -> {
             Property stored = revert ? beforeAfter[1] : beforeAfter[0];
             Property target = revert ? beforeAfter[0] : beforeAfter[1];
@@ -3498,12 +3562,13 @@ public class ConversationService implements IConversationService, UserErasurePar
                         Object value = UserMemoryEntry.fromProperty(target, userId, agentId, null, Visibility.self).value();
                         userMemoryStore.upsert(new UserMemoryEntry(current.id(), userId, key, value, current.category(), visibility,
                                 current.sourceAgentId(), groups, conversationId, false, current.accessCount(), current.createdAt(),
-                                current.updatedAt(), agentId));
+                                current.updatedAt(), agentId).withOrigin(origin));
                     } else if (sameKey.stream().noneMatch(e -> (e.visibility() == Visibility.global) == (visibility == Visibility.global))) {
                         // The entry moves between the shared global row and this agent's
                         // row, which are different documents.
                         userMemoryStore.deleteEntry(current.id());
-                        userMemoryStore.upsert(UserMemoryEntry.fromProperty(target, userId, agentId, conversationId, visibility, groups));
+                        userMemoryStore.upsert(UserMemoryEntry.fromProperty(target, userId, agentId, conversationId, visibility, groups)
+                                .withOrigin(origin));
                     }
                     // else: an entry this step did not write already sits where the value
                     // would go — leave both rather than overwrite it.
@@ -3512,7 +3577,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                     // nothing has taken its place.
                     Visibility visibility = restoredVisibility(target, config, groupIds, Visibility.self);
                     userMemoryStore.upsert(UserMemoryEntry.fromProperty(target, userId, agentId, conversationId, visibility,
-                            visibility == Visibility.group ? groupIds : List.of()));
+                            visibility == Visibility.group ? groupIds : List.of()).withOrigin(origin));
                 }
             } catch (Exception e) {
                 LOGGER.warnf("Could not %s long-term property '%s' for conversation %s: %s", revert ? "revert" : "re-apply",
@@ -3883,9 +3948,16 @@ public class ConversationService implements IConversationService, UserErasurePar
      * really was ended (an end raises the same cancel flag). The caller was told
      * the conversation had ended while the next turn was accepted. Report what the
      * store will hold instead.
+     * <p>
+     * A cancel that lands while a task runs (the streamed model call is stopped at
+     * once) makes the task throw, and the turn ends {@code ERROR} instead. That is
+     * the cancel's own consequence, not a failure: the step runner discards the
+     * turn and records {@code EXECUTION_INTERRUPTED} all the same, so it is
+     * reported as such too, without the error the stop produced.
      */
     void reportCancelledTurnAsInterrupted(String conversationId, IConversationMemory memory, SimpleConversationMemorySnapshot snapshot) {
-        if (!memory.isCancelled() || snapshot.getConversationState() != ConversationState.ENDED) {
+        ConversationState state = snapshot.getConversationState();
+        if (!memory.isCancelled() || state != ConversationState.ENDED && state != ConversationState.ERROR) {
             return;
         }
         ConversationState stored;
@@ -3894,9 +3966,10 @@ public class ConversationService implements IConversationService, UserErasurePar
         } catch (RuntimeException e) {
             stored = null;
         }
-        if (stored != ConversationState.ENDED) {
-            snapshot.setConversationState(ConversationState.EXECUTION_INTERRUPTED);
+        if (state == ConversationState.ERROR) {
+            snapshot.setError(null);
         }
+        snapshot.setConversationState(stored == ConversationState.ENDED ? ConversationState.ENDED : ConversationState.EXECUTION_INTERRUPTED);
     }
 
     IAgent getAgent(Environment environment, String agentId, Integer agentVersion) throws ServiceException, IllegalAccessException {
@@ -3910,11 +3983,36 @@ public class ConversationService implements IConversationService, UserErasurePar
             // conversations can move on, while a resume must still finish on the version
             // that paused it. Refusing those would strand every pending approval of the
             // previous version at the next deploy.
+            //
+            // But never an agent that was deleted. A delete tombstones the current
+            // version only and an older one stays readable from history, so the
+            // deletion is checked here rather than left to the version read.
+            if (isDeleted(agentId)) {
+                LOGGER.infof("Agent %s was deleted: its version %s is not deployed again for an existing conversation", sanitize(agentId),
+                        agentVersion);
+                return null;
+            }
             agentFactory.deployAgent(environment, agentId, agentVersion, null);
             agent = agentFactory.getAgent(environment, agentId, agentVersion);
         }
 
         return agent;
+    }
+
+    /**
+     * Whether the agent has no current version any more, which is what a delete
+     * leaves behind (soft or permanent). A store that cannot answer is not a
+     * delete: the deploy that follows fails on the same store by itself.
+     */
+    private boolean isDeleted(String agentId) {
+        try {
+            agentStore.getCurrentResourceId(agentId);
+            return false;
+        } catch (ResourceNotFoundException e) {
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     // ─── Turn execution ───

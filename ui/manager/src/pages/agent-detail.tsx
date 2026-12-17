@@ -10,7 +10,7 @@ import { RequestAccessPanel } from "@/components/workspaces/request-access-panel
 import { isForbidden } from "@/lib/access";
 import { AgentTestsSection } from "@/components/agent-tests/agent-tests-section";
 import { AgentHealthPanel } from "@/components/health/agent-health-panel";
-import { useState, useEffect, useCallback, useMemo, useId, useRef } from "react";
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useBrand } from "@eddi/app-kit/hooks/use-brand";
 import { deployedEnvironments, isLiveAtRequestedVersion, preferredChatEnvironment } from "@eddi/app-kit/lib/deployment-environments";
@@ -105,6 +105,7 @@ import {
   HitlConfigSection,
   ChannelsSection,
 } from "@/components/editors/agent-config-sections";
+import { afterCommit, commitFocusedField } from "@/lib/commit-focused-field";
 
 /* ─── Status icons (labels resolved via i18n in component) ─── */
 const statusIcons = {
@@ -118,6 +119,9 @@ const envLabels: Record<string, string> = {
   production: "agentDetail.envProduction",
   test: "agentDetail.envTest",
 };
+
+/** A keyboard save typed in a dialog belongs to the dialog, not to the agent behind it. */
+const PAGE_DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
 
 /* ─── Main page ─── */
 export function AgentDetailPage() {
@@ -314,6 +318,10 @@ export function AgentDetailPage() {
   // ── Draft ──
   /** Whether the HITL section holds a value (email recipients, Slack name, approval context) that cannot be saved (see `HitlConfigSection`). */
   const [hitlNotifyInvalid, setHitlNotifyInvalid] = useState(false);
+  /** Whether the approval-timeout box holds text that cannot be saved (see `HitlConfigSection`). */
+  const [hitlTimeoutInvalid, setHitlTimeoutInvalid] = useState(false);
+  /** Whether a tool approval rule holds a value that cannot be saved (see `ToolApprovalsEditor`). */
+  const [hitlToolApprovalsInvalid, setHitlToolApprovalsInvalid] = useState(false);
   const editable = draft ?? agent;
   // An unsavable value typed into the HITL section (a Slack name with '|', bad email
   // recipients) is not in `draft`, but it is an unsaved edit all the same: it must
@@ -389,6 +397,24 @@ export function AgentDetailPage() {
       );
       return false;
     }
+    if (hitlTimeoutInvalid) {
+      toast.error(
+        t(
+          "agentDetail.hitlTimeoutFixBeforeSave",
+          "Enter the approval timeout as an ISO-8601 duration (for example PT15M), or choose a policy without a timeout, before saving.",
+        ),
+      );
+      return false;
+    }
+    if (hitlToolApprovalsInvalid) {
+      toast.error(
+        t(
+          "agentDetail.toolApprovalsFixBeforeSave",
+          "Fix the tool approval field marked in red (for example the timeout, as an ISO-8601 duration such as PT15M) before saving.",
+        ),
+      );
+      return false;
+    }
     if (ratingInvalid) {
       toast.error(t("agentDetail.rating.invalid", "Fix the highlighted fields in Ratings before saving."));
       return false;
@@ -440,6 +466,8 @@ export function AgentDetailPage() {
     ceilingInvalid,
     continuationInvalid,
     hitlNotifyInvalid,
+    hitlTimeoutInvalid,
+    hitlToolApprovalsInvalid,
     ratingInvalid,
   ]);
 
@@ -463,18 +491,45 @@ export function AgentDetailPage() {
   // blocker asks, and offers Save & leave because this page can save on demand.
   useUnsavedChangesGuard(isDirty, { onSave: saveDraft });
 
-  // Ctrl/Cmd+S saves while there is something to save.
+  // Ctrl/Cmd+S saves while there is something to save — after the focused
+  // field has committed what is typed in it (commitFocusedField): a draft held
+  // until blur, a tool-approval pattern for one, was otherwise left out of the
+  // save. The draft may only become dirty with that commit, so the shortcut is
+  // always listened for and decides from the render that follows.
+  //
+  // Only for this page's own fields: focus in an open dialog (inline in the
+  // page or portalled out of it) or in the chat drawer's composer (outside it) is
+  // not the agent editor, and a Ctrl+S there must neither move that field's
+  // focus nor save the agent behind it. With nothing focused (the body), the
+  // page saves unless a dialog is open.
+  const pageRootRef = useRef<HTMLDivElement>(null);
+  const latestSave = useRef({ isDirty, isSaving, saveDraft });
+  useLayoutEffect(() => {
+    latestSave.current = { isDirty, isSaving, saveDraft };
+  });
   useEffect(() => {
-    if (!isDirty) return;
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
+        const root = pageRootRef.current;
+        if (!root) return;
+        const target = e.target instanceof Element ? e.target : document.activeElement;
+        const onBody = !target || target === document.body || target === document.documentElement;
+        if (onBody) {
+          if (document.querySelector(PAGE_DIALOG_SELECTOR)) return;
+        } else if (!root.contains(target) || target.closest(PAGE_DIALOG_SELECTOR)) {
+          return;
+        }
         e.preventDefault();
-        if (!isSaving) void saveDraft();
+        commitFocusedField(root);
+        afterCommit(() => {
+          const latest = latestSave.current;
+          if (latest.isDirty && !latest.isSaving) void latest.saveDraft();
+        });
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isDirty, isSaving, saveDraft]);
+  }, []);
 
   /**
    * Grant-aware, waited deploy: a restricted vault key this agent is not
@@ -733,7 +788,7 @@ export function AgentDetailPage() {
     : undefined;
 
   return (
-    <div className="space-y-6">
+    <div ref={pageRootRef} className="space-y-6">
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-2">
@@ -1310,6 +1365,8 @@ export function AgentDetailPage() {
         disabled={sectionsDisabled}
         modified={touched("hitlConfig")}
         onValidityChange={setHitlNotifyInvalid}
+        onTimeoutValidityChange={setHitlTimeoutInvalid}
+        onToolApprovalsValidityChange={setHitlToolApprovalsInvalid}
       />
 
       {/* Channel Connectors */}

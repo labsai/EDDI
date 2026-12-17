@@ -174,6 +174,16 @@ final class AbandonableStreamCall implements StreamingChatResponseHandler {
         touch();
     }
 
+    /**
+     * Any provider event counts as activity, mapped or not: Bedrock reports a tool
+     * call's argument deltas only as unmapped raw events, and a round that spends
+     * longer than the idle limit writing a long argument is not idle.
+     */
+    @Override
+    public void onUnmappedRawEvent(Object rawEvent) {
+        touch();
+    }
+
     @Override
     public void onCompleteResponse(ChatResponse completeResponse) {
         end(completeResponse, null);

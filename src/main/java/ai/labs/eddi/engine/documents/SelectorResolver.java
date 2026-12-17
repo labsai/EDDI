@@ -48,6 +48,15 @@ public final class SelectorResolver {
     private SelectorResolver() {
     }
 
+    /**
+     * Whether {@code unit} is written as a unit label ({@code u3}, {@code u3.1}) —
+     * its form only; whether a document has that unit is known only from its
+     * manifest.
+     */
+    public static boolean isUnitLabel(String unit) {
+        return unit != null && UNIT.matcher(unit).matches();
+    }
+
     /** What the resolver needs to know of the document, asked only when needed. */
     public interface DocumentFacts {
         /** The document's page count. */

@@ -322,6 +322,12 @@ public class McpConversationTools {
         var files = McpAttachmentArguments.parse(attachments, true, maxAttachmentBytes);
         if (files.isRefused())
             return errorJson(files.error(), "BAD_REQUEST", null);
+        // A conversation about to be created owns no file and holds no grant: a
+        // storageRef could never be read there, and would be dropped silently.
+        if ((conversationId == null || conversationId.isBlank()) && McpAttachmentArguments.hasStorageRef(files))
+            return errorJson("A storageRef names a file of an existing conversation; a new conversation can read none. "
+                    + "Pass that conversation's conversationId, or send the file inline (data + mimeType) or by url.", "BAD_REQUEST",
+                    null);
         // O4: hoist convId out of the try so a freshly-created conversation id is
         // still in scope for the catch — otherwise a skip/pause after auto-creation
         // would report the (nullable) method arg and lose the real id.
@@ -610,7 +616,7 @@ public class McpConversationTools {
             requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
         }
         try {
-            int limitInt = limit != null ? limit : 50;
+            int limitInt = clampLimit(limit, 50, MAX_PAGE_SIZE);
             String agentFilter = (agentId != null && !agentId.isBlank()) ? agentId : null;
             String levelFilter = (level != null && !level.isBlank()) ? level.toUpperCase() : null;
 
@@ -658,7 +664,7 @@ public class McpConversationTools {
             // costs — at least as sensitive as the transcript itself.
             conversationAccessGuard.requireConversationOwner(conversationId);
 
-            int limitInt = limit != null ? limit : 20;
+            int limitInt = clampLimit(limit, 20, MAX_PAGE_SIZE);
             List<AuditEntry> entries = auditStore.getAuditTrail(conversationId, 0, limitInt);
 
             var result = new LinkedHashMap<String, Object>();
@@ -1004,7 +1010,8 @@ public class McpConversationTools {
                     // The trigger still exists but now routes to an agent this caller may
                     // not use. Refuse, but keep the mapping: it is not stale, and deleting
                     // it would destroy the user's standing conversation over a sharing change.
-                    throw new RuntimeException("Agent trigger for intent '" + intent + "' is not available to you");
+                    // Caller-facing: a sharing refusal, not an internal error to log as one.
+                    throw new CallerFacingException("Agent trigger for intent '" + intent + "' is not available to you");
                 }
                 if (triggerEx instanceof IResourceStore.ResourceNotFoundException) {
                     userConversationStore.deleteUserConversation(intent, userId);

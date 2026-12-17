@@ -31,10 +31,12 @@ import java.util.List;
  * the least recently accessed are evicted to make room instead of
  * refusing.</li>
  * </ul>
- * Text kinds and slices are exempt from owner quotas so that reading a file —
- * possibly by a grantee, possibly driven by an injected prompt — can never use
- * up its owner's upload quota. No derived blob counts toward a file-count
- * quota. A limit of zero or less disables that limit.
+ * Text kinds and slices are exempt from owner quotas, so reading a file's text
+ * or slices — possibly by a grantee, possibly driven by an injected prompt —
+ * never uses up its owner's upload quota. Media views are charged to the root's
+ * owner whoever extracts them, a grantee included, within the per-source media
+ * caps. No derived blob counts toward a file-count quota. A limit of zero or
+ * less disables that limit.
  *
  * @since 6.8.0
  */

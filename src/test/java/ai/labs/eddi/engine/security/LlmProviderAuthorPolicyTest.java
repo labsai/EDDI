@@ -24,6 +24,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -62,6 +63,22 @@ class LlmProviderAuthorPolicyTest {
 
     private LlmProviderAuthorPolicy asEditor() {
         return policy(editor, true, List.of("bedrock", "gemini-vertex", "oracle-genai", "jlama"), false, null);
+    }
+
+    @Test
+    @DisplayName("refusesNewProvider and refusesNewContentLogging answer as requireMayAuthor would for a new configuration")
+    void refusalsForANewConfiguration() {
+        var policy = asEditor();
+        assertTrue(policy.refusesNewProvider(" Bedrock ", false));
+        assertThrows(ForbiddenException.class, () -> policy.requireMayAuthor(task("bedrock", "\"modelId\":\"m\""), null, "langchain"));
+        assertFalse(policy.refusesNewProvider("bedrock", true), "an administrator");
+        assertFalse(policy.refusesNewProvider("anthropic", false), "not restricted");
+        assertFalse(policy(editor, false, List.of("bedrock"), false, null).refusesNewProvider("bedrock", false), "authorization off");
+
+        assertTrue(policy.refusesNewContentLogging(false));
+        assertFalse(policy.refusesNewContentLogging(true));
+        assertFalse(policy(editor, true, List.of("bedrock"), true, null).refusesNewContentLogging(false), "editors allowed");
+        assertFalse(policy(editor, false, List.of("bedrock"), false, null).refusesNewContentLogging(false), "authorization off");
     }
 
     private static String task(String type, String parameters) {

@@ -14,17 +14,24 @@ import java.util.function.LongSupplier;
 /**
  * Rate limits of the public owner report endpoint, per node: token buckets that
  * refill continuously. They are arranged so that requests with tokens that lead
- * nowhere can never use up the capacity of the links that exist.
+ * nowhere can never use up the capacity of a link already being read (the
+ * shared lookup bucket is the one limit they share with a link's first read on
+ * this node, see below).
  * <ul>
  * <li><b>Lookups of unknown tokens</b> are charged <em>before</em> the database
  * lookup, to two buckets: {@value #CLIENT_LOOKUPS_PER_MINUTE} a minute per
  * client address and {@value #LOOKUPS_PER_MINUTE} a minute across all clients.
  * A token that turns out to belong to a live link gets both back
  * ({@link #found}), and a token hash found within the last
- * {@value #KNOWN_MINUTES} minutes is not charged to them — so a scan exhausting
- * these buckets costs at most that many database lookups and blocks only the
- * <em>first</em> read of a link on this node, never a link already being read.
- * Guessing a 256-bit token is hopeless anyway.</li>
+ * {@value #KNOWN_MINUTES} minutes is not charged to them, so these buckets
+ * bound the database lookups that unknown tokens cost. The shared one is per
+ * node, not per client: while it is used up, the <em>first</em> read on this
+ * node of a link not found here recently is refused too; a link already being
+ * read is not.</li>
+ * <li><b>Hashes found missing</b> are remembered for {@value #MISSED_MINUTES}
+ * minutes (at most {@value #MISSED_HASHES}), and answered as not found without
+ * a lookup and without charging anything ({@link #recentlyMissed}): an unknown
+ * token sent again is not charged again.</li>
  * <li><b>Per link</b>: {@value #PER_LINK_PER_MINUTE} reads a minute — an owner
  * reloading a page is far below it; a script hammering one link is not. For a
  * known hash it is charged <em>before</em> the database lookup (the lookup is
@@ -49,6 +56,8 @@ public class HealthReportRateLimiter {
     static final int LOOKUPS_PER_MINUTE = 60;
     static final int CLIENT_LOOKUPS_PER_MINUTE = 10;
     static final int KNOWN_MINUTES = 10;
+    static final int MISSED_MINUTES = 10;
+    static final int MISSED_HASHES = 50_000;
     private static final double MINUTE_NANOS = 60_000_000_000.0;
 
     /** A token bucket refilled at {@code limit} per minute. */
@@ -99,6 +108,8 @@ public class HealthReportRateLimiter {
     private final Cache<String, Bucket> links;
     private final Cache<String, Bucket> clients;
     private final Cache<String, Boolean> known;
+    /** Hashes a lookup found nothing for: the negative cache. */
+    private final Cache<String, Boolean> unknown;
 
     public HealthReportRateLimiter() {
         this(System::nanoTime);
@@ -112,6 +123,7 @@ public class HealthReportRateLimiter {
         this.links = Caffeine.newBuilder().maximumSize(10_000).expireAfterAccess(Duration.ofMinutes(2)).build();
         this.clients = Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofMinutes(2)).build();
         this.known = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(KNOWN_MINUTES)).build();
+        this.unknown = Caffeine.newBuilder().maximumSize(MISSED_HASHES).expireAfterWrite(Duration.ofMinutes(MISSED_MINUTES)).build();
     }
 
     /**
@@ -144,6 +156,7 @@ public class HealthReportRateLimiter {
      */
     public void found(String tokenHash, Charge charge) {
         known.put(tokenHash, Boolean.TRUE);
+        unknown.invalidate(tokenHash);
         if (charge != null && charge.charged()) {
             lookups.refund();
             Bucket perClient = clients.getIfPresent(charge.client());
@@ -153,9 +166,24 @@ public class HealthReportRateLimiter {
         }
     }
 
-    /** The lookup found nothing (unknown, expired, revoked): no longer known. */
+    /**
+     * The lookup found nothing (unknown, expired, revoked): no longer known, and
+     * answered {@code 404} from memory for {@value #MISSED_MINUTES} minutes
+     * ({@link #recentlyMissed}) — a link's token never comes back to life, so the
+     * same junk sent again costs neither a lookup nor the shared bucket.
+     */
     public void missed(String tokenHash) {
         known.invalidate(tokenHash);
+        unknown.put(tokenHash, Boolean.TRUE);
+    }
+
+    /**
+     * Whether a lookup of this token hash found nothing within the last
+     * {@value #MISSED_MINUTES} minutes on this node: the caller answers it as not
+     * found without a lookup and without charging any bucket.
+     */
+    public boolean recentlyMissed(String tokenHash) {
+        return unknown.getIfPresent(tokenHash) != null;
     }
 
     /**

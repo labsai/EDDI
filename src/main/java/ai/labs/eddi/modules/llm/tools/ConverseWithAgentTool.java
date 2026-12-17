@@ -70,6 +70,9 @@ public class ConverseWithAgentTool {
     private static final Logger LOGGER = Logger.getLogger(ConverseWithAgentTool.class);
     private static final Environment DEFAULT_ENV = Environment.production;
 
+    /** How the result opens when files were shared. */
+    private static final String SHARED_NOTE = "📎 Shared with the agent: ";
+
     /**
      * Context key carrying the delegation hop count into the callee's conversation.
      * Mirrors the {@code groupDepth} mechanism {@code GroupConversationService}
@@ -644,7 +647,9 @@ public class ConverseWithAgentTool {
             }
             if (snapshot != null
                     && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
-                return pausedForApprovalMessage(convId, snapshot);
+                // Skipped because the conversation had paused before this message's turn
+                // came up: the message, and the files granted for it, did not arrive.
+                return pausedForApprovalMessage(convId, snapshot) + (skipped.get() ? notDelivered(filesNote) : "");
             }
 
             // Finding H7: the input was dropped without being processed (busy or no
@@ -654,10 +659,10 @@ public class ConverseWithAgentTool {
                 ConversationState state = snapshot != null ? snapshot.getConversationState() : null;
                 if (state == ConversationState.ENDED || state == ConversationState.EXECUTION_INTERRUPTED) {
                     return ("⚠️ Agent conversation %s is no longer active (state: %s); the message was not "
-                            + "delivered.").formatted(convId, state);
+                            + "delivered.").formatted(convId, state) + notDelivered(filesNote);
                 }
                 return ("⏳ Agent conversation %s is busy processing another turn; the message was not "
-                        + "delivered — retry shortly.").formatted(convId);
+                        + "delivered — retry shortly.").formatted(convId) + notDelivered(filesNote);
             }
 
             // The turn ran but is not in the delegated conversation: never an answer.
@@ -693,7 +698,7 @@ public class ConverseWithAgentTool {
             }
             // Already-paused at submit — no snapshot available here, so we cannot
             // determine the pause type; report the base (RULE-shaped) message.
-            return pausedForApprovalMessage(conversationId, null);
+            return pausedForApprovalMessage(conversationId, null) + notDelivered(filesNote);
         } catch (InterruptedException e) {
             // The tool's own timeout cancelled this wait: the delegated turn may still
             // be running, exactly as on a timeout below.
@@ -809,7 +814,7 @@ public class ConverseWithAgentTool {
                     new Context(Context.ContextType.string, String.valueOf(shareBinding.currentDepth() + 1)));
             turnContext.put(CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX,
                     new Context(Context.ContextType.string, String.valueOf(shareBinding.maxDepth())));
-            filesNote.append("📎 Shared with the agent: ")
+            filesNote.append(SHARED_NOTE)
                     .append(String.join(", ", result.shared().stream().map(ShareResult.Shared::fileName).toList())).append(".\n");
         }
         if (!result.refused().isEmpty()) {
@@ -842,6 +847,19 @@ public class ConverseWithAgentTool {
                     sanitize(e.getMessage()));
             return null;
         }
+    }
+
+    /**
+     * For a call whose message did not reach the agent's turn: files were granted
+     * before it was sent, but only a turn that carries them hands them over. The
+     * pre-check refuses to grant into a conversation that is not receiving, so this
+     * is left for a target that turned busy, ended or paused between that check and
+     * the send. Empty when nothing was shared.
+     */
+    private static String notDelivered(StringBuilder filesNote) {
+        return filesNote.indexOf(SHARED_NOTE) < 0
+                ? ""
+                : "\nThe files above were granted but did not reach the agent: name them again in attachments when you retry.";
     }
 
     /**

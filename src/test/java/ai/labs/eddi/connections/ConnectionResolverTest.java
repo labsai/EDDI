@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,7 +34,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
+import java.time.Instant;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -77,6 +79,16 @@ class ConnectionResolverTest {
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
         lenient().when(secretResolver.resolveValue(anyString(), any()))
                 .thenAnswer(i -> i.<String>getArgument(0).replace("${vault:jira-token}", "live-token").replace("${vault:jira-password}", "hunter2"));
+        // A value bound for a destination is read with the host check run on its own
+        // record.
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any(), any())).thenAnswer(i -> {
+            Consumer<SecretMetadata> check = i.getArgument(2);
+            if (check != null) {
+                check.accept(new SecretMetadata("default", "jira", Instant.EPOCH, null, null, null, null, List.of("*"), List.of()));
+            }
+            return new SecretResolver.BoundValue(
+                    i.<String>getArgument(0).replace("${vault:jira-token}", "live-token").replace("${vault:jira-password}", "hunter2"), "binding");
+        });
     }
 
     @AfterEach
@@ -129,7 +141,7 @@ class ConnectionResolverTest {
         register(staticConnection());
         VaultHostAllowlist allowlist = mock(VaultHostAllowlist.class);
         doThrow(new VaultHostAllowlist.HostNotAllowedException("not on allowedHosts")).when(allowlist)
-                .requireAllowed(eq(Set.of("${vault:jira-token}")), eq("https://api.atlassian.com/rest"), anyString());
+                .requireAllowed(eq("${vault:jira-token}"), any(SecretMetadata.class), eq("https://api.atlassian.com/rest"), anyString());
         var credentialResolver = new CredentialReferenceResolver(secretResolver, globalVariableResolver, allowlist);
         var resolver = new ConnectionResolver(registry, credentialResolver, callerIdentityContext, new SimpleMeterRegistry(),
                 accessTokenSupplier, true);
@@ -153,7 +165,7 @@ class ConnectionResolverTest {
         VaultHostAllowlist allowlist = mock(VaultHostAllowlist.class);
         // The leftover template's secret does not allow this host; the password's does.
         doThrow(new VaultHostAllowlist.HostNotAllowedException("not on allowedHosts")).when(allowlist)
-                .requireAllowed(eq(Set.of("${vault:jira-token}")), anyString(), anyString());
+                .requireAllowed(eq("${vault:jira-token}"), any(SecretMetadata.class), anyString(), anyString());
         var credentialResolver = new CredentialReferenceResolver(secretResolver, globalVariableResolver, allowlist);
         var resolver = new ConnectionResolver(registry, credentialResolver, callerIdentityContext, new SimpleMeterRegistry(),
                 accessTokenSupplier, true);

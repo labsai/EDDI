@@ -10,7 +10,9 @@ import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailService;
+import ai.labs.eddi.modules.llm.guardrails.impl.JsonObjectGuardrail;
 import ai.labs.eddi.modules.llm.guardrails.impl.PiiRedactionGuardrail;
+import ai.labs.eddi.modules.llm.guardrails.impl.PromptInjectionGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.GuardrailConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -123,6 +125,23 @@ class LlmStoreGuardrailTypeValidationTest {
                 () -> LenientConfigWrite.call(() -> store.update("aaaaaaaaaaaaaaaaaaaaaaaa", 1, bad)));
         // the marker ends with the call
         assertThrows(IllegalArgumentException.class, () -> store.create(bad));
+    }
+
+    @Test
+    @DisplayName("a registered type in a list whose phase it does not run in is refused: prompt-injection on output, judge-like on input")
+    void wrongPhaseTypeRejected() {
+        var phased = new LlmStore(factory, mock(IDocumentBuilder.class),
+                new GuardrailService(List.of(new PiiRedactionGuardrail(), new PromptInjectionGuardrail(), new JsonObjectGuardrail()),
+                        new SimpleMeterRegistry()));
+
+        var onOutput = assertThrows(IllegalArgumentException.class, () -> phased.create(withOutput("prompt-injection")));
+        assertTrue(onOutput.getMessage().contains("langchain.task[0].outputGuardrails[0]"), onOutput.getMessage());
+        assertTrue(onOutput.getMessage().contains("does not run on output"), onOutput.getMessage());
+        var onInput = assertThrows(IllegalArgumentException.class, () -> phased.create(withInput("json-object")));
+        assertTrue(onInput.getMessage().contains("does not run on input"), onInput.getMessage());
+        assertDoesNotThrow(() -> phased.create(withOutput("json-object")));
+        assertDoesNotThrow(() -> LenientConfigWrite.call(() -> phased.create(withOutput("prompt-injection"))),
+                "an import only warns, like an unknown type");
     }
 
     @Test

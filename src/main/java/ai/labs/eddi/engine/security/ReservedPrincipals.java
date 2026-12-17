@@ -64,8 +64,8 @@ public final class ReservedPrincipals {
             // Agents an email turn consults, one-off and memory-less:
             // email-consult:<integrationId>:<random>
             EmailUserIdentity.CONSULT_PREFIX,
-            // Email thread identities (email v2 plan Phase 5):
-            // email-thread:<integrationId>:<hash>
+            // Conversations of an email integration whose replies copy the thread,
+            // memory-less: email-thread:<integrationId>:<digest>
             EmailUserIdentity.THREAD_PREFIX,
             // Agent test-harness conversations (PR #1065), which switch tool mocking on
             "agent-test:",
@@ -125,14 +125,21 @@ public final class ReservedPrincipals {
 
     /**
      * Whether conversations of {@code userId} must neither read nor write long-term
-     * user memory: the one-off identity of an unauthenticated email sender. Its
-     * {@code From} is a claim anyone can make, so whatever such a turn remembered
-     * would be readable by the next forger — and nothing it could recall belongs to
-     * it. Also an agent an email turn consults ({@code email-consult:…}): it must
-     * not read the sender's memory, nor write anything about the sender.
+     * user memory:
+     * <ul>
+     * <li>the one-off identity of an unauthenticated email sender. Its {@code From}
+     * is a claim anyone can make, so whatever such a turn remembered would be
+     * readable by the next forger — and nothing it could recall belongs to it;</li>
+     * <li>the identity of an email conversation whose replies copy the thread
+     * ({@code email-thread:}): colleagues read the answer, so one person's memory
+     * must not be in it (email v2 plan §9.2);</li>
+     * <li>an agent an email turn consults ({@code email-consult:…}): it must not
+     * read the sender's memory, nor write anything about the sender.</li>
+     * </ul>
      */
     public static boolean hasNoPersistentMemory(String userId) {
-        return userId != null && (userId.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX) || userId.startsWith(EmailUserIdentity.CONSULT_PREFIX));
+        return userId != null && (userId.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX) || userId.startsWith(EmailUserIdentity.THREAD_PREFIX)
+                || userId.startsWith(EmailUserIdentity.CONSULT_PREFIX));
     }
 
     /** Whether {@code principal} is in a namespace EDDI reserves for itself. */

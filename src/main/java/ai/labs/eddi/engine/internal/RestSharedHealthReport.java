@@ -57,16 +57,37 @@ public class RestSharedHealthReport implements IRestSharedHealthReport {
 
     /**
      * In this order, so that nothing a stranger sends costs a real link anything: a
-     * malformed token is a 404 before any bucket or lookup; an unknown token is
-     * charged to its client's and the shared lookup bucket <em>before</em> the
-     * database lookup (a found link gets the charge back); a token recently found
-     * is charged to its own and the shared read bucket before the lookup, any other
-     * once its link is found — once per request either way; then the creator's
-     * authority is re-checked.
+     * malformed token, or one this node found missing within the last minutes, is a
+     * 404 before any bucket or lookup; an unknown token is charged to its client's
+     * and the shared lookup bucket <em>before</em> the database lookup (a found
+     * link gets the charge back); a token recently found is charged to its own and
+     * the shared read bucket before the lookup, any other once its link is found —
+     * once per request either way; then the creator's authority is re-checked.
      */
     @Override
     public Response readSharedReport(String token, String host, HttpServerRequest request) {
-        return noReferrer(respond(token, host, request), request);
+        Response response;
+        try {
+            response = respond(token, host, request);
+        } catch (RuntimeException e) {
+            // A store that cannot be read (a failover, a pool timeout). Answered here, with
+            // the no-store and no-referrer headers, rather than by the default failure
+            // handler, which would log the request URI and its token. Logged by the
+            // hash's first characters.
+            LOGGER.warnf("Could not serve an owner report link (hash %s...): %s", hashPrefix(token), e.getClass().getSimpleName());
+            response = unavailable();
+        }
+        return noReferrer(response, request);
+    }
+
+    private static String hashPrefix(String token) {
+        return HealthReportLinks.wellFormed(token) ? HealthReportLinks.hash(token).substring(0, 8) : "-";
+    }
+
+    private static Response unavailable() {
+        return noStore(Response.status(Response.Status.SERVICE_UNAVAILABLE).type(MediaType.APPLICATION_JSON_TYPE)
+                .header("Retry-After", RETRY_AFTER_SECONDS)
+                .entity(ErrorResponses.body("unavailable", "The report cannot be checked right now; try again in a minute"))).build();
     }
 
     private Response respond(String token, String host, HttpServerRequest request) {
@@ -74,6 +95,10 @@ public class RestSharedHealthReport implements IRestSharedHealthReport {
             return notFound();
         }
         String hash = HealthReportLinks.hash(token);
+        if (limiter.recentlyMissed(hash)) {
+            // Found missing moments ago on this node: a token never comes back to life.
+            return notFound();
+        }
         Charge charge = limiter.tryLookup(hash, clientOf(request));
         if (!charge.allowed()) {
             return tooMany();
@@ -93,9 +118,7 @@ public class RestSharedHealthReport implements IRestSharedHealthReport {
             return notFound();
         }
         if (authorized != UseCheck.ALLOWED) {
-            return noStore(Response.status(Response.Status.SERVICE_UNAVAILABLE).type(MediaType.APPLICATION_JSON_TYPE)
-                    .header("Retry-After", RETRY_AFTER_SECONDS)
-                    .entity(ErrorResponses.body("unavailable", "The report cannot be checked right now; try again in a minute"))).build();
+            return unavailable();
         }
         Optional<SharedHealthReport> report;
         try {

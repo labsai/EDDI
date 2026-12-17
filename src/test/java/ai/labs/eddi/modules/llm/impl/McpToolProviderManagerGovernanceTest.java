@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
@@ -29,6 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 import static org.mockito.MockitoAnnotations.openMocks;
 
 /**
@@ -231,7 +235,7 @@ class McpToolProviderManagerGovernanceTest {
             config.setTransport("stdio");
 
             for (int i = 0; i < 5; i++) {
-                var result = manager.discoverTools(List.of(config));
+                var result = manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
                 assertTrue(result.toolSpecs().isEmpty(), "a server EDDI cannot speak to contributes no tools");
             }
 
@@ -372,6 +376,46 @@ class McpToolProviderManagerGovernanceTest {
 
             assertTrue(spec == manager.governSchema(spec, "good-server", new ToolSchemaGovernor.ServerBudget(Long.MAX_VALUE)));
             assertEquals(0, registry.getMeters().size());
+        }
+    }
+
+    @Nested
+    @DisplayName("an unexpandable apiKey of an unnamed server")
+    class ExpansionRefusalLabel {
+
+        @Test
+        @DisplayName("neither the failure nor its message carries the URL's token")
+        void refusalNeverEchoesTheUrlToken() {
+            when(globalVariableResolver.resolveValueWithin(anyString(), anyInt())).thenReturn("Bearer ${caller:token}");
+            var config = new McpServerConfig();
+            config.setUrl("https://mcp.example.com:8443/rpc?token=SECRET-TOKEN-1");
+            config.setApiKey("${vars:key}");
+
+            var result = withSsrfProtection(false).discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
+
+            assertEquals(1, result.failures().size());
+            var failure = result.failures().get(0);
+            assertEquals("https://mcp.example.com:8443", failure.serverName());
+            assertFalse(String.valueOf(failure.url()).contains("SECRET-TOKEN-1"), failure.url());
+            assertFalse(failure.message().contains("SECRET-TOKEN-1"), failure.message());
+            assertTrue(failure.message().contains("https://mcp.example.com:8443"), failure.message());
+        }
+
+        @Test
+        @DisplayName("an invalid configuration of an unnamed server reports no userinfo or query secret")
+        void invalidConfigurationNeverEchoesTheUrlSecret() {
+            var config = new McpServerConfig();
+            config.setUrl("https://user:SECRET-PASS-1@mcp.example.com:8443/rpc?token=SECRET-TOKEN-2");
+            config.setTransport("carrier-pigeon");
+
+            var result = withSsrfProtection(false).discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
+
+            assertEquals(1, result.failures().size());
+            var failure = result.failures().get(0);
+            assertEquals("https://mcp.example.com:8443", failure.serverName());
+            String everything = failure.serverName() + "|" + failure.url() + "|" + failure.message();
+            assertFalse(everything.contains("SECRET-PASS-1"), everything);
+            assertFalse(everything.contains("SECRET-TOKEN-2"), everything);
         }
     }
 }

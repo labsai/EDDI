@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.health.model.HealthTurn;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.inject.Instance;
+import io.quarkus.runtime.Startup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -110,6 +111,31 @@ class HealthRollupServiceTest {
     }
 
     @Test
+    @DisplayName("a day marked again during its rollup stays queued, dirty only since this rollup began")
+    void remarkedDuringRollupRestartsDirtySince() {
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(3600));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+        when(dirty.clear(entry)).thenReturn(false);
+
+        HealthRollupService.Result result = service.run();
+
+        assertEquals(1, result.days());
+        verify(dirty).rolledUpFrom(entry, NOW);
+    }
+
+    @Test
+    @DisplayName("a cleared day needs no dirtySince update")
+    void clearedDayLeavesDirtySince() {
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+        when(dirty.clear(entry)).thenReturn(true);
+
+        service.run();
+
+        verify(dirty, never()).rolledUpFrom(any(), any());
+    }
+
+    @Test
     @DisplayName("idempotent: rolling the same day twice writes the same rows")
     void idempotent() {
         assertEquals(OptionalInt.of(1), service.rollUp("agent", TODAY));
@@ -139,6 +165,7 @@ class HealthRollupServiceTest {
         HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(600));
         when(dirty.oldest(anyInt())).thenReturn(List.of(entry));
         when(dirty.count()).thenReturn(1L);
+        when(dirty.oldestDirtySince()).thenReturn(Optional.of(NOW.minusSeconds(600)));
         doThrow(new HealthStoreException("down", null)).when(daily).replaceDay(any(), any(), anyLong(), any());
 
         HealthRollupService.Result result = service.run();
@@ -381,12 +408,21 @@ class HealthRollupServiceTest {
     }
 
     @Test
-    @DisplayName("the backlog gauges read the shared queue, cluster-wide")
+    @DisplayName("the backlog gauges read the shared queue, cluster-wide; the lag counts from when the day first became dirty")
     void backlogGauges() {
         when(dirty.count()).thenReturn(3L);
-        when(dirty.oldest(1)).thenReturn(List.of(new HealthDirtyDay("agent", TODAY, "t", NOW.minusSeconds(90))));
+        // Re-marked (or deferred) a moment ago, but dirty for an hour: the lag is the
+        // hour.
+        when(dirty.oldest(1)).thenReturn(List.of(new HealthDirtyDay("agent", TODAY, "t", NOW.minusSeconds(5))));
+        when(dirty.oldestDirtySince()).thenReturn(Optional.of(NOW.minusSeconds(3600)));
         assertEquals(3.0, registry.get("eddi.health.rollup.pending").gauge().value());
-        assertEquals(90.0, registry.get("eddi.health.rollup.lag.seconds").gauge().value());
+        assertEquals(3600.0, registry.get("eddi.health.rollup.lag.seconds").gauge().value());
+    }
+
+    @Test
+    @DisplayName("the bean is created at startup, so every node registers the backlog gauges, not only one that ran a pass")
+    void createdAtStartup() {
+        assertTrue(HealthRollupService.class.isAnnotationPresent(Startup.class));
     }
 
     /** A clock a test moves forward. */

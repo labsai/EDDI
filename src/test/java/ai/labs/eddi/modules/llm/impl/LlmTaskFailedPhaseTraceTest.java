@@ -129,7 +129,7 @@ class LlmTaskFailedPhaseTraceTest {
         var output = new ConversationOutput();
         output.put("input", "question");
         lenient().when(memory.getConversationOutputs()).thenReturn(List.of(output));
-        when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(new ChatModel() {
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(new ChatModel() {
             @Override
             public ChatResponse doChat(ChatRequest request) {
                 return ChatResponse.builder().aiMessage(AiMessage.from("hi")).build();

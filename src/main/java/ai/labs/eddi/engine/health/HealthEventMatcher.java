@@ -47,7 +47,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * or before {@code at} (plus {@link #CLOCK_SKEW}) — the most recent
  * conversation about that business object before the event happened. A plain
  * reference also matches sessions that recorded it hashed (the agent switched
- * {@code hashRefs} on since).</li>
+ * {@code hashRefs} off since); an event stored hashed (the agent's newest
+ * version hashes) does not match a session recorded in plain before the agent
+ * switched {@code hashRefs} on.</li>
  * </ul>
  * An event is not tried before the outcome evaluation has read the turn rows up
  * to its {@code at} (plus {@link #CLOCK_SKEW}), so the session it is about has
