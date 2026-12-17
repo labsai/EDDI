@@ -285,3 +285,7 @@ cb421b3803fef6a3cd52c9afa843334226d6f558:src/test/java/ai/labs/eddi/connections/
 # them is named here (values not quoted -- the rule would match this file too).
 194d982f7d38599fb3b074aade69cfed5d508afa:src/test/java/ai/labs/eddi/engine/memory/ConversationMemoryUtilitiesTest.java:generic-api-key:220
 194d982f7d38599fb3b074aade69cfed5d508afa:src/test/java/ai/labs/eddi/modules/apicalls/impl/RequestRedactorTest.java:generic-api-key:74
+# PR #1694 (chore/quarkus-4.0.2-token-cache): commit e2e828d51a9 put a placeholder bearer token
+# (an upper-case word, not a credential) in a curl example in docs/gdpr-compliance.md:975; the next
+# commit replaced it with an environment variable.
+e2e828d51a94d901c0e80afb880b33f9601e8648:docs/gdpr-compliance.md:curl-auth-header:975
