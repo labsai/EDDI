@@ -1988,15 +1988,6 @@ your tool schemas do not cover it, not as a routine first step:
   (docs "email-integration"; warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
   Reply review (emailControl.replyReview): docs "email-integration".
-  In the Manager, all of this is one place: an email integration's Mail
-  control tab (open the integration from the Channels page, then that tab), with a section each for
-  the sender lists, the sender roles, each target's approval gate, send-out and
-  the gate settings (requireAuthentication, maxTurnsPerSenderPerDay,
-  dailyCostBudgetUsd, ownerNotifyAddresses, threadParticipants,
-  maxRepliesPerThreadPerHour), and for approvers a link to the approvals page.
-  Each section is applied on its own as a new version; the approval gate and
-  the gate settings go through the whole-integration PUT with ?version= (over
-  MCP: update_channel_integration). Point an admin there; you change none of it.
   Send-out (emailControl.sendOut and internalDomains; an AGENT target with
   sendOutTarget true gets sendMail for roles with sendOut true): read GET
   /channelstore/channels/{id}/email-send-out. sendMail mails only

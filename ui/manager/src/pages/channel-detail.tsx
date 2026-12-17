@@ -931,7 +931,8 @@ export function ChannelDetailPage() {
                     canEdit={access.canEdit}
                     disabled={isDirty}
                     onChanged={(newVersion) => {
-                      setPendingSenderVersion(newVersion);
+                      if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
+                      setPendingSender({ id, version: newVersion });
                       setSearchParams({ version: String(newVersion) }, { replace: true });
                     }}
                   />
