@@ -178,6 +178,102 @@ class RestScheduleStoreTurnOriginTest {
     }
 
     @Test
+    @DisplayName("a schedule created for a tainted request carries the fail-closed email gate: its fires cannot run ungated")
+    void createFromTaintedRequestIsGatedFailClosed() throws Exception {
+        when(scheduleStore.createSchedule(any())).thenReturn("s1");
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            rest.createSchedule(schedule("ignored"));
+        }
+
+        assertEquals(Map.of("policy", "actions", "readOnlyTools", List.of()), created().getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
+
+    @Test
+    @DisplayName("a tainted create cannot name its own gate: a body's 'none' is replaced by the fail-closed gate")
+    void createFromTaintedRequestCannotForgeTheGate() throws Exception {
+        when(scheduleStore.createSchedule(any())).thenReturn("s1");
+        ScheduleConfiguration body = schedule("ignored");
+        body.setMetadata(new HashMap<>(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none"))));
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            rest.createSchedule(body);
+        }
+
+        assertEquals(Map.of("policy", "actions", "readOnlyTools", List.of()), created().getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
+
+    @Test
+    @DisplayName("a body that says it is tainted (an imported archive) is gated too, whatever gate it names")
+    void createWithATaintedBodyIsGated() throws Exception {
+        when(scheduleStore.createSchedule(any())).thenReturn("s1");
+        ScheduleConfiguration body = schedule("ignored");
+        body.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY,
+                Map.of("policy", "everyTurn", "readOnlyTools", List.of("*")))));
+
+        rest.createSchedule(body);
+
+        assertEquals(Map.of("policy", "actions", "readOnlyTools", List.of()), created().getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
+
+    @Test
+    @DisplayName("an untainted create drops a gate its body names, and stores none")
+    void createFromUntaintedRequestDropsABodyGate() throws Exception {
+        when(scheduleStore.createSchedule(any())).thenReturn("s1");
+        ScheduleConfiguration body = schedule("ignored");
+        body.setMetadata(new HashMap<>(Map.of("note", "kept", EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "everyTurn"))));
+
+        rest.createSchedule(body);
+
+        assertNull(created().getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+        assertEquals("kept", created().getMetadata().get("note"));
+    }
+
+    @Test
+    @DisplayName("an edit from a tainted request gates a schedule that had no gate")
+    void updateFromTaintedRequestGatesAnUngatedSchedule() throws Exception {
+        when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(200, rest.updateSchedule("s1", schedule("s1")).getStatus());
+        }
+
+        assertEquals(Map.of("policy", "actions", "readOnlyTools", List.of()),
+                updated("s1").getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
+
+    @Test
+    @DisplayName("an edit from a tainted request gates a schedule whose stored gate is 'none'")
+    void updateFromTaintedRequestGatesANoneGate() throws Exception {
+        ScheduleConfiguration stored = schedule("s1");
+        stored.setMetadata(
+                new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none"))));
+        when(scheduleStore.readSchedule("s1")).thenReturn(stored);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(200, rest.updateSchedule("s1", schedule("s1")).getStatus());
+        }
+
+        assertEquals(Map.of("policy", "actions", "readOnlyTools", List.of()),
+                updated("s1").getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
+
+    @Test
+    @DisplayName("an edit from a tainted request keeps a stored armed gate as it is")
+    void updateFromTaintedRequestKeepsAnArmedGate() throws Exception {
+        Map<String, Object> gate = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"));
+        ScheduleConfiguration stored = schedule("s1");
+        stored.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, gate)));
+        when(scheduleStore.readSchedule("s1")).thenReturn(stored);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(200, rest.updateSchedule("s1", schedule("s1")).getStatus());
+        }
+
+        assertEquals(gate, updated("s1").getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
+
+    @Test
     @DisplayName("a manual fire for a tainted request runs tainted, on the thread the fire runs on")
     void fireNowFromTaintedRequestRunsTainted() throws Exception {
         when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
@@ -384,6 +480,12 @@ class RestScheduleStoreTurnOriginTest {
         verify(scheduleStore, times(3)).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), eq(TurnOrigin.EMAIL));
         verify(scheduleStore, never()).setTurnOrigin(any(), any());
         verify(scheduleStore, never()).updateSchedule(any(), any());
+    }
+
+    private ScheduleConfiguration created() throws Exception {
+        ArgumentCaptor<ScheduleConfiguration> captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).createSchedule(captor.capture());
+        return captor.getValue();
     }
 
     private ScheduleConfiguration updated(String id) throws Exception {

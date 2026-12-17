@@ -417,6 +417,85 @@ public final class EmailApprovalGate {
     }
 
     /**
+     * The sticky form of {@link #FAIL_CLOSED} ({@code actions}, nothing read-only):
+     * the gate a schedule carries when a tainted request created or changed it and
+     * the gate of the turn behind that request is unknown.
+     */
+    public static Map<String, Object> failClosedCarried() {
+        return recordable(FAIL_CLOSED);
+    }
+
+    /**
+     * The metadata a schedule created through the schedule API is stored with:
+     * {@code metadata} without any gate the body named (only EDDI may set one),
+     * and, when the result is tainted ({@link TurnOrigin#fromMetadata}: by the
+     * creating request or by the body itself), with {@code carried} under
+     * {@link #SCHEDULE_METADATA_KEY} — or {@link #failClosedCarried()} when
+     * {@code carried} is null, because the gate of the turn behind the request
+     * could not be resolved. A tainted schedule never leaves here ungated by
+     * omission: an explicit {@code policy: "none"} is the only ungated form.
+     *
+     * @param metadata
+     *            the schedule's metadata, origin already stamped
+     * @param carried
+     *            the gate the creating turn runs under, in its sticky form
+     *            ({@code none} explicit), or null when it is not known
+     */
+    public static Map<String, Object> gateCreatedSchedule(Map<String, Object> metadata, Map<String, Object> carried) {
+        boolean tainted = TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(metadata));
+        if (!tainted && (metadata == null || !metadata.containsKey(SCHEDULE_METADATA_KEY))) {
+            return metadata;
+        }
+        Map<String, Object> gated = metadata == null ? new LinkedHashMap<>() : new LinkedHashMap<>(metadata);
+        gated.remove(SCHEDULE_METADATA_KEY);
+        if (tainted) {
+            gated.put(SCHEDULE_METADATA_KEY, carried != null ? new LinkedHashMap<>(carried) : failClosedCarried());
+        }
+        return gated;
+    }
+
+    /**
+     * The metadata an edit of a schedule writes, after {@link #keepStoredGate}:
+     * when a tainted request made the edit and the stored row carries no armed gate
+     * (none at all, or {@code policy: "none"}), the edit is gated as a create from
+     * that request would be ({@code carried}, or {@link #failClosedCarried()} when
+     * unknown) — otherwise rewriting the message of an ungated schedule would be an
+     * ungated conversation start. A stored armed gate is kept as it is.
+     *
+     * @param kept
+     *            the edit's metadata, the stored gate already kept
+     * @param requestTainted
+     *            whether the editing request is tainted
+     * @param carried
+     *            the gate the editing turn runs under, or null when unknown
+     */
+    public static Map<String, Object> gateEditedSchedule(Map<String, Object> kept, boolean requestTainted, Map<String, Object> carried) {
+        if (!requestTainted || !TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(kept))) {
+            return kept;
+        }
+        Object stored = kept.get(SCHEDULE_METADATA_KEY);
+        if (stored != null && parse(stored) != null) {
+            return kept;
+        }
+        Map<String, Object> gated = new LinkedHashMap<>(kept);
+        gated.put(SCHEDULE_METADATA_KEY, carried != null ? new LinkedHashMap<>(carried) : failClosedCarried());
+        return gated;
+    }
+
+    /**
+     * Whether {@code recorded}, the gate a conversation recorded
+     * ({@link IConversationMemory#getEmailApprovalGate()}), is the gate
+     * {@code carried} describes, as far as a later turn of that conversation is
+     * concerned (policy, read-only tools, replies — not the per-turn {@code preRun}
+     * or held mail). A conversation that recorded none records no armed gate.
+     */
+    public static boolean records(Map<String, Object> recorded, Map<String, Object> carried) {
+        Policy wanted = carried == null || carried.isEmpty() ? null : parse(carried);
+        Policy has = recorded == null || recorded.isEmpty() ? null : parse(recorded);
+        return recordable(wanted).equals(recordable(has));
+    }
+
+    /**
      * The start-context value for a conversation a check-back opens, from the gate
      * the booking turn carried ({@link #SCHEDULE_METADATA_KEY}); null for none.
      * <p>

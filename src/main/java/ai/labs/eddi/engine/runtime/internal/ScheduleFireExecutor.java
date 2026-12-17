@@ -1690,6 +1690,24 @@ public class ScheduleFireExecutor {
     }
 
     /**
+     * Whether a persistent conversation runs this schedule's turns under the email
+     * gate the schedule carries: true for an untainted or ungated schedule, and for
+     * a check-back that continues its booker's conversation — that conversation's
+     * own recorded gate (the latest mail's) governs, by design. Otherwise the
+     * conversation must have recorded the same gate.
+     */
+    static boolean recordsScheduleGate(ScheduleConfiguration schedule, ConversationMemorySnapshot conversation) {
+        if (TurnOrigin.fromMetadata(schedule.getMetadata()) == null || FollowUpTools.continuesBookersConversation(schedule)) {
+            return true;
+        }
+        Map<String, Object> carried = carriedGateOf(schedule);
+        if (carried == null || EmailApprovalGate.startContextValue(carried) == null) {
+            return true;
+        }
+        return EmailApprovalGate.records(conversation.getEmailApprovalGate(), carried);
+    }
+
+    /**
      * The priced spend a conversation has recorded — for a conversation this fire
      * just started, what its startup workflow cost. Never throws: unreadable
      * accounting must not fail the fire, but it must not hand the turn the full
@@ -1855,6 +1873,14 @@ public class ScheduleFireExecutor {
                     // has ended", and the schedule never recovered on its own.
                     LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s has ended — starting a new one",
                             sanitize(conversationId), sanitize(schedule.getId()));
+                } else if (!recordsScheduleGate(schedule, existing)) {
+                    // The schedule carries an email gate its conversation does not record
+                    // (it was started before a tainted request created the gate, by an edit
+                    // or an older version): its turns would run under the conversation's
+                    // gate, or none. A new conversation starts under the schedule's gate
+                    // (createNewConversation) and records it; nothing is carried over.
+                    LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s does not record the schedule's email "
+                            + "approval gate — starting a new one under it", sanitize(conversationId), sanitize(schedule.getId()));
                 } else if (!rollOverIfDue(schedule, conversationId, existing)) {
                     // Started by an earlier attempt of this occurrence (after a rollover or
                     // an ended conversation) only if its first step carries this run id; a
