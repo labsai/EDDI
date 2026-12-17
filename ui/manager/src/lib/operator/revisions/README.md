@@ -38,8 +38,10 @@ no operator anything. Reverting a change is a change too, so it adds a note.
 - **The `Operator revision note` steps of CI's `UI Manager Checks`** run
   `scripts/check-operator-revision.mjs` on pull requests and, with `--integrated`,
   on every merge-queue entry and every push to `main` over the range that landed
-  (so a change that bypassed the PR path, or an integration that renders differently
-  from what each PR was checked against, is still caught). On a PR it
+  (so a change that bypassed the PR path with no note at all is still caught). It asks
+  only that provisioning changing in the range comes with a note somewhere in the
+  range: it cannot tell an unnoted change from a noted one in the same range, which
+  the per-PR check covers. On a PR it
   renders `operatorProvisioningSource()` (`../provisioning-source.ts`) at the PR's
   base and at its head, and fails when they differ and no note was added, when a
   note was removed, or when `baseRevision` was edited. Run it yourself from `ui/manager` after committing:

@@ -448,8 +448,10 @@ what it finds. Off by default. Worth knowing before touching it:
   PR's base and head and fails when it changed without a note, so concurrent
   operator PRs no longer conflict on a shared number. The same check runs on every
   merge-queue entry and every push to `main` over the range that landed
-  (`--integrated`), so a change that reaches `main` without a note is caught there
-  too. A changed default prompt also adds its own lines, as one file in
+  (`--integrated`). It asks only that provisioning changing somewhere in the range comes
+  with a note somewhere in the range, so it catches a change that reaches `main` with
+  no note at all, not an unnoted change next to a separately noted one (the PR check
+  covers that). A changed default prompt also adds its own lines, as one file in
   `src/lib/operator/prompt-lineage/` **named after that change's revision note**
   (`UPDATE_OPERATOR_LINEAGE=<note name> npx vitest run …`, which rewrites the file
   rather than appending): the name is the fragment's provenance, the test and the

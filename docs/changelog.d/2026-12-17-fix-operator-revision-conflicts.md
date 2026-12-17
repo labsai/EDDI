@@ -82,7 +82,7 @@ is flagged once just because the format changed.
 
 **Open operator PRs** conflict once more with this change: take `main`'s
 `operator-revision.json` and lineage file, add a revision note, and re-run
-`prompt-lineage.test.ts` with `UPDATE_OPERATOR_LINEAGE=1`. Prompt text that two PRs
+`prompt-lineage.test.ts` with `UPDATE_OPERATOR_LINEAGE=<your revision note's name, without .txt>`. Prompt text that two PRs
 both edit still collides in `system-prompt.ts`; that conflict is real.
 
 **Known gap.** Two PRs can each change one *rendered* line from different sources (two
