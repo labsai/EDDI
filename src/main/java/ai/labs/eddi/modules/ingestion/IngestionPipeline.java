@@ -975,6 +975,12 @@ public class IngestionPipeline {
                 incompleteReason = result.incompleteReason();
             }
         }
+        if (collector.partitionDropped) {
+            // A drive that a transient permission or paging glitch left out of the list
+            // must not have all its documents counted as missed.
+            partial = true;
+            covered = false;
+        }
         if (failedPartitions == partitions.size()) {
             // Every partition failed: the source as a whole could not be read, which
             // ends the run as it always has for a single-partition source.
@@ -1036,7 +1042,10 @@ public class IngestionPipeline {
         for (PartitionCursor cursor : stateStore.cursors(sourceKey)) {
             if (listed.contains(cursor.partitionId())) {
                 stored.put(cursor.partitionId(), cursor);
-            } else if (mode == Mode.INGEST) {
+                continue;
+            }
+            collector.partitionDropped = true;
+            if (mode == Mode.INGEST) {
                 stateStore.clearCursor(sourceKey, cursor.partitionId());
                 collector.cursorReset(CURSOR_RESET_PARTITION_REMOVED);
             }
@@ -1101,6 +1110,12 @@ public class IngestionPipeline {
             }
             discovery = new Discovery(connector, context, partition, deadline, collector, null, runStart, mode);
             result = connector.discover(discovery);
+        }
+        if (collector.throttledFetch != null) {
+            // The connector saw only "stop" and says CANCELLED, or nothing if the
+            // throttled document was its last. The run stops as for a throttled listing:
+            // the cursor at its last checkpoint, nothing concluded deleted.
+            throw new SourceException(collector.throttledFetch);
         }
         if (result.nextCursor() != null) {
             discovery.checkpoint(result.nextCursor());
@@ -1391,6 +1406,20 @@ public class IngestionPipeline {
         private boolean tombstoningSkipped;
         private boolean budgetExhausted;
         /**
+         * The first fetch the provider throttled past every retry. Discovery stops
+         * there, as for a throttled listing: a provider that answered 429 is asked
+         * nothing more this run, because every further request extends the throttle
+         * (and SharePoint blocks an app that keeps going).
+         */
+        private SourceError.Throttled throttledFetch;
+        /**
+         * A partition that held a cursor is no longer listed. Document rows do not
+         * record their partition, so the run that first misses it cannot tell its
+         * documents from deleted ones; it concludes nothing, and a partition that stays
+         * gone is reconciled from the next run on.
+         */
+        private boolean partitionDropped;
+        /**
          * The run no longer owns its source: it was reaped, or the source was purged or
          * removed under it. Everything it would still write belongs to nobody.
          */
@@ -1475,7 +1504,7 @@ public class IngestionPipeline {
         }
 
         boolean isCancelled() {
-            return budgetExhausted || storeRefused != null || !stillOwnsRun(false);
+            return budgetExhausted || throttledFetch != null || storeRefused != null || !stillOwnsRun(false);
         }
 
         /**
@@ -1619,17 +1648,15 @@ public class IngestionPipeline {
          * embedded, not recorded, and holds the cursor — see {@link #deferForCost}.
          */
         private String ceilingCrossedBy(double estimate) {
+            Double cap = source.settings().getMaxCostPerMonthUsd();
             if (estimate <= 0) {
-                if (source.settings().getMaxCostPerMonthUsd() != null && pricePerMillionTokens() == null && !unpricedCeilingWarned) {
+                if (cap != null && pricePerMillionTokens() == null && !unpricedCeilingWarned) {
                     unpricedCeilingWarned = true;
                     LOGGER.warnf("Source '%s' has a maxCostPerMonthUsd, but its embedding model has no price (set "
                             + "costPerMillionTokens or add the model to the price catalog), so the ceiling cannot be applied",
                             LogSanitizer.sanitize(source.getName()));
                 }
-                return null;
-            }
-            Double cap = source.settings().getMaxCostPerMonthUsd();
-            if (cap != null) {
+            } else if (cap != null) {
                 YearMonth month = YearMonth.now(ZoneOffset.UTC);
                 if (!month.equals(spendMonth)) {
                     spendMonth = month;
@@ -1640,7 +1667,11 @@ public class IngestionPipeline {
                     return BUDGET_SOURCE_MONTHLY;
                 }
             }
-            if (tenantQuota != null && !tenantQuota.checkCostBudget(tenantQuota.getDefaultTenantId(), estimate).allowed()) {
+            // Asked even when this document costs nothing this run can price: a tenant
+            // already past its budget (LLM spend counts too) ingests nothing more, as an
+            // LLM call of an unpriced model is refused once the month's budget is spent.
+            if (tenantQuota != null
+                    && !tenantQuota.checkCostBudget(tenantQuota.getDefaultTenantId(), Math.max(0.0, estimate)).allowed()) {
                 return BUDGET_TENANT_MONTHLY;
             }
             return null;
@@ -1651,21 +1682,29 @@ public class IngestionPipeline {
             if (!(usd > 0) || !Double.isFinite(usd)) {
                 return;
             }
+            // The provider has been paid: nothing here may throw, or the spend goes
+            // unrecorded and the document is embedded, and paid for, again next run.
             tokenSpend += usd;
             YearMonth month = YearMonth.now(ZoneOffset.UTC);
-            if (!month.equals(spendMonth)) {
-                spendMonth = month;
-                spendBeforeRun = stateStore.monthlySpend(sourceKey, month);
-                spendThisMonthByRun = 0.0;
+            if (month.equals(spendMonth)) {
+                spendThisMonthByRun += usd;
+            } else {
+                // No ceiling read this month yet, or the month turned during the run: the
+                // next ceiling check reads the stored total, which includes this charge.
+                spendMonth = null;
             }
-            spendThisMonthByRun += usd;
             try {
                 stateStore.addSpend(sourceKey, month, usd);
             } catch (RuntimeException e) {
                 LOGGER.warnf(e, "Could not record the embedding spend of source '%s'", LogSanitizer.sanitize(source.getName()));
             }
             if (tenantQuota != null) {
-                tenantQuota.recordCost(tenantQuota.getDefaultTenantId(), usd);
+                try {
+                    tenantQuota.recordCost(tenantQuota.getDefaultTenantId(), usd);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf(e, "Could not record the embedding spend of source '%s' against the tenant budget",
+                            LogSanitizer.sanitize(source.getName()));
+                }
             }
         }
 
@@ -1709,6 +1748,13 @@ public class IngestionPipeline {
                     onUnchanged(item.documentId());
                     return;
                 }
+                if (throttledFetch != null) {
+                    // A connector that checks isCancelled only between pages still hands
+                    // over the rest of its page: none of it is fetched, and the cursor
+                    // stays before it.
+                    unsettled++;
+                    return;
+                }
                 try {
                     document = connector.fetch(item, context);
                 } catch (SourceException e) {
@@ -1718,6 +1764,9 @@ public class IngestionPipeline {
                         return;
                     }
                     onFailure(item.documentId(), e.error());
+                    if (e.error() instanceof SourceError.Throttled throttled && throttledFetch == null) {
+                        throttledFetch = throttled;
+                    }
                     return;
                 }
                 if (!item.documentId().equals(document.documentId())) {

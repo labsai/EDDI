@@ -99,7 +99,7 @@ between 0 and 10 000; anything else fails the deployment.
 | Guardrail classifier and judge | the guardrail's `inputPricePer1M`/`outputPricePer1M` parameters |
 | Group window and stance summaries | their config's prices — and now **charged to the tenant** (see [Spend attribution](#for-other-features-spend-attribution)) |
 | Dream consolidation | the Dream config's prices, else the catalog |
-| Embeddings written by source ingestion | the source's `costPerMillionTokens`, else the catalog's input price for the knowledge base's embedding model. Tokens come from the provider when it reports them, otherwise characters ÷ 4. The tenant's budget is checked before each document is embedded and charged after it; see [rag.md](rag.md#ingestion-sources) for the source's own monthly ceiling |
+| Embeddings written by source ingestion | the source's `costPerMillionTokens`, else the catalog's input price for the knowledge base's embedding model. Tokens come from the provider when it reports them, otherwise characters ÷ 4. The tenant's budget is checked before each document is embedded, even when the model has no price, and charged after it; see [rag.md](rag.md#ingestion-sources) for the source's own monthly ceiling |
 | Embeddings at query time (RAG retrieval) | not priced (next gap) |
 
 ## The deployment price catalog

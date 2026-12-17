@@ -1256,7 +1256,7 @@ eddi_ingestion_files_stored_total           # Files accepted onto an upload sour
 eddi_ingestion_files_rejected_total         # Files an upload source refused, with a reason
 eddi_ingestion_files_deleted_total          # Files removed from an upload source
 eddi_ingestion_cursor_resets_total          # Partitions listed in full instead of resuming their change cursor, by reason
-eddi_ingestion_cursor_held_total            # Runs whose change cursor stayed at its last checkpoint
+eddi_ingestion_cursor_held_total            # Partitions whose change cursor stayed at its last checkpoint for the rest of a run (a document not recorded, or a cursor too long to store)
 eddi_ingestion_throttled_total              # Runs that stopped because the provider throttled past the retry budget
 eddi_ingestion_budget_exhausted_total       # Runs stopped by a cost ceiling, by scope
 ```

@@ -172,6 +172,10 @@ class IngestionPipelineCursorTest {
          * negative for never.
          */
         int throttleAtPage = -1;
+        /** Documents whose download the provider throttles past every retry. */
+        final Set<String> throttledIds = new HashSet<>();
+        /** Every document fetched, in order. */
+        final List<String> fetched = new ArrayList<>();
 
         private String cursorFor(int next) {
             return oversizedCursors ? "x".repeat(IIngestionStateStore.MAX_CURSOR_LENGTH + 1) : String.valueOf(next);
@@ -233,6 +237,10 @@ class IngestionPipelineCursorTest {
 
         @Override
         public SourceDocument fetch(WorkItem item, SourceContext context) throws SourceException {
+            fetched.add(item.documentId());
+            if (throttledIds.contains(item.documentId())) {
+                throw new SourceException(new SourceError.Throttled("429 on the download", Duration.ofSeconds(30)));
+            }
             if (transientIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Transient("timeout"));
             }
@@ -527,6 +535,27 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
+    @DisplayName("the run that first misses a partition deletes nothing of it; a partition that stays gone is reconciled next run")
+    void droppedPartitionIsNotDeletedOnTheFirstMiss() {
+        var feed = new Feed().page("p1", Entry.upsert("a")).page("p2", Entry.upsert("b"));
+        feed.partitions = List.of(new Partition("p1", null), new Partition("p2", null));
+        run(feed);
+
+        // p1 lists in full, so only the missing partition can stop the sweep.
+        stateStore.clearCursor(key(), "p1");
+        feed.partitions = List.of(new Partition("p1", null));
+        IngestionReport first = run(feed);
+
+        assertFalse(tombstoned("b"), "a drive left out of one listing is not deleted");
+        assertTrue(first.tombstoningSkipped());
+
+        stateStore.clearCursor(key(), "p1");
+        run(feed);
+
+        assertTrue(tombstoned("b"), "a partition still gone a run later is reconciled");
+    }
+
+    @Test
     @DisplayName("a resync clears every stale cursor, so one unreadable partition does not resync the rest for ever")
     void resyncDoesNotRepeatForAFailingPartition() {
         var feed = new Feed().page("p1", Entry.upsert("a")).page("p2", Entry.upsert("b"));
@@ -641,6 +670,28 @@ class IngestionPipelineCursorTest {
         assertFalse(tombstoned("c"), "p2 was not looked at");
         assertTrue(report.tombstoningSkipped());
         assertEquals(1.0, meters.find("eddi.ingestion.throttled").counter().count());
+    }
+
+    @Test
+    @DisplayName("a throttled download stops the run: nothing more is fetched, the cursor holds, nothing is deleted")
+    void throttledFetchStopsTheRun() {
+        var feed = new Feed().page("p1", Entry.upsert("a")).page("p2", Entry.upsert("z"));
+        feed.partitions = List.of(new Partition("p1", null), new Partition("p2", null));
+        run(feed);
+        assertEquals("1", storedCursor("p1"));
+        feed.page("p1", Entry.upsert("b"), Entry.upsert("c"), Entry.upsert("d")).page("p1", Entry.upsert("e"));
+        feed.throttledIds.add("c");
+        feed.fetched.clear();
+        feed.cursorsSeen.clear();
+
+        IngestionReport report = run(feed);
+
+        assertEquals(List.of("b", "c"), feed.fetched, "nothing is asked of a provider that answered 429");
+        assertEquals(WebCrawler.StopReason.THROTTLED, report.stopReason());
+        assertEquals("1", storedCursor("p1"), "the cursor stays before the throttled document");
+        assertEquals(List.of("p1=1"), feed.cursorsSeen, "p2 is not asked either");
+        assertFalse(tombstoned("z"));
+        assertTrue(report.tombstoningSkipped());
     }
 
     @Test

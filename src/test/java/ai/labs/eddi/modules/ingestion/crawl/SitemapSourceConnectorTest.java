@@ -12,6 +12,7 @@ import ai.labs.eddi.modules.ingestion.connector.KnownVersion;
 import ai.labs.eddi.modules.ingestion.connector.Partition;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.ingestion.connector.SourceError;
+import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
 import org.junit.jupiter.api.DisplayName;
@@ -121,8 +122,11 @@ class SitemapSourceConnectorTest {
         assertEquals(List.of(SITE + "/guide", SITE + "/api"), context.ids());
         assertFalse(site.wasRequested(SITE + "/"), "the seed names the site; it is not a page");
         assertFalse(site.wasRequested(SITE + "/linked-only"), "no link is followed");
-        assertEquals(Coverage.FULL_LISTING, result.coverage(), "a complete set of sitemaps is an authoritative listing");
+        assertEquals(Coverage.FULL_TRAVERSAL, result.coverage(),
+                "the pages are crawled, so absence counts only when the run learned something about one");
         assertEquals(StopReason.COMPLETED, result.stopReason());
+        assertEquals("sitemap", context.items.get(0).prefetched().metadata().get(SourceMetadataKeys.PROVIDER),
+                "a page names the source type that read it");
     }
 
     @Test

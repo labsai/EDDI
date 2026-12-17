@@ -102,14 +102,25 @@ public class WebSourceConnector implements SourceConnector {
         return new SourceError.Transient(reason);
     }
 
-    /** One crawled page as a document. */
+    /** One crawled page as a document of a {@code web} source. */
     static SourceDocument toDocument(CrawlSink.CrawledPage page) {
+        return toDocument(page, IngestionSource.TYPE_WEB);
+    }
+
+    /**
+     * One crawled page as a document.
+     *
+     * @param provider
+     *            the type of the source that crawled it, {@code web} or
+     *            {@code sitemap}
+     */
+    static SourceDocument toDocument(CrawlSink.CrawledPage page, String provider) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put(SourceMetadataKeys.TITLE, page.title());
         metadata.put(SourceMetadataKeys.CITATION_URL, page.finalUrl());
         metadata.put(SourceMetadataKeys.MIME_TYPE, "text/html");
         metadata.put(SourceMetadataKeys.FORMAT, "html");
-        metadata.put(SourceMetadataKeys.PROVIDER, IngestionSource.TYPE_WEB);
+        metadata.put(SourceMetadataKeys.PROVIDER, provider);
         // No version token: an ETag is not reliably tied to the content, so the
         // hash of the converted text decides whether the page changed.
         return new SourceDocument(page.documentId(), new Content.HtmlPage(page.html()), null,
@@ -159,7 +170,9 @@ public class WebSourceConnector implements SourceConnector {
 
         @Override
         public void onPage(CrawledPage page) {
-            context.accept(WorkItem.prefetched(toDocument(page), partition));
+            String type = context.source().source().getType();
+            context.accept(WorkItem.prefetched(
+                    toDocument(page, IngestionSource.TYPE_SITEMAP.equals(type) ? type : IngestionSource.TYPE_WEB), partition));
         }
 
         @Override

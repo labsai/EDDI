@@ -699,13 +699,16 @@ near-identical URLs; a sitemap is the site's own list of what it holds.
 | `maxUrls` | `2000` | Pages one run reads, at most 5,000 (the most the crawler takes from sitemaps) |
 | `requestDelayMs`, `timeoutSeconds`, `userAgent`, `respectRobots` | as for `web` | Politeness, unchanged |
 
-It is the web crawler with its seed page, its link-following and its `rel=canonical` deferral turned off: a listed page is stored under the URL the sitemap lists. Every sitemap form in
+It is the web crawler with its seed page, its link-following and its `rel=canonical` deferral turned off: a listed page is stored under the URL it ends at after redirects, as a crawled page is, not under a canonical link it declares. Every sitemap form in
 [Sitemaps](#sitemaps) is read, a page is re-fetched with a conditional request when it has validators,
 and its text is compared by hash.
 
-**Deletions.** The sitemaps are an authoritative listing. A run that read every one completely and
-within its limits treats a page no longer listed as missing; `tombstoneAfterMissedRuns` such runs
-remove it. A run concludes nothing when:
+**Deletions.** A run that read every sitemap completely and within its limits treats a page no longer
+listed as missing; `tombstoneAfterMissedRuns` such runs remove it. The pages are still crawled, so
+this holds only when the run learned something about a page (`FULL_TRAVERSAL`, as for `web`): a
+listing that names every page while robots.txt disallows them all, every page redirects off the
+site, or a challenge page answers each one, yields nothing and removes nothing. A run also concludes
+nothing when:
 
 - a sitemap could not be read, answered 404, came back empty, or was cut short or capped;
 - a limit was reached;
@@ -1138,22 +1141,27 @@ connector reports.
   failure, an embedding or chunk removal that did not land, or a document deferred by the segment
   budget, the cursor stays at its last checkpoint for the rest of the run, because a change feed never
   reports that document again. The next run replays from there. Documents already recorded come
-  back unchanged and are not embedded again. `eddi.ingestion.cursor.held` counts these runs. A
+  back unchanged and are not embedded again. `eddi.ingestion.cursor.held` counts the partitions held. A
   document that fails transiently on every run holds its partition's cursor until it reads, or until
   the next full resync.
 - **Writes are fenced on the run, the first one included.** A reaped or finished run cannot move
   a cursor, and an operator reset takes the run slot first, so a run in flight cannot write over it.
 - **It is ignored and the partition listed in full** in these cases:
-  - The connector throws `CURSOR_INVALID`, for an expired token or Graph's `410 resyncRequired`.
+  - The connector throws `CURSOR_INVALID`, for an expired token or Graph's `410 Gone`.
     The partition is listed again in the same run, once.
   - `fullResyncEveryDays` has passed since the listing began. Every partition is listed in full
-    together.
+    together. A backfill still unfinished by then starts over too; what it already recorded comes
+    back unchanged, and a connector with version tokens does not download it again, so the new
+    listing passes it quickly.
   - The vector store this run writes to is not the one the source's state describes (a restart of
     an in-memory store, a changed embedding configuration). `invalidateContent` clears the cursors
     with the hashes.
   - The source was purged or its cursors reset.
   - The partition dropped out of `listPartitions`. Its cursor is deleted, so adding it back lists it
-    in full instead of resuming past documents tombstoned meanwhile.
+    in full instead of resuming past documents tombstoned meanwhile. Document rows do not record
+    their partition, so the run that first misses one concludes nothing about deletions: a drive
+    left out by a transient permission or paging fault is not deleted. A partition still missing
+    in the next run is reconciled as usual.
 
   `eddi.ingestion.cursor.resets{reason}` counts each: `invalid`, `resync`, `partition_removed`,
   `operator`.
@@ -1161,6 +1169,10 @@ connector reports.
   framework downgrades it. A backfill that spans runs saw only part of the partition in any one of
   them, so it reconciles deletions through explicit `DELETE` items only. Absence is reconciled only
   when a full listing finishes within one run.
+- **A throttled download stops the run**, as a throttled listing does: nothing more is asked of
+  the provider that run, the cursor stays before the throttled document, and nothing is concluded
+  deleted. A provider that answered 429 and is asked again extends the throttle, and SharePoint
+  blocks an app that keeps going.
 - **A resync clears the stale cursors** when it starts, so a partition that cannot be read does not
   keep the resync due and send the healthy partitions back to the start on every run.
 

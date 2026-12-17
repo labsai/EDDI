@@ -577,15 +577,19 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             // then wipe the live run's fence, and its recordSeen / recordIngested /
             // recordUnreachable / bumpAndFindMissing would all silently match nothing
             // while it kept crawling and embedding.
-            translating("release ownership of a reaped source",
-                    () -> documents.updateMany(
+            //
+            // The source row's fence first, so the reaped worker can no longer move a
+            // cursor. In the other order there is a moment when its document writes
+            // already match nothing while its saveCursor still lands, and the cursor
+            // could pass a document whose state was never recorded. PostgreSQL has no
+            // such moment: its saveCursor requires the run row to be RUNNING.
+            translating("release a reaped source's cursors",
+                    () -> sources.updateOne(
                             Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
                                     Filters.in(FIELD_FENCING_RUN_ID, reaped)),
                             Updates.unset(FIELD_FENCING_RUN_ID)));
-            // The source row's fence too, the same way, so the reaped worker can no
-            // longer move a cursor.
-            translating("release a reaped source's cursors",
-                    () -> sources.updateOne(
+            translating("release ownership of a reaped source",
+                    () -> documents.updateMany(
                             Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
                                     Filters.in(FIELD_FENCING_RUN_ID, reaped)),
                             Updates.unset(FIELD_FENCING_RUN_ID)));

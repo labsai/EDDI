@@ -49,8 +49,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -236,9 +238,11 @@ class IngestionPipelineCostTest {
     }
 
     @Test
-    @DisplayName("an unpriced model checks no budget and keeps reporting the per-segment rate")
+    @DisplayName("an unpriced model is held to no source ceiling, still asks the tenant gate, and reports the per-segment rate")
     void unpricedModelUsesTheSegmentRate() {
         var tenant = mock(TenantQuotaService.class);
+        when(tenant.getDefaultTenantId()).thenReturn("t1");
+        when(tenant.checkCostBudget(eq("t1"), anyDouble())).thenReturn(QuotaCheckResult.OK);
         var source = source(null, 0.0);
         source.settings().setCostPerThousandSegments(1000.0);
         var pipeline = pipeline(new Texts());
@@ -248,7 +252,51 @@ class IngestionPipelineCostTest {
 
         assertEquals(2, report.documentsIngested(), "a zero ceiling does not stop a run that costs nothing it can price");
         assertEquals(report.segmentsStored(), report.costUsd(), 1e-6, "one dollar per segment");
-        verify(tenant, never()).checkCostBudget(anyString(), anyDouble());
+        verify(tenant, times(2)).checkCostBudget("t1", 0.0);
+        verify(tenant, never()).recordCost(anyString(), anyDouble());
+    }
+
+    @Test
+    @DisplayName("a tenant past its budget ingests nothing more, even with an embedding model that has no price")
+    void unpricedModelStopsAtAnExhaustedTenantBudget() {
+        var tenant = mock(TenantQuotaService.class);
+        when(tenant.getDefaultTenantId()).thenReturn("t1");
+        when(tenant.checkCostBudget(eq("t1"), anyDouble())).thenReturn(QuotaCheckResult.denied("monthly budget reached"));
+        var pipeline = pipeline(new Texts());
+        pipeline.setTenantQuotaService(tenant);
+
+        IngestionReport report = pipeline.run(KB, knowledgeBase(), source(null, null), Mode.INGEST);
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertEquals(0, report.documentsIngested());
+    }
+
+    @Test
+    @DisplayName("the spend is recorded even when the ceiling read and the tenant ledger fail after the provider was paid")
+    void spendSurvivesLedgerFailures() {
+        double perDocument = costOfOneDocument();
+        var tenant = mock(TenantQuotaService.class);
+        when(tenant.getDefaultTenantId()).thenReturn("t1");
+        when(tenant.checkCostBudget(eq("t1"), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        doThrow(new IllegalStateException("quota store down")).when(tenant).recordCost(anyString(), anyDouble());
+        boolean[] spendReadable = {false};
+        stateStore = new InMemoryIngestionStateStore() {
+            @Override
+            public double monthlySpend(String sourceId, YearMonth month) {
+                if (!spendReadable[0]) {
+                    throw new IllegalStateException("spend unreadable");
+                }
+                return super.monthlySpend(sourceId, month);
+            }
+        };
+        var pipeline = pipeline(new Texts());
+        pipeline.setTenantQuotaService(tenant);
+
+        IngestionReport report = pipeline.run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+        spendReadable[0] = true;
+
+        assertEquals(2, report.documentsIngested(), "a ledger that cannot be written does not fail paid work");
+        assertEquals(2 * perDocument, stateStore.monthlySpend(key(), thisMonth()), 1e-6);
     }
 
     @Test

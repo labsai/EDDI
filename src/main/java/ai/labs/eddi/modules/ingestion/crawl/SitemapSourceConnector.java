@@ -31,11 +31,15 @@ import jakarta.inject.Inject;
  *
  * <h2>Coverage</h2>
  * <p>
- * The sitemaps are an authoritative listing, so a run that read every one of
- * them completely and fetched within its limits is
- * {@link Coverage#FULL_LISTING}: a page no longer listed is missing, and is
- * tombstoned after {@code tombstoneAfterMissedRuns} such runs. Three things
- * make a run {@link Coverage#PARTIAL} instead:
+ * The sitemaps list the pages, but each page is still crawled, so a run that
+ * read every sitemap completely and fetched within its limits is
+ * {@link Coverage#FULL_TRAVERSAL}, not a listing: a page no longer listed is
+ * missing, and is tombstoned after {@code tombstoneAfterMissedRuns} such runs,
+ * but only when the run learned something about a page. A listing that still
+ * names every page while robots.txt now disallows them all, every page
+ * redirects off the site, or a challenge page answers for each one yields no
+ * document; trusted as a listing, that run would delete the whole knowledge
+ * base. Three things make a run {@link Coverage#PARTIAL} instead:
  * <ul>
  * <li>a sitemap that could not be read, or was cut short or capped — the unread
  * part may list pages the run never saw;</li>
@@ -78,7 +82,7 @@ public class SitemapSourceConnector implements SourceConnector {
         if (summary.sitemapPages() == 0) {
             return new DiscoveryResult(stopReason, Coverage.PARTIAL, EMPTY_LISTING, null);
         }
-        return new DiscoveryResult(stopReason, stopReason == StopReason.COMPLETED ? Coverage.FULL_LISTING : Coverage.PARTIAL, null, null);
+        return new DiscoveryResult(stopReason, stopReason == StopReason.COMPLETED ? Coverage.FULL_TRAVERSAL : Coverage.PARTIAL, null, null);
     }
 
     @Override
