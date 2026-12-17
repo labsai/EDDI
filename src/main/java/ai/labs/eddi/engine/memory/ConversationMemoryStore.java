@@ -1160,6 +1160,22 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         conversationCollectionDocument.updateOne(new Document(OBJECT_ID, new ObjectId(conversationId)), updateConversationStateField);
     }
 
+    /**
+     * One {@code findOneAndUpdate} that returns the state from before the write.
+     */
+    @Override
+    public ConversationState swapConversationState(String conversationId, ConversationState conversationState) {
+        if (!isStorableId(conversationId)) {
+            return null;
+        }
+        Document before = conversationCollectionDocument.findOneAndUpdate(new Document(OBJECT_ID, new ObjectId(conversationId)),
+                Updates.set(KEY_CONVERSATION_STATE, conversationState.name()), new FindOneAndUpdateOptions()
+                        .projection(new Document(KEY_CONVERSATION_STATE, 1).append(OBJECT_ID, 0)).returnDocument(ReturnDocument.BEFORE));
+        Object previous = before == null ? null : before.get(KEY_CONVERSATION_STATE);
+        // Already written: an unknown value must not fail the end after the fact.
+        return PreviousConversationState.parse(previous == null ? null : previous.toString(), conversationId, conversationState);
+    }
+
     @Override
     public void setConversationEndReason(String conversationId, String endReason) {
         if (!isStorableId(conversationId)) {
