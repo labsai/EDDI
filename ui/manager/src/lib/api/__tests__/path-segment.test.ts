@@ -4,6 +4,7 @@ import {
   nameSeg,
   isSafePathSegment,
   pathSegmentProblem,
+  userIdNeedsBodyRoute,
   InvalidPathSegmentError,
 } from "@eddi/app-kit/lib/api/path-segment";
 

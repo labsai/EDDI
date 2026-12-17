@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.gdpr;
 
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,7 +81,7 @@ class RestGdprSubjectAdminTest {
         assertArrayEquals(new String[]{"eddi-admin"}, IRestGdprSubjectAdmin.class.getAnnotation(RolesAllowed.class).value());
         Set<String> paths = new HashSet<>();
         for (Method m : IRestGdprSubjectAdmin.class.getDeclaredMethods()) {
-            assertNotNull(m.getAnnotation(jakarta.ws.rs.POST.class), m.getName());
+            assertNotNull(m.getAnnotation(POST.class), m.getName());
             assertTrue(paths.add(m.getAnnotation(Path.class).value()), "duplicate route on " + m.getName());
         }
         assertEquals(5, paths.size());
