@@ -60,7 +60,7 @@ class RestTeamsAppPackageTest {
     }
 
     @Test
-    void anObserverAddsTheRscPermissionsAndBumpsTheVersion() {
+    void anObserverAddsTheRscPermissions() {
         var integration = new ChannelIntegrationConfiguration();
         integration.setName("helpdesk");
         var observer = new ChannelTarget();
@@ -69,8 +69,10 @@ class RestTeamsAppPackageTest {
         integration.setTargets(List.of(new ChannelTarget(), observer));
         integration.setPlatformConfig(Map.of("conversationId", "19:general@thread.tacv2"));
         Map<String, Object> manifest = endpoint("teams", APP).manifest(integration, APP, "EDDI", "https://eddi.technology",
-                "https://eddi.technology", "https://eddi.technology", "#4F46E5");
+                "https://eddi.technology", "https://eddi.technology", "#4F46E5", "1.1.0");
         JsonNode json = mapper.valueToTree(manifest);
+        // The admin raises packageVersion when the permissions change; Teams installs
+        // only a higher version.
         assertEquals("1.1.0", json.get("version").asText());
         JsonNode rsc = json.get("authorization").get("permissions").get("resourceSpecific");
         assertEquals("ChannelMessage.Read.Group", rsc.get(0).get("name").asText());

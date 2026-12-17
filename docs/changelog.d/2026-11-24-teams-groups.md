@@ -39,8 +39,8 @@ member in its chain, and observe mode through RSC.
   chat. An observer's turn is quiet (no error, timeout or help text). Its chain is bound only after it answered, and its
   tool spend is charged only when it was read before and after the turn.
 - **App package.** With an observer, the manifest gains `webApplicationInfo` and the RSC permissions
-  `ChannelMessage.Read.Group` and `ChatMessage.Read.Chat` (type `Application`), with version `1.1.0` instead of
-  `1.0.0`, so the upgrade (with owner consent) can be installed.
+  `ChannelMessage.Read.Group` and `ChatMessage.Read.Chat` (type `Application`). Rebased on `main` (2026-12-17): the admin-chosen
+  `packageVersion` replaces the fixed `1.0.0`/`1.1.0`, so a package can also drop the permissions again.
 - **Metrics:** `eddi_teams_activities_total` adds `group_started`, `group_refused`, `follow_up`, `observed` and
   `unaddressed_ignored`.
 - Docs: [Teams integration](../teams-integration.md) (group discussions, observe mode, the mention rule, the RSC

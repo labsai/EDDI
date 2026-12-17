@@ -116,11 +116,9 @@ most three digits each, without leading zeros.
 When an `AGENT` target of an integration bound to a conversation (`conversationId`) is an observer (`observeMode`),
 the manifest also asks for the resource-specific
 permissions `ChannelMessage.Read.Group` and `ChatMessage.Read.Chat` (type `Application`), names the app in
-`webApplicationInfo`, and carries version `1.1.0` instead of `1.0.0`. Teams installs a higher version as an upgrade,
-and a team or chat owner has to consent to the new permissions. So turning observe on later means downloading the
-package again and upgrading the app in every team and chat it is installed in. Turning it off again gives a `1.0.0`
-package, which Teams will not install over `1.1.0`: the installed app keeps the permissions (and EDDI ignores the
-unaddressed messages they deliver) until it is removed and installed again.
+`webApplicationInfo`. Teams installs a changed package only as an upgrade with a higher version, and a team or chat
+owner has to consent to new permissions. So turning observe on or off means downloading the package again with a
+higher `packageVersion` and upgrading the app in every team and chat it is installed in.
 
 ## How a message is handled
 
