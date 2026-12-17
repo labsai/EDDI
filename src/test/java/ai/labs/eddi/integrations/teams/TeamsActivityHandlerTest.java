@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
@@ -217,7 +218,7 @@ class TeamsActivityHandlerTest {
     @DisplayName("no more activities are accepted than there are slots; a finished one frees its slot")
     void acceptedWorkIsBounded() throws Exception {
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                TeamsMetrics.none(), 5, 1);
+                hitl, TeamsMetrics.none(), 5, 1);
         integration("dm", APP, null, "agent-dm");
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -409,7 +410,7 @@ class TeamsActivityHandlerTest {
     void identityUnverified() throws Exception {
         var registry = new SimpleMeterRegistry();
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                new TeamsMetrics(registry), 5, 200);
+                hitl, new TeamsMetrics(registry), 5, 200);
         integration("dm", APP, null, "agent-dm");
         when(credentials.checkRequiredIdentity(any(), any())).thenReturn(ChannelConnectionCredentials.IdentityCheck.UNVERIFIED);
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
@@ -588,6 +589,14 @@ class TeamsActivityHandlerTest {
         verify(references).upsert(stored.capture());
         assertEquals("19:approvers@thread.tacv2", stored.getValue().conversationId());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+
+        // Written again only when something a card needs has changed.
+        when(references.find(APP, "19:approvers@thread.tacv2")).thenReturn(Optional.of(stored.getValue()));
+        handler.handle(APP, MAPPER.valueToTree(added));
+        verify(references, times(1)).upsert(any());
+        added.put("serviceUrl", "https://smba.trafficmanager.net/amer/");
+        handler.handle(APP, MAPPER.valueToTree(added));
+        verify(references, times(2)).upsert(any());
     }
 
     @Test

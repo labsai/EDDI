@@ -585,7 +585,7 @@ public class TeamsActivityHandler {
         }
         String tenantId = activity.tenantId() == null ? null : activity.tenantId().toLowerCase(Locale.ROOT);
         if (!TeamsChannelType.isGuid(tenantId) || !TeamsChannelType.acceptedTenants(owner.getPlatformConfig()).contains(tenantId)
-                || !credentials.holdsRequiredIdentity(channelType, owner)) {
+                || credentials.checkRequiredIdentity(channelType, owner) != ChannelConnectionCredentials.IdentityCheck.HELD) {
             return;
         }
         try {
@@ -593,8 +593,18 @@ public class TeamsActivityHandler {
                 references.delete(appId, activity.baseConversationId());
                 return;
             }
-            references.upsert(new TeamsConversationReference(appId, activity.baseConversationId(), activity.conversationType(),
-                    activity.serviceUrl(), tenantId, activity.recipientId(), null, Instant.now()));
+            // Written only when something a later card needs has changed: every
+            // message in a busy approval channel would otherwise be a write.
+            boolean unchanged = references.find(appId, activity.baseConversationId())
+                    .filter(known -> Objects.equals(known.serviceUrl(), activity.serviceUrl())
+                            && Objects.equals(known.tenantId(), tenantId)
+                            && Objects.equals(known.botId(), activity.recipientId())
+                            && Objects.equals(known.conversationType(), activity.conversationType()))
+                    .isPresent();
+            if (!unchanged) {
+                references.upsert(new TeamsConversationReference(appId, activity.baseConversationId(), activity.conversationType(),
+                        activity.serviceUrl(), tenantId, activity.recipientId(), null, Instant.now()));
+            }
         } catch (RuntimeException e) {
             LOGGER.warnf("[TEAMS] Could not store the approval conversation reference: %s", e.getMessage());
         }

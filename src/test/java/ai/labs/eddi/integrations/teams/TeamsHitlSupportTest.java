@@ -300,12 +300,37 @@ class TeamsHitlSupportTest {
                 .resumeConversation(eq(SUBJECT), any(), isNull());
         var changed = hitl.handleInvoke(APP, invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
         assertEquals(TeamsHitlCards.CONTENT_TYPE, changed.get("type"));
-        assertTrue(String.valueOf(changed.get("value")).contains("changed"), String.valueOf(changed.get("value")));
+        assertTrue(String.valueOf(changed.get("value")).contains(TeamsHitlSupport.PLAN_CHANGED_DETAIL), String.valueOf(changed.get("value")));
 
         var done = new ConversationMemorySnapshot();
         done.setConversationState(ConversationState.READY);
         when(conversationService.getConversationMemorySnapshot(SUBJECT)).thenReturn(done);
         var resolved = hitl.handleInvoke(APP, invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
         assertTrue(String.valueOf(resolved.get("value")).contains("already resolved"), String.valueOf(resolved.get("value")));
+    }
+
+    @Test
+    @DisplayName("a resume refused while the conversation still waits asks for a retry; once it no longer waits the card is resolved")
+    void refusedResumeRereadsThePause() throws Exception {
+        doThrow(new IllegalStateException("agent not deployed")).when(conversationService).resumeConversation(eq(SUBJECT), any(), isNull());
+        var stillWaiting = hitl.handleInvoke(APP, invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
+        assertEquals(TeamsHitlSupport.RETRY, stillWaiting.get("value"));
+
+        var paused = conversationService.getConversationMemorySnapshot(SUBJECT);
+        var done = new ConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        when(conversationService.getConversationMemorySnapshot(SUBJECT)).thenReturn(paused, done);
+        var resolved = hitl.handleInvoke(APP, invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
+        assertTrue(String.valueOf(resolved.get("value")).contains("already resolved"), String.valueOf(resolved.get("value")));
+    }
+
+    @Test
+    @DisplayName("a card whose record expired says it is no longer on record, not that it is foreign")
+    void expiredRecord() throws Exception {
+        when(records.findBySubject("teams|helpdesk", SUBJECT)).thenReturn(List.of());
+        var response = hitl.handleInvoke(APP, invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
+        assertEquals(TeamsHitlSupport.CARD_NOT_ON_RECORD, response.get("value"));
+        verify(conversationService, never()).resumeConversation(anyString(), any(), any());
+        assertEquals(TeamsHitlSupport.NOT_THIS_BOT, TeamsHitlSupport.refusalText(ChatHitlNotices.CardVerdict.NOT_BOUND));
     }
 }

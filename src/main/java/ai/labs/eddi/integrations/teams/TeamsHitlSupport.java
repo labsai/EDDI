@@ -66,6 +66,10 @@ public class TeamsHitlSupport {
 
     static final String NOT_AN_APPROVER = "You are not an approver for this card.";
     static final String NOT_THIS_BOT = "This card does not belong to this bot's approval conversation.";
+    static final String PLAN_CHANGED = "⚠️ Not applied: the request this card was posted for has changed since.";
+    static final String PLAN_CHANGED_DETAIL = "Nothing was run and the request is still waiting — review the current request in the Manager.";
+    static final String CARD_NOT_ON_RECORD = "This card is no longer on record, so it cannot decide. "
+            + "Review the request in the Manager.";
     public static final String RETRY = "The approval could not be checked right now. Please try again.";
 
     static final int BOOKMARK_READ_ATTEMPTS = 5;
@@ -271,8 +275,7 @@ public class TeamsHitlSupport {
             if (check.cardIsStale()) {
                 return cardResponse(TeamsHitlCards.resolvedCard("✔️ This approval was already resolved.", null));
             }
-            return refused(check.verdict().name().toLowerCase(Locale.ROOT), check.verdict() == ChatHitlNotices.CardVerdict.RECORDS_UNREADABLE
-                    || check.verdict() == ChatHitlNotices.CardVerdict.PAUSE_UNREADABLE ? RETRY : NOT_THIS_BOT, integrationName, activity);
+            return refused(check.verdict().name().toLowerCase(Locale.ROOT), refusalText(check.verdict()), integrationName, activity);
         }
 
         HitlDecision decision = new HitlDecision();
@@ -292,10 +295,18 @@ public class TeamsHitlSupport {
             }
             conversationService.resumeConversation(subject, decision, null);
         } catch (IConversationService.PlanMismatchException e) {
+            // Nothing ran and the pause still waits. No new card follows: the
+            // current request is decided in the Manager.
             metrics.activity(TeamsMetrics.DECISION_REFUSED);
-            return cardResponse(TeamsHitlCards.resolvedCard("⚠️ The pending action changed since this card was posted.",
-                    "A new card is posted for the current request."));
+            LOGGER.warnf("[TEAMS] HITL decision for %s refused: the card's plan is not the pending one", sanitize(subject));
+            return cardResponse(TeamsHitlCards.resolvedCard(PLAN_CHANGED, PLAN_CHANGED_DETAIL));
         } catch (IllegalStateException | IResourceStore.ResourceNotFoundException e) {
+            // Usually the pause was decided elsewhere. If the conversation still
+            // waits (its agent is not deployed, for one), the card stays usable.
+            if (pauseOf(subject).paused()) {
+                LOGGER.warnf("[TEAMS] Could not resume conversation %s, which still waits: %s", sanitize(subject), e.getMessage());
+                return messageResponse(RETRY);
+            }
             return cardResponse(TeamsHitlCards.resolvedCard("✔️ This approval was already resolved.", null));
         } catch (IllegalArgumentException e) {
             metrics.activity(TeamsMetrics.DECISION_REFUSED);
@@ -310,6 +321,17 @@ public class TeamsHitlSupport {
                 ? "✅ Approved by " + who + (answer != null ? " (edited answer)" : "")
                 : "⛔ Rejected by " + who;
         return cardResponse(TeamsHitlCards.resolvedCard(headline, reason != null ? "Reason: " + TeamsMarkdown.escape(reason) : null));
+    }
+
+    /** What the clicking approver is told when the card check refuses. */
+    static String refusalText(ChatHitlNotices.CardVerdict verdict) {
+        return switch (verdict) {
+            case RECORDS_UNREADABLE, PAUSE_UNREADABLE -> RETRY;
+            // The record expired (retention) or was never kept: the card itself is
+            // genuine as far as anyone can tell, so it is not called foreign.
+            case NO_CARD_POSTED, UNKNOWN_CARD -> CARD_NOT_ON_RECORD;
+            default -> NOT_THIS_BOT;
+        };
     }
 
     private Map<String, Object> refused(String why, String shown, String integrationName, TeamsActivityHandler.Activity activity) {

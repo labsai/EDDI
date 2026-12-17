@@ -127,7 +127,7 @@ class RestTeamsWebhookTest {
     @DisplayName("cluster mode, NATS unreachable: the claim cannot be checked, so the activity is refused retryably and not run")
     void claimUncheckableIsRefusedRetryably() {
         TeamsMetrics metrics = mock(TeamsMetrics.class);
-        webhook = new RestTeamsWebhook(verifier, handler, new ObjectMapper(), cacheFactory, metrics, 1024);
+        webhook = new RestTeamsWebhook(verifier, handler, hitl, new ObjectMapper(), cacheFactory, metrics, 1024);
         when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
         doThrow(new ClusterUnavailableException("NATS down")).when(cache).putIfAbsent(any(), any());
 

@@ -349,9 +349,14 @@ public final class ChatHitlNotices {
     }
 
     /**
-     * The outcome of {@link #checkCard}; {@code pauseId} is set when accepted.
+     * The outcome of {@link #checkCard}; {@code pauseId} and the matched
+     * {@code card} are set when accepted.
      */
-    public record CardCheck(CardVerdict verdict, String pauseId) {
+    public record CardCheck(CardVerdict verdict, String pauseId, ApprovalCard card) {
+        CardCheck(CardVerdict verdict) {
+            this(verdict, null, null);
+        }
+
         public boolean accepted() {
             return verdict == CardVerdict.ACCEPTED;
         }
@@ -384,31 +389,31 @@ public final class ChatHitlNotices {
      */
     public static CardCheck checkCard(String presentedCardId, CardLookup cards, PauseLookup pause) {
         if (presentedCardId == null || presentedCardId.isBlank()) {
-            return new CardCheck(CardVerdict.NOT_BOUND, null);
+            return new CardCheck(CardVerdict.NOT_BOUND);
         }
         List<? extends ApprovalCard> records;
         try {
             records = cards.cards();
         } catch (RuntimeException e) {
-            return new CardCheck(CardVerdict.RECORDS_UNREADABLE, null);
+            return new CardCheck(CardVerdict.RECORDS_UNREADABLE);
         }
         if (records == null || records.isEmpty()) {
-            return new CardCheck(CardVerdict.NO_CARD_POSTED, null);
+            return new CardCheck(CardVerdict.NO_CARD_POSTED);
         }
         ApprovalCard card = records.stream().filter(r -> r.matchesCard(presentedCardId)).findFirst().orElse(null);
         if (card == null) {
-            return new CardCheck(CardVerdict.UNKNOWN_CARD, null);
+            return new CardCheck(CardVerdict.UNKNOWN_CARD);
         }
         PauseState state = pause.pause();
         if (state == null || !state.readable()) {
-            return new CardCheck(CardVerdict.PAUSE_UNREADABLE, null);
+            return new CardCheck(CardVerdict.PAUSE_UNREADABLE);
         }
         if (!state.paused()) {
-            return new CardCheck(CardVerdict.NOT_PAUSED, null);
+            return new CardCheck(CardVerdict.NOT_PAUSED);
         }
         if (!card.matchesPause(state.pausedAt())) {
-            return new CardCheck(CardVerdict.EARLIER_PAUSE, null);
+            return new CardCheck(CardVerdict.EARLIER_PAUSE);
         }
-        return new CardCheck(CardVerdict.ACCEPTED, HitlDecision.pauseIdOf(state.pausedAt()));
+        return new CardCheck(CardVerdict.ACCEPTED, HitlDecision.pauseIdOf(state.pausedAt()), card);
     }
 }

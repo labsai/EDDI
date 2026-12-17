@@ -202,7 +202,14 @@ A decision is accepted only when every check passes:
 Each card is recorded before it is posted, keyed by the pause, so a pause gets exactly one card; a card that could
 not be delivered is forgotten, so the user's next message in the thread posts it again. Decisions are attributed to
 `teams:<tenantId>:<objectId>` and appear in the approval audit with the channel `TEAMS`. Cards are recorded in the
-same store as Slack's (`eddi.slack.hitl.approval-record-retention`, 30 days by default).
+same store as Slack's, and the Slack-named `eddi.slack.hitl.approval-record-retention` (30 days by default) sets how long
+Teams cards are kept too. A card clicked after its record expired says it is no longer on record and decides nothing.
+
+The buttons are `Action.Execute` (Adaptive Cards 1.4+), which every current Teams client runs. A client that cannot
+run it shows the card without buttons; decide in the Manager there. A card whose request changed since it was posted
+says so, runs nothing and leaves the request waiting; no new card follows, so the current request is decided in the
+Manager. If the conversation still waits but cannot be resumed (its agent is not deployed, for one), the card asks to
+try again instead of calling the approval resolved.
 
 The last verified `serviceUrl` and ids of each conversation are stored (`teams_conversation_references`), for messages
 sent later. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.

@@ -123,8 +123,9 @@ public final class TeamsHitlCards {
         card.put("version", SCHEMA_VERSION);
         card.put("body", body);
         if (!actions.isEmpty()) {
-            // An ActionSet, so older clients that cannot run Action.Execute see the
-            // fallback rather than nothing.
+            // Each action carries fallback "drop": a client without Action.Execute
+            // (schema 1.4+) shows the card without buttons, and its approvers
+            // decide in the Manager.
             body.add(Map.of("type", "ActionSet", "actions", actions));
         }
         return card;

@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
+import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore.SlackApprovalRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
@@ -302,6 +303,7 @@ public class SlackInteractivityHandler {
             return null;
         }
         String pauseId = check.pauseId();
+        SlackApprovalRecord card = (SlackApprovalRecord) check.card();
         // A modal is bound to the pause it was opened for: a submission for an earlier
         // pause must not decide the current one.
         if (parsed.metadata() != null && parsed.metadata().pauseId() != null && !parsed.metadata().pauseId().equals(pauseId)) {

@@ -89,3 +89,22 @@ Teams integration, built on `ChatHitlNotices`.
 - The record-failure log carries the cause; the reason input says it may reach the user.
 - Tests for a card of another integration, unreadable records, a changed plan, an already resolved pause, a failing
   invoke and the approval conversation of a channel-bound integration.
+
+### Rebased onto main and second review (2026-12-17)
+
+- **Rebased onto `main`** after T1 (#1588) landed. `main` had meanwhile started passing the matched Slack card record
+  to the decision (`Authorized.card`), which the shared check dropped; `ChatHitlNotices.CardCheck` now carries the
+  matched card, and Slack casts it back to its record.
+- **A changed plan no longer promises a new card.** The card said a new one would be posted; none is. It now says
+  nothing ran and the request still waits, to be decided in the Manager, with Slack's wording, and the refusal is
+  logged at WARN.
+- **A refused resume re-reads the pause.** An `IllegalStateException` from the resume (the agent is not deployed, for
+  one) was shown as "already resolved". If the conversation still waits, the approver is asked to try again and the
+  card stays usable.
+- **An expired card is not called foreign.** A card whose record has passed its retention said it did not belong to
+  this bot; it now says it is no longer on record. The docs name the Slack-named retention setting as the one that
+  applies to Teams cards.
+- **The `fallback: "drop"` comment is true now.** It claimed older clients see a fallback; they see the card without
+  buttons. Kept as is (every current Teams client runs `Action.Execute`), corrected and documented.
+- **The approval conversation's reference is written only when it changed** (service URL, tenant, bot id, type),
+  not on every message in a busy approval channel.
