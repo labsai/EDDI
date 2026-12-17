@@ -378,7 +378,7 @@ public class AttachmentForwarder {
         // it would be re-inlined or named here. A file accepted before the refused
         // turn is not in the set and stays eligible.
         Withheld withheld = new Withheld(AttachmentContextExtractor.withheldFiles(memory, attachmentStore));
-        if (!withheld.refs.isEmpty()) {
+        if (!withheld.refs.isEmpty() || withheld.unresolved) {
             earlier = earlier.stream().filter(att -> !isWithheld(att, withheld, memory.getConversationId())).toList();
             if (earlier.isEmpty()) {
                 return;
@@ -1083,7 +1083,7 @@ public class AttachmentForwarder {
      */
     private boolean isWithheld(Attachment att, Withheld withheld, String conversationId) {
         String ref = att.getStorageRef();
-        if (ref == null || ref.isBlank() || withheld.refs.isEmpty()) {
+        if (ref == null || ref.isBlank() || (withheld.refs.isEmpty() && !withheld.unresolved)) {
             return false;
         }
         if (withheld.refs.contains(ref) || withheld.refs.contains(rootRefOf(att))) {

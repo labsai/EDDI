@@ -564,7 +564,7 @@ public final class AttachmentContextExtractor {
      * reference where it differs.
      */
     public static Set<String> withheldStorageRefs(IConversationMemory memory) {
-        return withheldStorageRefs(memory, ref -> null);
+        return withheldStorageRefs(memory, ref -> null, Set.of(), new boolean[1]);
     }
 
     /**
@@ -596,7 +596,8 @@ public final class AttachmentContextExtractor {
 
     /**
      * The withheld references of a conversation, and whether the store failed to
-     * resolve one of the recorded references they were built from.
+     * resolve a reference a refused turn recorded. A failed lookup for a reference
+     * only accepted turns recorded does not count: it can only withhold more.
      * <p>
      * Unresolved, the set may hold a refused view under its own reference only,
      * without its root. A file that is not in the set is then not known to be clear
@@ -619,9 +620,12 @@ public final class AttachmentContextExtractor {
         }
         String conversationId = memory.getConversationId();
         Map<String, Optional<StoredIdentity>> known = new HashMap<>();
+        // Kept per reference: a lookup is asked once and cached, and only a refused
+        // occurrence of a reference it failed for makes the set unresolved.
+        Set<String> failed = new HashSet<>();
         boolean[] unresolved = {false};
         Set<String> refs = withheldStorageRefs(memory,
-                ref -> known.computeIfAbsent(ref, r -> lookUp(store, r, conversationId, unresolved)).orElse(null));
+                ref -> known.computeIfAbsent(ref, r -> lookUp(store, r, conversationId, failed)).orElse(null), failed, unresolved);
         return new WithheldFiles(refs, unresolved[0]);
     }
 
@@ -637,7 +641,7 @@ public final class AttachmentContextExtractor {
         return ConversationLogGenerator.isInputWithheldWithinTurn(memory.getCurrentStep());
     }
 
-    private static Optional<StoredIdentity> lookUp(IAttachmentStore store, String ref, String conversationId, boolean[] unresolved) {
+    private static Optional<StoredIdentity> lookUp(IAttachmentStore store, String ref, String conversationId, Set<String> failed) {
         // Asked a second time when the store did not answer: a reference left as
         // recorded withholds less than it should, if it is a view of a file.
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -659,11 +663,12 @@ public final class AttachmentContextExtractor {
                 }
             }
         }
-        unresolved[0] = true;
+        failed.add(ref);
         return Optional.empty();
     }
 
-    private static Set<String> withheldStorageRefs(IConversationMemory memory, Function<String, StoredIdentity> store) {
+    private static Set<String> withheldStorageRefs(IConversationMemory memory, Function<String, StoredIdentity> store, Set<String> failed,
+                                                   boolean[] unresolved) {
         if (memory == null) {
             return Set.of();
         }
@@ -675,7 +680,7 @@ public final class AttachmentContextExtractor {
             for (int i = previousSteps.size() - 1; i >= 0; i--) {
                 IConversationMemory.IConversationStep step = previousSteps.get(i);
                 if (ConversationLogGenerator.isInputWithheld(step)) {
-                    withhold(step, withheld, accepted, store);
+                    withhold(step, withheld, accepted, store, failed, unresolved);
                 } else {
                     accept(step, withheld, accepted, store);
                 }
@@ -683,7 +688,7 @@ public final class AttachmentContextExtractor {
         }
         IConversationMemory.IConversationStep current = memory.getCurrentStep();
         if (ConversationLogGenerator.isInputWithheldWithinTurn(current)) {
-            withhold(current, withheld, accepted, store);
+            withhold(current, withheld, accepted, store, failed, unresolved);
         }
         return withheld;
     }
@@ -736,9 +741,14 @@ public final class AttachmentContextExtractor {
 
     /** The files of a refused step, unless an earlier turn accepted them. */
     private static void withhold(IConversationMemory.IConversationStep step, Set<String> withheld, Set<String> accepted,
-                                 Function<String, StoredIdentity> store) {
+                                 Function<String, StoredIdentity> store, Set<String> failed, boolean[] unresolved) {
         for (Attachment attachment : storedAttachmentsOf(step)) {
             Names names = Names.of(attachment, store);
+            if (recordedIdentity(attachment) == null && failed.contains(attachment.getStorageRef())) {
+                // Refused, and the store could not say what it is a view of: its
+                // root is unknown, whether or not its own reference ends up withheld.
+                unresolved[0] = true;
+            }
             if (Collections.disjoint(accepted, names.own())) {
                 withheld.addAll(names.own());
             }

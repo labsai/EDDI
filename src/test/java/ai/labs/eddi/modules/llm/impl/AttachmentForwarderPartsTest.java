@@ -564,6 +564,29 @@ class AttachmentForwarderPartsTest {
         }
 
         @Test
+        void aRecordedRootIsNotSentWhenTheUnresolvedRefusedViewWasAcceptedBefore() throws Exception {
+            // Accepted first, so the slice's own reference is never withheld and the
+            // set stays empty; refused later, with its root still unknown.
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "slice.pdf", 10, DERIVED_REF))));
+            memory.startNextStep();
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "slice.pdf", 10, DERIVED_REF))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+            memory.startNextStep();
+            when(store.rootOf(DERIVED_REF, CONV)).thenThrow(new IAttachmentStore.AttachmentStoreException("store down"));
+            Attachment root = new Attachment("application/pdf", "report.pdf", pdf.length, REF);
+            root.getMetadata().put(AttachmentSelector.META_STORE_ROOT, REF);
+            attach(root);
+            List<ChatMessage> messages = question();
+
+            forwarder().forward(messages, memory, DOC_PROVIDER, DOC_MODEL);
+
+            assertEquals(1, contents(messages).size(), "only the question: an empty set is not a clear one here");
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
         void aStoreThatCannotNameTheRootSendsNothingWhileFilesAreWithheld() throws Exception {
             withholdTheRootOnTurnOne();
             when(store.rootOf(DERIVED_REF, CONV)).thenThrow(new IAttachmentStore.AttachmentStoreException("store down"));

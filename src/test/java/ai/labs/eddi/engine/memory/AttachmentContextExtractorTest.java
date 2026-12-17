@@ -964,6 +964,38 @@ class AttachmentContextExtractorTest {
         }
 
         @Test
+        void withheldFiles_aFailedLookupOfAnAcceptedFileDoesNotMakeTheSetUnresolved() throws Exception {
+            // Most recent first: a refused file the store resolves, after an accepted
+            // one it cannot.
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-refused", "b.pdf")), List.of(stored("ref-accepted", "a.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            when(store.rootOf(eq("ref-refused"), any())).thenReturn("ref-refused");
+            when(store.getDerivation(eq("ref-refused"), any())).thenReturn(Optional.empty());
+            when(store.rootOf(eq("ref-accepted"), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            var files = AttachmentContextExtractor.withheldFiles(memory, store);
+
+            assertEquals(Set.of("ref-refused"), files.refs());
+            assertFalse(files.unresolved(), "only a refused reference the store could not resolve counts");
+        }
+
+        @Test
+        void withheldFiles_aRefusedReferenceAcceptedBeforeStillMakesTheSetUnresolved() throws Exception {
+            // Accepted, then refused: its own reference stays clear, and the failed
+            // lookup was cached by the accepted step. The root is unknown all the same.
+            IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")), List.of(stored("ref-slice", "slice.pdf")));
+            withhold(memory, 0);
+            IAttachmentStore down = mock(IAttachmentStore.class);
+            when(down.rootOf(any(), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+
+            var files = AttachmentContextExtractor.withheldFiles(memory, down);
+
+            assertTrue(files.refs().isEmpty());
+            assertTrue(files.unresolved());
+        }
+
+        @Test
         void withheldFiles_isResolvedWhenTheStoreAnswersOrTheBlobIsGone() throws Exception {
             IConversationMemory memory = memoryWithSteps(List.of(stored("ref-slice", "slice.pdf")), List.of(stored("ref-gone", "old.pdf")));
             withhold(memory, 0);

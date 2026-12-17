@@ -38,6 +38,9 @@
   sibling view, missed the set and was sent. `withheldFiles` now reports whether a lookup failed
   (`WithheldFiles.unresolved`), and the forwarder sends no stored file on a miss while it is set. This withholds
   more than is refused for as long as the store fails twice in a row on such a reference; the next turn resolves it.
+  Only a refused occurrence counts: a failed lookup for a file that only accepted turns recorded leaves the set
+  resolved. And the flag holds on an empty set too: a slice accepted first and refused later never enters the set
+  under its own reference, but its root is as unknown as before (third review of #1672).
   The other readers of the set (`readAttachment`, sharing, egress, the document tools) still take a miss as clear,
   as they did before this change.
 - **Cost moves to intake.** Every stored attachment on every turn costs two more store reads when it is taken in;
