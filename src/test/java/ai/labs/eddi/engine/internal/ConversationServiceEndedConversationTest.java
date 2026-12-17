@@ -62,6 +62,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -211,9 +212,25 @@ class ConversationServiceEndedConversationTest {
                     IConversationService.END_REASON_AGENT_VERSION_RETIRED);
 
             InOrder order = inOrder(conversationMemoryStore);
-            order.verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            order.verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             order.verify(conversationMemoryStore).setConversationEndReason(CONVERSATION_ID,
                     IConversationService.END_REASON_AGENT_VERSION_RETIRED);
+        }
+
+        @Test
+        @DisplayName("the end reads the state it replaces in its own write: one conversation-store call, no separate read")
+        void endReadsThePreviousStateInItsWrite() throws Exception {
+            doReturn(ConversationState.READY).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
+
+            conversationService.endConversation(CONVERSATION_ID, "user:alice");
+
+            verify(conversationMemoryStore, times(1)).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore, never()).getConversationState(anyString());
+            verify(conversationMemoryStore, never()).setConversationState(anyString(), any());
+            // A READY conversation has no approval to terminate.
+            verify(conversationMemoryStore, never()).clearHitlBookmark(anyString());
+            assertEquals(1, mockingDetails(conversationMemoryStore).getInvocations().size(),
+                    "conversation-store calls when ending a plain conversation: " + mockingDetails(conversationMemoryStore).getInvocations());
         }
 
         @Test
@@ -221,7 +238,7 @@ class ConversationServiceEndedConversationTest {
         void noReasonRecordsNothing() {
             conversationService.endConversation(CONVERSATION_ID, "user:alice");
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(conversationMemoryStore, never()).setConversationEndReason(anyString(), anyString());
         }
 
@@ -234,7 +251,7 @@ class ConversationServiceEndedConversationTest {
             assertDoesNotThrow(() -> conversationService.endConversation(CONVERSATION_ID, "user:alice",
                     IConversationService.END_REASON_AGENT_VERSION_RETIRED));
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(conversationMemoryStore, never()).setConversationState(CONVERSATION_ID, ConversationState.READY);
         }
 
@@ -245,7 +262,7 @@ class ConversationServiceEndedConversationTest {
             doAnswer(invocation -> {
                 markedWhileStoring.set(conversationService.isEnding(CONVERSATION_ID));
                 return null;
-            }).when(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            }).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
 
             conversationService.endConversation(CONVERSATION_ID, "user:alice");
 
@@ -269,17 +286,18 @@ class ConversationServiceEndedConversationTest {
             StandaloneDynamicAgents standalone = standalone();
             IConversationMemory turn = mock(IConversationMemory.class);
             AtomicBoolean handedOver = new AtomicBoolean();
-            // The turn settles while the end reads the state, before it stores ENDED.
+            // The turn settles while the end writes ENDED, before the end records it as
+            // stored.
             doAnswer(invocation -> {
                 handedOver.set(conversationService.handOverToEnd(CONVERSATION_ID, turn));
                 return ConversationState.READY;
-            }).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            }).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
 
             conversationService.endConversation(CONVERSATION_ID, "user:alice");
 
             assertTrue(handedOver.get(), "an end under way takes the memory");
             InOrder order = inOrder(conversationMemoryStore, standalone);
-            order.verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            order.verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             order.verify(standalone).cleanup(CONVERSATION_ID, turn);
             assertFalse(conversationService.handOverToEnd(CONVERSATION_ID, turn), "once the end is over, nothing is taken");
         }
@@ -292,7 +310,7 @@ class ConversationServiceEndedConversationTest {
             doAnswer(invocation -> {
                 conversationService.handOverToEnd(CONVERSATION_ID, turn);
                 throw new IllegalStateException("store down");
-            }).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            }).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
 
             assertThrows(IllegalStateException.class, () -> conversationService.endConversation(CONVERSATION_ID, "user:alice"));
 

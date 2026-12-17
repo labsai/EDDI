@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.health.postgres;
 
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthTurnStore;
 import ai.labs.eddi.engine.health.model.ConversationActivity;
@@ -199,13 +201,28 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     static final String BY_CONVERSATION_STEPS = SELECT
             + "WHERE conversation_id = ? AND step_index >= ? AND step_index < ? AND recorded_at_ms IS NOT NULL ORDER BY step_index, recorded_at_ms "
             + "LIMIT ?";
-    static final String CONVERSATIONS_UPDATED_BETWEEN = "SELECT conversation_id, MAX(updated_at_ms) AS last FROM health_turns "
-            + "WHERE updated_at_ms >= ? AND updated_at_ms < ? AND recorded_at_ms IS NOT NULL GROUP BY conversation_id "
-            + "ORDER BY last, conversation_id LIMIT ?";
+    /**
+     * A row's activity for the outcome feed: the later of its capture
+     * ({@code updated_at_ms}) and its late-write stamp ({@code written_at_ms},
+     * {@code NULL} on an on-time row, which {@code GREATEST} ignores). A row
+     * written long after its capture is found by when it was written, which the
+     * feed's cursor has not passed yet, not by a capture time already behind it.
+     */
+    private static final String ACTIVITY = "GREATEST(updated_at_ms, written_at_ms)";
+    /**
+     * The range of {@link #ACTIVITY} as two bounded index ranges, one per column —
+     * a row whose capture or stamp lies in the window — and the exact upper bound
+     * on the later of the two (a row captured in the window but written after it is
+     * the next window's).
+     */
+    private static final String ACTIVE_FROM = "((updated_at_ms >= ? AND updated_at_ms < ?) OR (written_at_ms >= ? AND written_at_ms < ?)) AND "
+            + ACTIVITY + " < ? ";
+    static final String CONVERSATIONS_UPDATED_BETWEEN = "SELECT conversation_id, MAX(" + ACTIVITY + ") AS last FROM health_turns WHERE "
+            + ACTIVE_FROM + "AND recorded_at_ms IS NOT NULL GROUP BY conversation_id ORDER BY last, conversation_id LIMIT ?";
     /** As above, after the pair (since, conversation id) in its order. */
-    static final String CONVERSATIONS_UPDATED_AFTER = "SELECT conversation_id, MAX(updated_at_ms) AS last FROM health_turns "
-            + "WHERE updated_at_ms >= ? AND updated_at_ms < ? AND recorded_at_ms IS NOT NULL GROUP BY conversation_id "
-            + "HAVING MAX(updated_at_ms) > ? OR (MAX(updated_at_ms) = ? AND conversation_id > ?) ORDER BY last, conversation_id LIMIT ?";
+    static final String CONVERSATIONS_UPDATED_AFTER = "SELECT conversation_id, MAX(" + ACTIVITY + ") AS last FROM health_turns WHERE "
+            + ACTIVE_FROM + "AND recorded_at_ms IS NOT NULL GROUP BY conversation_id HAVING MAX(" + ACTIVITY + ") > ? OR (MAX(" + ACTIVITY
+            + ") = ? AND conversation_id > ?) ORDER BY last, conversation_id LIMIT ?";
     static final String BY_AGENT_DAYS = SELECT + "WHERE agent_id = ? AND day >= ? AND day <= ? ORDER BY day, recorded_at_ms LIMIT ?";
     static final String BY_AGENT_DAY = SELECT + "WHERE agent_id = ? AND day = ?";
     static final String BY_USER = SELECT + "WHERE user_id = ? AND recorded_at_ms IS NOT NULL ORDER BY recorded_at_ms DESC LIMIT ?";
@@ -235,9 +252,12 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
      * past, and if the node then stopped before its dirty mark was flushed, the
      * day's counts would stay stale. Bounded here, such a write fails instead
      * (counted in {@code eddi_health_dropped_total}). The first ingestion write
-     * after a start also runs the schema DDL, which has its own budget of the same
-     * length, so such a write is bounded at twice that (plus a wait on another
-     * thread's DDL): still inside the rest of the grace.
+     * after a start also runs the schema DDL, which shares the one budget: it is
+     * taken before the store's monitor and the cluster-wide schema lock are
+     * requested, so a write that waited for either past it fails before its row is
+     * written (also when another thread finished the setup meanwhile), and the row
+     * statement gets what is left of it. The wait for the schema lock itself is
+     * bounded by that lock's own timeout (60 s), not by this one.
      */
     static final int WRITE_TIMEOUT_SECONDS = 15;
 
@@ -249,7 +269,7 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
 
     @Inject
     public PostgresHealthTurnStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     /**
@@ -270,13 +290,15 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     }
 
     /**
-     * Creates the schema if this node has not, with no time bound: reads, deletes
-     * and the erasure verification counts must reach their statement even on a
-     * replica whose index build or DDL lock wait is slow, so they wait for the DDL
-     * as they did before the ingestion bound existed.
+     * Creates the schema if this node has not, without the ingestion budget: reads,
+     * deletes and the erasure verification counts must reach their statement even
+     * on a replica whose index build or DDL lock wait is slow, so they wait for the
+     * DDL as they did before the ingestion bound existed. The schema lock's own
+     * timeout (60 s, for the lock and for each statement's lock waits) still
+     * applies: past it the call fails and the next one retries.
      */
     private void ensureSchema() {
-        ensureSchema(false);
+        ensureSchema(false, 0L);
     }
 
     /**
@@ -284,28 +306,68 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
      * DDL shares a budget of {@link #WRITE_TIMEOUT_SECONDS}, so a first write stays
      * inside the self-heal grace. Only these writes carry the bound.
      */
-    private void ensureSchemaBounded() {
-        ensureSchema(true);
+    private void ensureSchemaBounded(long deadline) {
+        ensureSchema(true, deadline);
     }
 
-    private synchronized void ensureSchema(boolean bounded) {
+    /**
+     * The instant, on the {@code nanoTime} clock, at which a write started now runs
+     * out of budget.
+     */
+    private static long writeDeadline() {
+        return System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_TIMEOUT_SECONDS);
+    }
+
+    /**
+     * What is left of a write's budget, in whole seconds (rounded up, at least
+     * one), for the row statement's own timeout. Fails the write when the budget is
+     * spent: a wait for this store's monitor or for another thread's DDL is charged
+     * to it, so the row never commits after the self-heal scanned past its time.
+     */
+    private static int remainingSeconds(long deadlineNanos) {
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0) {
+            throw new HealthStoreException("The " + TABLE + " write exceeded " + WRITE_TIMEOUT_SECONDS + "s before its row was written",
+                    null);
+        }
+        return (int) Math.max(1, Math.min(WRITE_TIMEOUT_SECONDS, TimeUnit.NANOSECONDS.toSeconds(remaining + TimeUnit.SECONDS.toNanos(1) - 1)));
+    }
+
+    synchronized void ensureSchema(boolean bounded, long deadline) {
         if (schemaInitialized) {
+            if (bounded) {
+                // A writer that queued for the monitor while another thread set the schema
+                // up is charged for the wait, like one that did the DDL itself.
+                remainingSeconds(deadline);
+            }
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            long deadline = bounded ? System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_TIMEOUT_SECONDS) : 0L;
-            executeDdl(statement, CREATE_TABLE, bounded, deadline);
-            // Before the indexes: one of them is on written_at_ms.
-            addColumnIfMissing(statement, HAS_WRITTEN_AT_COLUMN, ADD_WRITTEN_AT_COLUMN, bounded, deadline);
-            addColumnIfMissing(statement, HAS_SELF_REPORTED_COLUMN, ADD_SELF_REPORTED_COLUMN, bounded, deadline);
-            addColumnIfMissing(statement, HAS_REFS_COLUMN, ADD_REFS_COLUMN, bounded, deadline);
-            for (String index : CREATE_INDEXES) {
-                executeDdl(statement, index, bounded, deadline);
-            }
+        // The deadline is taken by the caller before the monitor is requested, so a
+        // wait
+        // for it or for the schema lock counts against the budget: a write whose DDL
+        // could not start in time fails before its row is written. The wait for the
+        // lock
+        // is bounded by PostgresSchema's lock_timeout, not by this.
+        try {
+            // Under the schema lock, like every other store: two nodes creating the table
+            // at once otherwise lose a catalog race. PostgresSchema.run, not runOnce:
+            // runOnce's back-off would refuse an unbounded read right after a bounded
+            // write gave up, and schemaInitialized already remembers success.
+            PostgresSchema.run(dataSourceInstance.get(), "PostgresHealthTurnStore", statement -> {
+                executeDdl(statement, CREATE_TABLE, bounded, deadline);
+                // Before the indexes: one of them is on written_at_ms.
+                addColumnIfMissing(statement, HAS_WRITTEN_AT_COLUMN, ADD_WRITTEN_AT_COLUMN, bounded, deadline);
+                addColumnIfMissing(statement, HAS_SELF_REPORTED_COLUMN, ADD_SELF_REPORTED_COLUMN, bounded, deadline);
+                addColumnIfMissing(statement, HAS_REFS_COLUMN, ADD_REFS_COLUMN, bounded, deadline);
+                for (String index : CREATE_INDEXES) {
+                    executeDdl(statement, index, bounded, deadline);
+                }
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
-            // Thrown, not logged: the recorder rate-limits its own report, and
-            // schemaInitialized stays false so the next call retries the DDL.
+            // Thrown: the recorder rate-limits its own report (PostgresSchema.run also
+            // logs each failed attempt), and schemaInitialized stays false so the next
+            // call retries the DDL.
             throw new HealthStoreException("Could not create the " + TABLE + " schema", e);
         }
     }
@@ -337,9 +399,10 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     }
 
     private void write(String sql, HealthTurn turn, Instant lateWrittenAt) {
-        ensureSchemaBounded();
+        long deadline = writeDeadline();
+        ensureSchemaBounded(deadline);
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
+            statement.setQueryTimeout(remainingSeconds(deadline));
             bind(connection, statement, turn);
             setLong(statement, WRITTEN.size() + 1, millis(lateWrittenAt));
             statement.executeUpdate();
@@ -423,11 +486,12 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
         if (replacing == null || replacing.conversationId() == null || executionIds == null || executionIds.isEmpty()) {
             return 0L;
         }
-        ensureSchemaBounded();
+        long deadline = writeDeadline();
+        ensureSchemaBounded(deadline);
         long at = (lateWrittenAt != null ? lateWrittenAt : replacing.updatedAt() != null ? replacing.updatedAt() : Instant.now()).toEpochMilli();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement(MARK_DISCARDED)) {
-            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
+            statement.setQueryTimeout(remainingSeconds(deadline));
             Set<String> ids = new LinkedHashSet<>(executionIds);
             for (String executionId : ids) {
                 statement.setString(1, replacing.conversationId());
@@ -469,7 +533,11 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
                 PreparedStatement statement = connection
                         .prepareStatement(afterConversationId == null ? CONVERSATIONS_UPDATED_BETWEEN : CONVERSATIONS_UPDATED_AFTER)) {
             int i = 1;
+            // The capture range, the stamp range, then the bound on the later of the two.
             statement.setLong(i++, since.toEpochMilli());
+            statement.setLong(i++, until.toEpochMilli());
+            statement.setLong(i++, since.toEpochMilli());
+            statement.setLong(i++, until.toEpochMilli());
             statement.setLong(i++, until.toEpochMilli());
             if (afterConversationId != null) {
                 statement.setLong(i++, since.toEpochMilli());

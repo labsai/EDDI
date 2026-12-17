@@ -52,6 +52,16 @@ class AuditStoreFailuresTest {
         assertTrue(AuditStoreFailures.isAlreadyStored(wrapped("23505")));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"23505", "42P07", "22P05"})
+    @DisplayName("a failed schema initialisation is an outage, never 'already stored' or 'entry refused', whatever its SQLState")
+    void schemaInitialisationFailureIsAnOutage(String state) {
+        RuntimeException failure = new AuditStoreInitializationException("Failed to initialize audit_ledger table",
+                new SQLException("duplicate key value violates unique constraint pg_class_relname_nsp_index", state));
+        assertFalse(AuditStoreFailures.isAlreadyStored(failure));
+        assertFalse(AuditStoreFailures.isEntryRejected(failure));
+    }
+
     @Test
     @DisplayName("the reason names the kind of refusal, never the driver message")
     void describeHidesTheDriverMessage() {

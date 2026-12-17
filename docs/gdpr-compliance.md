@@ -15,7 +15,7 @@ When you receive an erasure request:
 ```bash
 # Via REST API
 curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId} \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 The response carries a count for every store the cascade touches, plus whether
@@ -53,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -470,6 +470,18 @@ each of their conversations, and every node drains its asynchronous writers — 
     participant that stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next). The export carries the user's
     buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
     section says `"truncated": true`
+20. **Background document jobs** (`documentJobs`) — **cancelled, then permanently deleted** by the
+    `documentJobs` participant. A job holds the owner snapshot it acts as (user id, teams, tenant) and
+    the id of the user who requested it. Before the cascade, the participant's in-flight stop cancels
+    every queued and running job the user acts as or requested; the cancel is a write to the shared job
+    record, so a runner on **any** node stops at its next heartbeat, which only succeeds while the job is
+    still running (no cluster broadcast is needed). After the cascade it cancels again, then deletes every
+    job row the user acts as or requested — finished ones included — and returns their number. Jobs on
+    the user's conversation files mostly go earlier: the cascade deletes the files, and with each file its
+    jobs. Nothing requests a job yet in this release. The export lists the user's jobs under `jobs` in the
+    `documentJobs` section of `additionalData` — state, stages, pages done, cost, attempts, the reason a
+    job ended and its timestamps, and the teams of jobs that act as the user — never a storage reference
+    or an owner key; at most 1,000, past that the section says `"truncated": true`
 
 #### The erasure guarantee for asynchronously written data
 
@@ -509,7 +521,7 @@ How it holds:
    delete's to remove). A tombstone
    that cannot be written fails the step `erasureTombstone`. On MongoDB every read
    and write of these collections goes to the primary with majority read and write
-   concern, whatever the client's `nearest()` default: a lagging secondary must never
+   concern, named explicitly rather than left to the client default: a lagging secondary must never
    answer "not erased".
 2. **Guarded writes.** A writer asks before writing (`beforeWrite`) and does not store
    the row — an alert then fires without its value or excerpt — when the row's
@@ -800,7 +812,7 @@ bounded queue, rows with the plain user id that are deleted) through all of it.
 
 ```bash
 curl https://your-eddi-instance/admin/gdpr/{userId}/export \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -o user-data.json
 ```
 
@@ -939,17 +951,51 @@ freeze their processing without deleting data:
 ```bash
 # Restrict processing
 curl -X POST https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 
 # Check restriction status
 curl https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 # Returns: true/false
 
 # Remove restriction
 curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
+
+### User ids that cannot be put in a URL path
+
+Since Quarkus 4.0.2.1 the HTTP layer answers `400` to a path that, after
+percent-decoding (also twice), holds a backslash, a NUL or a `.`/`..` segment, or
+that combines `%2F` with a matrix parameter, before any EDDI code runs, and there
+is no setting to turn that off. A stored user id such as an AD-style
+`DOMAIN\user` (`%5C`) therefore cannot be erased, exported or restricted through
+the `{userId}` routes above. Every operation has a twin that takes the id in a
+JSON **body**, which the path check never inspects. Same role (`eddi-admin`),
+same validation and the same `200`/`207` statuses and result bodies. Audit
+records differ for the two reads: the administrative-action ledger records only
+mutating methods, so the path routes' `GET` export and `GET` restriction status
+leave no record, while their body twins are `POST`s and do (method, path, actor
+and outcome, with the subject pseudonymised; never the body or the raw id). The
+three mutating operations are recorded on both routes, the same way:
+
+| Operation | Path route | Body route (`{"userId": "DOMAIN\\user"}`) |
+|---|---|---|
+| Erase (Art. 17) | `DELETE /admin/gdpr/{userId}` | `POST /admin/gdpr-subject/erase` |
+| Export (Art. 15/20) | `GET /admin/gdpr/{userId}/export` | `POST /admin/gdpr-subject/export` (a read: it changes nothing) |
+| Restrict (Art. 18) | `POST /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/restrict` |
+| Lift the restriction | `DELETE /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/unrestrict` |
+| Restriction status | `GET /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/restriction` |
+
+```bash
+curl -X POST https://your-eddi-instance/admin/gdpr-subject/erase \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"userId": "DOMAIN\\user"}'
+```
+
+The Manager's GDPR page and the MCP large-export fallback message use the body
+routes automatically for such an id. The MCP tools already take the id as an
+argument and are unaffected.
 
 **What happens when restricted:**
 - New conversation creation is blocked → returns **403 Forbidden**
@@ -966,6 +1012,9 @@ curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
   dropped when they are matched: nothing new is derived from a restricted user's conversations
   (counted as `eddi_health_events_total{outcome="restricted"}`; a restriction that cannot be read
   keeps the event pending — fail closed)
+- Background document jobs acting as the user are not started (a request is refused), and a running
+  one is cancelled at its next write, before it stores anything more
+  ([scheduling.md](scheduling.md#document-job-sweeper))
 - Restriction status is stored as a user memory entry under the reserved key
   `_gdpr_processing_restricted` (category `gdpr`). Keys starting with `_gdpr_` are
   reserved for this bookkeeping: agents (`rememberFact`/`forgetFact`), property
@@ -1055,6 +1104,13 @@ simply be retried, and the sweep tries again on its next run. (The sweep used to
 skip checkpoints and tool-journal entries entirely, and both paths used to delete
 the memory after a failed attachment or checkpoint delete, which left those copies
 with nothing pointing at them.)
+
+**A turn still running is stopped.** A conversation that has not ended yet is
+ended through the conversation service before anything is deleted, which signals
+its running turn (on this node or on the one holding its lease) to stop before its
+next tool call, and the checkpoints are deleted once more after the memory, for a
+turn that had just passed that check. The delete does not wait for the turn: a tool
+call already executing finishes.
 
 **Ending idle conversations does not restart the retention clock.** Both the
 daily idle sweep and the admin bulk end

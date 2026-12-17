@@ -323,15 +323,15 @@
     "runOnNoCodes": "空の「実行するコード」リストはどのステータスコードにも一致しないため、この命令は実行されません。",
     "useDefaultCodes": "既定値を使用",
     "httpCodeFilterDefaults": "空欄のフィールドには、表示されている既定のコードが使われます。",
-    "scopeSecretUnsupported": "（ここではボールトに保存されません）",
-    "scopeSecretWarning": "この命令では secret スコープはボールトに保存されず、値は平文で保存されます。別のスコープを選び、資格情報はシークレットボールトに保管してください。",
     "skipNone": "なし — スキップするコードはありません",
     "runSkipConflict": "{{codes}} はスキップリストにも含まれているため、この命令はそのコードでは実行されません。",
     "httpCodeFilterSkipSet": "「実行するコード」が空なら 200, 201 を使い、「スキップするコード」が空なら何もスキップしません。",
     "useDefaultSkipCodes": "既定のスキップリストを使用",
     "scope": "スコープ",
     "retryIdempotency": "{{method}} は冪等ではありません。再試行したリクエストはすでに処理済みの可能性があります（注文・請求・メッセージの重複）。冪等性キーなどでエンドポイントが重複を無視する場合にのみ再試行を有効にしてください。",
-    "bodyEscapeHelp": "サーバーがエスケープするよう設定されていない限り、値はそのまま挿入されるため、引用符を含む値は JSON 文字列から抜け出す可能性があります。自分でエスケープするには、前後に引用符を付けずに json:serialize で囲んでください。例: {json:serialize(memory.current.input)}"
+    "bodyEscapeHelp": "サーバーがエスケープするよう設定されていない限り、値はそのまま挿入されるため、引用符を含む値は JSON 文字列から抜け出す可能性があります。自分でエスケープするには、前後に引用符を付けずに json:serialize で囲んでください。例: {json:serialize(memory.current.input)}",
+    "scopeSecretHint": "保管庫に格納: プロパティには ${vault:…} 参照が入り、値そのものは入りません。格納できるのはテキスト値のみで、保管庫が設定されていない場合このターンは失敗します。",
+    "scopeSecretToObjectPath": "保管庫に格納する値はパスにも書き込めません。「オブジェクトパスへ」を空にしてください。そうしないとこのターンは失敗します。"
   },
   "llmEditor": {
     "unknownType": "{{type}}（カスタム）"
@@ -353,6 +353,7 @@
     "valuePlaceholder": "Secret 値を入力…",
     "store": "Secret を保存",
     "storeSuccess": "Secret \"{{key}}\" を保存しました",
+    "storeGrantWarning": "シークレット「{{key}}」を保存しました — 権限を確認してください",
     "descriptionLabel": "説明 (任意)",
     "allowedHosts": "許可された送信先",
     "allowedHostsAdd": "許可するホストを追加",
@@ -483,7 +484,6 @@
     "cost": "コスト",
     "copy": "プロンプトをコピー",
     "copied": "コピーしました!",
-    "replay": "このターンを再生",
     "toolCalls": "ツール呼び出し",
     "step": "ステップ",
     "roleSystem": "システムプロンプト",
@@ -492,7 +492,9 @@
     "roleTool": "ツールの結果",
     "collapse": "折りたたむ",
     "showMore": "さらに表示",
-    "temperature": "温度"
+    "temperature": "温度",
+    "rerunLast": "最後のターンを再実行",
+    "rerunOnlyLast": "再実行できるのは最後のターンだけです。"
   },
   "groups": {
     "closeConfirmDescription": "終了すると、すべてのメンバーの会話が完全に終了し、一時的なエージェントはクリーンアップされます。以降のフォローアップや続行はできません。元に戻せません。",

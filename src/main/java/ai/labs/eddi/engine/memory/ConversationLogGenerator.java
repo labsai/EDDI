@@ -11,6 +11,8 @@ import ai.labs.eddi.engine.memory.model.ConversationLog.ConversationPart.Content
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -27,7 +29,14 @@ public class ConversationLogGenerator {
     private static final String KEY_ROLE_ASSISTANT = "assistant";
     private static final String OUTPUT_KEY_CONTEXT = "context";
     private static final String OUTPUT_KEY_INPUT = "input";
-    private static final String KEY_INPUT_FILES = "inputFiles";
+    /**
+     * The legacy context key for files sent with a turn. Clients can no longer send
+     * it (the REST layer answers {@code 400}; {@code attachment_<n>} entries are
+     * the supported way), but conversations stored before that may still carry it
+     * in their outputs, so it is still read — leniently, see
+     * {@link #legacyInputFiles(ConversationOutput)}.
+     */
+    public static final String KEY_INPUT_FILES = "inputFiles";
     private static final String KEY_TYPE = "type";
     private static final String KEY_URL = "url";
 
@@ -88,6 +97,19 @@ public class ConversationLogGenerator {
      */
     public ConversationLog generate(int logSize, boolean includeFirstAgentMessage, boolean stitchAttachmentExtracts,
                                     boolean skipFallbackOutputs) {
+        return generate(logSize, includeFirstAgentMessage, stitchAttachmentExtracts, skipFallbackOutputs, true);
+    }
+
+    /**
+     * @param includeInputFiles
+     *            whether a turn's legacy {@link #KEY_INPUT_FILES} become contents
+     *            of its user message, ahead of the text. {@code false} for anything
+     *            a model receives: those URLs came from a client and were never
+     *            checked, and some model clients fetch a content URL from inside
+     *            the EDDI JVM.
+     */
+    public ConversationLog generate(int logSize, boolean includeFirstAgentMessage, boolean stitchAttachmentExtracts,
+                                    boolean skipFallbackOutputs, boolean includeInputFiles) {
         if (conversationMemory == null && memorySnapshot == null) {
             throw new IllegalStateException(
                     "ConversationMemory was null. " + "You need to either set IConversationMemory or ConversationMemorySnapshot");
@@ -112,21 +134,10 @@ public class ConversationLogGenerator {
 
             for (var index = startIndex; index < conversationOutputs.size(); index++) {
                 var conversationOutput = conversationOutputs.get(index);
-                var input = conversationOutput.get(OUTPUT_KEY_INPUT, String.class);
-                var context = conversationOutput.get(OUTPUT_KEY_CONTEXT, Map.class);
+                var input = conversationOutput.get(OUTPUT_KEY_INPUT) instanceof String text ? text : null;
                 var contentList = new LinkedList<Content>();
-                if (!isNullOrEmpty(context) && context.get(KEY_INPUT_FILES) instanceof List
-                        && ((List<?>) context.get(KEY_INPUT_FILES)).getFirst() instanceof Map) {
-
-                    @SuppressWarnings("unchecked")
-                    var inputFiles = (List<Map<String, String>>) context.get(KEY_INPUT_FILES);
-                    if (inputFiles != null) {
-                        inputFiles.forEach(file -> {
-                            var contentType = getContentType(file.get(KEY_TYPE));
-                            var fileUrl = file.get(KEY_URL);
-                            contentList.add(new Content(contentType, fileUrl));
-                        });
-                    }
+                if (includeInputFiles) {
+                    contentList.addAll(legacyInputFiles(conversationOutput));
                 }
 
                 if (input != null) {
@@ -396,16 +407,39 @@ public class ConversationLogGenerator {
     }
 
     /**
-     * How many input files a turn's output carries (each becomes one content of its
-     * user message, ahead of the text).
+     * The legacy {@link #KEY_INPUT_FILES} of one turn's output, as contents. Stored
+     * data, so read without trusting its shape: anything that is not a list of maps
+     * with a known {@code type} and a {@code url} of the form
+     * {@code http(s)://host/…} is left out — an empty list, a {@code null} or
+     * unknown type, a non-string value, a {@code file:} URL — and nothing here
+     * throws. Every content is built from these, so the transcript and any count of
+     * them agree.
      */
-    public static int inputFileCount(ConversationOutput conversationOutput) {
-        var context = conversationOutput != null ? conversationOutput.get(OUTPUT_KEY_CONTEXT, Map.class) : null;
-        if (!isNullOrEmpty(context) && context.get(KEY_INPUT_FILES) instanceof List<?> files && !files.isEmpty()
-                && files.getFirst() instanceof Map) {
-            return files.size();
+    public static List<Content> legacyInputFiles(ConversationOutput conversationOutput) {
+        if (conversationOutput == null || !(conversationOutput.get(OUTPUT_KEY_CONTEXT) instanceof Map<?, ?> context)
+                || !(context.get(KEY_INPUT_FILES) instanceof List<?> files) || files.isEmpty()) {
+            return List.of();
         }
-        return 0;
+        var contents = new ArrayList<Content>(files.size());
+        for (Object file : files) {
+            if (file instanceof Map<?, ?> entry && entry.get(KEY_URL) instanceof String url && isHttpUrl(url)) {
+                ContentType contentType = contentTypeOf(entry.get(KEY_TYPE));
+                if (contentType != null) {
+                    contents.add(new Content(contentType, url));
+                }
+            }
+        }
+        return contents;
+    }
+
+    private static boolean isHttpUrl(String url) {
+        try {
+            URI uri = new URI(url);
+            String scheme = uri.getScheme();
+            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) && !isNullOrEmpty(uri.getHost());
+        } catch (URISyntaxException e) {
+            return false;
+        }
     }
 
     private static List<Content> joined(List<Content> first, List<Content> second) {
@@ -414,14 +448,18 @@ public class ConversationLogGenerator {
         return merged;
     }
 
-    private static ContentType getContentType(String type) {
-        return switch (type) {
+    /** {@code null} for anything but the five known type names. */
+    private static ContentType contentTypeOf(Object type) {
+        if (!(type instanceof String name)) {
+            return null;
+        }
+        return switch (name) {
             case "pdf" -> pdf;
             case "image" -> image;
             case "video" -> video;
             case "audio" -> audio;
             case "text" -> text;
-            default -> throw new IllegalArgumentException("Unknown content type: " + type);
+            default -> null;
         };
     }
 }

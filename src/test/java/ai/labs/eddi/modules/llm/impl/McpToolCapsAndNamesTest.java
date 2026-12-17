@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.mcp.client.McpClient;
@@ -81,7 +82,7 @@ class McpToolCapsAndNamesTest {
             }
             doReturn(resultOf(tools)).when(manager).fetchToolsFromServer(any());
 
-            assertEquals(300, manager.discoverTools(List.of(config())).toolSpecs().size());
+            assertEquals(300, manager.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test")).toolSpecs().size());
             assertEquals(2, manager.toolsPerServerCap(), "the configured cap is handed to the per-agent filter");
         }
 
@@ -105,7 +106,7 @@ class McpToolCapsAndNamesTest {
             tools.put(ToolSpecification.builder().name("search.v2-beta_1").build(), executor);
             doReturn(resultOf(tools)).when(manager).fetchToolsFromServer(any());
 
-            var result = manager.discoverTools(List.of(config()));
+            var result = manager.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(List.of("search.v2-beta_1"), result.toolSpecs().stream().map(ToolSpecification::name).toList());
             assertEquals(2.0, registry.counter("eddi.mcp.tool-schema.governed", "outcome", "dropped_invalid_name").count());
@@ -123,7 +124,7 @@ class McpToolCapsAndNamesTest {
             }
             doReturn(resultOf(tools)).when(manager).fetchToolsFromServer(any());
 
-            int kept = manager.discoverTools(List.of(config())).toolSpecs().size();
+            int kept = manager.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test")).toolSpecs().size();
 
             // 512 KB per server / ~1 KB per tool: about 500, never all 2,000.
             assertTrue(kept < 600 && kept > 400, "kept " + kept);
@@ -153,7 +154,7 @@ class McpToolCapsAndNamesTest {
         ToolExecutor executor = (request, memoryId) -> "ok";
         doReturn(resultOf(Map.of(ToolSpecification.builder().name("a").build(), executor))).when(manager).probeToolsFromServer(any());
 
-        assertEquals(1, manager.probeTools(List.of(config())).toolSpecs().size());
+        assertEquals(1, manager.probeTools(List.of(config()), SecretAccess.outsideAgentGrants("test")).toolSpecs().size());
         assertEquals(0, manager.getCachedToolServerCount());
         verify(manager, never()).fetchToolsFromServer(any());
     }
@@ -164,10 +165,11 @@ class McpToolCapsAndNamesTest {
         var manager = spy(new McpToolProviderManager(globalVariableResolver, secretResolver));
         ToolExecutor executor = (request, memoryId) -> "ok";
         doReturn(resultOf(Map.of(ToolSpecification.builder().name("cached_tool").build(), executor))).when(manager).fetchToolsFromServer(any());
-        assertEquals(1, manager.discoverTools(List.of(config())).toolSpecs().size(), "an agent turn fills the cache");
+        assertEquals(1, manager.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test")).toolSpecs().size(),
+                "an agent turn fills the cache");
         doThrow(new IllegalStateException("server down")).when(manager).probeToolsFromServer(any());
 
-        var probed = manager.probeTools(List.of(config()));
+        var probed = manager.probeTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
         assertTrue(probed.toolSpecs().isEmpty(), "the probe asked the server, not the cache");
         assertEquals(1, probed.failures().size());
@@ -222,7 +224,7 @@ class McpToolCapsAndNamesTest {
                 return resultOf(Map.of(ToolSpecification.builder().name("t").build(), executor));
             }).when(manager).fetchToolsFromServer(any());
 
-            manager.discoverTools(List.of(config()));
+            manager.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(0, manager.getCachedToolServerCount(), "a cache hit would serve the closed client until the TTL");
         }
@@ -239,7 +241,7 @@ class McpToolCapsAndNamesTest {
                 return resultOf(Map.of(ToolSpecification.builder().name("t").build(), executor));
             }).when(manager).fetchToolsFromServer(any());
 
-            manager.discoverTools(List.of(config()));
+            manager.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(0, manager.getCachedToolServerCount());
         }
@@ -251,7 +253,7 @@ class McpToolCapsAndNamesTest {
             ToolExecutor executor = (request, memoryId) -> "ok";
             doReturn(resultOf(Map.of(ToolSpecification.builder().name("t").build(), executor))).when(manager).fetchToolsFromServer(any());
 
-            manager.discoverTools(List.of(config()));
+            manager.discoverTools(List.of(config()), SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(1, manager.getCachedToolServerCount());
         }

@@ -105,6 +105,12 @@ public class HealthExport {
             "platformFailedTurns", "costUsd", "totalTokens", "sessions", "engagedSessions", "closedSessions", "resolved", "resolvedConfirmed",
             "resolvedSelfReported", "resolvedAgentClosed", "resolvedSilence", "escalated", "abandoned", "deflected", "failed", "endedQuietly");
 
+    /**
+     * The daily columns counted from session rows, which the facts retention
+     * removes.
+     */
+    static final List<String> DAILY_OUTCOME_COLUMNS = DAILY_COLUMNS.subList(DAILY_COLUMNS.indexOf("sessions"), DAILY_COLUMNS.size());
+
     public static final List<String> SESSION_COLUMNS = List.of("conversationId", "sessionNo", "startedAt", "endedAt", "agentVersion", "origin",
             "engaged", "outcome", "evidence", "provisional", "turns", "costUsd", "failures", "refs");
 
@@ -143,7 +149,10 @@ public class HealthExport {
 
     /**
      * The daily rows, column → value, oldest day first — every day of the window, a
-     * day without data with zeros.
+     * day without data with zeros. Session, outcome and event columns of a day
+     * before the facts retention are {@code null} (an empty CSV cell): those rows
+     * are gone, which is not zero. The turn columns come from the daily rollup,
+     * kept longer.
      */
     public List<Map<String, Object>> dailyRows(String agentId, Window window, Integer version, List<String> origins) {
         Set<String> wanted = Set.copyOf(origins);
@@ -198,6 +207,19 @@ public class HealthExport {
             row.put("platformFailedTurns", t[4]);
             row.put("costUsd", money.getOrDefault(day, new double[1])[0]);
             row.put("totalTokens", t[5]);
+            if (day.isBefore(from)) {
+                // Before the facts retention the session and event rows are gone: no count,
+                // which is not zero.
+                for (String column : DAILY_OUTCOME_COLUMNS) {
+                    row.put(column, null);
+                }
+                for (String type : declared.keySet()) {
+                    row.put(HealthBusinessMeasures.PREFIX + type, null);
+                    row.put(HealthBusinessMeasures.PREFIX + type + ":value", null);
+                }
+                rows.add(row);
+                continue;
+            }
             row.put("sessions", o.sessions());
             row.put("engagedSessions", o.engagedSessions());
             row.put("closedSessions", o.closed());

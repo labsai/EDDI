@@ -266,6 +266,8 @@ Verification never falls back from v2 to v1 — that would hand the collision st
 
 The `sequence` signed into v3/v4 is a per-conversation chain position, allocated from a
 counter each node seeds by reading `MAX(sequence)` for that conversation from the store.
+That one read also tells a conversation with no stored rows (it starts at 0) from one whose
+rows predate the sequence (it continues from the row count, a second read).
 
 **That read is not an atomic reservation.** Entries sit in a node-local queue for up to
 `eddi.audit.flush-interval-seconds` before the store can see them, so two nodes serving

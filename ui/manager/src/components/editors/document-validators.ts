@@ -12,9 +12,23 @@ import type { GuardrailConfig } from "@eddi/app-kit/components/editors/llm/types
  */
 export type DocumentValidator = (document: unknown, t: TFunction) => string | null;
 
-/** Whether `value` is a number a provider can take as a sampling temperature (empty = provider default). */
+/**
+ * Whether `value` is resolved by the server at run time rather than taken as
+ * written: a `${vars:…}` reference or a Qute expression (`{vars.x}`,
+ * `{properties.temp}`). LlmTask renders every task parameter as a template and
+ * the model registry resolves `${vars:…}` before the provider parses the number,
+ * so such a value cannot be checked here.
+ */
+export function isTemplatedValue(value: string): boolean {
+  return /\$\{|\{[#A-Za-z_]/.test(value);
+}
+
+/**
+ * Whether `value` is a number a provider can take as a sampling temperature
+ * (empty = provider default), or a template the server resolves at run time.
+ */
 export function isTemperatureValue(value: string): boolean {
-  return value.trim() === "" || (Number.isFinite(Number(value)) && Number(value) >= 0);
+  return value.trim() === "" || isTemplatedValue(value) || (Number.isFinite(Number(value)) && Number(value) >= 0);
 }
 
 interface LlmDocument {

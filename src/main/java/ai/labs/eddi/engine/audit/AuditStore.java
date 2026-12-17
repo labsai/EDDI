@@ -223,12 +223,44 @@ public class AuditStore implements IAuditStore {
 
     @Override
     public long maxSequence(String conversationId) {
-        Document highest = collection.find(new Document(F_CONVERSATION_ID, conversationId))
+        Document highest = findHighestSequence(conversationId);
+        return highest == null ? AuditEntry.UNSEQUENCED : readSequence(highest);
+    }
+
+    /** The conversation's document with the highest sequence, or null for none. */
+    private Document findHighestSequence(String conversationId) {
+        return collection.find(new Document(F_CONVERSATION_ID, conversationId))
                 .sort(new Document(F_SEQUENCE, -1))
                 .projection(new Document(F_SEQUENCE, 1))
                 .limit(1)
                 .first();
-        return highest == null ? AuditEntry.UNSEQUENCED : readSequence(highest);
+    }
+
+    /**
+     * The same single read as {@link #maxSequence}: no document at all is
+     * {@link IAuditStore#NO_ENTRIES}; a document without a numeric sequence (a
+     * legacy row — a missing field sorts last on a descending sort, so the first
+     * document lacks one only when every row does) is
+     * {@link AuditEntry#UNSEQUENCED}.
+     */
+    @Override
+    public long maxSequenceOrNoEntries(String conversationId) {
+        return seedAnswer(findHighestSequence(conversationId));
+    }
+
+    /**
+     * {@link IAuditStore#NO_ENTRIES} only when no document was found — never
+     * derived from the value read. Any negative or non-numeric sequence (a legacy
+     * row, or a corrupt or hand-edited one holding -2 or less) answers
+     * {@link AuditEntry#UNSEQUENCED}, so the ledger counts the rows instead of
+     * re-issuing positions from 0.
+     */
+    static long seedAnswer(Document highest) {
+        if (highest == null) {
+            return NO_ENTRIES;
+        }
+        long sequence = readSequence(highest);
+        return sequence >= 0 ? sequence : AuditEntry.UNSEQUENCED;
     }
 
     @Override

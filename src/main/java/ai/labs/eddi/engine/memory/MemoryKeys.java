@@ -427,6 +427,16 @@ public final class MemoryKeys {
     public static final String TASK_ERRORS = "taskErrors";
 
     /**
+     * Step data naming where a stopped turn failed, per failed task:
+     * {@code [{workflowId, taskIndex, taskType}]}. Written by
+     * {@code LifecycleManager} for every failure that stops a turn, whatever the
+     * {@code onFailure} policy or strict-write setting says about the caller-facing
+     * {@code taskErrors} digest, so a rerun can restart at the failed task.
+     * Internal retry metadata: never part of a response's output.
+     */
+    public static final MemoryKey<List<Map<String, Object>>> RERUN_FAILED_TASKS = MemoryKey.of("rerun:failedTasks");
+
+    /**
      * Output key saying why a turn's model answer is not a plain complete answer:
      * {@code length} (cut off at the token limit), {@code content_filter} (filtered
      * by the provider) or {@code empty} (the model returned no text). Absent for a

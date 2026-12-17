@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.AuditKeyring;
+import ai.labs.eddi.engine.audit.AuditStoreInitializationException;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.audit.model.AuditEntryRef;
@@ -248,7 +249,7 @@ public class PostgresAuditStore implements IAuditStore {
             });
             schemaInitialized = true;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to initialize audit_ledger table", e);
+            throw new AuditStoreInitializationException("Failed to initialize audit_ledger table", e);
         }
         if (lateIndexBuildStarted.compareAndSet(false, true)) {
             indexBuildLauncher.accept(this::buildLateIndexesWithRetries);
@@ -430,6 +431,34 @@ public class PostgresAuditStore implements IAuditStore {
 
     @Override
     public long maxSequence(String conversationId) {
+        Long max = readMaxSequence(conversationId);
+        return max == null ? AuditEntry.UNSEQUENCED : max;
+    }
+
+    /**
+     * The same single {@code MAX(sequence)} read. {@link #NO_ENTRIES} is decided
+     * only by SQL NULL — no row for the conversation, because {@code sequence} is
+     * {@code NOT NULL DEFAULT -1} and a MAX over one or more rows is never NULL —
+     * and never by the value read: any negative maximum (-1 for rows that predate
+     * the column, or a corrupt or hand-edited row holding -2 or less) answers
+     * {@link AuditEntry#UNSEQUENCED}, so the ledger counts the rows instead of
+     * re-issuing positions from 0.
+     */
+    @Override
+    public long maxSequenceOrNoEntries(String conversationId) {
+        Long max = readMaxSequence(conversationId);
+        if (max == null) {
+            return NO_ENTRIES;
+        }
+        return max >= 0 ? max : AuditEntry.UNSEQUENCED;
+    }
+
+    /**
+     * {@code MAX(sequence)} for one conversation: null when it is SQL NULL (no
+     * row), {@link AuditEntry#UNSEQUENCED} when the driver returns no result row at
+     * all (an aggregate always returns one, so that is not "no rows" either).
+     */
+    private Long readMaxSequence(String conversationId) {
         ensureSchema();
         String sql = "SELECT MAX(sequence) FROM audit_ledger WHERE conversation_id = ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -439,7 +468,7 @@ public class PostgresAuditStore implements IAuditStore {
                     long max = rs.getLong(1);
                     // MAX over an empty set is SQL NULL, which getLong reports as 0 —
                     // indistinguishable from a real position 0 without wasNull().
-                    return rs.wasNull() ? AuditEntry.UNSEQUENCED : max;
+                    return rs.wasNull() ? null : max;
                 }
             }
             return AuditEntry.UNSEQUENCED;

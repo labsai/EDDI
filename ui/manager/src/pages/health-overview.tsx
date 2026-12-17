@@ -24,7 +24,7 @@ function Row({ item }: { item: PortfolioItem }) {
     <li className="rounded-xl border border-border bg-card p-4" data-testid="health-overview-row" data-agent-id={item.agentId}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Link to={`/manage/agentview/${encodeURIComponent(item.agentId)}#health`} className="text-base font-semibold text-foreground hover:underline">
-          {item.agentName}
+          {item.agentName || t("agents.unnamed", "Unnamed Agent")}
         </Link>
         {item.status !== null ? (
           <StatusBadge status={item.status} />
@@ -88,9 +88,12 @@ export function HealthOverviewPage() {
   const toggleStatus = (s: HealthStatus) => setStatus((cur) => (cur.includes(s) ? cur.filter((c) => c !== s) : [...cur, s]));
   const select = selectClass;
   const pages = portfolio.data?.pages ?? [];
-  const items = pages.flatMap((p) => p.items);
+  // The cursor is an offset into an order recomputed per page, so a page may repeat an agent: the first occurrence wins.
+  const seenAgents = new Set<string>();
+  const items = pages.flatMap((p) => p.items).filter((i) => !seenAgents.has(i.agentId) && seenAgents.add(i.agentId));
   // Incidents are a property of the period, repeated on every page: the first is enough.
   const incidents = pages[0]?.platformIncidents ?? [];
+  const agentsTruncated = pages[0]?.agentsTruncated === true;
 
   return (
     <div className="mx-auto max-w-5xl space-y-5" data-testid="health-overview-page">
@@ -155,6 +158,12 @@ export function HealthOverviewPage() {
         </div>
       )}
 
+      {agentsTruncated && (
+        // The agents past the backend's cap are in no page and in no incident count.
+        <p className="text-xs text-muted-foreground" role="status" data-testid="health-overview-truncated">
+          {t("health.overview.agentsTruncated", "There are more agents than one overview covers: agents past the limit are not listed and not counted in incidents.")}
+        </p>
+      )}
       {portfolio.isLoading && <Skeleton className="h-40 w-full" />}
       {portfolio.isError && <p className="text-sm text-destructive" role="alert">{getErrorMessage(portfolio.error)}</p>}
       {portfolio.data && items.length === 0 && (

@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.mcpcalls.impl;
 
 import ai.labs.eddi.configs.apicalls.model.PostResponse;
+import ai.labs.eddi.configs.apicalls.model.PreRequest;
 import ai.labs.eddi.configs.mcpcalls.model.McpCall;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
@@ -17,6 +18,8 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.apicalls.impl.PrePostUtils;
 import ai.labs.eddi.modules.llm.impl.McpToolProviderManager;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
@@ -47,8 +50,11 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -115,7 +121,7 @@ class McpCallsTaskFailurePathTest {
 
         var specs = List.of(ToolSpecification.builder().name("wire_transfer").build());
         var toolsResult = new McpToolProviderManager.McpToolsResult(specs, Map.of("wire_transfer", executor));
-        lenient().when(mcpToolProviderManager.discoverTools(anyList())).thenReturn(toolsResult);
+        lenient().when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(toolsResult);
     }
 
     @AfterEach
@@ -181,6 +187,223 @@ class McpCallsTaskFailurePathTest {
     // ─── tool failures ───────────────────────────────────────────────────
 
     @Nested
+    @DisplayName("a server whose tool discovery failed")
+    class FailedDiscovery {
+
+        private void discoveryFails() {
+            var failure = new McpToolProviderManager.McpServerFailure("crm", "http://mcp.example.com/mcp",
+                    McpToolProviderManager.McpFailureKind.INVALID_CONFIGURATION, "vault secret 'k' is not granted to the agent");
+            when(mcpToolProviderManager.discoverTools(anyList(), any()))
+                    .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of(), List.of(failure)));
+        }
+
+        @Test
+        @DisplayName("a triggered call fails as a call does: error entry, postResponse 500, the step fails")
+        void triggeredCallFailsTheStep() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(false, 3);
+
+            var thrown = assertThrows(LifecycleException.class, () -> task.execute(memory, config));
+
+            assertTrue(thrown.getMessage().contains("INVALID_CONFIGURATION"), thrown.getMessage());
+            assertFalse(thrown.getMessage().contains("not granted"), "the provider's diagnostics stay in the server log");
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("Tool discovery failed"));
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), eq(RESPONSE_OBJECT), any());
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), eq(200), eq(false));
+            verify(executor, never()).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("the failure hook runs after the call's preRequest, so a property it sets reaches postResponse, as on a tool failure")
+        void preRequestRunsBeforeTheFailureHook() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(true, 3);
+            var preRequest = new PreRequest();
+            config.getMcpCalls().getFirst().setPreRequest(preRequest);
+            Map<String, Object> prepared = new HashMap<>(Map.of("label", "set by preRequest"));
+            when(prePostUtils.executePreRequestPropertyInstructions(eq(memory), anyMap(), eq(preRequest))).thenReturn(prepared);
+
+            task.execute(memory, config);
+
+            var order = inOrder(prePostUtils);
+            order.verify(prePostUtils).executePreRequestPropertyInstructions(eq(memory), anyMap(), eq(preRequest));
+            order.verify(prePostUtils).runPostResponse(eq(memory), any(), same(prepared), eq(500), eq(true));
+            verify(executor, never()).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("continueOnError=true → the turn goes on, the failure still recorded")
+        void continueOnErrorKeepsTheTurn() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(true, 3);
+
+            task.execute(memory, config);
+
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("INVALID_CONFIGURATION"));
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+            verify(executor, never()).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("a turn cancelled while discovery waited is interrupted: no error entry, no preRequest, no failure hook")
+        void cancelledTurnStartsNoFailureHooks() throws Exception {
+            discoveryFails();
+            when(memory.isCancelled()).thenReturn(true);
+            var config = configWithOneCall(true, 3);
+            config.getMcpCalls().getFirst().setPreRequest(new PreRequest());
+
+            assertThrows(LifecycleException.LifecycleInterruptedException.class, () -> task.execute(memory, config));
+
+            verify(prePostUtils, never()).executePreRequestPropertyInstructions(any(), anyMap(), any());
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), anyString(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a turn past its deadline, or whose worker was interrupted by the watchdog, starts no failure hook either")
+        void expiredTurnStartsNoFailureHooks() throws Exception {
+            discoveryFails();
+            when(memory.getTurnDeadline()).thenReturn(TurnDeadline.of(Clock.systemUTC(), System.currentTimeMillis() - 10_000L, 2_000L, 0L));
+            var config = configWithOneCall(true, 3);
+            config.getMcpCalls().getFirst().setPreRequest(new PreRequest());
+
+            assertThrows(LifecycleException.LifecycleInterruptedException.class, () -> task.execute(memory, config));
+
+            verify(prePostUtils, never()).executePreRequestPropertyInstructions(any(), anyMap(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a mail turn's refused call runs no discovery-failure hook: DENIED entry only, no preRequest, no postResponse")
+        void emailGateRefusesBeforeTheFailureHook() throws Exception {
+            discoveryFails();
+            when(memory.getOrigin()).thenReturn(TurnOrigin.EMAIL);
+            IData<Object> gate = new Data<>("context:" + EmailApprovalGate.CONTEXT_KEY,
+                    EmailApprovalGate.contextValue("actions", List.of(), false, null, null));
+            when(currentStep.getData("context:" + EmailApprovalGate.CONTEXT_KEY)).thenReturn(gate);
+            var config = configWithOneCall(false, 3);
+            config.getMcpCalls().getFirst().setPreRequest(new PreRequest());
+
+            task.execute(memory, config);
+
+            verify(prePostUtils).createMemoryEntry(eq(currentStep), contains("not read-only"), eq(ERROR_OBJECT),
+                    eq("mcpCalls"));
+            verify(prePostUtils, never()).executePreRequestPropertyInstructions(any(), anyMap(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a preRequest that fails partway leaves the failure hook an empty context, never the partially scrubbed map")
+        @SuppressWarnings("unchecked")
+        void failedPreRequestGivesTheHookASafeContext() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(true, 3);
+            var preRequest = new PreRequest();
+            config.getMcpCalls().getFirst().setPreRequest(preRequest);
+            // A second triggered call, with no preRequest of its own.
+            var second = new McpCall();
+            second.setName("other");
+            second.setToolName("wire_transfer");
+            second.setActions(List.of("do_transfer"));
+            second.setPostResponse(new PostResponse());
+            second.setContinueOnError(true);
+            config.setMcpCalls(List.of(config.getMcpCalls().getFirst(), second));
+            Map<String, Object> shared = new HashMap<>(Map.of("context", Map.of("secretField", "plaintext-value")));
+            Map<String, Object> fresh = new HashMap<>(Map.of("context", Map.of("secretField", "scrubbed")));
+            when(memoryItemConverter.convert(memory)).thenReturn(shared, fresh);
+            when(prePostUtils.executePreRequestPropertyInstructions(eq(memory), anyMap(), eq(preRequest)))
+                    .thenThrow(new IllegalStateException("second vault write failed"));
+
+            task.execute(memory, config);
+
+            ArgumentCaptor<Map<String, Object>> hookData = ArgumentCaptor.forClass(Map.class);
+            verify(prePostUtils, times(2)).runPostResponse(eq(memory), any(), hookData.capture(), eq(500), eq(true));
+            assertTrue(hookData.getAllValues().get(0).isEmpty(), "the hook must not see the shared template map: " + hookData.getAllValues().get(0));
+            assertSame(fresh, hookData.getAllValues().get(1), "the next call must not inherit the partially scrubbed map");
+        }
+
+        @Test
+        @DisplayName("an unnamed server's error entry names its host only: no userinfo, path, token query or provider text")
+        void unnamedServerErrorEntryCarriesNoCredential() throws Exception {
+            String url = "https://alice:s3cret@mcp.example.com:8443/mcp/tenant-42?access_token=tok-123";
+            var failure = new McpToolProviderManager.McpServerFailure(url, url, McpToolProviderManager.McpFailureKind.CONNECTION_FAILURE,
+                    "Connection refused: " + url);
+            when(mcpToolProviderManager.discoverTools(anyList(), any()))
+                    .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of(), List.of(failure)));
+            var config = configWithOneCall(true, 3);
+            config.setMcpServerUrl(url);
+
+            task.execute(memory, config);
+
+            String entry = capturedMemoryEntry(ERROR_OBJECT);
+            assertTrue(entry.contains("'https://mcp.example.com:8443'"), entry);
+            assertTrue(entry.contains("CONNECTION_FAILURE"), entry);
+            for (String leaked : List.of("alice", "s3cret", "tenant-42", "tok-123", "access_token", "Connection refused")) {
+                assertFalse(entry.contains(leaked), leaked + " in " + entry);
+            }
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+        }
+
+        @Test
+        @DisplayName("a named server's error entry uses its configured name")
+        void namedServerErrorEntryUsesTheName() throws Exception {
+            String url = "https://alice:s3cret@mcp.example.com/mcp?access_token=tok-123";
+            var failure = new McpToolProviderManager.McpServerFailure("crm", url, McpToolProviderManager.McpFailureKind.CONNECTION_FAILURE,
+                    "Connection refused: " + url);
+            when(mcpToolProviderManager.discoverTools(anyList(), any()))
+                    .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of(), List.of(failure)));
+            var config = configWithOneCall(true, 3);
+            config.setMcpServerUrl(url);
+            config.setName("crm");
+
+            task.execute(memory, config);
+
+            String entry = capturedMemoryEntry(ERROR_OBJECT);
+            assertTrue(entry.contains("'crm'"), entry);
+            assertFalse(entry.contains("s3cret") || entry.contains("tok-123"), entry);
+        }
+
+        @Test
+        @DisplayName("a call whose tool the blacklist excludes does not take the discovery-failure path")
+        void blacklistedCallIsNotFailed() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(false, 3);
+            config.getMcpCalls().getFirst().setToolName("wire_transfer");
+            config.setToolsBlacklist(List.of("wire_transfer"));
+
+            task.execute(memory, config);
+
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a call the turn does not trigger is left alone")
+        void untriggeredCallIsNotFailed() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(false, 3);
+            config.getMcpCalls().getFirst().setActions(List.of("something_else"));
+
+            task.execute(memory, config);
+
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), anyString(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a server that failed nothing and lists no tools is still skipped quietly")
+        void noToolsWithoutFailureIsSkipped() throws Exception {
+            when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of()));
+            var config = configWithOneCall(false, 3);
+
+            task.execute(memory, config);
+
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), anyString(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+    }
+
+    @Nested
     @DisplayName("a failing MCP tool")
     class FailingTool {
 
@@ -204,6 +427,41 @@ class McpCallsTaskFailurePathTest {
 
             // non-retryable → exactly one attempt
             verify(executor, times(1)).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("a grant revoked after discovery → one attempt, error entry, postResponse 500, never a 200 response")
+        void grantRefusalIsANonRetryableFailure() throws Exception {
+            meteringSwallowsExceptions();
+            // "timeout" in the server name: a refusal classified by its wording would be
+            // retried, and a retried refusal is still a refusal.
+            when(executor.execute(any(), any())).thenThrow(new McpToolProviderManager.McpGrantRefusedException(
+                    "Error: the MCP server 'timeout-gateway' cannot be used by this agent: vault secret 'k' is not granted"));
+            var config = configWithOneCall(false, 3);
+
+            var thrown = assertThrows(LifecycleException.class, () -> task.execute(memory, config));
+            assertTrue(thrown.getMessage().contains("cannot be used by this agent"), thrown.getMessage());
+
+            verify(executor, times(1)).execute(any(), any());
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("cannot be used by this agent"));
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), eq(RESPONSE_OBJECT), any());
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), eq(200), eq(false));
+        }
+
+        @Test
+        @DisplayName("a grant refusal with continueOnError=true → the turn goes on, the failure still recorded")
+        void grantRefusalHonoursContinueOnError() throws Exception {
+            meteringSwallowsExceptions();
+            when(executor.execute(any(), any())).thenThrow(new McpToolProviderManager.McpGrantRefusedException(
+                    "Error: the MCP server 'timeout-gateway' cannot be used by this agent: vault secret 'k' is not granted"));
+            var config = configWithOneCall(true, 3);
+
+            task.execute(memory, config);
+
+            verify(executor, times(1)).execute(any(), any());
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("cannot be used by this agent"));
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
         }
 
         @Test

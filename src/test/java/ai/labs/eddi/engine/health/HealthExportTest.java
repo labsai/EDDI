@@ -129,6 +129,13 @@ class HealthExportTest {
         ArgumentCaptor<HealthUsageQuery> query = ArgumentCaptor.forClass(HealthUsageQuery.class);
         verify(outcomes).counts(query.capture(), eq(true), anyString());
         assertEquals(kept, query.getValue().from(), "only the retained days are read");
+        // The day before the retention has no session or event count — not zero.
+        assertTrue(rows.get(0).containsKey("sessions"));
+        assertNull(rows.get(0).get("sessions"), "a day whose session rows are gone has no count");
+        assertNull(rows.get(0).get("resolved"));
+        assertNull(rows.get(0).get("event:order.placed"));
+        assertEquals(0L, ((Number) rows.get(0).get("turns")).longValue(), "turn columns come from the daily rollup");
+        assertEquals(0L, ((Number) rows.get(1).get("sessions")).longValue(), "the first kept day counts");
 
         // A window wholly past the retention reads nothing.
         export.dailyRows("agent", new Window(kept.minusDays(5), kept.minusDays(1)), null, List.of("api"));

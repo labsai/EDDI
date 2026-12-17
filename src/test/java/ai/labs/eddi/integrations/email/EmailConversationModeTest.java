@@ -78,6 +78,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -442,6 +443,36 @@ class EmailConversationModeTest {
 
         assertEquals(0.4, stateStore.read(INTEGRATION).orElseThrow().spentUsd(), 1e-9, "the turn's cost counts against the day");
         assertEquals(State.TURN_SUBMITTED, inbound(mail).state(), "the sweep rebuilds the reply");
+    }
+
+    /**
+     * o31-1: the pause notice used to come only from the pause-committed event,
+     * which fires once and swallows a store error; the row was then closed DONE,
+     * and the stranded sweep, which only looks at TURN_SUBMITTED rows, never
+     * rebuilt it.
+     */
+    @Test
+    @DisplayName("a paused turn writes its pause notice on completion; if that fails the row stays for the stranded sweep")
+    void pausedTurnNoticeOnCompletion() throws Exception {
+        EmailReplySender sender = mock(EmailReplySender.class);
+        when(sender.ensureFor(any(), any(), any(), any())).thenThrow(new IllegalStateException("store failover")).thenReturn(true);
+        processor = processor(sender);
+        EmailTestMail first = EmailTestMail.mail();
+        processor.process(context(Map.of()), first.polled(1), Instant.now());
+
+        var paused = new SimpleConversationMemorySnapshot();
+        paused.setConversationState(ConversationState.AWAITING_HUMAN);
+        handlers.get(0).onComplete(paused);
+
+        assertEquals(State.TURN_SUBMITTED, inbound(first).state(), "the stranded sweep rebuilds the notice");
+        verify(sender, never()).onTurnCompleted(any(), any(), any(), any(), any(), any());
+
+        EmailTestMail second = EmailTestMail.mail();
+        processor.process(context(Map.of()), second.polled(2), Instant.now());
+        handlers.get(1).onComplete(paused);
+
+        assertEquals(State.DONE, inbound(second).state());
+        verify(sender, times(2)).ensureFor(any(), any(), eq(paused), any());
     }
 
     @Test

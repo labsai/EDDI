@@ -19,9 +19,18 @@ its own findings. The entries therefore have to reach `main` first, in their own
 were produced by gitleaks 8.30.1 (the version `ci.yml` pins) over the range of #1470, not written by
 hand; with them the same scan reports no leaks.
 
+A sixth entry covers #1487 (`fix/streaming-contract`): a 50-character digits-and-letters payload in
+`SseChannelLoadTest`, added by its commit `5afab5abc3`. Unlike #1470, that branch still carried the
+line, and a commit-scoped fingerprint cannot match the squash commit `main` receives, so the entry
+alone would have turned the finding red on `main` after the merge. #1487 was rewritten to build the
+payload with `"x".repeat(50)` and merged that way (`274fa3477f`), so the literal never reached `main`.
+The entry was needed for #1487's own pull-request scan, which read every commit of its range. It now
+matters only to a pull request from a branch that still contains `5afab5abc3`, and can be removed once
+no such branch is left.
+
 ### Design decisions
 
-- Fingerprints name the commit, file, rule and line, so they ignore exactly these five occurrences
+- Fingerprints name the commit, file, rule and line, so they ignore exactly these six occurrences
   and nothing else in those files or commits.
 - No `.gitleaks.toml` path allowlist: a path rule would also hide a real credential pasted into a
   test later.

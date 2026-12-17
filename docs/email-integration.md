@@ -220,8 +220,10 @@ curl -X POST http://localhost:7070/channelstore/channels \
 
 Saving checks, besides the keys below: the host passes the [mail socket policy](security.md#mail-sockets--safesocketconnector)
 (a DNS name that resolves to public addresses only, on `eddi.email.allowed-hosts` when that is set), the connection
-exists, may log in by `BASIC` or OAuth, is not `PER_USER`, and its allowlist names the IMAP origin; and no other email
-integration of the deployment polls the same address (otherwise every mail would run twice). Saving creates the
+exists, you may use it (USE access, as for any connection an integration names), it may log in by `BASIC` or OAuth,
+is not `PER_USER`, and its allowlist names the IMAP origin; and no other email integration of the deployment polls the
+same mailbox (otherwise every mail would run twice). The same mailbox means the same address, or, for a `BASIC`
+connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. Saving creates the
 poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
 
 The **first poll** sets the cursor to the end of the folder: mail already in the mailbox when the integration is
@@ -261,7 +263,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `attachments` | `drop` | `drop`: not passed on. `metadata`: name, type, size. `store`: allowed types into the attachment store and the turn |
 | `attachmentMimeTypes` | *(empty)* | Required for `store`: `type/subtype` or `type/*`. Executables are never stored, whatever this says; archives are never expanded |
 | `maxMessageBytes` | `26214400` (25 MB) | Checked from the server's `RFC822.SIZE` before the mail is downloaded, and again while it is; 1 KB – 50 MB |
-| `stripQuotedHistory` | `true` | Remove recognised quoted history (`>` blocks, Outlook/Gmail/Apple quote markers). Unrecognised text is kept; forwards are never stripped |
+| `stripQuotedHistory` | `true` | Remove recognised quoted history (`>` blocks, Outlook/Gmail/Apple quote markers). An Outlook plain-text header block counts only with all of From, Sent/Date, To and Subject within a few lines, so a sender's own `From:` / `To:` / `Date:` list is kept. Unrecognised text is kept; forwards are never stripped |
 | `inputTemplate` | see below | The turn's input, a Qute template over `mail` (at most 4000 characters) |
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
@@ -631,6 +633,12 @@ tool, a decision rule of a tainted discussion — is stored with the taint, in M
 later edit removes it. A cadence run that pulls a tainted task starts a tainted discussion, even though the cadence's
 schedule itself is not tainted, and the results such a run writes back taint the tasks they land on.
 
+**Persistent memory carries it as well.** A `longTerm` property, a `rememberFact`, or a RETRO lesson a tainted
+conversation or discussion writes is stored with `origin: "email"` on the memory entry, in MongoDB and PostgreSQL
+alike, and a conversation no mail started is not shown it — not loaded as a property, not recalled, not quoted into
+another team's RETRO. An untainted write of the same key clears it. Details in
+[user memory](user-memory.md#data-model).
+
 **Going through EDDI's own API does not shed it.** Every HTTP request a tainted turn sends carries
 `X-Eddi-Turn-Origin: email`: `httpcalls` (set after the configured headers, so a configuration cannot replace it),
 the built-in tools on the outbound client (on every redirect hop), MCP calls (`mcpcalls` and LLM MCP tools) and the
@@ -692,7 +700,10 @@ refused above. Refused unless approved:
   not its workspace) and `/groupstore/templates`, and the legacy store names `LegacyPathRewriteFilter` still
   accepts — and to deploy, undeploy, the setup endpoints under `/administration/agents` and `/backup/import`.
 
-An approved call passes because a person saw it. For an `httpcalls` tool whose request resolves ahead of execution,
+An approved call passes because a person saw it. A tool-approval timeout that approves on its own (`timeoutPolicy:
+AUTO_APPROVE`, decided by `system:timeout`) is not a person: the call still runs, as that policy says, but for a
+mail-started turn a configuration write inside it is refused like an unapproved one, and the request is sent with
+`X-Eddi-Approved-Call: false`. For an `httpcalls` tool whose request resolves ahead of execution,
 the approval card shows the request the call will send, and the approval is
 [pinned](hitl.md#request-pinning--approval-binds-to-a-request-not-a-tool-name) to it as for any other conversation; an
 MCP tool has no request to resolve and is approved on its name and arguments. In

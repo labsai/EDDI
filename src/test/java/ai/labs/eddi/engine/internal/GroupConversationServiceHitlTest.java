@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.configs.hitl.HitlGranularity;
+import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
@@ -1551,6 +1552,95 @@ class GroupConversationServiceHitlTest {
             assertEquals(GroupConversationState.AWAITING_APPROVAL, gc.getState(),
                     "the pause must be restored, not consumed, when the roster no longer fits the bookmark");
             verify(conversationStore).updateIfState(gc, GroupConversationState.IN_PROGRESS);
+        }
+    }
+
+    @Nested
+    @DisplayName("A timeout decision that finds the config changed")
+    class TimeoutDecisionOnDriftedConfig {
+
+        /**
+         * A PHASE pause at "Opinion", while the saved config names that phase
+         * "Critique".
+         */
+        private GroupConversation driftedPhasePause(String id) throws Exception {
+            var phases = List.of(new DiscussionPhase("Critique", PhaseType.OPINION, "ALL", TurnOrder.SEQUENTIAL, ContextScope.FULL, false,
+                    null, 1, true));
+            var gc = new GroupConversation();
+            gc.setId(id);
+            gc.setGroupId(GROUP_ID);
+            gc.setState(GroupConversationState.AWAITING_APPROVAL);
+            gc.setPausedAtPhaseIndex(0);
+            gc.setPausedPhaseName("Opinion");
+            gc.setPausedAt(Instant.now().minusSeconds(600));
+            gc.setHitlPauseType(HitlPauseType.PHASE);
+            gc.setHitlTimeoutPolicy(HitlTimeoutPolicy.AUTO_APPROVE);
+            gc.setHitlApprovalTimeout("PT1M");
+            gc.setOriginalQuestion("Drift test");
+            doReturn(gc).when(conversationStore).read(id);
+
+            var config = buildConfig(phases);
+            var hitlConfig = new AgentGroupConfiguration.HitlConfig();
+            hitlConfig.setTimeoutPolicy(HitlTimeoutPolicy.AUTO_APPROVE);
+            hitlConfig.setApprovalTimeout("PT1M");
+            config.setHitlConfig(hitlConfig);
+            var resId = mockResourceId();
+            doReturn(resId).when(groupStore).getCurrentResourceId(GROUP_ID);
+            doReturn(config).when(groupStore).read(GROUP_ID, 1);
+            return gc;
+        }
+
+        private void approveAndAwaitDrift(String id, String decidedBy) throws Exception {
+            var request = new GroupApprovalRequest();
+            var dec = new HitlDecision();
+            dec.setVerdict(HitlVerdict.APPROVED);
+            dec.setDecidedBy(decidedBy);
+            request.setDecision(dec);
+            var errorMessage = new AtomicReference<String>();
+            var resumeDone = new CountDownLatch(1);
+            var listener = new IGroupConversationService.GroupDiscussionEventListener() {
+                @Override
+                public void onGroupError(GroupConversationEventSink.GroupErrorEvent event) {
+                    errorMessage.set(event.error());
+                    resumeDone.countDown();
+                }
+
+                @Override
+                public void onGroupComplete(GroupConversationEventSink.GroupCompleteEvent event) {
+                    resumeDone.countDown();
+                }
+            };
+
+            service.resumeDiscussion(id, request, listener);
+
+            assertTrue(resumeDone.await(5, TimeUnit.SECONDS), "Async resume should complete within 5s");
+            assertNotNull(errorMessage.get());
+            assertTrue(errorMessage.get().contains("config changed"), () -> "unexpected message: " + errorMessage.get());
+        }
+
+        @Test
+        @DisplayName("restores the pause once, waiting for a human: no timer that would decide it again")
+        void systemDecisionIsNotRearmed() throws Exception {
+            var gc = driftedPhasePause("gc-drift-timeout");
+
+            approveAndAwaitDrift("gc-drift-timeout", "system:timeout");
+
+            assertEquals(GroupConversationState.AWAITING_APPROVAL, gc.getState());
+            assertEquals(HitlTimeoutPolicy.WAIT_INDEFINITELY, gc.getHitlTimeoutPolicy());
+            assertNull(gc.getHitlApprovalTimeout());
+            verify(scheduleStore, never()).createSchedule(any());
+        }
+
+        @Test
+        @DisplayName("a human's approval on the same drift restores the pause with its timer, as before")
+        void humanDecisionIsRearmed() throws Exception {
+            var gc = driftedPhasePause("gc-drift-human");
+
+            approveAndAwaitDrift("gc-drift-human", "alice");
+
+            assertEquals(GroupConversationState.AWAITING_APPROVAL, gc.getState());
+            assertEquals(HitlTimeoutPolicy.AUTO_APPROVE, gc.getHitlTimeoutPolicy());
+            verify(scheduleStore).createSchedule(any());
         }
     }
 

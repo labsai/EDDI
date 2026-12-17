@@ -339,18 +339,39 @@ class RestConversationStoreTest {
             verify(conversationDescriptorStore).deleteAllDescriptor("conv-paused");
         }
 
+        /**
+         * An open conversation that is not paused is ended through the conversation
+         * service too: that end is what signals a turn still running (here or on the
+         * lease holder) to stop. Whether there is HITL state to clean up is the
+         * service's decision (the hitl.approval cancellation audit is written only for
+         * a pause; the timeout disarm is idempotent).
+         */
         @Test
-        @DisplayName("Finding #44: no HITL cleanup for a non-paused permanent delete")
-        void permanentDelete_notPaused_skipsHitlCleanup() throws Exception {
+        @DisplayName("a non-paused open conversation is ended through the service before the permanent delete")
+        void permanentDelete_notPaused_endsThroughTheService() throws Exception {
             when(conversationMemoryStore.getConversationState("conv-ready"))
                     .thenReturn(ConversationState.READY);
 
             restConversationStore.deleteConversationLog("conv-ready", true);
 
+            verify(conversationService).endConversation("conv-ready", "system:admin-end");
             verify(conversationService, never()).endConversation(any());
-            verify(conversationService, never()).endConversation(any(), any());
             verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-ready");
             verify(conversationDescriptorStore).deleteAllDescriptor("conv-ready");
+        }
+
+        @Test
+        @DisplayName("an already ended conversation is deleted without ending it again")
+        void permanentDelete_ended_skipsTheEnd() throws Exception {
+            when(conversationMemoryStore.getConversationState("conv-ended"))
+                    .thenReturn(ConversationState.ENDED);
+
+            restConversationStore.deleteConversationLog("conv-ended", true);
+
+            verify(conversationService, never()).endConversation(any());
+            verify(conversationService, never()).endConversation(any(), any());
+            verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-ended");
+            verify(conversationDescriptorStore).deleteAllDescriptor("conv-ended");
         }
 
         @Test

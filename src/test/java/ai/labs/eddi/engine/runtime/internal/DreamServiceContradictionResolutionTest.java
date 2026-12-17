@@ -218,4 +218,41 @@ class DreamServiceContradictionResolutionTest {
         assertTrue(result.isSuccess());
         verifyNoInteractions(summarizationService);
     }
+
+    @Test
+    @DisplayName("an entry a mail-started conversation wrote is held back from consolidation, so it cannot taint (and hide) the rest")
+    void taintedEntriesAreNotConsolidated() throws Exception {
+        dreamConfig.setDetectContradictions(false);
+        dreamConfig.setSummarizeInteractions(true);
+        dreamConfig.setSummarizeMinEntries(5);
+        var entries = new ArrayList<UserMemoryEntry>();
+        for (int i = 0; i < 4; i++) {
+            entries.add(new UserMemoryEntry("id-" + i, USER, "key-" + i, "value-" + i, "fact", Visibility.self, AGENT, List.of(), null, false, 0,
+                    OLDER, OLDER));
+        }
+        entries.add(new UserMemoryEntry("id-t", USER, "key-t", "value-t", "fact", Visibility.self, AGENT, List.of(), null, false, 0, OLDER, OLDER)
+                .withOrigin("email"));
+        when(store.getAllEntries(USER)).thenReturn(entries);
+
+        var result = dreamService.process(USER, AGENT, dreamConfig);
+
+        // four untainted entries are below summarizeMinEntries=5; with the tainted one
+        // counted, the group would have been sent to the model
+        assertTrue(result.isSuccess());
+        verifyNoInteractions(summarizationService);
+    }
+
+    @Test
+    @DisplayName("a tainted entry takes no part in contradiction resolution: it marks no untainted entry contested")
+    void taintedEntriesAreNotWeighed() throws Exception {
+        dreamConfig.setContradictionResolution("mark_contested");
+        dreamConfig.setCrossAgentMaintenance(true);
+        when(store.getAllEntries(USER)).thenReturn(List.of(ownSelf("1", "English", OLDER), foreignSelf("2", "German", NEWER).withOrigin("email")));
+
+        var result = dreamService.process(USER, AGENT, dreamConfig);
+
+        assertTrue(result.isSuccess());
+        assertEquals(0, result.contradictionsFound());
+        verify(store, never()).setAssessmentIfUnchanged(anyString(), any(), any(), any());
+    }
 }

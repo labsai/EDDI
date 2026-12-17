@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.engine.setup.SetupAgentRequest;
 import ai.labs.eddi.engine.setup.SetupResult;
+import ai.labs.eddi.modules.llm.impl.LlmTask;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import io.quarkus.qute.Engine;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,6 +71,30 @@ class CreateSubAgentToolPromptEscapingTest {
 
         var engine = new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build());
         String rendered = engine.processTemplate(stored, Map.of("properties", Map.of("apiToken", "tok-7f3a")));
+
+        assertEquals(modelPrompt, rendered);
+    }
+
+    /**
+     * injection-1: every turn, LlmTask rewrites each {vars:..}/{vault:..}/...
+     * mention of a parameter into its own unparsed section before rendering. A
+     * mention inside the stored prompt's section was wrapped again, its |} closed
+     * the outer section, and the rest of the model's text ran as a live template.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "a {vars:k} {properties.apiToken} {#for i in 3}x{/for}",
+            "Use ${vault:db-pass} then {properties.apiToken} and {caller:token} {connection:crm}",
+            "{eddivault:x}{properties.apiToken}"
+    })
+    void storedPromptSurvivesTheTurnsMentionRewrite(String modelPrompt) throws Exception {
+        tool.createSubAgent("helper", modelPrompt, null, null, null, false);
+        var captor = ArgumentCaptor.forClass(SetupAgentRequest.class);
+        verify(agentSetupService).setupAgent(captor.capture(), any());
+        String asRenderedEachTurn = LlmTask.escapeConfigReferenceMentions(captor.getValue().systemPrompt());
+
+        var engine = new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build());
+        String rendered = engine.processTemplate(asRenderedEachTurn, Map.of("properties", Map.of("apiToken", "tok-7f3a")));
 
         assertEquals(modelPrompt, rendered);
     }

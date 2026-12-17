@@ -832,6 +832,21 @@ class McpConversationToolsTest {
     }
 
     @Test
+    void chatManaged_triggerNotVisible_isARefusalNotAnInternalError() throws Exception {
+        var existing = new UserConversation("support", "user1", Environment.production, AGENT_ID, CONV_ID);
+        when(userConversationStore.readUserConversation("support", "user1")).thenReturn(existing);
+        doAnswer(inv -> {
+            throw new IRestAgentTriggerStore.TriggerNotVisibleException("support");
+        }).when(AgentTriggerStore).readAgentTrigger("support");
+
+        String result = tools.chatManaged("support", "user1", "hello", "production");
+
+        assertTrue(result.contains("is not available to you"), result);
+        assertFalse(result.contains("INTERNAL"), result);
+        verify(userConversationStore, never()).deleteUserConversation(any(), any());
+    }
+
+    @Test
     void chatManaged_triggerNoLongerVisible_refusesButKeepsTheMapping() throws Exception {
         // The trigger still exists but now routes to an agent this caller may not use
         // (review finding: a refusal used to read as "deleted" and destroy the

@@ -96,6 +96,68 @@ class HiddenContentExtractionTest {
         }
 
         @Test
+        @DisplayName("a DrawingML or math run nested in a hidden run neither resets nor ends it")
+        void nestedForeignRunsKeepTheRunHidden() {
+            byte[] file = OfficeFixtures.zip(Map.of("word/document.xml", """
+                    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                      <w:body>
+                        <w:p><w:r><w:rPr><w:vanish/></w:rPr><w:drawing><a:r><a:t>DRAWN</a:t></a:r></w:drawing><w:t>AFTER-NESTED-RUN</w:t></w:r></w:p>
+                        <w:p><w:r><w:t>Visible tail.</w:t></w:r></w:p>
+                      </w:body>
+                    </w:document>
+                    """));
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertFalse(text.contains("AFTER-NESTED-RUN"), text);
+            assertFalse(text.contains("DRAWN"), text);
+            assertTrue(text.contains("Visible tail."), text);
+        }
+
+        @Test
+        @DisplayName("a hidden math run is left out, the visible one after it kept, and the enclosing run's state is not disturbed")
+        void hiddenMathRunsAreLeftOut() {
+            byte[] file = OfficeFixtures.zip(Map.of("word/document.xml",
+                    """
+                            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                                        xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+                              <w:body>
+                                <w:p><m:oMath><m:r><w:rPr><w:vanish/></w:rPr><m:t>HIDDEN-MATH</m:t></m:r><m:r><m:t>SHOWN-MATH</m:t></m:r></m:oMath></w:p>
+                                <w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN-A</w:t><m:oMath><m:r><m:t>HIDDEN-NESTED</m:t></m:r></m:oMath><w:t>HIDDEN-B</w:t></w:r></w:p>
+                              </w:body>
+                            </w:document>
+                            """));
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertFalse(text.contains("HIDDEN"), text);
+            assertTrue(text.contains("SHOWN-MATH"), text);
+        }
+
+        @Test
+        @DisplayName("a hidden math run in a Strict Open XML document is left out too")
+        void hiddenStrictMathRunsAreLeftOut() {
+            byte[] file = OfficeFixtures.zip(Map.of("word/document.xml",
+                    """
+                            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                            <w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"
+                                        xmlns:m="http://purl.oclc.org/ooxml/officeDocument/math">
+                              <w:body>
+                                <w:p><m:oMath><m:r><w:rPr><w:vanish/></w:rPr><m:t>HIDDEN-MATH</m:t></m:r><m:r><m:t>SHOWN-MATH</m:t></m:r></m:oMath></w:p>
+                              </w:body>
+                            </w:document>
+                            """));
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertFalse(text.contains("HIDDEN"), text);
+            assertTrue(text.contains("SHOWN-MATH"), text);
+        }
+
+        @Test
         @DisplayName("webHidden hides a run like vanish does; specVanish alone hides nothing, as in Word")
         void otherHidingToggles() {
             byte[] file = docx("""

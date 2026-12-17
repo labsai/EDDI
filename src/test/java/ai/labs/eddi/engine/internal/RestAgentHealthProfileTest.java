@@ -156,7 +156,7 @@ class RestAgentHealthProfileTest {
 
         when(access.mayReadRatings("a")).thenReturn(true);
         when(links.create(eq("a"), eq(7), eq(List.of("reliability", "quality")), any(), eq("alice"), any()))
-                .thenReturn(new CreatedReportLink("r-1", "u", "/manage/health-report/t", "x", List.of(), "30d"));
+                .thenReturn(new CreatedReportLink("r-1", "u", "/manage/health-report#t", "x", List.of(), "30d"));
         assertEquals(201, rest.createReportLink("a", new ReportLinkRequest(7, List.of("reliability", "quality"), null), null).getStatus());
     }
 

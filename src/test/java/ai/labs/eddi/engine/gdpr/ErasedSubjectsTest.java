@@ -68,6 +68,19 @@ class ErasedSubjectsTest {
     }
 
     @Test
+    @DisplayName("records the forms a channel names the person by as a decider too: mcp:<id> and, for a Slack user, slack:<user>")
+    void recordsChannelForms() {
+        subjects.record("slack:T1:U2", AT);
+
+        verify(store).record(token("slack:T1:U2"), AT);
+        verify(store).record(token("mcp:slack:T1:U2"), AT);
+        verify(store).record(token("slack:U2"), AT);
+        assertEquals(List.of("mcp:bob"), ErasedSubjects.channelForms("bob"));
+        assertEquals(List.of("mcp:slack:U2"), ErasedSubjects.channelForms("slack:U2"), "no workspace, no Slack form to derive");
+        assertEquals(List.of(), ErasedSubjects.channelForms(" "));
+    }
+
+    @Test
     @DisplayName("looks up the stable token only, and caches a positive answer that covers the record")
     void lookupAndCachePositive() {
         when(store.erasedAt(any())).thenReturn(Optional.of(AT));

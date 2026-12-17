@@ -1066,3 +1066,56 @@ describe("ContinuationSection", () => {
     expect("continuationInput" in sent).toBe(false);
   });
 });
+
+describe("UserMemorySection: the values the backend knows", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const withMemory = (userMemoryConfig: Agent["userMemoryConfig"]): Agent => ({
+    ...baseAgent,
+    enableMemoryTools: true,
+    userMemoryConfig,
+  });
+  const optionValues = (testId: string) =>
+    [...(screen.getByTestId(testId) as HTMLSelectElement).options].map((o) => o.value);
+
+  it("offers the two recall orders the stores implement, and no other", () => {
+    // IUserMemoryStore knows recency and `most_accessed`; anything else is
+    // read as recency, so offering it would be a choice that does nothing.
+    renderWithProviders(<UserMemorySection agent={withMemory({})} onChange={mockOnChange} />);
+    expect(optionValues("memory-recall-order")).toEqual(["most_recent", "most_accessed"]);
+  });
+
+  it("shows a stored most_accessed as what it is and lets it be chosen", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <UserMemorySection agent={withMemory({ recallOrder: "most_accessed" })} onChange={mockOnChange} />,
+    );
+    expect(screen.getByTestId("memory-recall-order")).toHaveValue("most_accessed");
+
+    await user.selectOptions(screen.getByTestId("memory-recall-order"), "most_recent");
+    expect(mockOnChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userMemoryConfig: expect.objectContaining({ recallOrder: "most_recent" }) }),
+    );
+  });
+
+  it("does not present a recall order the backend does not know as 'Most Recent'", () => {
+    // What an earlier version of this select stored.
+    renderWithProviders(
+      <UserMemorySection agent={withMemory({ recallOrder: "most_relevant" })} onChange={mockOnChange} />,
+    );
+    expect(screen.getByTestId("memory-recall-order")).toHaveValue("most_relevant");
+    expect(screen.getByTestId("memory-recall-order-unknown")).toBeInTheDocument();
+    // Opening the section rewrites nothing.
+    expect(mockOnChange).not.toHaveBeenCalled();
+  });
+
+  it("offers group visibility and shows a stored one as group, not self", () => {
+    renderWithProviders(
+      <UserMemorySection agent={withMemory({ defaultVisibility: "group" })} onChange={mockOnChange} />,
+    );
+    expect(optionValues("memory-default-visibility")).toEqual(["self", "group", "global"]);
+    expect(screen.getByTestId("memory-default-visibility")).toHaveValue("group");
+  });
+});

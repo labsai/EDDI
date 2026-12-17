@@ -236,6 +236,28 @@ class SecretResolverCredentialBindingTest {
     }
 
     @Test
+    @DisplayName("a grant-only edit completing after the grant check is not released past: the read is retried and the removed agent refused")
+    void grantEditAfterTheCheckRefusesTheValue() throws Exception {
+        values.put(KEY, "secret");
+        AtomicInteger reads = new AtomicInteger();
+        when(provider.resolveWithMetadata(eq(KEY), any())).thenAnswer(inv -> {
+            Consumer<SecretMetadata> beforeDecrypt = inv.getArgument(1);
+            SecretMetadata record = records.get(KEY);
+            int read = reads.getAndIncrement();
+            beforeDecrypt.accept(record);
+            if (read == 0) {
+                // the grant-only edit lands (and invalidates locally) after A was admitted
+                stored(KEY, "h1:checksum-1", List.of(AGENT_B));
+                resolver.invalidateGrantLocal(KEY);
+            }
+            return new ISecretProvider.ResolvedSecret("secret", record);
+        });
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveWithBinding(REF, SecretAccess.agent(AGENT_A)));
+        assertEquals(2, reads.get(), "retried once against the new grant");
+    }
+
+    @Test
     @DisplayName("a provider that cannot read a value with its metadata binds nothing: the read fails rather than fall back to two reads")
     void providerWithoutTheSingleReadFails() throws Exception {
         storedValue(KEY, "secret");

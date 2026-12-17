@@ -279,6 +279,22 @@ class ConversationServiceTurnNotStoredTest {
 
     @Test
     @Timeout(30)
+    @DisplayName("an Error out of the write (stack overflow while encoding) is outcome_unknown, never a READY answer")
+    void errorThrownByTheWriteIsNotDeliveredAsDone() throws Exception {
+        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenThrow(new StackOverflowError("deeply nested"));
+
+        SimpleConversationMemorySnapshot answer = runSay();
+
+        assertEquals(ConversationState.ERROR, answer.getConversationState(), "never READY for a turn that may not be stored");
+        assertNotNull(answer.getError());
+        assertEquals(TurnNotStored.ERROR_CODE, answer.getError().code());
+        assertEquals("outcome_unknown", answer.getError().errorType());
+        assertTrue(answer.getConversationOutputs().isEmpty());
+        verify(userMemoryStore, never()).upsert(any());
+    }
+
+    @Test
+    @Timeout(30)
     @DisplayName("MongoDB 'document too large' (BSONObjectTooLarge) is reported as conversation_too_large, not retryable")
     void mongoDocumentTooLargeIsTyped() throws Exception {
         when(conversationMemoryStore.storeConversationMemorySnapshot(any()))

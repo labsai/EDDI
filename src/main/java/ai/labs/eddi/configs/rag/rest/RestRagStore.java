@@ -22,9 +22,11 @@ import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -72,11 +74,30 @@ public class RestRagStore implements IRestRagStore {
     private final KnowledgeBaseStorageGuard storageGuard;
 
     /**
+     * Whether the caller may use the connections the sources name. Null when built
+     * outside the container, where the check is skipped.
+     */
+    private SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    void useSourceConnectionAccess(SourceConnectionAccess access) {
+        this.sourceConnectionAccess = access;
+    }
+
+    /**
      * Resolves {@code ${vars:…}} in the embedding parameters an update compares:
      * {@code ${vars:embedding-model}} and the literal it holds are one model.
      */
     @Inject
     GlobalVariableResolver variables;
+
+    /**
+     * Records the previous vector space when an update changes the model of a
+     * knowledge base that has no record yet; {@code null} when constructed directly
+     * (tests), which skips it.
+     */
+    @Inject
+    VectorSpaceGuard vectorSpaceGuard;
 
     @Inject
     public RestRagStore(IRagStore ragStore, IDocumentDescriptorStore documentDescriptorStore, IJsonSchemaCreator jsonSchemaCreator,
@@ -201,6 +222,7 @@ public class RestRagStore implements IRestRagStore {
         // change — and the 400s would also confirm the resource exists.
         restVersionInfo.requireEditAccess(id);
         prepareForWrite(ragConfiguration, interactive);
+        requireMayUseSourceConnections(ragConfiguration);
         // Read before writing: a source removed from sources[] must lose its
         // schedule, and afterwards there is nothing left to say which ones existed.
         // Not quietly: the document-index rules judge the update against this
@@ -221,7 +243,29 @@ public class RestRagStore implements IRestRagStore {
         }
         requireMayAuthorProvider(ragConfiguration, previous);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
+        // A source that arrives without the id it is stored under - the documented
+        // body carries none, an archive carries another instance's - is still that
+        // source. Read as a new one, the stored one counts as removed, and the
+        // cleanup below deletes everything it ingested and its uploaded files.
+        IngestionSourceIdentity.keep(id, previous, ragConfiguration);
+        // Before the change is stored, and failing the update when it cannot be
+        // recorded:
+        // without a record of the previous space the first use would adopt the new
+        // model
+        // and mix its vectors with the old ones.
+        // Only for the current version: a historical version is refused by the store
+        // (409) after this point, and its model is not the one the vectors were
+        // embedded with, so recording it would pin the wrong space.
+        if (embeddingSpaceChanges(id, previous, ragConfiguration, true) && vectorSpaceGuard != null && !isHistoricalVersion(id, version)) {
+            // A re-embed holds the rebuild mark and will put back the record it saw: a
+            // model stored now would be recorded for vectors made by the old one.
+            vectorSpaceGuard.requireNoReembedInFlight(id, previous);
+            vectorSpaceGuard.adoptPreviousIfAbsent(id, previous);
+        }
         Set<String> previousSourceIds = sourceIdsOf(previous);
+        // Before the write: a removal whose cleanup the vault grant would refuse is
+        // refused here (403), rather than saved with its content left retrievable.
+        sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
         forgetIngestionStateOnMove(id, previous, ragConfiguration);
@@ -247,18 +291,11 @@ public class RestRagStore implements IRestRagStore {
      * location starts empty.
      */
     private Response withEmbeddingSpaceWarning(Response response, String id, RagConfiguration previous, RagConfiguration updated) {
-        if (previous == null || updated == null || response == null) {
-            return response;
-        }
-        String location = KnowledgeBaseStorage.vectorSpaceLocation(id, updated);
-        if (location == null || !location.equals(KnowledgeBaseStorage.vectorSpaceLocation(id, previous))) {
+        if (response == null || !embeddingSpaceChanges(id, previous, updated, false)) {
             return response;
         }
         VectorSpace before = VectorSpace.of(previous, resolvedEmbeddingParameters(previous));
         VectorSpace after = VectorSpace.of(updated, resolvedEmbeddingParameters(updated));
-        if (!before.conflictsWith(after)) {
-            return response;
-        }
         IResourceId resourceId = resourceIdOf(response);
         String reembed = "POST /ragstore/rags/" + id + "/reembed"
                 + (resourceId == null || resourceId.getVersion() == null ? "" : "?version=" + resourceId.getVersion());
@@ -268,6 +305,44 @@ public class RestRagStore implements IRestRagStore {
         LOGGER.warnf("Knowledge base %s: %s", LogSanitizer.sanitize(id), LogSanitizer.sanitize(warning));
         return Response.fromResponse(response).type(MediaType.APPLICATION_JSON_TYPE)
                 .entity(Map.of("warnings", List.of(warning), "code", "EMBEDDING_SPACE_CHANGED")).build();
+    }
+
+    /**
+     * Whether an update changes the embedding model of a knowledge base that keeps
+     * its vectors where they are (nothing is changed when the vectors move too:
+     * another store location starts empty).
+     */
+    private boolean embeddingSpaceChanges(String id, RagConfiguration previous, RagConfiguration updated, boolean strict) {
+        if (previous == null || updated == null) {
+            return false;
+        }
+        // Resolver-aware, like the guard that records the space: ${vars:host} and the
+        // host it stands for are one location.
+        // Strict before the write: a location that cannot be resolved must fail the
+        // update, not compare as "different" and skip recording the previous space.
+        // After the write it only decides a warning, so it stays best effort.
+        // The spaces are compared first (best effort, no location needed): a save
+        // that keeps the model must not fail on a location it never uses.
+        if (!VectorSpace.of(previous, resolvedEmbeddingParameters(previous))
+                .conflictsWith(VectorSpace.of(updated, resolvedEmbeddingParameters(updated)))) {
+            return false;
+        }
+        String location = resolvedLocation(id, updated, strict);
+        return location != null && location.equals(resolvedLocation(id, previous, strict));
+    }
+
+    private String resolvedLocation(String id, RagConfiguration config, boolean strict) {
+        if (vectorSpaceGuard != null) {
+            try {
+                return vectorSpaceGuard.locationOf(id, config);
+            } catch (RuntimeException e) {
+                if (strict) {
+                    throw e;
+                }
+                // A variable that cannot be resolved now: compared as written.
+            }
+        }
+        return KnowledgeBaseStorage.vectorSpaceLocation(id, config);
     }
 
     /**
@@ -378,6 +453,7 @@ public class RestRagStore implements IRestRagStore {
     @Override
     public Response createRag(RagConfiguration ragConfiguration) {
         prepareForWrite(ragConfiguration);
+        requireMayUseSourceConnections(ragConfiguration);
         requireMayAuthorProvider(ragConfiguration, null);
         storageGuard.prepareNew(ragConfiguration, true);
         Response response = restVersionInfo.create(ragConfiguration);
@@ -398,12 +474,38 @@ public class RestRagStore implements IRestRagStore {
      * for two billion reads (CodeQL flagged the arithmetic; the loop was the real
      * problem).
      */
+    /** Whether {@code version} is known to be older than the current one. */
+    private boolean isHistoricalVersion(String id, Integer version) {
+        try {
+            IResourceId current = restVersionInfo.getCurrentResourceId(id);
+            return current != null && current.getVersion() != null && version != null && !current.getVersion().equals(version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        }
+    }
+
     private boolean hasCurrentVersion(String id) {
         try {
             return restVersionInfo.getCurrentResourceId(id) != null;
         } catch (IResourceStore.ResourceNotFoundException e) {
             return false;
         }
+    }
+
+    /**
+     * A source that names a connection — a Google Drive source's service account —
+     * copies what that account can read into this knowledge base, on a schedule if
+     * it has one. Saving it is using the connection, so the caller needs USE on
+     * each one named (see {@link SourceConnectionAccess}); every save checks, since
+     * a scope change under the same connection changes what it copies.
+     */
+    private void requireMayUseSourceConnections(RagConfiguration ragConfiguration) {
+        if (sourceConnectionAccess == null) {
+            return;
+        }
+        sourceConnectionAccess.refusalFor(ragConfiguration).ifPresent(refusal -> {
+            throw new BadRequestException(refusal);
+        });
     }
 
     /**
@@ -785,6 +887,9 @@ public class RestRagStore implements IRestRagStore {
         // and cron would run against the original's documents — replacing and
         // tombstoning them while the original's state still says "unchanged".
         detachIngestionSources(config);
+        // The copy names the original's connections, and its owner may run them: the
+        // rule create applies. VIEW on a published original is no USE on its Drive.
+        requireMayUseSourceConnections(config);
         // A copy is a new knowledge base, so it gets a store of its own. A copy of a
         // 6.5.0 name-layout knowledge base used to share the original's store
         // through the name it inherits — and so read, and overwrite, its documents.

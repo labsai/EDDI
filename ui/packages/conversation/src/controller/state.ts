@@ -69,6 +69,14 @@ export interface ConversationMessage {
   guardrails?: GuardrailNotice[];
   /** The reply ended in an error the client appended. */
   isError?: boolean;
+  /**
+   * The turn this message belongs to was stopped and the server stored nothing
+   * of it (a cancelled turn is discarded). The message stays on screen, but it
+   * is no conversation step: it is not counted (`stepIndexes`), and "the last
+   * step" on the server is the turn BEFORE it, so rerun and undo must not be
+   * aimed at it (`AgentConversation.discardedTurn`).
+   */
+  discarded?: boolean;
 }
 
 /** Everything the controller owns about one conversation. */
@@ -213,6 +221,12 @@ export type ConversationAction =
       wasSecret?: boolean;
     }
   | { type: "CLEAR_RESTORE_DRAFT" }
+  | {
+      type: "SET_TURN_DISCARDED";
+      /** The turn's user message; its reply bubbles up to the next user message follow it. */
+      userMessageId: string;
+      value: boolean;
+    }
   | { type: "RECONCILE_LAST_AGENT"; content: string }
   /**
    * `stream_retracted`: the last `chars` UTF-16 code units of the reply in
@@ -250,6 +264,7 @@ const ACTION_TYPES: ReadonlySet<string> = new Set<ConversationAction["type"]>([
   "SET_APPROVAL_STATUS",
   "WITHDRAW_LAST_USER_MESSAGE",
   "CLEAR_RESTORE_DRAFT",
+  "SET_TURN_DISCARDED",
   "RECONCILE_LAST_AGENT",
   "CLEAR_LAST_AGENT_TEXT",
   "ADD_GUARDRAIL",
@@ -544,6 +559,26 @@ export function conversationReducer<S extends AgentConversationState>(state: S, 
 
     case "CLEAR_RESTORE_DRAFT":
       return { ...state, restoreDraft: null };
+
+    case "SET_TURN_DISCARDED": {
+      // The turn is its user message and what the agent said after it, up to
+      // the next user message. Notices are the client's own lines, not the turn's.
+      const start = state.messages.findIndex((m) => m.id === action.userMessageId);
+      if (start === -1) return state;
+      let changed = false;
+      const msgs = [...state.messages];
+      for (let i = start; i < msgs.length; i++) {
+        const m = msgs[i] as ConversationMessage;
+        if (i > start && m.role === "user") break;
+        if (m.kind === "notice" || !!m.discarded === action.value) continue;
+        const next = { ...m };
+        if (action.value) next.discarded = true;
+        else delete next.discarded;
+        msgs[i] = next;
+        changed = true;
+      }
+      return changed ? { ...state, messages: msgs } : state;
+    }
 
     case "RECONCILE_LAST_AGENT": {
       // The final snapshot is authoritative. responseValidation `fallback`

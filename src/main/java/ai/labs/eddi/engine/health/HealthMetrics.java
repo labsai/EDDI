@@ -11,12 +11,11 @@ import io.micrometer.core.instrument.Timer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import ai.labs.eddi.engine.health.model.HealthDirtyDay;
-
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -221,9 +220,11 @@ public class HealthMetrics {
             long pending = store.count();
             double lag = 0;
             if (pending > 0) {
-                List<HealthDirtyDay> oldest = store.oldest(1);
-                if (!oldest.isEmpty() && oldest.get(0).markedAt() != null) {
-                    lag = Math.max(0, Duration.between(oldest.get(0).markedAt(), now).toSeconds());
+                // Since the entry first became dirty: a re-mark or a deferred rollup moves
+                // markedAt to now, which would hide a day that has waited for hours.
+                Optional<Instant> since = store.oldestDirtySince();
+                if (since.isPresent()) {
+                    lag = Math.max(0, Duration.between(since.get(), now).toSeconds());
                 }
             }
             read = new Backlog(now, pending, lag);

@@ -31,8 +31,10 @@ That stays allowed, but it is made visible and can be forbidden:
 
 - **Visible.** A task, cascade step or judge priced at an explicit zero on a
   provider other than `ollama`, `jlama` or `openai-compatible` produces a warning
-  at save (server log) and at deploy (the deployment's warnings), and every priced
-  call at such a zero increments `eddi.llm.pricing.explicit_zero_calls{provider}`.
+  at save (server log) and at deploy (the deployment's warnings), and every pricing
+  evaluation at such a zero increments `eddi.llm.pricing.explicit_zero_evaluations{provider}`
+  (a call's usage can be priced more than once, so this shows that such prices are
+  in use rather than counting calls).
 - **Forbidden, if you want.** `eddi.llm.pricing.catalog-floor=true` makes the
   catalog a floor: a configured price for a model the catalog knows is raised to the
   catalog's (a higher configured price stays; a model the catalog does not know

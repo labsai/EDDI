@@ -38,8 +38,10 @@ import java.util.stream.Stream;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The plan hash of a pause through the real stores (#1118: a HITL flag a loader
@@ -148,6 +150,38 @@ class HitlPlanHashPersistenceTest extends MongoTestBase {
 
         store.clearHitlBookmark(conversationId);
         assertNull(store.loadConversationMemorySnapshot(conversationId).getHitlPlanHash(), backend + ": clearing the bookmark drops the hash");
+    }
+
+    /**
+     * The first turn of a conversation pauses before the conversation has an id:
+     * the first store creates it. What startConversation does then: commit the hash
+     * again with that id, and write the pause a second time, conditionally on the
+     * paused state and the revision the first write created. The loaded pause must
+     * re-derive to the stored hash, or no decision on it ever verifies.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("a pause raised before the conversation had an id is stored with a hash the loaded conversation re-derives")
+    void startTurnPauseRoundTrip(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
+        var store = factory.get();
+        var memory = toolPause();
+        String hashWithoutId = HitlPlanHash.commit(memory);
+        var first = ConversationMemoryUtilities.convertConversationMemory(memory);
+        String conversationId = store.storeConversationMemorySnapshot(first);
+        memory.setRevision(first.getRevision());
+
+        String committed = HitlPlanHash.commit(memory, conversationId);
+        var second = ConversationMemoryUtilities.convertConversationMemory(memory);
+        second.setId(conversationId);
+        assertTrue(store.storeConversationMemorySnapshotIfState(second, ConversationState.AWAITING_HUMAN),
+                backend + ": the second write replaces the document the first one created");
+
+        ConversationMemorySnapshot loaded = store.loadConversationMemorySnapshot(conversationId);
+        assertNotEquals(hashWithoutId, committed, backend + ": the id is part of the plan");
+        assertEquals(committed, loaded.getHitlPlanHash(), backend + ": the stored hash is the id-bound one");
+        assertEquals(committed, loaded.getHitlPendingToolCalls().getPlanHash(), backend + ": on the batch too");
+        assertEquals(committed, HitlPlanHash.forPause(ConversationMemoryUtilities.convertConversationMemorySnapshot(loaded)),
+                backend + ": and the loaded conversation re-derives it");
     }
 
     @ParameterizedTest(name = "{0}")

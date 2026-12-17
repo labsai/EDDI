@@ -26,6 +26,12 @@ import {
 } from "@eddi/app-kit/lib/api/resources";
 import { parseResourceUri } from "@eddi/app-kit/lib/api/agents";
 import { updateDescriptor } from "@eddi/app-kit/lib/api/descriptors";
+import { initialResourceBody, needsServerUrl, serverUrlProblem } from "@/lib/resource-create";
+
+/** How many existing configs the picker lists at once; the search reaches the rest. */
+const EXISTING_LIMIT = 200;
+/** Wait for typing to pause before asking the server. */
+const SEARCH_DEBOUNCE_MS = 250;
 
 /** Build an eddi:// resource URI from resource type, ID, and version */
 function buildEddiUri(rt: ResourceTypeConfig, id: string, version: number): string {
@@ -94,7 +100,18 @@ export function AddExtensionDialog({
   const [loadingResources, setLoadingResources] = useState(false);
   const [creatingResource, setCreatingResource] = useState(false);
   const [newName, setNewName] = useState("");
+  const [newServerUrl, setNewServerUrl] = useState("");
+  /** Search over the existing configs, sent to the server as its `filter`. */
+  const [existingFilter, setExistingFilter] = useState("");
+  /** The picked type has existing configs: the search box stays, whatever a search finds. */
+  const [hasExisting, setHasExisting] = useState(false);
   const nameInputId = useId();
+  const serverUrlInputId = useId();
+  // The MCP store validates on create and refuses a config without a server
+  // address, so "Create new" asks for it instead of posting an empty document.
+  const asksServerUrl = !!resourceType && needsServerUrl(resourceType.slug);
+  const serverUrlError = asksServerUrl ? serverUrlProblem(newServerUrl) : null;
+  const canCreate = !!newName.trim() && !serverUrlError;
 
   const resetDialog = useCallback(() => {
     setStep("pick-type");
@@ -105,6 +122,9 @@ export function AddExtensionDialog({
     setLoadingResources(false);
     setCreatingResource(false);
     setNewName("");
+    setNewServerUrl("");
+    setExistingFilter("");
+    setHasExisting(false);
   }, []);
 
   const handleClose = useCallback(() => {
@@ -147,37 +167,58 @@ export function AddExtensionDialog({
       setResourceType(rt);
       setStep("pick-resource");
 
-      // Load existing resources in background
-      setLoadingResources(true);
-      try {
-        const descriptors = await getResourceDescriptors(rt, 200, 0, "");
-        const items: ResourceDescItem[] = descriptors.map((d) => {
-          const { id, version } = parseResourceUri(d.resource);
-          return {
-            id,
-            version,
-            name: d.name || id,
-            lastModifiedOn: d.lastModifiedOn,
-            resource: d.resource,
-          };
-        });
-        setExistingResources(items);
-      } catch {
-        setExistingResources([]);
-      } finally {
-        setLoadingResources(false);
-      }
+      // The existing configs are listed by the effect below.
+      setExistingFilter("");
+      setHasExisting(false);
     },
     [onSelect, handleClose]
   );
+
+  // The existing configs of the picked type, newest first. Only the first
+  // EXISTING_LIMIT are listed; anything older is found through the search box,
+  // which the server applies to the whole store (name, description, id). The
+  // list used to be the newest 200 with no search at all, so an older config
+  // could not be picked by any means.
+  useEffect(() => {
+    if (step !== "pick-resource" || !resourceType) return;
+    let current = true;
+    setLoadingResources(true);
+    const timer = setTimeout(() => {
+      getResourceDescriptors(resourceType, EXISTING_LIMIT, 0, existingFilter.trim())
+        .then((descriptors) => {
+          if (!current) return;
+          if (descriptors.length > 0) setHasExisting(true);
+          setExistingResources(
+            descriptors.map((d) => {
+              const { id, version } = parseResourceUri(d.resource);
+              return { id, version, name: d.name || id, lastModifiedOn: d.lastModifiedOn, resource: d.resource };
+            }),
+          );
+        })
+        .catch(() => {
+          if (current) setExistingResources([]);
+        })
+        .finally(() => {
+          if (current) setLoadingResources(false);
+        });
+    }, existingFilter ? SEARCH_DEBOUNCE_MS : 0);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [step, resourceType, existingFilter]);
 
   // Step 2a: Create a new empty resource config
   const handleCreateNew = useCallback(async () => {
     const name = newName.trim();
     if (!selectedType || !resourceType || !name) return;
+    if (needsServerUrl(resourceType.slug) && serverUrlProblem(newServerUrl)) return;
     setCreatingResource(true);
     try {
-      const response = await createResource(resourceType, {});
+      const response = await createResource(
+        resourceType,
+        initialResourceBody(resourceType.slug, { name, mcpServerUrl: newServerUrl })
+      );
       // Parse ID from Location header (eddi:// URI or relative path)
       const url = new URL(response.location, "http://dummy");
       const parts = url.pathname.split("/").filter(Boolean);
@@ -209,7 +250,7 @@ export function AddExtensionDialog({
     } finally {
       setCreatingResource(false);
     }
-  }, [selectedType, resourceType, newName, onSelect, handleClose, t]);
+  }, [selectedType, resourceType, newName, newServerUrl, onSelect, handleClose, t]);
 
   // Step 2b: Use an existing resource
   const handlePickExisting = useCallback(
@@ -263,6 +304,7 @@ export function AddExtensionDialog({
                   setSelectedType(null);
                   setResourceType(null);
                   setFilter("");
+                  setNewServerUrl("");
                 }}
                 className="rounded-md p-1 text-muted-foreground hover:bg-secondary transition-colors"
                 data-testid="back-to-types"
@@ -396,7 +438,7 @@ export function AddExtensionDialog({
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && newName.trim() && !creatingResource) {
+                    if (e.key === "Enter" && canCreate && !creatingResource) {
                       e.preventDefault();
                       void handleCreateNew();
                     }
@@ -406,9 +448,47 @@ export function AddExtensionDialog({
                   data-testid="new-config-name"
                 />
               </div>
+              {asksServerUrl && (
+                <div>
+                  <label htmlFor={serverUrlInputId} className="mb-1 block text-xs font-medium text-foreground">
+                    {t("mcpcallsEditor.serverUrl", "MCP Server URL")}
+                  </label>
+                  <input
+                    id={serverUrlInputId}
+                    type="url"
+                    value={newServerUrl}
+                    onChange={(e) => setNewServerUrl(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && canCreate && !creatingResource) {
+                        e.preventDefault();
+                        void handleCreateNew();
+                      }
+                    }}
+                    placeholder="http://localhost:7070/mcp"
+                    aria-invalid={serverUrlError === "scheme"}
+                    aria-describedby={`${serverUrlInputId}-hint`}
+                    className={`w-full rounded-lg border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring ${
+                      serverUrlError === "scheme" ? "border-destructive focus:ring-destructive" : "border-input"
+                    }`}
+                    data-testid="new-config-server-url"
+                  />
+                  <p
+                    id={`${serverUrlInputId}-hint`}
+                    className={`mt-1 text-xs ${
+                      serverUrlError === "scheme" ? "text-destructive" : "text-muted-foreground"
+                    }`}
+                    data-testid="new-config-server-url-hint"
+                  >
+                    {t(
+                      "resources.mcpServerUrlHint",
+                      "The MCP server's address, starting with http:// or https://. An MCP configuration cannot be created without it."
+                    )}
+                  </p>
+                </div>
+              )}
               <button
                 onClick={handleCreateNew}
-                disabled={creatingResource || !newName.trim()}
+                disabled={creatingResource || !canCreate}
                 className="flex w-full items-center gap-3 rounded-xl border-2 border-dashed border-primary/30 bg-primary/5 px-4 py-4 text-start hover:bg-primary/10 hover:border-primary/50 transition-all disabled:opacity-50"
                 data-testid="create-new-config"
               >
@@ -432,7 +512,7 @@ export function AddExtensionDialog({
               </button>
 
               {/* Existing resources separator */}
-              {(existingResources.length > 0 || loadingResources) && (
+              {(hasExisting || loadingResources || existingFilter) && (
                 <div className="flex items-center gap-3">
                   <div className="h-px flex-1 bg-border" />
                   <span className="text-xs text-muted-foreground">
@@ -440,6 +520,21 @@ export function AddExtensionDialog({
                   </span>
                   <div className="h-px flex-1 bg-border" />
                 </div>
+              )}
+
+              {/* Search the existing configs (server-side, the whole store). Kept
+                  mounted while a search finds nothing: clearing it must not
+                  unmount the box under the keyboard. */}
+              {(hasExisting || existingFilter) && (
+                <input
+                  type="search"
+                  value={existingFilter}
+                  onChange={(e) => setExistingFilter(e.target.value)}
+                  placeholder={t("packageEditor.searchExisting", "Search existing configs by name or id")}
+                  aria-label={t("packageEditor.searchExisting", "Search existing configs by name or id")}
+                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                  data-testid="existing-config-search"
+                />
               )}
 
               {/* Loading existing */}
@@ -475,7 +570,7 @@ export function AddExtensionDialog({
 
               {/* No existing resources */}
               {!loadingResources && existingResources.length === 0 && (
-                <p className="text-xs text-center text-muted-foreground py-2">
+                <p className="text-xs text-center text-muted-foreground py-2" data-testid="existing-configs-empty">
                   {t(
                     "packageEditor.noExistingConfigs",
                     "No existing configs found — create a new one above"

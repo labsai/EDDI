@@ -432,7 +432,6 @@
     "onCapEvict": "Älteste entfernen",
     "onCapReject": "Ablehnen",
     "recallMostRecent": "Neueste zuerst",
-    "recallMostRelevant": "Relevanteste zuerst",
     "channels": "Kanalverbindungen",
     "channelsDesc": "Verbinden Sie diesen Agenten mit Slack-Kanälen. Jede Kanalverbindung wird unabhängig mit eigenen Zugangsdaten konfiguriert und unterstützt Multi-Workspace-Setups.",
     "noChannels": "Keine Kanäle konfiguriert",
@@ -583,7 +582,13 @@
       "tagPlaceholder": "z. B. Falsche Antwort",
       "disclosure": "Der Chat sagt den Menschen, dass Bewertung und Kommentar an das Team gehen, das diesen Assistenten betreibt. Kommentare sieht jeder, der den Agenten bearbeiten darf; wer bewertet hat, sehen nur Administratoren.",
       "invalid": "Korrigieren Sie vor dem Speichern die markierten Felder unter Bewertungen."
-    }
+    },
+    "recallMostAccessed": "Meistgenutzte zuerst",
+    "visibilityGroup": "Gruppe",
+    "storedValueUnknown": "{{value}} (kein bekannter Wert)",
+    "recallOrderUnknownHint": "Die gespeicherte Abrufreihenfolge kennt {{productName}} nicht, daher werden die neuesten Einträge abgerufen. Wählen Sie eine der beiden Reihenfolgen.",
+    "hitlTimeoutFixBeforeSave": "Geben Sie das Genehmigungs-Timeout als ISO-8601-Dauer ein (zum Beispiel PT15M) oder wählen Sie eine Richtlinie ohne Timeout, bevor Sie speichern.",
+    "toolApprovalsFixBeforeSave": "Korrigieren Sie vor dem Speichern das rot markierte Feld der Werkzeugfreigaben (zum Beispiel das Zeitlimit als ISO-8601-Dauer wie PT15M)."
   },
   "wizard": {
     "title": "Agent-Assistent"
@@ -781,7 +786,8 @@
     "createdDeleteFailed_one": "{{count}} bei dieser Bearbeitung erstellte Konfiguration konnte nicht gelöscht werden",
     "createdDeleteFailed_other": "{{count}} bei dieser Bearbeitung erstellte Konfigurationen konnten nicht gelöscht werden",
     "discardDeleteCreated_one": "Auch die bei dieser Bearbeitung erstellte Konfiguration löschen ({{count}})",
-    "discardDeleteCreated_other": "Auch die {{count}} bei dieser Bearbeitung erstellten Konfigurationen löschen"
+    "discardDeleteCreated_other": "Auch die {{count}} bei dieser Bearbeitung erstellten Konfigurationen löschen",
+    "searchExisting": "Vorhandene Konfigurationen nach Name oder ID durchsuchen"
   },
   "conversations": {
     "confirmDeleteSoft": "Standardmäßig ist dies ein weiches Löschen – die Unterhaltung wird aus den Listen ausgeblendet, ihre gespeicherten Daten bleiben aber auf dem Server.",
@@ -949,7 +955,10 @@
     "emptyDescription": "Erstellen Sie Ihre erste {{type}}, um sie in Workflows zu verwenden.",
     "descriptionPlaceholder": "Beschreiben Sie diese {{type}}-Konfiguration …",
     "viewingOldVersion": "Sie sehen Version {{current}}. Die neueste ist Version {{latest}}.",
-    "switchToLatest": "Zur neuesten wechseln"
+    "switchToLatest": "Zur neuesten wechseln",
+    "mcpServerUrlHint": "Die Adresse des MCP-Servers, beginnend mit http:// oder https://. Ohne sie kann keine MCP-Konfiguration angelegt werden.",
+    "oldVersionReadOnly": "Eine ältere Version kann nicht geändert werden: Wechseln Sie zur neuesten, um zu bearbeiten.",
+    "newerVersionWhileEditing": "Inzwischen wurde eine neuere Version gespeichert, daher können diese Änderungen nicht darüber gespeichert werden: Verwerfen Sie sie, um zur neuesten zu wechseln."
   },
   "editor": {
     "compare": "Vergleichen",
@@ -1698,7 +1707,42 @@
     "temperatureBlocksSave": "Die Temperatur muss eine Zahl ab 0 sein – bitte vor dem Speichern korrigieren.",
     "grPatternBlocksSave": "Ein Regex-Filter-Guardrail hat ein ungültiges Muster (Zeile {{line}}) – vor dem Speichern korrigieren.",
     "grPatternInvalid": "Zeile {{line}} ist kein gültiger regulärer Ausdruck: {{detail}}",
-    "grPatternUnchecked": "Zeile {{lines}} verwendet Syntax, die diese Seite nicht prüfen kann. Der Server prüft Muster weder beim Speichern noch beim Deployment: Eine Zeile, die er nicht kompilieren kann, wird zur Laufzeit ignoriert."
+    "grPatternUnchecked": "Zeile {{lines}} verwendet Syntax, die diese Seite nicht prüfen kann. Der Server prüft Muster nicht beim Speichern, verweigert aber das Deployment eines Agenten mit einer Zeile, die er nicht kompilieren kann.",
+    "documents": {
+      "title": "Dokumente (PDF)",
+      "desc": "Wie dieser Agent mit PDF-Dateien arbeitet: sie in Kapitel (Einheiten) zerlegen, die er einzeln liest, und Dateien oder Einheiten an die Agenten weitergeben, an die er delegiert. Jedes Feld ist optional — ein leeres übernimmt den Standard des Deployments.",
+      "handling": "Verarbeitung",
+      "handlingDefault": "Deployment-Standard (Aus, sofern nicht gesetzt)",
+      "handlingOff": "Aus",
+      "handlingOnDemand": "Bei Bedarf",
+      "handlingHint": "Bei Bedarf erhält der Agent describeDocument und readDocumentUnit, solange die Konversation ein PDF enthält.",
+      "delegation": "Darf Dateien an Delegierte weitergeben",
+      "delegationDefault": "Deployment-Standard (Nein, sofern nicht gesetzt)",
+      "allowed": "Erlaubt",
+      "notAllowed": "Nicht erlaubt",
+      "delegationHint": "Erlaubt converse_with_agent, Dateien und Einheiten daraus an den Agenten zu übergeben, mit dem er spricht.",
+      "advanced": "Erweitert",
+      "unitsGroup": "Einheiten",
+      "splitStrategy": "Aufteilungsstrategie",
+      "strategyDefault": "Deployment-Standard (Automatisch, sofern nicht gesetzt)",
+      "strategyAuto": "Automatisch",
+      "strategyOutline": "Gliederung",
+      "strategyHeadings": "Überschriften",
+      "strategyPages": "Seiten",
+      "strategyHint": "Automatisch folgt der Gliederung des PDFs, falls sie brauchbar ist, sonst nach Schriftgröße erkannten Überschriften, sonst Seitenfenstern.",
+      "pagesPerUnit": "Seiten pro Einheit",
+      "maxUnitTokens": "Max. Tokens pro Einheit",
+      "minUnitTokens": "Min. Tokens pro Einheit",
+      "maxUnits": "Max. Einheiten pro Datei",
+      "sharingGroup": "Weitergabe",
+      "maxFilesPerShare": "Max. Dateien pro Weitergabe",
+      "maxSharesPerTurn": "Max. weitergegebene Dateien pro Runde",
+      "maxDepth": "Max. Weitergaben einer Datei (Hops)",
+      "boundHint": "Eine Weitergabe-Zahl über der Grenze des Deployments wird beim Speichern abgelehnt; die Ablehnung nennt die Grenze.",
+      "defaultN": "(Standard {{n}})",
+      "storedValue": "{{value}} (gespeichert; in dieser Version nicht angeboten)",
+      "negativeBlocksSave": "Eine Zahl unter Dokumente darf nicht negativ sein — korrigieren Sie sie vor dem Speichern."
+    }
   },
   "outputEditor": {
     "labelPlaceholder": "Link-Beschriftung...",
@@ -2126,8 +2170,8 @@
     "grantEmptyError": "Füge mindestens einen Agenten hinzu oder wähle „Alle Agenten“. Eine leere Liste ist nicht zulässig.",
     "grantCheckingImpact": "Deployte Agenten werden geprüft…",
     "grantLosingAccessTitle": "Deployte Agenten, die dieses Secret verwenden und den Zugriff verlieren würden ({{count}})",
-    "grantLosingAccessBody": "Sie laufen zunächst weiter — die Berechtigung wird beim Deployment eines Agenten geprüft, nicht bei der Verwendung des Secrets — aber ihr nächstes Deployment wird abgelehnt.",
-    "grantAcknowledge": "Mir ist klar, dass diese Agenten nicht mehr deployt werden können, bis sie wieder hinzugefügt werden oder ihre Konfiguration dieses Secret nicht mehr verwendet.",
+    "grantLosingAccessBody": "Im Modus enforce (Standard) verlieren sie den Zugriff — auf diesem Server sofort, auf anderen Cluster-Knoten, sobald die Änderung dort ankommt —, denn die Berechtigung wird bei jeder Verwendung des Secrets geprüft, nicht nur beim Deployment eines Agenten: Ihr nächster Durchlauf, der es braucht, schlägt fehl, ebenso ihr nächstes Deployment. Im Modus warn wird dies nur protokolliert.",
+    "grantAcknowledge": "Mir ist klar, dass diese Agenten bei Grant-Durchsetzung im Modus „enforce“ nicht mehr deployt werden können, bis sie wieder hinzugefügt werden oder ihre Konfiguration dieses Secret nicht mehr verwendet.",
     "grantSaved": "Zugriff für „{{key}}“ aktualisiert",
     "grantImpactFailed": "Es konnte nicht geprüft werden, welche deployten Agenten dieses Secret verwenden – jeder von ihnen könnte den Zugriff verlieren.",
     "grantAcknowledgeUnchecked": "Trotzdem speichern, ohne zu wissen, welche deployten Agenten betroffen sind.",
@@ -2135,7 +2179,14 @@
     "keyExists": "Ein Secret namens „{{key}}“ existiert bereits. Erneutes Hinzufügen würde seinen Wert ersetzen — verwenden Sie Rotieren, um den Wert zu ändern und die Berechtigungen beizubehalten.",
     "keyExistsRotate": "Stattdessen dieses Secret rotieren",
     "rotateKeepsGrantAll": "Alle Agenten behalten wie bisher Zugriff.",
-    "rotateKeepsGrant": "Der Zugriff bleibt beschränkt auf: {{agents}}"
+    "rotateKeepsGrant": "Der Zugriff bleibt beschränkt auf: {{agents}}",
+    "grantConflict": "Jemand hat geändert, wer diesen Schlüssel verwenden darf, seit Sie ihn geöffnet haben. Deshalb wurde nichts gespeichert. Er ist jetzt freigegeben für: {{agents}}.",
+    "grantConflictHostsSaved": "Seit dem Öffnen hat jemand geändert, wer diesen Schlüssel verwenden darf. Die Hostliste wurde gespeichert, die Freigabe jedoch nicht. Freigegeben ist er jetzt für: {{agents}}.",
+    "grantConflictAllAgents": "alle Agenten",
+    "grantConflictReload": "Vom aktuellen Stand neu beginnen",
+    "grantHostsConflict": "Jemand hat geändert, wohin dieser Schlüssel gesendet werden darf, seit Sie ihn geöffnet haben, daher wurde nichts gespeichert. Er darf jetzt gesendet werden an: {{hosts}}.",
+    "grantHostsConflictAny": "jeden Host",
+    "grantHostsConflictReload": "Von den aktuellen Hosts neu beginnen"
   },
   "audit": {
     "title": "Prüfprotokoll",
@@ -2375,7 +2426,8 @@
     "oneTimeHelpZone": "Wird einmal zu diesem Zeitpunkt ausgelöst und ist dann abgeschlossen. Wird als Zeit in {{zone}} gelesen (die Zeitzone unten).",
     "openKnowledgeBase": "Wissensbasis öffnen",
     "serverOwnedHint": "Wird von {{productName}} selbst ausgeführt (Alarm-Wiederholungen, Sammelmeldungen und Aufbewahrung). Er kann nicht geändert, deaktiviert oder gelöscht werden.",
-    "typeFollowUp": "Wiedervorlage des Agenten"
+    "typeFollowUp": "Wiedervorlage des Agenten",
+    "maxCostMustBePositive": "Geben Sie einen Betrag über 0 $ ein oder wählen Sie Unbegrenzt. Eine Grenze von 0 $ gilt als gar keine Grenze."
   },
   "promptPreview": {
     "preview": "Vorschau",
@@ -2550,6 +2602,41 @@
       "typeUpload": "Dateien",
       "typeWebHint": "Eine Website crawlen",
       "typeUploadHint": "Hier hochgeladene Dateien lesen",
+      "typeGoogleDrive": "Google Drive",
+      "typeGoogleDriveHint": "Eine geteilte Google-Ablage mit einem Dienstkonto lesen",
+      "driveConnection": "Verbindung",
+      "driveConnectionHint": "Eine SERVICE-gebundene Verbindung mit dem Schlüssel des Dienstkontos (OAUTH2_JWT_BEARER)",
+      "driveId": "ID der geteilten Ablage",
+      "driveIdHint": "Aus der URL der Ablage: drive.google.com/drive/folders/<id>",
+      "driveMaxFilesHint": "Höchstens so viele Dateien liest ein Lauf",
+      "driveIncludeSubfolders": "Unterordner einbeziehen",
+      "driveScope": {
+        "folders": "Zu lesende Ordner",
+        "wholeDrive": "Die ganze Ablage",
+        "remove": "{{folder}} entfernen",
+        "excluded": "Auszulassende Ordner",
+        "noneExcluded": "Keine",
+        "pathLabel": "Ordnerpfad",
+        "include": "Einschließen",
+        "exclude": "Auslassen",
+        "browse": "Ablage durchsuchen",
+        "hint": "Ein Pfad wird vom Stamm der Ablage gelesen, ein Ordnername pro Ebene. Der ganze Teilbaum eines ausgelassenen Ordners wird übersprungen, auch innerhalb eines zu lesenden Ordners. Ein späteres Umbenennen in Drive ändert nicht, was gelesen wird.",
+        "saveToBrowse": "Speichern Sie die Quelle, um ihre Ablage zu durchsuchen: Die Ordnerliste wird mit der gespeicherten Verbindung gelesen.",
+        "pickerTitle": "Ordner wählen",
+        "loading": "Ordner werden geladen…",
+        "loadFailed": "Die Ordner konnten nicht aufgelistet werden: {{error}}",
+        "noSubfolders": "Keine Unterordner",
+        "more": "Weitere Ordner anzeigen",
+        "expand": "Unterordner von {{folder}} anzeigen",
+        "included": "Gelesen",
+        "isExcluded": "Ausgelassen"
+      },
+      "driveFormats": "Formate",
+      "driveFormatsHint": "Durch Kommas getrennt. Leer liest alle: {{formats}}",
+      "driveExcludeHint": "Dateinamen-Muster zum Überspringen, durch Kommas getrennt, ohne Groß-/Kleinschreibung — zum Beispiel *DRAFT*",
+      "driveAudienceWarning": "Jede Unterhaltung eines Agenten, der diese Wissensbasis nutzt, kann abrufen, was diese Quelle indiziert — unabhängig von der Freigabe der einzelnen Dateien. Beschränken Sie sie auf Ordner, die für dieses Publikum bestimmt sind.",
+      "switchTypeDriveTitle": "In eine Google-Drive-Quelle umwandeln?",
+      "switchTypeDriveConfirm": "Zu Google Drive wechseln",
       "cronHintUpload": "Leer lassen — hochgeladene Dateien werden beim Ausführen der Quelle gelesen",
       "maxFiles": "Max. Dateien",
       "maxFilesHint": "Wie viele Dateien diese Quelle halten darf",
@@ -2630,6 +2717,17 @@
       "chunks": "Gespeicherte Chunks",
       "triggerScheduled": "Geplant",
       "triggerManual": "Manuell",
+      "triggerContinuation": "Fortgesetzt",
+      "workTitle": "Warteschlange",
+      "workQueued": "{{n}} eingereiht",
+      "workDeferred": "{{n}} wartend",
+      "workInFlight": "{{n}} in Arbeit",
+      "workDone": "{{n}} erledigt",
+      "workFailed": "{{n}} fehlgeschlagen",
+      "workNextAttempt": "nächster Versuch {{time}}",
+      "workHint": "Dokumente, die das letzte Auflisten gefunden hat, werden im Hintergrund eingebettet. Ein Ratenlimit lässt ein Dokument nur warten. Ein Fehler zählt einen Versuch; nach 5 bleibt das Dokument fehlgeschlagen, bis es sich ändert oder erneut versucht wird.",
+      "workRetryFailed": "Fehlgeschlagene erneut versuchen",
+      "workRetryFailedError": "Die fehlgeschlagenen Dokumente konnten nicht erneut eingereiht werden.",
       "failedCount": "{{failed}} fehlgeschlagen",
       "stopCompleted": "Hat die ganze Quelle abgedeckt",
       "stopPageLimit": "Am Seitenlimit gestoppt – nichts wurde als gelöscht gewertet",
@@ -2637,6 +2735,10 @@
       "stopByteLimit": "Am Größenlimit gestoppt – nichts wurde als gelöscht gewertet",
       "stopTimeLimit": "Am Zeitbudget gestoppt – nichts wurde als gelöscht gewertet",
       "stopCancelled": "Vorzeitig gestoppt – abgebrochen, abgelöst oder Chunk-Budget erreicht",
+      "throttled": "Wartend (Ratenlimit)",
+      "throttledCount": "{{waiting}} wartend",
+      "stopThrottled": "Vom Kontingent des Anbieters pausiert. Die Drosselung stoppt nur das Einbetten; der Rest wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. War die Auflistung vollständig, wurden Dokumente entfernt, die die Quelle oder ihren Bereich verlassen haben",
+      "stopThrottledUntil": "Vom Ratenlimit des Anbieters pausiert — er nimmt ab {{time}} wieder Anfragen an. Die Drosselung stoppt nur das Einbetten; der Rest wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. War die Auflistung vollständig, wurden Dokumente entfernt, die die Quelle oder ihren Bereich verlassen haben",
       "hoursMinutes": "{{hours}} Std. {{minutes}} Min.",
       "minutesSeconds": "{{minutes}} Min. {{seconds}} Sek.",
       "seconds": "{{seconds}} Sek."
@@ -3796,6 +3898,7 @@
       "incidentTitle": "Ein Plattform-Vorfall betraf mehrere Agents",
       "incidentBody": "Diese Fehler stammen von den Modellanbietern oder der Plattform, nicht von der Konfiguration der Agents, und werden den Agents daher nicht angelastet.",
       "empty": "Keine passenden Agents.",
+      "agentsTruncated": "Es gibt mehr Agenten, als eine Übersicht erfasst: Agenten über der Grenze werden nicht aufgeführt und bei Vorfällen nicht mitgezählt.",
       "sortAttention": "Dringendes zuerst",
       "sortName": "Name",
       "sortTraffic": "Aufkommen",
@@ -3815,7 +3918,7 @@
       "abandonmentRate": "Abbruch",
       "deflectionRate": "Umleitung",
       "outcomeCoverage": "Ergebnisabdeckung",
-      "ratingScore": "Bewertung",
+      "ratingScore": "Bewertung (untere Konfidenzgrenze)",
       "ratingResponseRate": "Bewertungsquote",
       "replyThumbsUp": "Als hilfreich bewertete Antworten",
       "guardrailTripRate": "Guardrail-Auslösungen",
@@ -5108,7 +5211,8 @@
       "done": "Eigentum übertragen",
       "warning": "Dies ersetzt den aktuellen Eigentümer ({{owner}}). Er verliert die Kontrolle über diese Ressource.",
       "cascade_one": "Eigentümer bei {{count}} Ressource geändert",
-      "cascade_other": "Eigentümer bei {{count}} Ressourcen geändert"
+      "cascade_other": "Eigentümer bei {{count}} Ressourcen geändert",
+      "reach": "Alles hier Aufgeführte wechselt ebenfalls den Besitzer, egal wem es jetzt gehört. Der bisherige Besitzer verliert die Kontrolle darüber."
     },
     "notifications": {
       "granted": "Zugriff für {{name}} gewährt",
@@ -6648,5 +6752,61 @@
     "maxPerDomain": "Höchstens pro Absenderdomain und Tag",
     "reviewers": "Prüfer",
     "reviewersHint": "Zusätzlich zu den Bearbeitern dieser Integration: role:eddi-approver, role:eddi-editor oder role:eddi-admin, oder Benutzer-IDs von Personen mit einer dieser Rollen. Leer: eddi-approver. Ausführen und zulassen braucht immer Bearbeitungsrechte."
+  },
+  "ownerReport": {
+    "title": "Bericht zur Agent-Gesundheit",
+    "loading": "Bericht wird geladen…",
+    "noToken": {
+      "title": "Dieser Link ist unvollständig",
+      "text": "Öffnen Sie den vollständigen Link, den Sie erhalten haben: Er endet mit einem langen Code nach einem #-Zeichen."
+    },
+    "notFound": {
+      "title": "Dieser Bericht ist nicht verfügbar",
+      "text": "Der Link ist abgelaufen oder wurde widerrufen. Bitten Sie die Person, die ihn geschickt hat, um einen neuen."
+    },
+    "busy": {
+      "title": "Der Bericht ist ausgelastet",
+      "text": "Gerade zu viele Anfragen. Versuchen Sie es in einer Minute erneut."
+    },
+    "error": {
+      "title": "Der Bericht konnte nicht geladen werden",
+      "text": "Auf dem Server ist etwas schiefgelaufen. Versuchen Sie es später erneut."
+    },
+    "retry": "Erneut versuchen",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Daten bis {{date}}",
+    "reasons": "Warum dieser Status",
+    "checks": "Prüfungen",
+    "expires": "Dieser Link ist gültig bis {{date}}.",
+    "column": {
+      "measure": "Kennzahl",
+      "value": "Wert",
+      "band": "Bewertung"
+    },
+    "status": {
+      "healthy": "Gesund",
+      "watch": "Beobachten",
+      "needsAttention": "Handlungsbedarf",
+      "notEnoughData": "Zu wenig Daten"
+    },
+    "band": {
+      "green": "Gut",
+      "amber": "Beobachten",
+      "red": "Schlecht",
+      "grey": "Zu wenig Daten"
+    },
+    "section": {
+      "reliability": "Zuverlässigkeit",
+      "effectiveness": "Wirksamkeit",
+      "quality": "Qualität",
+      "efficiency": "Effizienz",
+      "adoption": "Nutzung",
+      "business": "Geschäft"
+    },
+    "check": {
+      "pass": "Bestanden",
+      "fail": "Fehlgeschlagen",
+      "unknown": "Noch nicht ausgeführt"
+    }
   }
 }

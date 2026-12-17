@@ -80,10 +80,15 @@ public class HealthReportLinks {
     public static final int DEFAULT_EXPIRES_DAYS = 30;
     public static final int MAX_LINKS_PER_AGENT = 20;
     /**
-     * Where the Manager renders a report:
-     * {@code <base>/manage/health-report/<token>}.
+     * The Manager page that renders a report, {@code <base>/manage/health-report},
+     * with the token in the URL fragment: {@code UI_PATH + "#" + token}. A browser
+     * never sends a fragment to a server, so the page's own address carries no
+     * credential, not to an access log, an identity provider or as a referrer. The
+     * page is routed outside the Manager's sign-in and reads the report from
+     * {@code GET /health/reports/{token}}, whose path does carry the token (see
+     * {@code HealthReportSpanScrubber}).
      */
-    public static final String UI_PATH = "/manage/health-report/";
+    public static final String UI_PATH = "/manage/health-report";
     /** The sections a link shows unless told otherwise — all but quality. */
     public static final List<String> DEFAULT_SECTIONS = List.of(HealthDefaults.RELIABILITY, HealthDefaults.EFFECTIVENESS, HealthDefaults.EFFICIENCY,
             HealthDefaults.ADOPTION, HealthDefaults.BUSINESS);
@@ -230,7 +235,7 @@ public class HealthReportLinks {
         }
         LOGGER.infof("[HEALTH] '%s' created owner report link %s for agent %s (sections %s, expires %s)", sanitize(creator), link.id(),
                 sanitize(agentId), link.sections(), link.expiresAt());
-        String path = UI_PATH + token;
+        String path = UI_PATH + "#" + token;
         return new CreatedReportLink(link.id(), (baseUrl == null ? "" : baseUrl) + path, path, link.expiresAt().toString(), link.sections(), p);
     }
 

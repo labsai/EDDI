@@ -170,6 +170,31 @@ public final class WorkflowTraversal {
     static <T> List<StepConfig<T>> discoverConfigs(IConversationMemory memory, String stepTypeUri, Class<T> configClass,
                                                    IAgentStore agentStore, IWorkflowStore workflowStore,
                                                    IResourceClientLibrary resourceClientLibrary, long nowMillis) {
+        return traverse(memory, stepTypeUri, configClass, agentStore, workflowStore, resourceClientLibrary).configs();
+    }
+
+    /**
+     * As
+     * {@link #discoverConfigs(IConversationMemory, String, Class, IAgentStore, IWorkflowStore, IResourceClientLibrary)},
+     * or {@code null} when the traversal was not complete: the agent, a workflow or
+     * a step's configuration could not be read, or the memory names no agent. For a
+     * caller that decides from what is <em>absent</em>, where a partial list would
+     * read as "none".
+     */
+    static <T> List<StepConfig<T>> discoverCompleteConfigs(IConversationMemory memory, String stepTypeUri, Class<T> configClass,
+                                                           IAgentStore agentStore, IWorkflowStore workflowStore,
+                                                           IResourceClientLibrary resourceClientLibrary) {
+        Traversal<T> traversal = traverse(memory, stepTypeUri, configClass, agentStore, workflowStore, resourceClientLibrary);
+        return traversal.complete() ? traversal.configs() : null;
+    }
+
+    /** What a traversal found, and whether it read everything it had to. */
+    private record Traversal<T>(List<StepConfig<T>> configs, boolean complete) {
+    }
+
+    private static <T> Traversal<T> traverse(IConversationMemory memory, String stepTypeUri, Class<T> configClass,
+                                             IAgentStore agentStore, IWorkflowStore workflowStore,
+                                             IResourceClientLibrary resourceClientLibrary) {
 
         List<StepConfig<T>> results = new ArrayList<>();
         // Both sides are compared by canonical name, and the cache is keyed by it, so
@@ -180,7 +205,7 @@ public final class WorkflowTraversal {
         Integer agentVersion = memory.getAgentVersion();
         if (agentId == null || agentVersion == null) {
             LOGGER.debugf("No agent context in memory — skipping %s discovery", stepTypeUri);
-            return results;
+            return new Traversal<>(results, false);
         }
 
         // F12: one traversal per (agent, version, step type, config type) per turn
@@ -194,7 +219,7 @@ public final class WorkflowTraversal {
             @SuppressWarnings("unchecked") // configClass is part of the key, so the element type matches
             List<StepConfig<T>> hit = (List<StepConfig<T>>) cached;
             LOGGER.debugf("Reusing cached %s traversal for agent %s v%d (%d config(s))", stepTypeUri, agentId, agentVersion, hit.size());
-            return new ArrayList<>(hit);
+            return new Traversal<>(new ArrayList<>(hit), true);
         }
 
         // Set whenever a step, a workflow or the agent could not be read as intended.
@@ -209,12 +234,16 @@ public final class WorkflowTraversal {
             agentConfig = agentStore.read(agentId, agentVersion);
         } catch (Exception e) {
             LOGGER.warnf("Failed to load agent config for %s v%d: %s", agentId, agentVersion, e.getMessage());
-            return results;
+            return new Traversal<>(results, false);
         }
 
-        if (agentConfig == null || agentConfig.getWorkflows() == null || agentConfig.getWorkflows().isEmpty()) {
+        if (agentConfig == null) {
+            LOGGER.debugf("No agent config for %s — skipping %s discovery", agentId, stepTypeUri);
+            return new Traversal<>(results, false);
+        }
+        if (agentConfig.getWorkflows() == null || agentConfig.getWorkflows().isEmpty()) {
             LOGGER.debugf("No workflows found for agent %s — skipping %s discovery", agentId, stepTypeUri);
-            return results;
+            return new Traversal<>(results, true);
         }
 
         for (URI workflowUri : agentConfig.getWorkflows()) {
@@ -276,11 +305,11 @@ public final class WorkflowTraversal {
 
         if (degraded) {
             LOGGER.debugf("Not caching %s traversal for agent %s v%d — the traversal was incomplete", stepTypeUri, agentId, agentVersion);
-            return results;
+            return new Traversal<>(results, false);
         }
 
         CACHE.put(cacheKey, List.copyOf(results));
 
-        return results;
+        return new Traversal<>(results, true);
     }
 }

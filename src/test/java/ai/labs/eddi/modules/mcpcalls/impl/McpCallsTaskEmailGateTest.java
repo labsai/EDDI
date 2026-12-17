@@ -68,7 +68,7 @@ class McpCallsTaskEmailGateTest {
         McpToolProviderManager manager = mock(McpToolProviderManager.class);
         ToolExecutor executor = mock(ToolExecutor.class);
         when(executor.execute(any(), any())).thenReturn("ok");
-        when(manager.discoverTools(anyList())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(ToolSpecification.builder().name("search").build(), ToolSpecification.builder().name("refund").build()),
                 Map.of("search", executor, "refund", executor)));
         task = new McpCallsTask(mock(IResourceClientLibrary.class), converter, mock(IJsonSerialization.class), manager, prePostUtils,

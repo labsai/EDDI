@@ -828,7 +828,9 @@ function ScheduleFormDialog({
     setStrategy((s.conversationStrategy as "new" | "persistent") ?? "new");
     setPersistentConversationId(s.persistentConversationId ?? "");
     setUserId(s.userId ?? "");
-    if (s.maxCostPerFire == null || s.maxCostPerFire < 0) {
+    // The server reads any cap of 0 or less as no cap (ScheduleConfiguration),
+    // so a stored 0 is shown as what it does: unlimited.
+    if (s.maxCostPerFire == null || s.maxCostPerFire <= 0) {
       setUnlimitedCost(true);
       setMaxCost(1);
     } else {
@@ -912,7 +914,18 @@ function ScheduleFormDialog({
   if (!open) return null;
 
   const messageRequired = formMode !== "heartbeat";
+  // A cap of $0 (or an emptied field, which reads as 0) is not a cap: the server
+  // treats any maxCostPerFire of 0 or less as unlimited, so saving it would let
+  // every fire spend without a ceiling while the form showed one.
+  const maxCostError =
+    !unlimitedCost && !(Number.isFinite(maxCost) && maxCost > 0)
+      ? t(
+          "schedules.maxCostMustBePositive",
+          "Enter an amount above $0, or tick Unlimited. A cap of $0 is read as no cap at all.",
+        )
+      : null;
   const isValid =
+    maxCostError == null &&
     name.trim().length > 0 &&
     agentId.trim().length > 0 &&
     (!messageRequired || message.trim().length > 0) &&
@@ -1364,8 +1377,15 @@ function ScheduleFormDialog({
                 className={`${inputCls} flex-1 disabled:opacity-50`}
                 id={`${uid}-maxcost`}
                 data-testid="maxcost-input"
+                aria-invalid={maxCostError != null}
+                aria-describedby={maxCostError ? `${uid}-maxcost-error` : undefined}
               />
             </div>
+            {maxCostError && (
+              <p id={`${uid}-maxcost-error`} className="mt-1 text-xs text-destructive" data-testid="maxcost-error">
+                {maxCostError}
+              </p>
+            )}
           </div>
 
           {/* Conversation Strategy (cron / one-time only) */}

@@ -382,21 +382,29 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     }
 
     @Override
-    public boolean setNumberField(String id, String fieldName, long value) {
+    public boolean raiseNumberField(String id, String fieldName, long value) {
         checkNotNull(id, "id");
         IResourceStorage.requireTopLevelFieldName(fieldName);
         if (!PostgresIds.isStorableId(id)) {
             return false;
         }
         // One UPDATE on the live row: jsonb_set rewrites only this key, the version
-        // and every other field stay as they are.
-        String sql = "UPDATE resources SET data = jsonb_set(data, ?::text[], to_jsonb(?::bigint)) "
-                + "WHERE id = ?::uuid AND collection_name = ?";
+        // and every other field stay as they are; a larger stored number is kept.
+        // The numeric cast sits in a WHEN that the type check before it guards:
+        // CASE evaluates its branches in order, so a non-number is never cast.
+        String raised = "jsonb_set(data, ?::text[], to_jsonb(?::bigint))";
+        String sql = "UPDATE resources SET data = CASE WHEN jsonb_typeof(data -> ?) IS DISTINCT FROM 'number' THEN " + raised
+                + " WHEN (data ->> ?)::numeric > ? THEN data ELSE " + raised + " END WHERE id = ?::uuid AND collection_name = ?";
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, "{" + fieldName + "}");
-            ps.setLong(2, value);
-            ps.setString(3, id);
-            ps.setString(4, collectionName);
+            ps.setString(1, fieldName);
+            ps.setString(2, "{" + fieldName + "}");
+            ps.setLong(3, value);
+            ps.setString(4, fieldName);
+            ps.setLong(5, value);
+            ps.setString(6, "{" + fieldName + "}");
+            ps.setLong(7, value);
+            ps.setString(8, id);
+            ps.setString(9, collectionName);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set field " + fieldName, e);

@@ -198,6 +198,9 @@ const ALLOWED_FILE_TYPES = new Set([
 
 // ─── Helpers ─────────────────────────────────────────────────────
 
+/** The copies the templating step stores beside a rendered output-set item. */
+const TEMPLATING_TWIN = /:(pre|post)Templated$/;
+
 /**
  * Parse a SimpleConversationStep[] into an array of ThreadMessages.
  *
@@ -232,6 +235,11 @@ function parseConversationSteps(
     const outputTexts: string[] = [];
     for (const entry of entries) {
       if (!entry.key.startsWith("output:text:")) continue;
+      // The templating step (eddi://ai.labs.templating) keeps two copies of each
+      // output-set item beside the rendered one: `<key>:preTemplated` (the raw
+      // template, placeholders and all) and `<key>:postTemplated`. Same prefix,
+      // so both used to be shown too, the template source included.
+      if (TEMPLATING_TWIN.test(entry.key)) continue;
 
       if (typeof entry.value === "string") {
         outputTexts.push(entry.value);
@@ -809,6 +817,20 @@ function createThreadConversation(
           // says so in the transcript.
           return false;
         case "paused":
+          // A pause after part of the reply: the turn ran, so the question and the
+          // reply stay (the Manager's presentChatFailure does the same).
+          if (failure.kind === "streamError") {
+            controller.dispatch({ type: "REMOVE_EMPTY_STREAMING_MESSAGE" });
+            hooks.failed(
+              hooks.t(
+                "Workforce.thread.pausedForApproval",
+                "This turn is paused waiting for a human decision. It resumes once the request is approved.",
+              ),
+              true,
+              null,
+            );
+            return true;
+          }
           // Refused WITHOUT being consumed because the conversation is paused:
           // the backend never received the message, so it leaves the transcript.
           // A paused error links to the approvals queue rather than a Retry.
@@ -1753,6 +1775,27 @@ function WorkforceThread() {
                 onResolved={() => {
                   controller.pauseResolved();
                   setSendError((current) => (current?.paused ? null : current));
+                  // Decided elsewhere: the resumed turn's reply reaches this
+                  // thread only by reading it, and it may still be running.
+                  const gen = controller.currentGeneration;
+                  const stale = () => !controller.isCurrent(gen);
+                  void controller.followResolvedPause(stale).then(() => {
+                    // The resumed turn paused again: announce that pause as a
+                    // turn that pauses here is announced (onTurnSnapshot), or
+                    // nothing says so until the next send is refused.
+                    if (stale() || controller.getSnapshot().conversationState !== "AWAITING_HUMAN") return;
+                    const notify = (hooks: ThreadHooks) =>
+                      hooks.failed(
+                        hooks.t(
+                          "Workforce.thread.pausedForApproval",
+                          "This turn is paused waiting for a human decision. It resumes once the request is approved.",
+                        ),
+                        true,
+                        null,
+                      );
+                    if (hooksRef.current) notify(hooksRef.current);
+                    else deferredRef.current = notify;
+                  });
                 }}
               />
             </div>

@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.groups.model;
 
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -81,6 +82,15 @@ public class GroupConversation {
      * tasks to the next run while that leg still works; v6 makes every released
      * deployment (v5) refuse the document instead. Identity hop for both: a v5
      * document is no cadence run of this shape and was not closed by this code.
+     * <p>
+     * {@code taskList.tasks[].attachments} (WP 3.1, a task's resolved file parts)
+     * takes no version of its own, deliberately, on the tombstones' reasoning: it
+     * fails soft, so it rides whatever version is current (v6 now) and needs no
+     * bump. A document written before the field reads an empty list (identity hop).
+     * A pod that predates the field and re-saves a paused document drops it, after
+     * which the task runs as it did before the field existed — its member gets the
+     * discussion's files, which every member may read anyway. That does not corrupt
+     * the document.
      */
     // v4: the 2026-08 release shape — adds I11's negotiationState, I12's
     // runtimePhases, I6's pausedRepeatSliceBase and the teardown tombstone set
@@ -93,7 +103,13 @@ public class GroupConversation {
     // would re-run the vote's last repeat. Identity hop: a null detail is the
     // pre-v5 speaking turn.
     // Also v5 (same release): teamBudgetState (team budgets). Identity hop as well.
-    public static final int CURRENT_SCHEMA_VERSION = 6;
+    // v7: attachmentSelectors (the stored files and parts a resume rebuilds).
+    // Resume-consumed and not soft: a pod that does not know the field re-saves a
+    // paused document without it, and the resumed leg then drops the files passed
+    // by reference and rebuilds a part as the whole file — for this pod too, since
+    // the list is gone. The bump makes such a pod refuse the document. Identity
+    // hop: a v6 document has no list and rebuilds as it did before.
+    public static final int CURRENT_SCHEMA_VERSION = 7;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is
@@ -632,6 +648,18 @@ public class GroupConversation {
      */
     @JsonIgnore
     private transient List<Attachment> attachments;
+
+    /**
+     * The stored files of {@link #attachments}, in order, each with the part a
+     * member is sent ({@code pages}, {@code unit}, {@code split}; none for a whole
+     * file). Persisted, unlike the list itself, so that a discussion resumed after
+     * a HITL pause rebuilds the same files and the same parts: the files it was
+     * passed by reference as well as its own uploads, and a part never as the whole
+     * file. URL attachments are not listed and are not rebuilt. {@code null} — a
+     * document written before the field — rebuilds only the files the discussion
+     * owns, as before.
+     */
+    private List<AttachmentSelector> attachmentSelectors;
 
     /**
      * Set by a phase executor (I1) when a turn/wave observes
@@ -2080,6 +2108,14 @@ public class GroupConversation {
 
     public void setAttachments(List<Attachment> attachments) {
         this.attachments = attachments;
+    }
+
+    public List<AttachmentSelector> getAttachmentSelectors() {
+        return attachmentSelectors;
+    }
+
+    public void setAttachmentSelectors(List<AttachmentSelector> attachmentSelectors) {
+        this.attachmentSelectors = attachmentSelectors;
     }
 
     @JsonIgnore

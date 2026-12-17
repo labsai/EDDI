@@ -1879,6 +1879,14 @@ for arg in "$@"; do
   esac
 done
 
+# --https binds EDDI to loopback, opens no direct port and enables nginx on 443
+# only after the Keycloak client is restricted, so it needs Keycloak. Flags are
+# applied in order, and a later --open-access turned auth off again and left a
+# VM that nothing could reach.
+if [[ "$SETUP_HTTPS" == "true" && "$WITH_AUTH" != "true" ]]; then
+  fail "--https cannot be combined with --open-access: HTTPS is served only once Keycloak protects EDDI.\n     Drop --open-access, or drop --https."
+fi
+
 # ── Validate what is spliced into the VM's root scripts ───────────────────────
 #
 # --eddi-version lands in the startup script and in the `update` script that runs

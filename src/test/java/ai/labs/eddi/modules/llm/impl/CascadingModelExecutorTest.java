@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +53,7 @@ class CascadingModelExecutorTest {
     private static ChatModelRegistry mockRegistry(ChatModel model) {
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
         try {
-            doReturn(model).when(registry).getOrCreate(anyString(), anyMap());
+            doReturn(model).when(registry).getOrCreate(anyString(), anyMap(), any());
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -258,8 +259,8 @@ class CascadingModelExecutorTest {
                     .when(expensiveModel).chat(anyList());
 
             ChatModelRegistry registry = mock(ChatModelRegistry.class);
-            doReturn(cheapModel).when(registry).getOrCreate(eq("openai"), anyMap());
-            doReturn(expensiveModel).when(registry).getOrCreate(eq("anthropic"), anyMap());
+            doReturn(cheapModel).when(registry).getOrCreate(eq("openai"), anyMap(), any());
+            doReturn(expensiveModel).when(registry).getOrCreate(eq("anthropic"), anyMap(), any());
 
             var result = runCascade(
                     registry, cascade, createMessages(), "system",
@@ -348,8 +349,8 @@ class CascadingModelExecutorTest {
                     .when(goodModel).chat(anyList());
 
             ChatModelRegistry registry = mock(ChatModelRegistry.class);
-            doReturn(failModel).when(registry).getOrCreate(eq("openai"), anyMap());
-            doReturn(goodModel).when(registry).getOrCreate(eq("anthropic"), anyMap());
+            doReturn(failModel).when(registry).getOrCreate(eq("openai"), anyMap(), any());
+            doReturn(goodModel).when(registry).getOrCreate(eq("anthropic"), anyMap(), any());
 
             var result = runCascade(
                     registry, cascade, createMessages(), "system",
@@ -398,8 +399,8 @@ class CascadingModelExecutorTest {
 
             ChatModelRegistry registry = mock(ChatModelRegistry.class);
             try {
-                doReturn(failModel1).when(registry).getOrCreate(eq("openai"), anyMap());
-                doReturn(failModel2).when(registry).getOrCreate(eq("anthropic"), anyMap());
+                doReturn(failModel1).when(registry).getOrCreate(eq("openai"), anyMap(), any());
+                doReturn(failModel2).when(registry).getOrCreate(eq("anthropic"), anyMap(), any());
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
@@ -450,8 +451,8 @@ class CascadingModelExecutorTest {
                     .when(failModel).chat(anyList());
 
             ChatModelRegistry registry = mock(ChatModelRegistry.class);
-            doReturn(cheapModel).when(registry).getOrCreate(eq("openai"), anyMap());
-            doReturn(failModel).when(registry).getOrCreate(eq("anthropic"), anyMap());
+            doReturn(cheapModel).when(registry).getOrCreate(eq("openai"), anyMap(), any());
+            doReturn(failModel).when(registry).getOrCreate(eq("anthropic"), anyMap(), any());
 
             var result = runCascade(
                     registry, cascade, createMessages(), "system",
@@ -591,6 +592,82 @@ class CascadingModelExecutorTest {
             assertEquals("sk-openai", CascadingModelExecutor.mergeParams(base, Map.of(), "openai", "OpenAI").get("apiKey"));
             assertEquals("sk-openai", CascadingModelExecutor.mergeParams(base, Map.of(), "openai", null).get("apiKey"));
             assertEquals("https://api.openai.com", CascadingModelExecutor.mergeParams(base, Map.of(), "openai", " openai ").get("baseUrl"));
+        }
+
+        @Test
+        @DisplayName("a same-type step with an endpoint of its own inherits only the allow-list: the task's key and headers stay behind")
+        void sameTypeStepOnAnotherEndpointInheritsOnlyTheAllowList() {
+            // An internal vLLM task and a step at a hosted vendor without an apiKey of
+            // its own: same type, but another endpoint, so the step is treated like
+            // another provider and the task's token and headers stay behind.
+            var base = Map.of("apiKey", "internal-token", "baseUrl", "http://vllm.internal:8000/v1", "customHeaders", "X-Tenant=acme",
+                    "vision", "true", "temperature", "0.2", "timeout", "30000", "modelName", "small-model");
+            var step = Map.of("baseUrl", "https://api.some-hosted-vendor.example/v1", "modelName", "big-model");
+
+            for (String stepType : Arrays.asList("openai-compatible", null)) {
+                var result = CascadingModelExecutor.mergeParams(base, step, "openai-compatible", stepType);
+                assertNull(result.get("apiKey"), "step type " + stepType);
+                assertNull(result.get("customHeaders"), "step type " + stepType);
+                assertNull(result.get("vision"), "a vendor option is the task endpoint's, step type " + stepType);
+                assertEquals("https://api.some-hosted-vendor.example/v1", result.get("baseUrl"));
+                assertEquals("big-model", result.get("modelName"));
+                assertEquals("0.2", result.get("temperature"));
+                assertEquals("30000", result.get("timeout"));
+            }
+            // The two-argument form (type unknown or the same) follows the same rule.
+            assertNull(CascadingModelExecutor.mergeParams(base, step).get("apiKey"));
+            // So does a step on another endpoint key than the task's, and one that blanks
+            // the task's endpoint (its blank value replaces the task's in the merge).
+            assertNull(CascadingModelExecutor.mergeParams(base, Map.of("endpoint", "https://elsewhere.example"), "openai-compatible", null)
+                    .get("apiKey"));
+            assertNull(CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", " "), "openai-compatible", null).get("apiKey"));
+            // A task on the provider's default endpoint (no baseUrl) and a step with one.
+            assertNull(CascadingModelExecutor.mergeParams(Map.of("apiKey", "sk-openai"), Map.of("baseUrl", "https://proxy.example/v1"), "openai",
+                    "openai").get("apiKey"));
+        }
+
+        @Test
+        @DisplayName("a same-type step that names the task's own endpoint (any key case, case, trailing slash) still inherits everything")
+        void sameTypeStepOnTheTasksEndpointInheritsEverything() {
+            var base = Map.of("apiKey", "internal-token", "baseUrl", "http://vllm.internal:8000/v1", "customHeaders", "X-Tenant=acme");
+            var result = CascadingModelExecutor.mergeParams(base, Map.of("baseURL", " http://VLLM.internal:8000/v1/ ", "modelName", "big"),
+                    "openai-compatible", "openai-compatible");
+            assertEquals("internal-token", result.get("apiKey"));
+            assertEquals("X-Tenant=acme", result.get("customHeaders"));
+        }
+    }
+
+    @Nested
+    @DisplayName("endpoint path case")
+    class EndpointPathCase {
+
+        @Test
+        @DisplayName("a same-type step whose endpoint differs from the task's only in the case of the path does not inherit the key")
+        void pathIsCaseSensitive() {
+            var base = Map.of("apiKey", "task-key", "baseUrl", "https://gateway.example/TenantA/v1");
+            var result = CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", "https://GATEWAY.example/tenanta/v1"), "openai-compatible",
+                    "openai-compatible");
+            assertNull(result.get("apiKey"));
+            assertEquals("baseUrl", CascadeCredentialPolicy.redirectingKey(base, Map.of("baseUrl", "https://gateway.example/tenanta/v1")));
+        }
+
+        @Test
+        @DisplayName("scheme-less endpoint expressions differing only in case do not inherit the key (variable names are case-sensitive)")
+        void schemeLessExpressionsAreComparedExactly() {
+            var base = Map.of("apiKey", "task-key", "baseUrl", "${vars:TenantEndpoint}");
+            assertNull(CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", "${vars:tenantEndpoint}"), "openai-compatible",
+                    "openai-compatible").get("apiKey"));
+            assertEquals("task-key", CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", "${vars:TenantEndpoint}"), "openai-compatible",
+                    "openai-compatible").get("apiKey"));
+        }
+
+        @Test
+        @DisplayName("a trailing slash inside a query value is part of the value, not a trailing path slash")
+        void trailingSlashInQueryValueIsSignificant() {
+            var base = Map.of("apiKey", "task-key", "baseUrl", "https://gateway.example/v1?tenant=A");
+            assertEquals("baseUrl", CascadeCredentialPolicy.redirectingKey(base, Map.of("baseUrl", "https://gateway.example/v1?tenant=A/")));
+            assertNull(CascadingModelExecutor.mergeParams(base, Map.of("baseUrl", "https://gateway.example/v1?tenant=A/"), "openai-compatible",
+                    "openai-compatible").get("apiKey"));
         }
     }
 

@@ -85,8 +85,8 @@ class AuditCheckpointScheduleTest {
             String ours = (String) purpose.invoke(null, schedule("audit-checkpoints", null, AuditCheckpointSchedules.checkpointMetadata()));
             String alerts = (String) purpose.invoke(null, schedule("alerts-maintenance", null, Map.of("alertType", "alert_maintenance")));
 
-            assertEquals("It writes the audit ledger's checkpoints. To stop them, set eddi.audit.checkpoints.enabled=false.", ours);
-            assertEquals("It runs alert retries, digests and retention.", alerts);
+            assertEquals("it writes the audit ledger's checkpoints; to stop them, set eddi.audit.checkpoints.enabled=false", ours);
+            assertEquals("it runs alert retries, digests and retention", alerts);
         }
 
         @Test

@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.TestOutbound;
@@ -17,6 +18,7 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.modules.llm.capability.ModelCapabilityService;
+import ai.labs.eddi.modules.llm.tools.UrlValidationUtils.HostResolver;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import dev.langchain4j.data.message.*;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -31,7 +33,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -81,9 +85,19 @@ class AttachmentForwarderTest {
         var capability = new ModelCapabilityService(k -> Optional.empty());
         var extractor = new AttachmentTextExtractor(10_000);
         meterRegistry = new SimpleMeterRegistry();
-        return new AttachmentForwarder(store, capability, extractor, httpClient,
+        var built = new AttachmentForwarder(store, capability, extractor, httpClient,
                 meterRegistry, perFile, aggregate);
+        built.hostResolver = PUBLIC_DNS;
+        return built;
     }
+
+    /**
+     * Every host resolves to a public documentation address, except the one named
+     * {@code internal.example}, which resolves to loopback — no real DNS in the
+     * tests.
+     */
+    private static final HostResolver PUBLIC_DNS = host -> new InetAddress[]{
+            InetAddress.getByAddress(host, "internal.example".equals(host) ? new byte[]{127, 0, 0, 1} : new byte[]{93, (byte) 184, (byte) 215, 14})};
 
     // ==================== No-op cases ====================
 
@@ -148,6 +162,46 @@ class AttachmentForwarderTest {
         }
 
         /**
+         * WP-2a.6: a part readDocumentUnit recorded on this step is not new input. A
+         * second LLM task (or a resumed tool loop) of the same step must neither send
+         * it nor lose the earlier-turns note because of it.
+         */
+        @Test
+        void partRecordedByAToolOnThisStep_isNotSent_andTheEarlierTurnsNoteStays() throws Exception {
+            Attachment recorded = storedPdf("ref-1", "Panera_Valuation.pdf — u3, p.7–9");
+            recorded.getMetadata().put("doc.derived", "true");
+            recorded.getMetadata().put("doc.pages", "7-9");
+            recorded.getMetadata().put("doc.root", "ref-1");
+            mockAttachments(recorded);
+            mockPreviousTurnAttachments(storedPdf("ref-1", "Panera_Valuation.pdf"));
+            List<ChatMessage> messages = messages(UserMessage.from("and chapter 3?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            UserMessage enhanced = (UserMessage) messages.get(0);
+            assertEquals(2, enhanced.contents().size());
+            String note = ((TextContent) enhanced.contents().get(1)).text();
+            assertTrue(note.startsWith("[Files shared earlier in this conversation"), note);
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
+        void partsRecordedOnEarlierTurns_areNotListedInTheNote() {
+            when(currentStep.getData(ATTACHMENTS)).thenReturn(null);
+            Attachment part = storedPdf("ref-1", "Panera_Valuation.pdf — u3, p.7–9");
+            part.getMetadata().put("doc.derived", "true");
+            part.getMetadata().put("doc.pages", "7-9");
+            mockPreviousTurnAttachments(part, storedPdf("ref-1", "Panera_Valuation.pdf"));
+            List<ChatMessage> messages = messages(UserMessage.from("and now?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            String note = ((TextContent) ((UserMessage) messages.get(0)).contents().get(1)).text();
+            assertTrue(note.contains("Panera_Valuation.pdf (application/pdf)"), note);
+            assertFalse(note.contains("u3"), note);
+        }
+
+        /**
          * Images are the exception to note-only: there is no OCR, so a note plus
          * readAttachment dead-ends in "no readable content" — the exact reply that made
          * an operator user believe upload was broken. A vision model gets the recent
@@ -165,6 +219,34 @@ class AttachmentForwarderTest {
             UserMessage enhanced = (UserMessage) messages.get(0);
             assertEquals(2, enhanced.contents().size(), "the image must ride the message again, not a note");
             assertInstanceOf(ImageContent.class, enhanced.contents().get(1));
+        }
+
+        @Test
+        void earlierTurnImage_aboveALoweredMemoryGuard_isStreamedNotSkipped() throws Exception {
+            when(currentStep.getData(ATTACHMENTS)).thenReturn(null);
+            when(store.load(eq("img-1"), any())).thenThrow(new AttachmentTooLargeForMemoryException(8, 4));
+            when(store.open(eq("img-1"), any())).thenReturn(new ByteArrayInputStream("pngbytes".getBytes()));
+            mockPreviousTurnAttachments(storedImage("img-1", "screenshot.png"));
+            List<ChatMessage> messages = messages(UserMessage.from("what does the image say?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            UserMessage enhanced = (UserMessage) messages.get(0);
+            assertInstanceOf(ImageContent.class, enhanced.contents().get(1), "readable through the stream, so it rides the message");
+        }
+
+        @Test
+        void earlierTurnImage_aboveTheForwardLimit_isSkippedWithoutReadingIt() throws Exception {
+            when(currentStep.getData(ATTACHMENTS)).thenReturn(null);
+            when(store.load(eq("img-1"), any())).thenThrow(new AttachmentTooLargeForMemoryException(50_000_000L, 4));
+            mockPreviousTurnAttachments(storedImage("img-1", "screenshot.png"));
+            List<ChatMessage> messages = messages(UserMessage.from("what does the image say?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            verify(store, never()).open(any(), any());
+            UserMessage enhanced = (UserMessage) messages.get(0);
+            assertFalse(enhanced.contents().stream().anyMatch(ImageContent.class::isInstance));
         }
 
         @Test
@@ -421,6 +503,29 @@ class AttachmentForwarderTest {
             UserMessage enhanced = (UserMessage) messages.get(0);
             assertInstanceOf(ImageContent.class, enhanced.contents().get(1));
             verify(httpClient).send(any(OutboundRequest.class), any());
+        }
+
+        /**
+         * The URL fast path hands the URL to the model client, which may fetch it from
+         * inside the operator's network (a self-hosted provider with image-url turned
+         * on). It is checked like a download: http(s), public address.
+         */
+        @ParameterizedTest(name = "{0} is not passed to the model")
+        @ValueSource(strings = {"http://127.0.0.1:11434/api/tags", "http://internal.example/x.png", "file:///etc/passwd",
+                "http://169.254.169.254/latest/meta-data/"})
+        void imageUrlFastPath_refusesUnsafeUrls(String url) {
+            Attachment att = urlImage();
+            att.setUrl(url);
+            mockAttachments(att);
+            List<ChatMessage> messages = messages(UserMessage.from("Describe"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            UserMessage enhanced = (UserMessage) messages.get(0);
+            assertTrue(enhanced.contents().stream().noneMatch(ImageContent.class::isInstance), enhanced.contents().toString());
+            assertTrue(capturePersisted("attachments:errors").stream().anyMatch(e -> e.contains("could not be attached")),
+                    capturePersisted("attachments:errors").toString());
+            verifyNoInteractions(httpClient);
         }
 
         @Test

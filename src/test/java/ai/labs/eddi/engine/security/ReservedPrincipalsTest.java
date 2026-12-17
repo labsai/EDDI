@@ -57,6 +57,7 @@ class ReservedPrincipalsTest {
                     "Agent Health session row id in the erasure guard (HealthErasureWriter.SESSION_PREFIX), names a row, not a principal"),
             Map.entry("health:",
                     "Agent Health alert dedupe subject (AlertEngine.fireHealth), a ledger key naming the condition, not a principal"),
+            Map.entry("discussion:", "Slack thread-to-discussion cache key (SlackEventHandler), names a thread, not a principal"),
             Map.entry("refused:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
             Map.entry("role-:", "audit change label of a sender role (EmailSenderRoles), names a role entry, never a principal"),
             Map.entry("policy-:", "audit change label of a role policy (EmailSenderRoles), names a policy entry, never a principal"),
@@ -66,6 +67,12 @@ class ReservedPrincipalsTest {
             Map.entry("derived:", "ConversationListing de-duplication key of a recorded derived selector, never a principal"),
             Map.entry("manifest:",
                     "derived-blob unit id of a cached manifest (DocumentStructureService.MANIFEST_UNIT_PREFIX + split hash), never a principal"),
+            Map.entry("library:", "personal library bucket lock id (LibraryStoreSupport.bucketLock, library:<ownerKey>), never a principal"),
+            Map.entry("image:",
+                    "derived-blob unit id of a stored document image (DocumentStructureService.IMAGE_UNIT_PREFIX + image id + edge), never a principal"),
+            Map.entry("key:", "embedding-provider cooldown key component, a hash of the credential (ProviderThrottleKey), never a principal"),
+            Map.entry("project:", "embedding-provider cooldown key component naming a cloud project (ProviderThrottleKey), never a principal"),
+            Map.entry("rag-ingestion-cont:", "schedule-name prefix of a RAG ingestion continuation (RagIngestionSchedules), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),
             Map.entry("fire:", "toolQuotas run id of a scheduled fire (hashed into a counter name, never a principal)"),
             Map.entry("schedule:", "Idempotency-Key of a scheduled turn (ScheduleFireExecutor), not a principal"),
@@ -78,6 +85,9 @@ class ReservedPrincipalsTest {
             Map.entry("agent:", "tool-cache scope tag"),
             Map.entry("context:", "cache/template key"),
             Map.entry("file:", "URL scheme"),
+            Map.entry("md5:", "Google Drive stored-file version token (GoogleDriveSourceConnector), a validator and never a principal"),
+            Map.entry("rev:", "Google Drive stored-file revision token (GoogleDriveSourceConnector), a validator and never a principal"),
+            Map.entry("v:", "Google Drive native-file version token (GoogleDriveSourceConnector), a validator and never a principal"),
             Map.entry("url:", "cache key"),
             Map.entry("src:", "cache key"),
             Map.entry("ref:", "cache key"),
@@ -91,6 +101,7 @@ class ReservedPrincipalsTest {
             Map.entry("doclib:",
                     "kbId chunk tag of a document index (KnowledgeBaseStorage.DOCLIB_KB_ID_PREFIX + RAG configuration id), never a principal"),
             Map.entry("s:", "hash input tag"),
+            Map.entry("location:", "hash input of a knowledge-base destination key (IngestionPipeline.destinationOf), never a principal"),
             Map.entry("c:", "hash input tag"),
             Map.entry("h:", "hash input tag"),
             Map.entry("h1:", "hash input tag"),
@@ -148,7 +159,8 @@ class ReservedPrincipalsTest {
             Map.entry("failed:", "inbound mail refusal reason"),
             Map.entry("recovered:", "inbound ledger note of the stranded-turn sweep"),
             Map.entry("delete:", "per-request de-duplication key of a resource delete (ConfigChangeRecorder), never a principal"),
-            Map.entry("p:", "in-memory route step into a named property (ArtifactSchemaComplexity's recursion check)"));
+            Map.entry("p:", "in-memory route step into a named property (ArtifactSchemaComplexity's recursion check)"),
+            Map.entry("drive-scope:", "hash of what a Google Drive source reads (DriveScope.signature), a change marker, never a principal"));
 
     @Test
     @DisplayName("every principal-shaped prefix in src/main is either reserved or known not to be a principal")

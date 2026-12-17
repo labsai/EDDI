@@ -305,8 +305,8 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
 
     /**
      * Stamps {@code lastModifiedOn} on the live descriptor with one update, without
-     * reading it first or rewriting any other field (see
-     * {@link IResourceStorage#setNumberField}).
+     * reading it first or rewriting any other field, and never to an earlier time
+     * than it holds (see {@link IResourceStorage#raiseNumberField}).
      *
      * @return {@code false} when there is no live descriptor (deleted, or never
      *         written)
@@ -314,7 +314,7 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
      *             when the storage backend cannot update a single field
      */
     public boolean touchLastModified(String resourceId, long epochMillis) {
-        return resourceStorage.setNumberField(resourceId, FIELD_LAST_MODIFIED, epochMillis);
+        return resourceStorage.raiseNumberField(resourceId, FIELD_LAST_MODIFIED, epochMillis);
     }
 
     /**

@@ -475,8 +475,11 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
      * Only the ENDING is switched off. The sweep still deploys the latest version
      * of each agent, still retires an old version whose conversations can move to a
      * newer compatible one, and still undeploys an old version that has <em>no</em>
-     * active conversation left. None of that ends a conversation or loses anything
-     * — a version with no active conversation serves nobody, and
+     * active conversation left. A version is old only when a newer version of the
+     * agent is recorded deployed in the same environment: the only deployed version
+     * serves every new conversation, open ones or not, and a newer version that was
+     * merely saved deploys nothing. None of that ends a conversation or loses
+     * anything — an old version with no active conversation serves nobody, and
      * {@code getActiveConversationCount} counts idle-but-open conversations as
      * active, so an old version keeps its deployment for exactly as long as one of
      * them is still open. Stopping those too would leave superseded versions
@@ -1625,6 +1628,9 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                 // in that row: its old versions are not pushed into the fallback that ends
                 // their conversations this run.
                 Set<String> agentsWithSkippedRows = agentsWithUnreadableRows();
+                // From the readable rows: an unreadable newer row then leaves the version it
+                // would have superseded deployed, which errs on the side of serving.
+                Map<String, Integer> newestDeployed = newestDeployedVersions(readable);
                 var postUndeloymentAttempts = readable.stream()
                         .filter(deploymentInfo -> deploymentInfo.getAgentId() != null && deploymentInfo.getAgentVersion() != null)
                         .map(deploymentInfo -> {
@@ -1644,7 +1650,14 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                                     latestAgent = null;
                                 }
 
-                                if (latestAgent != null && latestAgent.getVersion() <= agentVersion) {
+                                // A version is old only when a newer one is DEPLOYED in this
+                                // environment (or the agent was deleted). A newer version that
+                                // was merely saved deploys nothing, and retiring the version
+                                // that is deployed took the agent offline with nothing in its
+                                // place, under an "undeployed" record a restart keeps.
+                                Integer newestHere = newestDeployed.get(environmentName + "/" + agentId);
+                                boolean newestDeployedHere = newestHere == null || newestHere <= agentVersion;
+                                if (latestAgent != null && (latestAgent.getVersion() <= agentVersion || newestDeployedHere)) {
                                     // we attempt to deploy a Agent if it is the latest
                                     agentFactory.deployAgent(environment, agentId, agentVersion, null);
                                 } else {
@@ -1703,6 +1716,20 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
         } catch (ResourceStoreException e) {
             LOGGER.error(e.getLocalizedMessage(), e);
         }
+    }
+
+    /**
+     * The newest version recorded {@code deployed} per environment and agent, keyed
+     * {@code environment/agentId}.
+     */
+    static Map<String, Integer> newestDeployedVersions(List<DeploymentInfo> deployedInfos) {
+        Map<String, Integer> newest = new HashMap<>();
+        for (DeploymentInfo info : deployedInfos) {
+            if (info != null && info.getEnvironment() != null && info.getAgentId() != null && info.getAgentVersion() != null) {
+                newest.merge(info.getEnvironment() + "/" + info.getAgentId(), info.getAgentVersion(), Math::max);
+            }
+        }
+        return newest;
     }
 
     /**
