@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion.drive;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.IngestionSource.GoogleDriveSource;
 import ai.labs.eddi.modules.ingestion.ContentHashes;
+import ai.labs.eddi.modules.ingestion.connector.ChangeFeed;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
@@ -48,6 +49,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -55,6 +57,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.TreeSet;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,14 +69,18 @@ import java.util.stream.Collectors;
  *
  * <h2>Discovery</h2>
  * <p>
- * Style C of {@link SourceConnector} — listing only. The framework does not
- * store cursors yet, so the Drive change feed ({@code changes.list}) is not
- * used: every run lists the scope in full, breadth-first from the configured
- * folders (or the drive's root), and the framework's version comparison skips
- * what has not changed. A run over an unchanged drive therefore costs its
- * listing requests and nothing else — no download, no export, no embedding.
- * Moving to the change feed is a matter of returning a cursor once the
- * framework keeps one.
+ * Style A of {@link SourceConnector} — a listing plus the change feed. The
+ * first run takes Drive's start page token ({@code changes.getStartPageToken})
+ * <em>before</em> it lists the scope in full, breadth-first from the configured
+ * folders (or the drive's root); later runs read {@code changes.list} from the
+ * stored token and queue only what changed ({@link DriveChangeFeed}). A full
+ * listing comes back when the token is refused, when the scope's signature
+ * changed, when the last listing did not complete, when the feed reports
+ * something only a listing settles, and every
+ * {@code googleDrive.fullRelistEveryDays}. {@code googleDrive.changeFeed:
+ * false} lists in full on every run, and the framework's version comparison
+ * skips what has not changed — a run over an unchanged drive costs its listing
+ * requests and nothing else.
  *
  * <p>
  * Every listing is scoped to the Shared Drive ({@code corpora=drive}), so a
@@ -250,6 +257,83 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             LOGGER.warnf("Source '%s': %s", LogSanitizer.sanitize(source.source().getName()),
                     LogSanitizer.sanitize(warning));
         }
+        String signature = scope.signature();
+        String filters = filterSignature(drive);
+
+        // The change feed: only for a run whose discovered documents are queued
+        // durably, never for a preview, and not when the operator turned it off.
+        boolean feed = drive.changeFeedOrDefault() && context.keepsCursor() && !source.preview();
+        FeedCursor cursor = feed ? FeedCursor.parse(context.cursor().orElse(null)) : null;
+        ChangeFeed.Status feedStatus = null;
+        int changes = 0;
+        String baseline = null;
+        if (feed) {
+            if (cursor != null && cursor.driveId().equals(drive.getSharedDriveId())) {
+                boolean scopeChanged = !signature.equals(cursor.scopeSignature());
+                boolean filtersChanged = !filters.equals(cursor.filterSignature());
+                DriveChangeFeed reader = new DriveChangeFeed(this, context, drive, scope, api,
+                        cursor.shortcutTargets(), cursor.shortcutsOverflow());
+                if (scopeChanged) {
+                    // The old token is still good: it is read on under the new scope, after
+                    // the deletions the change itself makes, and then the new scope is listed.
+                    reader.scopeChanged(cursor.roots(), cursor.excluded());
+                }
+                DriveChangeFeed.Outcome outcome = reader.drain(cursor);
+                changes = outcome.changes();
+                switch (outcome.kind()) {
+                    case STOPPED -> {
+                        FeedCursor reached = cursor.at(outcome.newStartToken(), outcome.relistOwed() || scopeChanged
+                                || filtersChanged);
+                        if (outcome.passing()
+                                || !reached.listingDue(clock.get(), drive.fullRelistEveryDaysOrDefault())) {
+                            // What was read is queued and its cursor committed page by page; the
+                            // rest waits for the next run. A feed proves nothing about absence.
+                            LOGGER.infof("Source '%s': the change feed stopped after %d change(s): %s",
+                                    LogSanitizer.sanitize(source.source().getName()), changes,
+                                    LogSanitizer.sanitize(outcome.reason()));
+                            return new DiscoveryResult(outcome.stopReason(), Coverage.INCREMENTAL, outcome.reason(),
+                                    reached.serialize(), feedSummary(changes, api.requests(), scope.warnings()),
+                                    signature, new ChangeFeed(ChangeFeed.Status.STOPPED, changes));
+                        }
+                        // The feed cannot be read on for now, yet a listing is due: list,
+                        // and keep the token the feed reached for the next run.
+                        feedStatus = ChangeFeed.Status.STOPPED;
+                        cursor = reached;
+                        baseline = outcome.newStartToken();
+                    }
+                    case INVALID -> {
+                        LOGGER.infof("Source '%s': Google Drive no longer accepts the change feed's token (%s); "
+                                + "the source is listed in full", LogSanitizer.sanitize(source.source().getName()),
+                                LogSanitizer.sanitize(outcome.reason()));
+                        feedStatus = ChangeFeed.Status.RESET;
+                        cursor = cursor.at(cursor.token(), true);
+                        // Before the listing: whatever changes while it runs is in the feed.
+                        baseline = api.getStartPageToken(drive.getSharedDriveId());
+                    }
+                    case DRAINED -> {
+                        FeedCursor drained = cursor.at(outcome.newStartToken(), outcome.relistOwed());
+                        if (!scopeChanged && !filtersChanged
+                                && !drained.listingDue(clock.get(), drive.fullRelistEveryDaysOrDefault())) {
+                            return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null,
+                                    drained.serialize(), feedSummary(changes, api.requests(), scope.warnings()),
+                                    signature, new ChangeFeed(ChangeFeed.Status.APPLIED, changes));
+                        }
+                        feedStatus = ChangeFeed.Status.APPLIED_THEN_LISTED;
+                        cursor = drained;
+                        // Just read to its end: a starting point taken before the listing.
+                        baseline = outcome.newStartToken();
+                    }
+                }
+            } else {
+                feedStatus = cursor == null && !context.cursorWithheld()
+                        ? ChangeFeed.Status.STARTED
+                        : ChangeFeed.Status.RESET;
+                cursor = null;
+                baseline = api.getStartPageToken(drive.getSharedDriveId());
+            }
+        }
+        Instant listingStarted = clock.get();
+
         Listing listing = new Listing(context, drive, scope);
 
         Deque<Folder> queue = new ArrayDeque<>();
@@ -264,6 +348,93 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
         }
 
+        Walk walk = walk(context, drive, api, listing, queue, visited, outOfScope, confirmedPresent, scope);
+        StopReason stopReason = walk.stopReason();
+        boolean complete = walk.complete();
+        String incompleteReason = walk.incompleteReason();
+
+        if (outOfScope.stream().anyMatch(listing.directFolders::contains)) {
+            // A folder reached first through a shortcut, then listed in the drive itself
+            // — on the same page or a later one. Its emptiness was dismissed as a
+            // target elsewhere, but a folder of this drive that answers from another
+            // one was moved out during the run, and what it held is not known to be gone.
+            complete = false;
+            incompleteReason = "a folder of the drive moved to another drive during the listing";
+        }
+
+        if (stopReason == StopReason.COMPLETED && context.isCancelled()) {
+            stopReason = StopReason.CANCELLED;
+        } else if (stopReason == StopReason.COMPLETED && clock.get().isAfter(context.deadline())) {
+            stopReason = StopReason.TIME_LIMIT;
+        }
+        if (listing.incompleteReason != null) {
+            complete = false;
+            incompleteReason = listing.incompleteReason;
+        }
+
+        Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
+        String nextCursor = null;
+        if (feed) {
+            // A complete listing settles what is owed and restarts the clock of the
+            // periodic one; an incomplete one leaves it owed, and the next run reads the
+            // feed from the baseline and lists again.
+            boolean listed = coverage == Coverage.FULL_LISTING;
+            // The shortcut targets this listing followed; an incomplete one keeps those
+            // the last one knew too, since it may not have reached them.
+            Set<String> targets = new LinkedHashSet<>(listing.shortcutTargets);
+            if (!listed && cursor != null) {
+                targets.addAll(cursor.shortcutTargets());
+            }
+            nextCursor = new FeedCursor(baseline, drive.getSharedDriveId(), signature,
+                    listed ? listingStarted : cursor == null ? null : cursor.listedAt(), !listed, filters,
+                    scope.roots().stream().map(DriveScope.Root::id).toList(), List.copyOf(scope.excluded()),
+                    List.copyOf(targets), !listed && cursor != null && cursor.shortcutsOverflow()).serialize();
+        }
+        return new DiscoveryResult(stopReason, coverage, coverage == Coverage.PARTIAL ? incompleteReason : null,
+                nextCursor, listing.summary(visited.size(), api.requests(), outOfScope.size(), scope.warnings()), signature,
+                feed ? new ChangeFeed(feedStatus, changes) : null);
+    }
+
+    /**
+     * The file filters a cursor was read under: the formats, the excluded name
+     * patterns and the size limit. When they change, the feed reports nothing for a
+     * file they now refuse or admit, so the source is listed in full.
+     */
+    static String filterSignature(GoogleDriveSource drive) {
+        StringBuilder text = new StringBuilder("formats=")
+                .append(String.join(",", new TreeSet<>(drive.formatsOrDefault())))
+                .append("\nexclude=");
+        TreeSet<String> patterns = new TreeSet<>();
+        for (String pattern : drive.getExcludeNamePatterns()) {
+            patterns.add(pattern.toLowerCase(Locale.ROOT));
+        }
+        text.append(String.join("\n", patterns)).append("\nmaxFileBytes=").append(drive.maxFileBytesOrDefault());
+        return "drive-filters:" + ContentHashes.sha256(text.toString()).substring(0, 32);
+    }
+
+    /** One line for a run that read the change feed and listed nothing. */
+    private static String feedSummary(int changes, int requests, List<String> warnings) {
+        StringBuilder text = new StringBuilder("Google Drive change feed: ").append(changes)
+                .append(" change(s) read; ").append(requests).append(" API request(s)");
+        for (String warning : warnings) {
+            text.append(". Warning: ").append(warning);
+        }
+        return text.toString();
+    }
+
+    /** How one walk of folders ended. */
+    record Walk(StopReason stopReason, boolean complete, String incompleteReason) {
+    }
+
+    /**
+     * Lists the folders in {@code queue} and, when subfolders are read, everything
+     * below them, breadth-first, handing every file to {@code listing}. The full
+     * listing walks from the scope's roots; the change feed walks a folder that
+     * entered the scope.
+     */
+    Walk walk(DiscoveryContext context, GoogleDriveSource drive, DriveApi api, Listing listing, Deque<Folder> queue,
+              Set<String> visited, Set<String> outOfScope, Set<String> confirmedPresent, DriveScope scope)
+            throws SourceException {
         StopReason stopReason = StopReason.COMPLETED;
         boolean complete = true;
         String incompleteReason = null;
@@ -409,29 +580,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 }
             } while (pageToken != null);
         }
-
-        if (outOfScope.stream().anyMatch(listing.directFolders::contains)) {
-            // A folder reached first through a shortcut, then listed in the drive itself
-            // — on the same page or a later one. Its emptiness was dismissed as a
-            // target elsewhere, but a folder of this drive that answers from another
-            // one was moved out during the run, and what it held is not known to be gone.
-            complete = false;
-            incompleteReason = "a folder of the drive moved to another drive during the listing";
-        }
-
-        if (stopReason == StopReason.COMPLETED && context.isCancelled()) {
-            stopReason = StopReason.CANCELLED;
-        } else if (stopReason == StopReason.COMPLETED && clock.get().isAfter(context.deadline())) {
-            stopReason = StopReason.TIME_LIMIT;
-        }
-        if (listing.incompleteReason != null) {
-            complete = false;
-            incompleteReason = listing.incompleteReason;
-        }
-
-        Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
-        return new DiscoveryResult(stopReason, coverage, coverage == Coverage.PARTIAL ? incompleteReason : null, null,
-                listing.summary(visited.size(), api.requests(), outOfScope.size(), scope.warnings()), scope.signature());
+        return new Walk(stopReason, complete, incompleteReason);
     }
 
     /**
@@ -1254,7 +1403,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     }
 
     /** A folder waiting to be listed, and the path to it from its root. */
-    private record Folder(String id, String path, boolean root, boolean listable, boolean verify, String chain) {
+    record Folder(String id, String path, boolean root, boolean listable, boolean verify, String chain) {
 
         /**
          * The chain of a folder below this one: the walk's own path, so a folder
@@ -1281,7 +1430,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * What one discovery has found so far: the files handed over, what was skipped
      * and why, and the counts the summary reports.
      */
-    private static final class Listing {
+    static final class Listing {
 
         private final DiscoveryContext context;
         private final GoogleDriveSource drive;
@@ -1306,7 +1455,10 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         private int excludedFolders;
 
         /** Why this listing cannot count as coverage, when something says so. */
-        private String incompleteReason;
+        String incompleteReason;
+
+        /** The folders this listing reached through a shortcut. */
+        final Set<String> shortcutTargets = new LinkedHashSet<>();
 
         Listing(DiscoveryContext context, GoogleDriveSource drive, DriveScope scope) {
             this.context = context;
@@ -1370,6 +1522,9 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // A shortcut back to a folder already listed is how Drive makes a
                     // cycle; the visited set is what stops the listing going round it.
                     if (visited.add(target)) {
+                        // Recorded for the change feed: what lies below it is in the scope by
+                        // the path this walk took, which the feed cannot see.
+                        shortcutTargets.add(target);
                         String chain;
                         try {
                             chain = realChain(scope, target);
@@ -1392,30 +1547,52 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             if (!seenFiles.add(file.id())) {
                 return true;
             }
-            DriveFormat format = DriveFormat.of(file.mimeType());
-            if (format == null) {
-                unsupportedByMime.merge(String.valueOf(file.mimeType()), 1, Integer::sum);
-                context.reportSkipped(file.id(), "files of type " + file.mimeType() + " are not read");
-                return true;
-            }
-            if (!formats.contains(format.key())) {
-                skippedFormat++;
-                context.reportSkipped(file.id(), "format " + format.key() + " is not in googleDrive.mimeTypes");
-                return true;
-            }
-            if (excluded.stream().anyMatch(glob -> nameMatches(glob, name))) {
-                skippedName++;
-                context.reportSkipped(file.id(), "excluded by googleDrive.excludeNamePatterns");
-                return true;
-            }
-            if (!format.isNative() && file.size() != null && file.size() > drive.maxFileBytesOrDefault()) {
-                skippedSize++;
-                context.reportSkipped(file.id(), "larger than googleDrive.maxFileBytes");
+            if (!readable(file, name)) {
                 return true;
             }
             if (accepted >= drive.maxFilesOrDefault()) {
                 return false;
             }
+            context.accept(item(file, name, folder));
+            return true;
+        }
+
+        /**
+         * Whether a file is of a format the source reads, under no excluded name, and
+         * within the size limit; reports it skipped when not.
+         */
+        boolean readable(DriveFile file, String name) {
+            DriveFormat format = DriveFormat.of(file.mimeType());
+            if (format == null) {
+                unsupportedByMime.merge(String.valueOf(file.mimeType()), 1, Integer::sum);
+                context.reportSkipped(file.id(), "files of type " + file.mimeType() + " are not read");
+                return false;
+            }
+            if (!formats.contains(format.key())) {
+                skippedFormat++;
+                context.reportSkipped(file.id(), "format " + format.key() + " is not in googleDrive.mimeTypes");
+                return false;
+            }
+            if (excluded.stream().anyMatch(glob -> nameMatches(glob, name))) {
+                skippedName++;
+                context.reportSkipped(file.id(), "excluded by googleDrive.excludeNamePatterns");
+                return false;
+            }
+            if (!format.isNative() && file.size() != null && file.size() > drive.maxFileBytesOrDefault()) {
+                skippedSize++;
+                context.reportSkipped(file.id(), "larger than googleDrive.maxFileBytes");
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * The work item for a readable file in {@code folder} — the one shape both the
+         * listing and the change feed hand over, so neither re-embeds what the other
+         * queued: the same hints, the same version token, the same folder chain.
+         */
+        WorkItem item(DriveFile file, String name, Folder folder) {
+            DriveFormat format = DriveFormat.of(file.mimeType());
             accepted++;
             acceptedByFormat.merge(format.key(), 1, Integer::sum);
             if (file.size() != null) {
@@ -1435,23 +1612,23 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     hints.put(HINT_VERSION, version + "#" + ContentHashes.sha256(folder.chain()).substring(0, 12));
                 }
             }
+            // With its citation, which carries the folder chain the framework records
+            // on the document's row: a folder that later leaves the scope finds it.
+            Citation citation = citationOf(file.id(), hints);
             if (format.isNative()) {
                 String version = hints.get(HINT_VERSION);
                 Optional<KnownVersion> known = context.knownVersion(file.id());
                 if (version != null && known.isPresent() && version.equals(known.get().etag())) {
-                    context.accept(WorkItem.unchanged(file.id(), partition));
-                } else {
-                    // No version token: the hash of the export decides, because the
-                    // native version also moves on a rename or a sharing change.
-                    context.accept(WorkItem.upsert(file.id(), null, partition, hints));
+                    return new WorkItem(file.id(), null, WorkItem.Action.UNCHANGED, partition.id(), Map.of(), null,
+                            citation);
                 }
-            } else {
-                // With its citation: a file renamed without a byte change keeps its
-                // checksum and is not downloaded, and only the listing knows its new name.
-                context.accept(WorkItem.upsert(file.id(), storedVersion(file, format, formatTag), partition, hints,
-                        citationOf(file.id(), hints)));
+                // No version token: the hash of the export decides, because the
+                // native version also moves on a rename or a sharing change.
+                return WorkItem.upsert(file.id(), null, partition, hints, citation);
             }
-            return true;
+            // A file renamed without a byte change keeps its checksum and is not
+            // downloaded, and only the listing knows its new name.
+            return WorkItem.upsert(file.id(), storedVersion(file, format, formatTag), partition, hints, citation);
         }
 
         private static String storedVersion(DriveFile file, DriveFormat format, String formatTag) {

@@ -99,9 +99,29 @@ public interface IngestionWorkQueue {
      *            what the drain needs to rebuild the work item — the connector's
      *            hints and the citation — as opaque text, at most
      *            {@link #MAX_PAYLOAD_LENGTH} characters
+     * @param folderChain
+     *            the folder chain discovery found the document under
+     *            ({@code /a/b/}), recorded on the row so that a folder which later
+     *            leaves the scope can find the documents below it; null keeps what
+     *            the row has
      */
-    record WorkRequest(String documentId, String versionToken, String payload) {
+    record WorkRequest(String documentId, String versionToken, String payload, String folderChain) {
+
+        /** A document without a folder chain. */
+        public WorkRequest(String documentId, String versionToken, String payload) {
+            this(documentId, versionToken, payload, null);
+        }
     }
+
+    /**
+     * The version token of queued work that removes a document instead of ingesting
+     * it — a change feed's deletion. No source reports it, so a deletion queued
+     * over pending ingest work re-arms the row rather than passing for equal work,
+     * and the reverse. A complete listing does not withdraw it
+     * ({@link #cancelUnlistedWork}): a document the listing did not see is exactly
+     * one whose deletion must still happen.
+     */
+    String DELETE_TOKEN = "!delete";
 
     /** The longest payload a row carries. */
     int MAX_PAYLOAD_LENGTH = 16_384;
@@ -223,7 +243,8 @@ public interface IngestionWorkQueue {
      * Withdraws the pending and poisoned work of every document this run's complete
      * listing did not see: they are not in the source, or not in its scope, any
      * more. Call it only for a listing that covered the whole source — a partial
-     * one saw an arbitrary subset. Fenced on {@code runId}.
+     * one saw an arbitrary subset. Queued deletions ({@link #DELETE_TOKEN}) are
+     * kept. Fenced on {@code runId}.
      *
      * @return how many rows lost their work
      */

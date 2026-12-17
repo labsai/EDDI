@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
+import ai.labs.eddi.modules.ingestion.IngestionChangeFeedContract;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
@@ -36,7 +37,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * replaces had drifted apart in ways neither suite could see.
  */
 @DisplayName("PostgresIngestionStateStore")
-class PostgresIngestionStateStoreTest extends PostgresTestBase implements IngestionStateStoreContract, IngestionWorkQueueContract {
+class PostgresIngestionStateStoreTest extends PostgresTestBase
+        implements
+            IngestionStateStoreContract,
+            IngestionWorkQueueContract,
+            IngestionChangeFeedContract {
 
     private static PostgresIngestionStateStore store;
     private static DataSource dataSource;

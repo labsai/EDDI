@@ -65,8 +65,80 @@ public final class FakeDrive implements DriveTransport {
         this.driveId = driveId;
     }
 
+    /**
+     * The change feed: one entry per mutation, in order. A page token is the index
+     * of the next entry to read ({@code c<n>}); each entry reports the item as it
+     * is when the feed is read, as Drive's does.
+     */
+    final List<String> changeLog = new ArrayList<>();
+
+    /** Tokens Drive answers as no longer valid. */
+    public final Set<String> expiredTokens = new HashSet<>();
+
+    /** Entries one change-feed page carries at most. */
+    public int changePageSize = 1000;
+
+    private void changed(String id) {
+        changeLog.add(id);
+    }
+
+    /**
+     * Actions run once, before the first request whose URL holds their fragment.
+     */
+    private final Map<String, Runnable> onFirstRequest = new LinkedHashMap<>();
+
+    /**
+     * Runs {@code action} just before the first request whose URL contains
+     * {@code fragment} is answered — a change made while a listing is running.
+     */
+    public FakeDrive onFirstRequest(String fragment, Runnable action) {
+        onFirstRequest.put(fragment, action);
+        return this;
+    }
+
+    /** The token {@code changes.getStartPageToken} answers now. */
+    public String currentToken() {
+        return "c" + changeLog.size();
+    }
+
+    /** Changes a stored file's bytes, as an upload of a new version does. */
+    public FakeDrive edit(String id, String content) {
+        Item item = items.get(id);
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        items.put(id, new Item(item.id(), item.name(), item.mimeType(), item.parent(), (long) bytes.length,
+                "md5-" + id + "-" + changeLog.size(), item.version() + 1, item.shortcutTarget(),
+                item.shortcutTargetMime(), item.trashed()));
+        contents.put(id, bytes);
+        changed(id);
+        return this;
+    }
+
+    /** Takes an item out of the trash. */
+    public FakeDrive restore(String id) {
+        Item item = items.get(id);
+        items.put(id, new Item(item.id(), item.name(), item.mimeType(), item.parent(), item.size(), item.md5(),
+                item.version(), item.shortcutTarget(), item.shortcutTargetMime(), false));
+        changed(id);
+        return this;
+    }
+
+    /**
+     * Whether an item, or a folder above it, is in the trash — as Drive reports it.
+     */
+    private boolean trashedOrBelowTrash(Item item) {
+        Item current = item;
+        for (int depth = 0; current != null && depth < 100; depth++) {
+            if (current.trashed()) {
+                return true;
+            }
+            current = current.parent() == null ? null : items.get(current.parent());
+        }
+        return false;
+    }
+
     public FakeDrive folder(String id, String name, String parent) {
         items.put(id, new Item(id, name, FOLDER, parent, null, null, 1L, null, null, false));
+        changed(id);
         return this;
     }
 
@@ -93,6 +165,7 @@ public final class FakeDrive implements DriveTransport {
 
     public FakeDrive file(String id, String name, String mimeType, String parent, byte[] bytes, String md5) {
         items.put(id, new Item(id, name, mimeType, parent, (long) bytes.length, md5, 3L, null, null, false));
+        changed(id);
         contents.put(id, bytes);
         return this;
     }
@@ -101,6 +174,7 @@ public final class FakeDrive implements DriveTransport {
     public FakeDrive nativeFile(String id, String name, String mimeType, String parent, long version,
                                 Map<String, byte[]> exports) {
         items.put(id, new Item(id, name, mimeType, parent, null, null, version, null, null, false));
+        changed(id);
         contents.keySet().removeIf(key -> key.startsWith(id + "|"));
         exports.forEach((mime, bytes) -> contents.put(id + "|" + mime, bytes));
         return this;
@@ -108,6 +182,7 @@ public final class FakeDrive implements DriveTransport {
 
     public FakeDrive shortcut(String id, String name, String parent, String target, String targetMime) {
         items.put(id, new Item(id, name, SHORTCUT, parent, null, null, 1L, target, targetMime, false));
+        changed(id);
         return this;
     }
 
@@ -116,6 +191,7 @@ public final class FakeDrive implements DriveTransport {
         Item item = items.get(id);
         items.put(id, new Item(item.id(), name, item.mimeType(), item.parent(), item.size(), item.md5(),
                 item.version(), item.shortcutTarget(), item.shortcutTargetMime(), item.trashed()));
+        changed(id);
         return this;
     }
 
@@ -124,12 +200,14 @@ public final class FakeDrive implements DriveTransport {
         Item item = items.get(id);
         items.put(id, new Item(item.id(), item.name(), item.mimeType(), parent, item.size(), item.md5(),
                 item.version(), item.shortcutTarget(), item.shortcutTargetMime(), item.trashed()));
+        changed(id);
         return this;
     }
 
     /** Deletes an item outright: it is neither listed nor found. */
     public FakeDrive delete(String id) {
         items.remove(id);
+        changed(id);
         return this;
     }
 
@@ -138,6 +216,7 @@ public final class FakeDrive implements DriveTransport {
 
     public FakeDrive inOtherDrive(String id) {
         otherDrive.add(id);
+        changed(id);
         return this;
     }
 
@@ -146,6 +225,7 @@ public final class FakeDrive implements DriveTransport {
         Item item = items.get(id);
         items.put(id, new Item(item.id(), item.name(), item.mimeType(), item.parent(), item.size(), item.md5(),
                 item.version(), item.shortcutTarget(), item.shortcutTargetMime(), true));
+        changed(id);
         return this;
     }
 
@@ -232,6 +312,14 @@ public final class FakeDrive implements DriveTransport {
     public DriveResponse get(URI uri, ResolvedCredential credential, long maxBytes) throws SourceException {
         requests.add(uri);
         beforeRequest.run();
+        for (var pending = onFirstRequest.entrySet().iterator(); pending.hasNext();) {
+            var entry = pending.next();
+            if (uri.toString().contains(entry.getKey())) {
+                pending.remove();
+                entry.getValue().run();
+                break;
+            }
+        }
         authorizations.add(credential.headerValue());
         for (Map.Entry<String, Deque<DriveResponse>> entry : scripted.entrySet()) {
             if (uri.toString().contains(entry.getKey()) && !entry.getValue().isEmpty()) {
@@ -250,6 +338,15 @@ public final class FakeDrive implements DriveTransport {
         }
         if (path.equals("/drive/v3/files")) {
             return list(query, maxBytes);
+        }
+        if (path.equals("/drive/v3/changes/startPageToken")) {
+            if (!driveId.equals(query.get("driveId")) || !"true".equals(query.get("supportsAllDrives"))) {
+                return error(403, "teamDriveParams", "A Shared Drive start token needs driveId and supportsAllDrives");
+            }
+            return ok(JSON.createObjectNode().put("startPageToken", currentToken()), maxBytes);
+        }
+        if (path.equals("/drive/v3/changes")) {
+            return changes(query, maxBytes);
         }
         if (path.endsWith("/export")) {
             String id = path.substring("/drive/v3/files/".length(), path.length() - "/export".length());
@@ -372,6 +469,73 @@ public final class FakeDrive implements DriveTransport {
         }
         if (end < children.size()) {
             page.put("nextPageToken", "p" + end);
+        }
+        return ok(page, maxBytes);
+    }
+
+    private DriveResponse changes(Map<String, String> query, long maxBytes) {
+        if (!driveId.equals(query.get("driveId")) || !"true".equals(query.get("supportsAllDrives"))
+                || !"true".equals(query.get("includeItemsFromAllDrives"))
+                || !"true".equals(query.get("includeRemoved"))) {
+            return error(403, "teamDriveParams", "A Shared Drive change feed needs driveId, the all-drives flags "
+                    + "and includeRemoved");
+        }
+        String token = query.get("pageToken");
+        if (token == null || expiredTokens.contains(token) || !token.startsWith("c")) {
+            return error(400, "invalid", "Invalid Value");
+        }
+        int offset;
+        try {
+            offset = Integer.parseInt(token.substring(1));
+        } catch (NumberFormatException e) {
+            return error(400, "invalid", "Invalid Value");
+        }
+        if (offset < 0 || offset > changeLog.size()) {
+            return error(400, "invalid", "Invalid Value");
+        }
+        int size = query.containsKey("pageSize")
+                ? Math.min(changePageSize, Integer.parseInt(query.get("pageSize")))
+                : changePageSize;
+        int end = Math.min(changeLog.size(), offset + size);
+        ObjectNode page = JSON.createObjectNode();
+        ArrayNode changes = page.putArray("changes");
+        for (String id : changeLog.subList(offset, end)) {
+            ObjectNode change = changes.addObject().put("changeType", "file").put("fileId", id);
+            Item item = items.get(id);
+            if (item == null) {
+                change.put("removed", true);
+                continue;
+            }
+            change.put("removed", false);
+            ObjectNode file = change.putObject("file").put("id", item.id()).put("name", item.name())
+                    .put("mimeType", item.mimeType())
+                    .put("webViewLink", "https://docs.google.com/fake/" + item.id())
+                    .put("modifiedTime", "2026-11-01T10:00:00.000Z")
+                    .put("trashed", trashedOrBelowTrash(item))
+                    .put("driveId", otherDrive.contains(id) ? "0AotherDrive" : driveId);
+            file.putObject("lastModifyingUser").put("displayName", "Test Author");
+            file.putObject("capabilities").put("canListChildren", !unlistable.contains(item.id()));
+            if (item.parent() != null) {
+                file.putArray("parents").add(item.parent());
+            }
+            if (item.size() != null) {
+                file.put("size", String.valueOf(item.size()));
+            }
+            if (item.md5() != null) {
+                file.put("md5Checksum", item.md5());
+            }
+            if (item.version() != null) {
+                file.put("version", String.valueOf(item.version()));
+            }
+            if (item.shortcutTarget() != null) {
+                file.putObject("shortcutDetails").put("targetId", item.shortcutTarget())
+                        .put("targetMimeType", item.shortcutTargetMime());
+            }
+        }
+        if (end < changeLog.size()) {
+            page.put("nextPageToken", "c" + end);
+        } else {
+            page.put("newStartPageToken", "c" + end);
         }
         return ok(page, maxBytes);
     }

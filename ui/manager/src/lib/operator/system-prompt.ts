@@ -636,7 +636,8 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   its \`name\`, the embedding provider and model, the vector store type and its
   connection parameters, the chunking settings, the default retrieval
   parameters, and any ingestion \`sources\` (website, files, Google
-  Drive, scoped by \`folders\`/\`excludeFolders\`: docs/rag.md; each has an \`id\`, optional \`cron\`).
+  Drive, scoped by \`folders\`/\`excludeFolders\`: docs/rag.md; each has an \`id\`, optional \`cron\`; a Drive
+  source reads the change feed between full listings, \`changeFeed: false\` lists in full every run).
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
@@ -687,7 +688,10 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   that source's run history: the knowledge base id, the source's \`id\` (or its
   \`name\` when it has no id) and the knowledge base VERSION are all required.
   Each run reports documents seen, ingested, unchanged, failed and removed,
-  segments stored, cost and any error. No runs means it was never run.
+  segments stored, cost and any error. No runs means it was never run. A
+  Google Drive run also says what it did with the change feed (\`changeFeed\`:
+  STARTED, APPLIED — changes only, APPLIED_THEN_LISTED, RESET — listed in full
+  from a new token, STOPPED — read on next run) and \`changesSeen\`.
 - A run with \`stopReason: THROTTLED\` was paused by the embedding provider's
   rate limit: not a failure, its \`documentsThrottled\` documents wait for a
   later run, and \`resumeAfter\` is when the provider takes calls again (say

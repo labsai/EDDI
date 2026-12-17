@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.mongo;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
+import ai.labs.eddi.modules.ingestion.IngestionChangeFeedContract;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
@@ -31,7 +32,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The shared {@link IngestionStateStoreContract} against MongoDB.
  */
 @DisplayName("MongoIngestionStateStore")
-class MongoIngestionStateStoreTest extends MongoTestBase implements IngestionStateStoreContract, IngestionWorkQueueContract {
+class MongoIngestionStateStoreTest extends MongoTestBase
+        implements
+            IngestionStateStoreContract,
+            IngestionWorkQueueContract,
+            IngestionChangeFeedContract {
 
     private MongoIngestionStateStore store;
 
