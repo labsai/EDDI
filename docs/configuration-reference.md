@@ -692,6 +692,8 @@ The document tools ([document-handover.md](document-handover.md)):
 |---|---|---|
 | `eddi.documents.tools.max-reads-per-turn` | `10` | Most `readDocumentUnit` calls one LLM task may make per turn. Not a positive number means the default |
 | `eddi.documents.tools.max-image-extractions-per-turn` | `3` | Most `extractDocumentImages` calls one LLM task may make per turn, counted before the work. The tool exists only with `documents.images.mode` set. Not a positive number means the default |
+| `eddi.documents.tools.max-searches-per-turn` | `5` | Most `searchDocument` calls one LLM task may make per turn, counted before the text is read. Not a positive number means the default |
+| `eddi.documents.search.max-scan-bytes` | `67108864` | The most stored text one `searchDocument` call reads, in bytes (64 MiB). A search stops before the text part that would pass it and reports the pages it searched; a document no background job has read is searched within the extraction limits and at most this many characters. Not a positive number means the default |
 
 How a part of a PDF reaches a model as text and figures, and `AUTO_EXPAND` ([document-handover.md](document-handover.md#how-a-part-reaches-the-model)):
 

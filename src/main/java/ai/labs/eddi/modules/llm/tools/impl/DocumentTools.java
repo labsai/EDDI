@@ -9,11 +9,18 @@ import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.SelectorText;
 import ai.labs.eddi.engine.documents.DocumentParts;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
+import ai.labs.eddi.engine.documents.UnitBlocks;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Cut;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.PageSpan;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Passage;
+import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -22,6 +29,8 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
@@ -44,6 +53,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -51,7 +61,9 @@ import java.util.regex.Pattern;
  * The document tools of one turn: {@code describeDocument} shows a PDF's
  * chapters ("units") with their pages, {@code readDocumentUnit} returns one
  * chapter's text and records the chapter so that it can be handed to another
- * agent by name.
+ * agent by name, and {@code searchDocument} finds the pages that mention given
+ * words ({@link LexicalDocumentSearch}; its result says how it searched, so a
+ * semantic search can answer through the same tool later).
  * <p>
  * A per-turn object bound to the conversation's memory, built by
  * {@code DocumentToolsProvider} only when the task's
@@ -89,6 +101,12 @@ public class DocumentTools {
      */
     public static final String KEY_READS_PREFIX = "documents:reads:";
 
+    /**
+     * Step-data key prefix of an LLM task's {@code searchDocument} count this turn;
+     * the task id follows.
+     */
+    public static final String KEY_SEARCHES_PREFIX = "documents:searches:";
+
     /** At most this many units are listed by {@code describeDocument}. */
     static final int MAX_UNITS_SHOWN = 200;
 
@@ -116,6 +134,10 @@ public class DocumentTools {
     private final SplitConfig split;
     private final TurnCounter reads;
     private final int maxReadsPerTurn;
+    private LexicalDocumentSearch search = new LexicalDocumentSearch(null);
+    private TurnCounter searches = TurnCounter.local();
+    private int maxSearchesPerTurn = DocumentSettings.DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN;
+    private long maxScanBytes = DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES;
     /** Large documents: {@code null} reads every document in the turn. */
     private DocumentProcessing processing;
     private EffectiveDocumentsConfig.Large large;
@@ -172,6 +194,24 @@ public class DocumentTools {
      */
     public DocumentTools withFileHandOn(BooleanSupplier filesCanBeHandedOn) {
         this.filesCanBeHandedOn = filesCanBeHandedOn != null ? filesCanBeHandedOn : () -> false;
+        return this;
+    }
+
+    /**
+     * How {@code searchDocument} searches and how much: the search, the task's
+     * search count this turn ({@link TurnCounter#onStep}),
+     * {@code eddi.documents.tools.max-searches-per-turn} and
+     * {@code eddi.documents.search.max-scan-bytes}. Without this, an unmetered
+     * search with the default limits and a count local to this object. Returns this
+     * object.
+     */
+    public DocumentTools withSearch(LexicalDocumentSearch search, TurnCounter searches, int maxSearchesPerTurn, long maxScanBytes) {
+        if (search != null) {
+            this.search = search;
+        }
+        this.searches = searches != null ? searches : TurnCounter.local();
+        this.maxSearchesPerTurn = maxSearchesPerTurn;
+        this.maxScanBytes = maxScanBytes > 0 ? maxScanBytes : DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES;
         return this;
     }
 
@@ -331,6 +371,307 @@ public class DocumentTools {
             text.append(range[0] == range[1] ? String.valueOf(range[0]) : range[0] + "-" + range[1]);
         }
         return text.toString();
+    }
+
+    @Tool("Searches the text of a PDF in this conversation for words and returns the pages that match best, best first, each "
+            + "with a short passage. The search is lexical: it finds the words you give, not their meaning, so use the words the "
+            + "document itself would use. To search only some pages, name them with the file: \"report.pdf#p40-80\". Read a "
+            + "matching page with readDocumentUnit, or hand pages to another agent as \"<file>#p<from>-<to>\".")
+    public String searchDocument(@P("File name or number from listAttachments, optionally with pages, e.g. report.pdf#p40-80") String file,
+                                 @P("The words to search for") String query,
+                                 @P(value = "Most pages to return, 1-20 (default 5)", required = false) Integer maxResults) {
+        Lookup lookup = lookup(file);
+        if (lookup.refusal() != null) {
+            return lookup.refusal();
+        }
+        ConversationListing.Entry root = lookup.root();
+        if (query == null || query.isBlank()) {
+            return "Not searched: give the words to search for in '" + root.displayName() + "'.";
+        }
+        if (query.length() > LexicalDocumentSearch.MAX_QUERY_CHARS) {
+            return "Not searched: the query has " + query.length() + " characters, and at most " + LexicalDocumentSearch.MAX_QUERY_CHARS
+                    + " are allowed. Search with fewer, more specific words.";
+        }
+        List<String> terms = LexicalDocumentSearch.terms(query);
+        if (terms.isEmpty()) {
+            return "Not searched: the query has no words to search for (letters or digits).";
+        }
+        if (searches.get() >= maxSearchesPerTurn) {
+            return "Not searched: at most " + maxSearchesPerTurn + " document searches can be made per turn. Answer with what you have, "
+                    + "or search again on the next turn.";
+        }
+        // Counted before any text is read: a refusal below still cost a lookup.
+        searches.increment();
+        int limit = maxResults == null || maxResults < 1 ? DEFAULT_SEARCH_RESULTS : Math.min(maxResults, LexicalDocumentSearch.MAX_RESULTS);
+        String conversationId = memory.getConversationId();
+
+        PageSpan within = null;
+        if (lookup.partText() != null) {
+            Part part = parsePart(lookup.partText());
+            if (part == null) {
+                return "'" + echo(lookup.partText()) + "' is not a part of '" + root.displayName() + "'. Name pages such as \""
+                        + root.displayName() + "#p4-9\".";
+            }
+            String pages = part.pages();
+            if (part.unit() != null) {
+                if (tooLargeToLoad(root) && !structureStored(root)) {
+                    return "Could not search " + part.unit() + " of '" + root.displayName() + "': the units of this document are not known "
+                            + "yet. Search the whole file, or pages such as \"" + root.displayName() + "#p1-50\".";
+                }
+                try {
+                    // The only place a unit becomes pages.
+                    pages = structure.resolve(root.rootRef(), conversationId, part.unit(), null, null, split).pages();
+                } catch (SelectorException e) {
+                    return "Could not search " + part.unit() + " of '" + root.displayName() + "': " + e.getMessage() + ".";
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("searchDocument could not resolve a unit in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
+                            e.getClass().getSimpleName());
+                    return "Could not search " + part.unit() + " of '" + root.displayName() + "': the document could not be read.";
+                }
+            }
+            SelectorResolver.PageRange range = SelectorResolver.parsePages(pages);
+            within = new PageSpan(range.from(), range.to());
+        }
+
+        List<DocumentParts.TextPartRef> parts;
+        try {
+            parts = DocumentParts.textParts(store, root.rootRef(), conversationId);
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("searchDocument could not list a file's text in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
+                    e.getClass().getSimpleName());
+            return "Could not search '" + root.displayName() + "': the file is not available.";
+        }
+        Integer pageCount = recordedPageCount(root);
+        Labels labels = new Labels(root.rootRef());
+        DocumentSearchResult result;
+        String processingNote = null;
+        try {
+            if (!parts.isEmpty()) {
+                // A background job read it: search its stored text, never the PDF.
+                result = search.searchStored(store, root.rootRef(), conversationId, query, within, maxScanBytes, limit, labels);
+                if (pageCount == null) {
+                    pageCount = DocumentParts.outline(store, root.rootRef(), conversationId).map(PdfStructureExtractor.OutlinePart::pageCount)
+                            .orElse(null);
+                }
+                if (processing != null && !coversAll(result, within, pageCount)) {
+                    Status status = processing.status(root.rootRef());
+                    recordStatus(root, status);
+                    processingNote = status.sentence();
+                }
+            } else if (tooLargeToLoad(root)) {
+                if (processing == null) {
+                    return "'" + root.displayName() + "' is too large to be searched in this conversation.";
+                }
+                return notReadYet(root, "its text has not been read yet");
+            } else {
+                Inline inline = searchInline(root, query, within, pageCount, limit, labels);
+                if (inline.refusal() != null) {
+                    return inline.refusal();
+                }
+                result = inline.result();
+                pageCount = inline.pageCount();
+                if (result.cut() != Cut.NONE && largeDocument(root)) {
+                    // Only a background job reads all of it; ask for one so that a later
+                    // search covers every page.
+                    Status status = processing.request(root.rootRef(), conversationId, memory.getUserId());
+                    recordStatus(root, status);
+                    processingNote = status.sentence();
+                }
+            }
+        } catch (IAttachmentStore.AttachmentStoreException e) {
+            LOGGER.debugf("searchDocument could not read a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
+                    e.getClass().getSimpleName());
+            return "Could not search '" + root.displayName() + "': the file is not available.";
+        }
+        return renderSearch(root.displayName(), result, within, pageCount, processingNote);
+    }
+
+    /** Passages {@code searchDocument} returns when the model asks for none. */
+    static final int DEFAULT_SEARCH_RESULTS = 5;
+
+    /** An inline search: its result and the page count, or a refusal. */
+    private record Inline(DocumentSearchResult result, Integer pageCount, String refusal) {
+    }
+
+    /**
+     * Searches a document no job has read: its text is extracted in the turn as the
+     * other tools extract it, within {@link ExtractionLimits#defaults()} and at
+     * most {@code eddi.documents.search.max-scan-bytes} characters.
+     */
+    private Inline searchInline(ConversationListing.Entry root, String query, PageSpan within, Integer knownPageCount, int limit,
+                                Labels labels) {
+        String conversationId = memory.getConversationId();
+        ExtractionLimits defaults = ExtractionLimits.defaults();
+        ExtractionLimits limits = defaults.withMaxCharacters((int) Math.min(defaults.maxCharacters(), maxScanBytes));
+        Integer pageCount = knownPageCount;
+        if (pageCount == null) {
+            try {
+                pageCount = structure.manifest(root.rootRef(), conversationId, split).pageCount();
+            } catch (SelectorException e) {
+                return new Inline(null, null, "Could not search '" + root.displayName() + "': " + e.getMessage() + ".");
+            } catch (RuntimeException e) {
+                LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
+                        e.getClass().getSimpleName());
+                return new Inline(null, null, "Could not search '" + root.displayName() + "': the document could not be read.");
+            }
+        }
+        int first = within != null ? within.from() : 1;
+        int last = within != null ? Math.min(within.to(), pageCount) : pageCount;
+        if (first > last) {
+            return new Inline(null, pageCount, "Not searched: '" + root.displayName() + "' has " + pageCount
+                    + (pageCount == 1 ? " page." : " pages."));
+        }
+        int readTo = (int) Math.min(last, (long) first + limits.maxParts() - 1);
+        UnitBlocks blocks;
+        try {
+            blocks = structure.blocks(new AttachmentSelector(root.rootRef(), first + "-" + readTo, null, null), conversationId, split, null,
+                    limits);
+        } catch (SelectorException e) {
+            return new Inline(null, pageCount, "Could not search '" + root.displayName() + "': " + e.getMessage() + ".");
+        } catch (RuntimeException e) {
+            LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+            return new Inline(null, pageCount, "Could not search '" + root.displayName() + "': the document could not be read.");
+        }
+        boolean stopped = blocks.blocks().stream().anyMatch(NoteBlock.class::isInstance);
+        int coveredTo = readTo;
+        if (stopped) {
+            // The read stopped at its character or time limit: the last page with text
+            // is the last one known to be read whole enough to count.
+            coveredTo = blocks.blocks().stream().filter(TextBlock.class::isInstance).mapToInt(Block::page).max().orElse(first - 1);
+        }
+        Cut cut = stopped || readTo < last ? Cut.EXTRACTION_LIMIT : Cut.NONE;
+        PageSpan searched = coveredTo >= first ? new PageSpan(first, coveredTo) : null;
+        return new Inline(search.searchBlocks(blocks.blocks(), query, searched, cut, limit, labels), pageCount, null);
+    }
+
+    /** Whether a document is read as a large one by this task. */
+    private boolean largeDocument(ConversationListing.Entry root) {
+        return processing != null && isLarge(root);
+    }
+
+    private Integer recordedPageCount(ConversationListing.Entry root) {
+        try {
+            return store.pageCount(root.rootRef(), memory.getConversationId());
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Whether a search covered every page it was asked to. */
+    private static boolean coversAll(DocumentSearchResult result, PageSpan within, Integer pageCount) {
+        if (result.cut() != Cut.NONE) {
+            return false;
+        }
+        int first = within != null ? within.from() : 1;
+        Integer last = within != null ? (pageCount != null ? Math.min(within.to(), pageCount) : within.to()) : pageCount;
+        if (last == null) {
+            return !result.searched().isEmpty();
+        }
+        return result.searched().size() == 1 && result.searched().get(0).from() <= first && result.searched().get(0).to() >= last;
+    }
+
+    /**
+     * The unit of this task's split that holds a page, from a structure that is
+     * already stored — never extracted for this. The deepest unit wins.
+     */
+    private final class Labels implements IntFunction<String> {
+        private final String rootRef;
+        private Optional<DocumentManifest> manifest;
+
+        Labels(String rootRef) {
+            this.rootRef = rootRef;
+        }
+
+        @Override
+        public String apply(int page) {
+            if (manifest == null) {
+                try {
+                    manifest = structure.availableManifest(rootRef, memory.getConversationId(), split);
+                } catch (RuntimeException e) {
+                    manifest = Optional.empty();
+                }
+            }
+            DocumentUnit best = null;
+            for (DocumentUnit unit : manifest.map(DocumentManifest::units).orElse(List.of())) {
+                if (unit.firstPage() <= page && unit.lastPage() >= page && (best == null || unit.level() > best.level())) {
+                    best = unit;
+                }
+            }
+            return best != null ? best.id() : null;
+        }
+    }
+
+    private String renderSearch(String fileName, DocumentSearchResult result, PageSpan within, Integer pageCount,
+                                String processingNote) {
+        StringBuilder out = new StringBuilder();
+        out.append(capitalized(result.mode().tag())).append(" search of '").append(fileName).append("' for: ")
+                .append(echo(String.join(", ", result.terms()))).append('.');
+        if (result.mode() == DocumentSearchResult.Mode.LEXICAL) {
+            out.append(" It matches these words, not their meaning.");
+        }
+        out.append('\n');
+        out.append(coverage(fileName, result, within, pageCount)).append('\n');
+        if (result.passages().isEmpty()) {
+            out.append("No searched page contains any of these words. Try the words the document itself would use, or other forms of them.");
+        } else {
+            Passage example = result.passages().get(0);
+            String pages = "p" + example.pages().from() + "-" + example.pages().to();
+            out.append(result.matching()).append(result.matching() == 1 ? " page matches" : " pages match").append("; the best ")
+                    .append(result.passages().size()).append(" follow, best first. Read a page with readDocumentUnit(\"").append(fileName)
+                    .append("\", \"").append(pages).append("\"), or hand pages to another agent as \"").append(fileName).append('#').append(pages)
+                    .append("\".\n");
+            out.append(DATA_HEADER).append(" (passages)\n");
+            int n = 1;
+            for (Passage passage : result.passages()) {
+                out.append(n++).append(". p").append(passage.pages().from()).append('-').append(passage.pages().to());
+                if (passage.label() != null) {
+                    out.append(" (unit ").append(passage.label()).append(')');
+                }
+                out.append(", score ").append(String.format(Locale.ROOT, "%.2f", passage.score())).append(": \"").append(passage.snippet())
+                        .append("\"\n");
+            }
+        }
+        if (processingNote != null) {
+            out.append("\nProcessing: ").append(processingNote);
+        }
+        return out.toString().stripTrailing();
+    }
+
+    /** Which pages were searched, and what to do about the rest. */
+    private String coverage(String fileName, DocumentSearchResult result, PageSpan within, Integer pageCount) {
+        int first = within != null ? within.from() : 1;
+        Integer last = within != null ? (pageCount != null ? Math.min(within.to(), pageCount) : Integer.valueOf(within.to())) : pageCount;
+        String of = pageCount != null ? " of " + pageCount : "";
+        List<PageSpan> searched = result.searched();
+        String spans = searched.isEmpty()
+                ? "no page"
+                : String.join(", ", searched.stream().map(PageSpan::text).toList());
+        boolean complete = result.cut() == Cut.NONE && last != null && searched.size() == 1 && searched.get(0).from() <= first
+                && searched.get(0).to() >= last;
+        if (complete || (result.cut() == Cut.NONE && last == null && !searched.isEmpty())) {
+            return "Searched " + spans + of + ".";
+        }
+        int resumeFrom = searched.isEmpty() ? first : searched.getLast().to() + 1;
+        String why = switch (result.cut()) {
+            case SCAN_LIMIT -> "one search reads at most " + bytesText(maxScanBytes) + " of stored text";
+            case EXTRACTION_LIMIT -> "one search reads only so much of a document that has not been processed";
+            case NONE -> "the rest has not been read yet";
+        };
+        StringBuilder s = new StringBuilder("Partial search: searched ").append(spans).append(of).append(", because ").append(why).append('.');
+        if (result.cut() != Cut.NONE && last != null && resumeFrom <= last) {
+            s.append(" Search the rest by naming pages, for example \"").append(fileName).append("#p").append(resumeFrom).append('-')
+                    .append(last).append("\".");
+        }
+        return s.toString();
+    }
+
+    /** {@code 64 MB}, or the exact bytes below one megabyte. */
+    static String bytesText(long bytes) {
+        long mb = 1024L * 1024;
+        if (bytes < mb) {
+            return bytes + " bytes";
+        }
+        return bytes % mb == 0 ? bytes / mb + " MB" : String.format(Locale.ROOT, "%.1f MB", (double) bytes / mb);
     }
 
     // --- large documents ---

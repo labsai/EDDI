@@ -1,0 +1,566 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.search;
+
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.documents.DocumentParts;
+import ai.labs.eddi.engine.documents.DocumentParts.TextPartRef;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Cut;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Mode;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.PageSpan;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Passage;
+import ai.labs.eddi.modules.ingestion.extract.document.Block;
+import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
+import ai.labs.eddi.utils.LogSanitizer;
+import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.IntFunction;
+
+/**
+ * Lexical search of one document: BM25 over its text, one passage per page.
+ * <p>
+ * <b>Where the text comes from.</b> For a document a background job has read,
+ * from the job's {@code TEXT_PART}s, opened one at a time as streams and read a
+ * block at a time ({@link #searchStored}); the PDF is never opened. For a small
+ * document no job has read, from the text blocks the caller extracted within
+ * the existing extraction limits ({@link #searchBlocks}).
+ * <p>
+ * <b>Nothing is persisted, and no text is held.</b> Only the current page's
+ * text is held while it is read; what is kept per page is the count of each
+ * query word, the page's length and — for a page that matches — a short
+ * snippet. Scores are computed once every page has been seen, because BM25
+ * weighs a word by how many pages contain it.
+ * <p>
+ * <b>Bounded.</b> The stored bytes one search reads are capped
+ * ({@code eddi.documents.search.max-scan-bytes}): a part that would pass the
+ * cap is not opened, and the result says which pages were searched. A query
+ * holds at most {@value #MAX_TERMS} distinct words.
+ * <p>
+ * <b>Document text is data.</b> Snippets go to the model behind the tool's data
+ * header; nothing from the document or the query reaches a log or a metric tag.
+ * <p>
+ * Stateless: one instance serves every conversation; access is the store's,
+ * decided by the conversation id every read passes.
+ *
+ * @since 6.8.0
+ */
+@ApplicationScoped
+public class LexicalDocumentSearch {
+
+    private static final Logger LOGGER = Logger.getLogger(LexicalDocumentSearch.class);
+
+    /** Searches run, by {@code mode} ({@code lexical}, later {@code semantic}). */
+    public static final String METER_SEARCH = "eddi.document.search";
+
+    /** The most characters a query may have. */
+    public static final int MAX_QUERY_CHARS = 500;
+
+    /** The most passages one search returns. */
+    public static final int MAX_RESULTS = 20;
+
+    /** The most distinct words of a query that are searched for. */
+    public static final int MAX_TERMS = 32;
+
+    /** Characters of a snippet, before the ellipses. */
+    static final int SNIPPET_CHARS = 240;
+
+    /** Characters of context shown before the first matched word. */
+    static final int SNIPPET_LEAD = 60;
+
+    /**
+     * Pages that match and are kept for ranking; beyond, pages are counted only.
+     */
+    static final int MAX_CANDIDATES = 50_000;
+
+    /** BM25 term-frequency saturation. */
+    static final double K1 = 1.2;
+
+    /** BM25 length normalisation. */
+    static final double B = 0.75;
+
+    private final MeterRegistry meterRegistry;
+
+    /**
+     * @param meterRegistry
+     *            where {@value #METER_SEARCH} is counted; {@code null} counts
+     *            nothing
+     */
+    @Inject
+    public LexicalDocumentSearch(MeterRegistry meterRegistry) {
+        this.meterRegistry = meterRegistry;
+    }
+
+    // ------------------------------------------------------------------ the two
+    // sources
+
+    /**
+     * Searches the text parts a background job stored for {@code rootRef}, read as
+     * {@code conversationId}, in page order. A page covered by two parts (the
+     * window size changed between runs) is read from the first. Parts are opened
+     * one at a time; one whose stored size would take the bytes read past
+     * {@code maxScanBytes} is not opened, and the search ends there.
+     *
+     * @param within
+     *            the pages to search; {@code null} for all
+     * @param labels
+     *            names the unit of a page, or {@code null}
+     * @throws AttachmentStoreException
+     *             when the conversation may not read the root
+     */
+    public DocumentSearchResult searchStored(IAttachmentStore store, String rootRef, String conversationId, String query, PageSpan within,
+                                             long maxScanBytes, int maxResults, IntFunction<String> labels)
+            throws AttachmentStoreException {
+        List<String> terms = terms(query);
+        int lo = within != null ? within.from() : 1;
+        int hi = within != null ? within.to() : Integer.MAX_VALUE;
+        Scorer scorer = new Scorer(terms);
+        Pages pages = new Pages(scorer);
+        List<PageSpan> searched = new ArrayList<>();
+        long scanned = 0;
+        Cut cut = Cut.NONE;
+        int next = lo;
+        for (TextPartRef part : DocumentParts.textParts(store, rootRef, conversationId)) {
+            if (part.firstPage() > hi) {
+                break;
+            }
+            if (part.lastPage() < next) {
+                continue;
+            }
+            int from = Math.max(next, part.firstPage());
+            int to = Math.min(part.lastPage(), hi);
+            if (part.sizeBytes() < 0 || scanned + part.sizeBytes() > maxScanBytes) {
+                cut = Cut.SCAN_LIMIT;
+                break;
+            }
+            pages.restrict(from, to);
+            Counting in = null;
+            try {
+                in = new Counting(store.open(part.storageRef(), conversationId), maxScanBytes - scanned);
+                boolean read = DocumentParts.readText(in, part, pages::append);
+                pages.flush();
+                scanned += in.count;
+                if (read) {
+                    searched.add(new PageSpan(from, to));
+                    next = to + 1;
+                }
+            } catch (ScanLimitReached e) {
+                // The part was larger than it said: what was read completely counts.
+                scanned += in.count;
+                pages.discard();
+                if (pages.lastFlushed >= from) {
+                    searched.add(new PageSpan(from, pages.lastFlushed));
+                }
+                cut = Cut.SCAN_LIMIT;
+                break;
+            } catch (IOException | AttachmentStoreException | RuntimeException e) {
+                // An unreadable part is a gap, not a failed search; its pages are not
+                // reported as searched.
+                if (in != null) {
+                    scanned += in.count;
+                }
+                pages.discard();
+                LOGGER.debugf("A document's text part could not be searched: %s", LogSanitizer.sanitize(e.getClass().getSimpleName()));
+            } finally {
+                close(in);
+            }
+            if (next > hi) {
+                break;
+            }
+        }
+        return finish(scorer, terms, maxResults, merged(searched), scanned, cut, labels);
+    }
+
+    /**
+     * Searches text the caller extracted inline (a document no job has read), one
+     * passage per page; notes and other blocks are skipped.
+     *
+     * @param searched
+     *            the pages the blocks cover, as the caller read them
+     * @param cut
+     *            {@link Cut#EXTRACTION_LIMIT} when the read stopped early
+     */
+    public DocumentSearchResult searchBlocks(List<Block> blocks, String query, PageSpan searched, Cut cut, int maxResults,
+                                             IntFunction<String> labels) {
+        List<String> terms = terms(query);
+        Scorer scorer = new Scorer(terms);
+        Pages pages = new Pages(scorer);
+        if (searched != null) {
+            pages.restrict(searched.from(), searched.to());
+        }
+        for (Block block : blocks) {
+            if (block instanceof TextBlock text && text.text() != null) {
+                pages.append(text.page(), text.text());
+            }
+        }
+        pages.flush();
+        return finish(scorer, terms, maxResults, searched != null ? List.of(searched) : List.of(), 0, cut != null ? cut : Cut.NONE, labels);
+    }
+
+    private DocumentSearchResult finish(Scorer scorer, List<String> terms, int maxResults, List<PageSpan> searched, long scanned, Cut cut,
+                                        IntFunction<String> labels) {
+        int limit = Math.clamp(maxResults, 1, MAX_RESULTS);
+        List<Passage> passages = new ArrayList<>();
+        List<Scored> ranked = scorer.ranked();
+        for (Scored hit : ranked.subList(0, Math.min(limit, ranked.size()))) {
+            String label = labels != null ? labels.apply(hit.page()) : null;
+            passages.add(new Passage(new PageSpan(hit.page(), hit.page()), label, hit.snippet(), hit.score()));
+        }
+        if (meterRegistry != null) {
+            meterRegistry.counter(METER_SEARCH, "mode", Mode.LEXICAL.tag()).increment();
+        }
+        return new DocumentSearchResult(Mode.LEXICAL, terms, passages, ranked.size(), searched, scanned, cut);
+    }
+
+    // ------------------------------------------------------------------ words
+
+    /**
+     * The distinct words of a query, lower-cased, in the order written, at most
+     * {@value #MAX_TERMS}.
+     */
+    public static List<String> terms(String query) {
+        Set<String> terms = new LinkedHashSet<>();
+        if (query != null) {
+            tokens(query, (start, end, token) -> {
+                if (terms.size() < MAX_TERMS) {
+                    terms.add(token);
+                }
+            });
+        }
+        return List.copyOf(terms);
+    }
+
+    /** Receives one word of a text. */
+    @FunctionalInterface
+    interface TokenSink {
+        void token(int start, int end, String token);
+    }
+
+    /**
+     * The words of a text: runs of letters and digits, lower-cased. A word of one
+     * character counts only when it is a digit or an ideograph, so the letters left
+     * of a contraction or an initial do not match everywhere.
+     */
+    static void tokens(CharSequence text, TokenSink sink) {
+        int length = text.length();
+        int i = 0;
+        StringBuilder token = new StringBuilder();
+        while (i < length) {
+            int cp = Character.codePointAt(text, i);
+            if (!Character.isLetterOrDigit(cp)) {
+                i += Character.charCount(cp);
+                continue;
+            }
+            int start = i;
+            token.setLength(0);
+            int count = 0;
+            boolean single = true;
+            while (i < length) {
+                cp = Character.codePointAt(text, i);
+                if (!Character.isLetterOrDigit(cp)) {
+                    break;
+                }
+                token.appendCodePoint(Character.toLowerCase(cp));
+                single = count == 0 && (Character.isDigit(cp) || Character.isIdeographic(cp));
+                count++;
+                i += Character.charCount(cp);
+            }
+            if (count > 1 || single) {
+                sink.token(start, i, token.toString().toLowerCase(Locale.ROOT));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ scoring
+
+    /** A ranked page. */
+    record Scored(int page, double score, String snippet) {
+    }
+
+    /** One page that matched: what ranking it needs, and its snippet. */
+    private record Candidate(int page, int[] tf, int length, String snippet) {
+    }
+
+    /**
+     * Collects per-page statistics; ranks once every page is in.
+     */
+    static final class Scorer {
+        private final List<String> terms;
+        private final int[] df;
+        private final List<Candidate> candidates = new ArrayList<>();
+        private long pages;
+        private long totalLength;
+
+        Scorer(List<String> terms) {
+            this.terms = terms;
+            this.df = new int[terms.size()];
+        }
+
+        void addPage(int page, CharSequence text) {
+            int[] tf = new int[terms.size()];
+            int[] length = {0};
+            List<int[]> matches = new ArrayList<>();
+            tokens(text, (start, end, token) -> {
+                length[0]++;
+                int term = terms.indexOf(token);
+                if (term >= 0) {
+                    tf[term]++;
+                    if (matches.size() < 200) {
+                        matches.add(new int[]{start, term});
+                    }
+                }
+            });
+            if (length[0] == 0) {
+                return;
+            }
+            pages++;
+            totalLength += length[0];
+            boolean hit = false;
+            for (int t = 0; t < tf.length; t++) {
+                if (tf[t] > 0) {
+                    df[t]++;
+                    hit = true;
+                }
+            }
+            if (hit && candidates.size() < MAX_CANDIDATES) {
+                candidates.add(new Candidate(page, tf, length[0], snippet(text, matches)));
+            }
+        }
+
+        /** Every page that matched, best first; ties in page order. */
+        List<Scored> ranked() {
+            if (candidates.isEmpty()) {
+                return List.of();
+            }
+            double avg = (double) totalLength / pages;
+            double[] idf = new double[df.length];
+            for (int t = 0; t < df.length; t++) {
+                idf[t] = Math.log(1 + (pages - df[t] + 0.5) / (df[t] + 0.5));
+            }
+            List<Scored> scored = new ArrayList<>(candidates.size());
+            for (Candidate c : candidates) {
+                double score = 0;
+                for (int t = 0; t < c.tf().length; t++) {
+                    if (c.tf()[t] > 0) {
+                        double tf = c.tf()[t];
+                        score += idf[t] * tf * (K1 + 1) / (tf + K1 * (1 - B + B * c.length() / avg));
+                    }
+                }
+                scored.add(new Scored(c.page(), score, c.snippet()));
+            }
+            scored.sort(Comparator.comparingDouble(Scored::score).reversed().thenComparingInt(Scored::page));
+            return scored;
+        }
+    }
+
+    /**
+     * A snippet of {@value #SNIPPET_CHARS} characters around the place where the
+     * most different query words are close together; the first such place wins.
+     */
+    static String snippet(CharSequence text, List<int[]> matches) {
+        int best = matches.isEmpty() ? 0 : matches.get(0)[0];
+        int bestDistinct = 0;
+        for (int i = 0; i < matches.size(); i++) {
+            int start = matches.get(i)[0];
+            Set<Integer> distinct = new HashSet<>();
+            for (int j = i; j < matches.size() && matches.get(j)[0] < start + SNIPPET_CHARS - SNIPPET_LEAD; j++) {
+                distinct.add(matches.get(j)[1]);
+            }
+            if (distinct.size() > bestDistinct) {
+                bestDistinct = distinct.size();
+                best = start;
+            }
+        }
+        int from = Math.max(0, best - SNIPPET_LEAD);
+        int to = Math.min(text.length(), from + SNIPPET_CHARS);
+        if (from > 0 && Character.isLowSurrogate(text.charAt(from))) {
+            from++;
+        }
+        if (to < text.length() && to > 0 && Character.isHighSurrogate(text.charAt(to - 1))) {
+            to--;
+        }
+        String cleaned = clean(text.subSequence(from, to));
+        return (from > 0 ? "…" : "") + cleaned + (to < text.length() ? "…" : "");
+    }
+
+    /**
+     * One line of text: whitespace and control characters become single spaces, and
+     * the markers the tools frame document text with are broken up, so a snippet
+     * cannot pretend to end the data.
+     */
+    static String clean(CharSequence raw) {
+        StringBuilder out = new StringBuilder(raw.length());
+        boolean space = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (Character.isWhitespace(c) || Character.isISOControl(c) || Character.getType(c) == Character.FORMAT) {
+                space = !out.isEmpty();
+                continue;
+            }
+            if (space) {
+                out.append(' ');
+                space = false;
+            }
+            out.append(c);
+        }
+        return out.toString().replace("<<<", "< < <").replace(">>>", "> > >").replace("\"", "'");
+    }
+
+    // ------------------------------------------------------------------ pages
+
+    /**
+     * Gathers the text of the current page and hands each finished page to the
+     * scorer; only pages inside the current range are kept.
+     */
+    static final class Pages {
+        private final Scorer scorer;
+        private final StringBuilder text = new StringBuilder();
+        private int current = -1;
+        private int from = 1;
+        private int to = Integer.MAX_VALUE;
+        /** The last page handed to the scorer, or -1. */
+        int lastFlushed = -1;
+
+        Pages(Scorer scorer) {
+            this.scorer = scorer;
+        }
+
+        void restrict(int from, int to) {
+            this.from = from;
+            this.to = to;
+        }
+
+        void append(int page, String blockText) {
+            if (page < from || page > to) {
+                return;
+            }
+            if (page != current) {
+                flush();
+                current = page;
+            }
+            if (!text.isEmpty()) {
+                text.append('\n');
+            }
+            text.append(blockText);
+        }
+
+        void flush() {
+            if (current > 0) {
+                scorer.addPage(current, text);
+                lastFlushed = current;
+            }
+            discard();
+        }
+
+        void discard() {
+            text.setLength(0);
+            current = -1;
+        }
+    }
+
+    /** Spans in page order, contiguous ones joined. */
+    static List<PageSpan> merged(List<PageSpan> spans) {
+        List<PageSpan> sorted = new ArrayList<>(spans);
+        sorted.sort(Comparator.comparingInt(PageSpan::from));
+        List<PageSpan> out = new ArrayList<>();
+        for (PageSpan span : sorted) {
+            if (!out.isEmpty() && out.getLast().to() + 1 >= span.from()) {
+                PageSpan last = out.removeLast();
+                out.add(new PageSpan(last.from(), Math.max(last.to(), span.to())));
+            } else {
+                out.add(span);
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ the byte
+    // cap
+
+    /** Thrown by {@link Counting} when a read would pass the scan cap. */
+    static final class ScanLimitReached extends IOException {
+        ScanLimitReached() {
+            super("The scan limit was reached");
+        }
+    }
+
+    /**
+     * Counts the bytes read and refuses to read past a limit: the stored size a
+     * part claims decides whether it is opened, this decides how much of it is
+     * read.
+     */
+    static final class Counting extends FilterInputStream {
+        private final long limit;
+        long count;
+
+        Counting(InputStream in, long limit) {
+            super(in);
+            this.limit = limit;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0 && count >= limit) {
+                throw new ScanLimitReached();
+            }
+            if (b >= 0) {
+                count++;
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            if (length == 0) {
+                return 0;
+            }
+            long room = limit - count;
+            if (room <= 0) {
+                // Past the limit only if there is more to read.
+                if (super.read() < 0) {
+                    return -1;
+                }
+                throw new ScanLimitReached();
+            }
+            int n = super.read(buffer, offset, (int) Math.min(length, room));
+            if (n > 0) {
+                count += n;
+            }
+            return n;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            long skipped = super.skip(Math.min(n, Math.max(0, limit - count)));
+            count += skipped;
+            return skipped;
+        }
+    }
+
+    private static void close(InputStream in) {
+        if (in == null) {
+            return;
+        }
+        try {
+            in.close();
+        } catch (IOException e) {
+            LOGGER.debugf("A document's text part could not be closed: %s", LogSanitizer.sanitize(e.getClass().getSimpleName()));
+        }
+    }
+}

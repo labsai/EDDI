@@ -438,6 +438,57 @@ public class DocumentSettings {
         }
     }
 
+    // --- WP-4.4b: lexical searchDocument ---
+
+    /** Most {@code searchDocument} calls one LLM task may make in one turn. */
+    public static final String TOOLS_MAX_SEARCHES_PER_TURN = "eddi.documents.tools.max-searches-per-turn";
+
+    /** {@link #TOOLS_MAX_SEARCHES_PER_TURN} unless set. */
+    public static final int DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN = 5;
+
+    /** The most stored bytes one {@code searchDocument} call reads. */
+    public static final String SEARCH_MAX_SCAN_BYTES = "eddi.documents.search.max-scan-bytes";
+
+    /** {@link #SEARCH_MAX_SCAN_BYTES} unless set: 64 MiB. */
+    public static final long DEFAULT_SEARCH_MAX_SCAN_BYTES = 67_108_864L;
+
+    /**
+     * {@link #TOOLS_MAX_SEARCHES_PER_TURN}. A CDI instance reads the deployment's
+     * configuration on every call, and a value that is not a positive number falls
+     * back to the default; explicit settings ({@link #of}, {@link #none}) return
+     * the default.
+     */
+    public int toolsMaxSearchesPerTurn() {
+        if (bounds != null) {
+            return DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TOOLS_MAX_SEARCHES_PER_TURN, Integer.class).filter(calls -> calls > 0)
+                    .orElse(DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN;
+        }
+    }
+
+    /**
+     * {@link #SEARCH_MAX_SCAN_BYTES}: a search reads stored text until the next
+     * part would take it past this, then reports the pages it covered. A CDI
+     * instance reads the deployment's configuration on every call, and a value that
+     * is not a positive number falls back to the default; explicit settings return
+     * the default.
+     */
+    public long searchMaxScanBytes() {
+        if (bounds != null) {
+            return DEFAULT_SEARCH_MAX_SCAN_BYTES;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(SEARCH_MAX_SCAN_BYTES, Long.class).filter(bytes -> bytes > 0)
+                    .orElse(DEFAULT_SEARCH_MAX_SCAN_BYTES);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_SEARCH_MAX_SCAN_BYTES;
+        }
+    }
+
     // --- WP-4.3a: background document jobs ---
 
     /**

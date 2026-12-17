@@ -1,0 +1,336 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.tools.impl;
+
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.DocumentParts;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.job.DocumentJobService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.WindowPart;
+import ai.labs.eddi.modules.ingestion.extract.document.Block;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
+import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
+import ai.labs.eddi.modules.llm.tools.TurnCounter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * WP-4.4b: {@code searchDocument} — lexical search over a job's stored text or,
+ * for a small document no job has read, over text extracted in the turn; only
+ * for files of the conversation's listing; capped per turn and per scan.
+ */
+@DisplayName("DocumentTools — searchDocument")
+class DocumentToolsSearchTest {
+
+    private static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
+    private static final String STRANGER = "64b7f0c2a1d3e4f5a6b7c8ff";
+    private static final String BOOK = "6560a1b2c3d4e5f6a7b8c9d0";
+    private static final String OTHER = "6560a1b2c3d4e5f6a7b8c9ee";
+    /** Smaller than any PDF: every fixture is "too large to load". */
+    private static final long TINY_GUARD = 100;
+    private static final Instant NOW = Instant.parse("2026-12-17T10:00:00Z");
+
+    private InMemoryAttachmentStore store;
+    private DocumentStructureService structure;
+    private DocumentJobService jobs;
+    private ConversationMemory memory;
+    private SimpleMeterRegistry registry;
+
+    @BeforeEach
+    void setUp() {
+        store = spy(new InMemoryAttachmentStore().put(BOOK, "book.pdf", "application/pdf", PdfFixtures.plain(20), CONV)
+                .put(OTHER, "other.pdf", "application/pdf", PdfFixtures.plain(3), STRANGER));
+        structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
+        jobs = mock(DocumentJobService.class);
+        when(jobs.statusOfRoot(BOOK)).thenReturn(List.of());
+        when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(job(State.QUEUED), null, null));
+        registry = new SimpleMeterRegistry();
+        memory = new ConversationMemory(CONV, "agent-a", 1, "user-1");
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "book.pdf", 1, BOOK))));
+    }
+
+    private static DocumentJob job(State state) {
+        return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, CONV, BOOK, DocumentProcessing.STAGES, "h", state,
+                new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, new Progress(4, List.of(), 0, 12, 0.0), null, NOW, NOW);
+    }
+
+    private DocumentTools tools(long guard, long maxScanBytes) {
+        return new DocumentTools(memory, store, structure, new AttachmentTextExtractor(50_000), SplitConfig.defaults(),
+                TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + "t"), 10)
+                .withLargeDocuments(new DocumentProcessing(() -> jobs, () -> store, () -> 50), EffectiveDocumentsConfig.defaults().large(), guard)
+                .withSearch(new LexicalDocumentSearch(registry), TurnCounter.onStep(memory, DocumentTools.KEY_SEARCHES_PREFIX + "t"), 5,
+                        maxScanBytes);
+    }
+
+    private DocumentTools ordinary() {
+        return tools(DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES, DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES);
+    }
+
+    private DocumentTools large() {
+        return tools(TINY_GUARD, DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES);
+    }
+
+    /** One stored text part, page first+i holding texts[i]. */
+    private void window(int first, String... texts) throws AttachmentStoreException {
+        int last = first + texts.length - 1;
+        List<Block> blocks = new ArrayList<>();
+        for (int i = 0; i < texts.length; i++) {
+            blocks.add(new TextBlock(first + i, 10f, 0, texts[i], false));
+        }
+        store.storeDerived(DocumentParts.encodeText(new WindowPart(first, last, new int[texts.length], List.of(), false, List.of(), blocks, false)),
+                DocumentParts.MIME, DocumentParts.textFileName(first, last),
+                Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(first, last)), CONV);
+    }
+
+    /** Pages 1-12 stored as three windows; "torque" on page 7 and 11. */
+    private void stored() throws AttachmentStoreException {
+        store.setPageCount(BOOK, 12);
+        window(1, "intro", "contents", "pump", "pump", "valve", "valve");
+        window(7, "torque settings for the pump", "bolts", "bolts", "gasket", "torque again", "index");
+    }
+
+    @Nested
+    @DisplayName("a small document no job has read")
+    class Inline {
+
+        @Test
+        @DisplayName("is searched in the turn: the page with the word ranks first, every page is covered, the text is labelled data")
+        void searched() {
+            String answer = ordinary().searchDocument("book.pdf", "17", null);
+
+            assertTrue(answer.startsWith("Lexical search of 'book.pdf' for: 17. It matches these words, not their meaning."), answer);
+            assertTrue(answer.contains("Searched pages 1–20 of 20."), answer);
+            assertTrue(answer.contains(DocumentTools.DATA_HEADER + " (passages)\n1. p17-17"), answer);
+            assertTrue(answer.contains("readDocumentUnit(\"book.pdf\", \"p17-17\")"), answer);
+            assertTrue(answer.contains("\"book.pdf#p17-17\""), answer);
+        }
+
+        @Test
+        @DisplayName("a page range named with the file narrows the search")
+        void range() {
+            String answer = ordinary().searchDocument("book.pdf#p3-4", "page", 20);
+
+            assertTrue(answer.contains("Searched pages 3–4 of 20."), answer);
+            assertTrue(answer.contains("1. p3-3") && answer.contains("2. p4-4"), answer);
+            assertFalse(answer.contains("3. p"), answer);
+        }
+
+        @Test
+        @DisplayName("an ordinary document never asks for a background job")
+        void noJob() {
+            ordinary().searchDocument("book.pdf", "page", null);
+
+            verify(jobs, never()).request(any());
+        }
+    }
+
+    @Nested
+    @DisplayName("a document a background job has read")
+    class Stored {
+
+        @Test
+        @DisplayName("is searched from the stored text; the PDF is never loaded or opened")
+        void fromParts() throws Exception {
+            stored();
+            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.READY)));
+            clearInvocations(store);
+
+            String answer = large().searchDocument("book.pdf", "torque settings", null);
+
+            assertTrue(answer.contains("Searched pages 1–12 of 12."), answer);
+            assertTrue(answer.contains("1. p7-7"), answer);
+            assertFalse(answer.contains("Processing:"), answer);
+            verify(store, never()).load(eq(BOOK), any());
+            verify(store, never()).open(eq(BOOK), any());
+        }
+
+        @Test
+        @DisplayName("while the job is still reading: the pages read so far, and where processing stands")
+        void partlyRead() throws Exception {
+            store.setPageCount(BOOK, 12);
+            window(1, "torque", "x", "y", "z");
+            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING)));
+
+            String answer = large().searchDocument("book.pdf", "torque", null);
+
+            assertTrue(answer.contains("Partial search: searched pages 1–4 of 12, because the rest has not been read yet."), answer);
+            assertTrue(answer.contains("\nProcessing: "), answer);
+            verify(jobs, never()).request(any());
+        }
+
+        @Test
+        @DisplayName("the scan cap: a partial search names the pages searched and how to search the rest")
+        void scanCap() throws Exception {
+            stored();
+            long firstPart = store.listDerived(BOOK, Derivation.Kind.TEXT_PART, CONV).stream()
+                    .filter(a -> a.filename().equals(DocumentParts.textFileName(1, 6))).findFirst().orElseThrow().sizeBytes();
+
+            String answer = tools(TINY_GUARD, firstPart + 1).searchDocument("book.pdf", "torque", null);
+
+            assertTrue(answer.contains("Partial search: searched pages 1–6 of 12, because one search reads at most " + (firstPart + 1)
+                    + " bytes of stored text. Search the rest by naming pages, for example \"book.pdf#p7-12\"."), answer);
+            assertTrue(answer.contains("No searched page contains any of these words."), answer);
+        }
+
+        @Test
+        @DisplayName("maxResults defaults to 5 and is clamped to 20")
+        void maxResults() throws Exception {
+            store.setPageCount(BOOK, 30);
+            String[] texts = new String[30];
+            Arrays.fill(texts, "bolt");
+            window(1, texts);
+
+            String five = large().searchDocument("book.pdf", "bolt", null);
+            String twenty = large().searchDocument("book.pdf", "bolt", 500);
+
+            assertTrue(five.contains("30 pages match; the best 5 follow") && five.contains("\n5. p5-5") && !five.contains("\n6. p"), five);
+            assertTrue(twenty.contains("the best 20 follow") && twenty.contains("\n20. p20-20") && !twenty.contains("\n21. p"), twenty);
+        }
+    }
+
+    @Nested
+    @DisplayName("a document too large to load that no job has read")
+    class NotRead {
+
+        @Test
+        @DisplayName("asks for the job and says so; the file is never loaded")
+        void requests() throws Exception {
+            String answer = large().searchDocument("book.pdf", "torque", null);
+
+            assertTrue(answer.contains("its text has not been read yet"), answer);
+            verify(jobs).request(any());
+            verify(store, never()).load(eq(BOOK), any());
+            verify(store, never()).open(eq(BOOK), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("what can be searched")
+    class Access {
+
+        @Test
+        @DisplayName("a file of another conversation is not found, and nothing of it is read")
+        void otherConversation() throws Exception {
+            String answer = ordinary().searchDocument("other.pdf", "page", null);
+
+            assertTrue(answer.startsWith("No file named 'other.pdf' was found"), answer);
+            verify(store, never()).listDerived(eq(OTHER), any(), any());
+            verify(store, never()).load(eq(OTHER), any());
+        }
+
+        @Test
+        @DisplayName("a file an input guardrail withheld is not searchable")
+        void withheld() throws Exception {
+            stored();
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+            memory.startNextStep();
+            clearInvocations(store);
+
+            String answer = large().searchDocument("book.pdf", "torque", null);
+
+            assertTrue(answer.startsWith("No file named 'book.pdf' was found"), answer);
+            verify(store, never()).listDerived(eq(BOOK), any(), any());
+            verify(store, never()).open(any(), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("limits")
+    class Limits {
+
+        private int count() {
+            IData<Object> data = memory.getCurrentStep().getData(DocumentTools.KEY_SEARCHES_PREFIX + "t");
+            return data == null ? 0 : ((Number) data.getResult()).intValue();
+        }
+
+        @Test
+        @DisplayName("at most max-searches-per-turn searches per task and turn, counted on the step across tool instances")
+        void perTurn() throws Exception {
+            stored();
+            for (int i = 0; i < 5; i++) {
+                assertTrue(large().searchDocument("book.pdf", "torque", null).startsWith("Lexical search"));
+            }
+            clearInvocations(store);
+
+            String sixth = large().searchDocument("book.pdf", "torque", null);
+
+            assertEquals("Not searched: at most 5 document searches can be made per turn. Answer with what you have, "
+                    + "or search again on the next turn.", sixth);
+            verify(store, never()).listDerived(any(), any(), any());
+            assertEquals(5, count());
+        }
+
+        @Test
+        @DisplayName("a query over 500 characters, a blank one and one without words are refused and not counted")
+        void queries() {
+            assertTrue(ordinary().searchDocument("book.pdf", "a".repeat(501), null).startsWith("Not searched: the query has 501 characters"));
+            assertTrue(ordinary().searchDocument("book.pdf", "  ", null).startsWith("Not searched: give the words"));
+            assertTrue(ordinary().searchDocument("book.pdf", "?! -", null).startsWith("Not searched: the query has no words"));
+            assertEquals(0, count());
+            assertTrue(ordinary().searchDocument("book.pdf", "a".repeat(500), null).startsWith("Lexical search"));
+        }
+
+        @Test
+        @DisplayName("each search is counted on eddi.document.search{mode=lexical}")
+        void meter() {
+            ordinary().searchDocument("book.pdf", "page", null);
+
+            assertEquals(1.0, registry.get(LexicalDocumentSearch.METER_SEARCH).tags("mode", "lexical").counter().count());
+        }
+
+        @Test
+        @DisplayName("the processing state of a partly read document is recorded on the step")
+        void statusRecorded() throws Exception {
+            store.setPageCount(BOOK, 12);
+            window(1, "torque");
+            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING)));
+
+            large().searchDocument("book.pdf", "torque", null);
+
+            IData<List<?>> rows = memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_PROCESSING.key());
+            assertEquals("running", ((Map<?, ?>) rows.getResult().getFirst()).get("state"));
+        }
+    }
+}
