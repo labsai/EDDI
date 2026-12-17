@@ -6014,7 +6014,7 @@ export const backupSyncHandlers = [
     });
   }),
 
-  http.put("*/channelstore/channels/:id/email-roles", async ({ request }) => {
+  http.put("*/channelstore/channels/:id/email-roles", async ({ request, params }) => {
     const change = (await request.json()) as {
       expectedVersion: number;
       senderRoles: { role: string; senders: string[] }[];

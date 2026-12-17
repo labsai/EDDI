@@ -82,7 +82,7 @@ class SendMailToolTest {
      */
     String asApproved(ToolExecutionRequest approved, String fingerprint, boolean amended, ToolExecutionRequest running) {
         var binding = new ApprovedCallScope.ApprovedCall("sendMail", approved.id(), approved.arguments(), fingerprint, amended);
-        return ApprovedCallScope.run(null, CONVERSATION, binding, () -> ApprovedCallScope.inConversation(CONVERSATION,
+        return ApprovedCallScope.run(null, CONVERSATION, null, binding, true, () -> ApprovedCallScope.inConversation(CONVERSATION,
                 () -> tool.execute(running, null)));
     }
 

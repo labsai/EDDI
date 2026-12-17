@@ -106,6 +106,13 @@ public class EmailControl {
         this.rolePolicies = rolePolicies;
     }
 
+    public EmailControl(List<SenderRole> senderRoles, Map<String, RolePolicy> rolePolicies, SendOut sendOut, List<String> internalDomains) {
+        this.senderRoles = senderRoles;
+        this.rolePolicies = rolePolicies;
+        this.sendOut = sendOut;
+        this.internalDomains = internalDomains;
+    }
+
     /**
      * A copy of this control with the roles and policies of {@code roles} (which
      * may be {@code null}: none), every other setting kept — so an edit of the
