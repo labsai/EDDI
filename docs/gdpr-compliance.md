@@ -521,7 +521,7 @@ How it holds:
    delete's to remove). A tombstone
    that cannot be written fails the step `erasureTombstone`. On MongoDB every read
    and write of these collections goes to the primary with majority read and write
-   concern, whatever the client's `nearest()` default: a lagging secondary must never
+   concern, named explicitly rather than left to the client default: a lagging secondary must never
    answer "not erased".
 2. **Guarded writes.** A writer asks before writing (`beforeWrite`) and does not store
    the row — an alert then fires without its value or excerpt — when the row's

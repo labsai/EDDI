@@ -121,8 +121,10 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
 
     /**
      * The same collections read with {@link ReadPreference#primary()}. The client
-     * default is {@code nearest()} (PersistenceModule), which can serve a lagging
-     * secondary. Indexes are not re-ensured: the source already did.
+     * default is primary too (PersistenceModule); callers that must see the latest
+     * write ask for this view explicitly, so they keep doing so if a default or a
+     * store ever reads from a secondary. Indexes are not re-ensured: the source
+     * already did.
      */
     @Override
     public IResourceStorage<T> primaryReads() {
