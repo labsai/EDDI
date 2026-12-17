@@ -959,14 +959,8 @@ public class AuditLedgerService implements UserErasureParticipant {
             for (int attempt = 0; attempt < MAX_PREWARM_ATTEMPTS; attempt++) {
                 long epoch = evictionEpoch.get();
                 long seed = seedSequence(conversationId);
-                sequenceLock.readLock().lock();
-                try {
-                    if (evictionEpoch.get() == epoch) {
-                        conversationSequences.computeIfAbsent(conversationId, id -> new AtomicLong(seed));
-                        return;
-                    }
-                } finally {
-                    sequenceLock.readLock().unlock();
+                if (installSeedIfNoEviction(conversationId, epoch, seed)) {
+                    return;
                 }
             }
             // Left unseeded: nextSequence re-seeds under the read lock, where no eviction
@@ -976,6 +970,26 @@ public class AuditLedgerService implements UserErasureParticipant {
             // records the entry as UNSEQUENCED rather than guessing a position.
             LOGGER.warnv("Could not pre-seed audit sequence for conversation {0}: {1}", sanitize(conversationId), e.getMessage());
         }
+    }
+
+    /**
+     * Installs {@code seed} as the conversation's counter, under the read lock that
+     * eviction's write lock excludes, unless an eviction pass ran since
+     * {@code epoch} was read. Returns whether the epoch was unchanged (the counter
+     * is then present, installed here or by a racing submitter).
+     */
+    private boolean installSeedIfNoEviction(String conversationId, long epoch, long seed) {
+        boolean unchanged;
+        sequenceLock.readLock().lock();
+        try {
+            unchanged = evictionEpoch.get() == epoch;
+            if (unchanged) {
+                conversationSequences.computeIfAbsent(conversationId, id -> new AtomicLong(seed));
+            }
+        } finally {
+            sequenceLock.readLock().unlock();
+        }
+        return unchanged;
     }
 
     /**
