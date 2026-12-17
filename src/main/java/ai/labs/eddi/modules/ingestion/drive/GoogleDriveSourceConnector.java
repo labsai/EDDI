@@ -353,15 +353,6 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         boolean complete = walk.complete();
         String incompleteReason = walk.incompleteReason();
 
-        if (outOfScope.stream().anyMatch(listing.directFolders::contains)) {
-            // A folder reached first through a shortcut, then listed in the drive itself
-            // — on the same page or a later one. Its emptiness was dismissed as a
-            // target elsewhere, but a folder of this drive that answers from another
-            // one was moved out during the run, and what it held is not known to be gone.
-            complete = false;
-            incompleteReason = "a folder of the drive moved to another drive during the listing";
-        }
-
         if (stopReason == StopReason.COMPLETED && context.isCancelled()) {
             stopReason = StopReason.CANCELLED;
         } else if (stopReason == StopReason.COMPLETED && clock.get().isAfter(context.deadline())) {
@@ -579,6 +570,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     break;
                 }
             } while (pageToken != null);
+        }
+
+        if (outOfScope.stream().anyMatch(listing.directFolders::contains)) {
+            // A folder reached first through a shortcut, then listed in the drive itself
+            // — on the same page or a later one. Its emptiness was dismissed as a
+            // target elsewhere, but a folder of this drive that answers from another
+            // one was moved out during the run, and what it held is not known to be gone.
+            complete = false;
+            incompleteReason = "a folder of the drive moved to another drive during the listing";
         }
         return new Walk(stopReason, complete, incompleteReason);
     }

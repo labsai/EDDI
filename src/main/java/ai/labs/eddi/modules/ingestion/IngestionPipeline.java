@@ -569,6 +569,8 @@ public class IngestionPipeline {
         } catch (Throwable t) {
             LOGGER.errorf(t, "Ingestion failed for source '%s'", LogSanitizer.sanitize(source.getName()));
             try {
+                // What the caller reads in the run history: no driver text or SQL. The
+                // log line above has the whole failure.
                 IngestionReport report = collector.toReport(null, RagFailures.clientMessage(t), startedAt, null);
                 finish(mode, runId, sourceKey, report, IngestionRun.Status.FAILED, trigger, collector.changeFeed);
                 if (t instanceof Error error) {

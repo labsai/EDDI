@@ -637,7 +637,9 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   connection parameters, the chunking settings, the default retrieval
   parameters, and any ingestion \`sources\` (website, files, Google
   Drive, scoped by \`folders\`/\`excludeFolders\`: docs/rag.md; each has an \`id\`, optional \`cron\`; a Drive
-  source reads the change feed between full listings, \`changeFeed: false\` lists in full every run).
+  source reads the change feed between full listings: only what changed is read, and a full listing returns when the
+  feed token expires, the scope or a shortcut changed, the last listing did not finish, or every
+  \`fullRelistEveryDays\` (default 30); \`changeFeed: false\` lists in full every run).
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
