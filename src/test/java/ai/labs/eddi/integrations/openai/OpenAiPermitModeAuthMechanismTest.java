@@ -165,6 +165,28 @@ class OpenAiPermitModeAuthMechanismTest {
             assertFalse(permitMode().appliesTo(request(HttpMethod.GET, path)), path);
         }
 
+        @ParameterizedTest
+        @ValueSource(strings = {"/v1/..%2fagentstore", "/v1/..%2Fagentstore/agents", "/v1/%2Fagentstore/agents/descriptors",
+                "/v1/models/..%2f..%2fagentstore", "/v1/%2e%2e/agentstore", "/v1/%2E%2e%2fagentstore", "/v1/.%2e/agentstore",
+                "/v1/..%252fagentstore", "/v1/%252e%252e/agentstore", "/v1/..;x=1/agentstore", "/v1;x=1/models",
+                "/v1/models;x=1", "/v1/a%3Bb", "/v1//../agentstore", "/v1//models", "/v1/../agentstore", "/v1/./models",
+                "/v1/models/..", "/v1/%5c..%5cagentstore", "/v1/models\\..\\agentstore", "/v1/a%00b", "/v1/a\u0000b"})
+        void doesNotApply_toNonCanonicalSpellings(String path) {
+            // The mechanism's own check, independent of how the framework normalizes:
+            // an encoded slash, dot, semicolon, backslash, percent or NUL, a matrix
+            // parameter, an empty or a dot segment means the request may be routed
+            // somewhere other than /v1, so it is left to OIDC (fail closed).
+            assertFalse(OpenAiPermitModeAuthMechanism.isCanonical(path), path);
+            assertFalse(permitMode().appliesTo(request(HttpMethod.GET, path)), path);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/v1/models/my%20agent", "/v1/models/caf%C3%A9", "/v1/models/gpt-4o.mini", "/v1/"})
+        void applies_toCanonicalPathsWithHarmlessEncodings(String path) {
+            assertTrue(OpenAiPermitModeAuthMechanism.isCanonical(path), path);
+            assertTrue(permitMode().appliesTo(request(HttpMethod.GET, path)), path);
+        }
+
         @Test
         void doesNotApply_toAMethodThePermissionDoesNotList() {
             // PUT /v1/... falls to the authenticated catch-all, so OIDC must still run.
