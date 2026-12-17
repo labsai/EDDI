@@ -758,7 +758,7 @@ against the image's setting:
 **Measured locally, on one workload.** The product image built from this repository's
 Dockerfile, a three-member MongoDB replica set and a mock LLM that answers instantly,
 90 s warm-up and 90 s measured; G1 with the base image's ratios (4 / 10 / 20) against G1's
-own (12 / 40 / 70). Median, with the range over the rounds in brackets:
+own (12 / 40 / 70). Median, with the range over the rounds in parentheses:
 
 | Setup | Time in GC pauses | Collections per second | Longest pause | Container memory peak |
 |---|---|---|---|---|
@@ -787,6 +787,7 @@ What this establishes and what it does not:
   runs; how the heap grows towards the limit with a much larger live set was not measured.
 - With 1 CPU, G1 runs with a single worker thread; it ran without errors at 1 GB and at
   512 MB above.
+
 ### Upgrades replace the pod (no surge)
 
 With in-memory messaging the EDDI Deployment uses the **`Recreate`** strategy (Helm
