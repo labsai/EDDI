@@ -62,6 +62,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -342,7 +343,12 @@ class DocumentJobRecoveryIT extends MongoTestBase {
         DocumentJobSweeper.Result recovered = survivor.sweeper.sweep();
 
         DocumentJob done = stores.jobs().read(job.id()).orElseThrow();
-        assertEquals(1, recovered.requeued(), name);
+        // The database is shared with other tests, so only this job's own recovery is
+        // asserted:
+        // the sweep requeued at least one job, and this one was claimed again (attempt
+        // 2).
+        assertTrue(recovered.requeued() >= 1, name);
+        assertEquals(2, done.attempts(), name);
         assertEquals(State.READY, done.state(), done.reason());
         assertEquals(new Progress(WINDOWS, List.of(), 35, 35, 0.0), done.progress());
         assertEquals(35, stores.attachments().pageCount(root, conversation));
