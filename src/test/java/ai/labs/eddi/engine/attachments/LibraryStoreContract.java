@@ -49,6 +49,13 @@ public interface LibraryStoreContract {
     /** Sets the library limits. */
     void setLibraryLimits(LibraryStoreSupport.Limits limits);
 
+    /**
+     * Sets the operator's team-library limits
+     * ({@code eddi.documents.team-library.max-per-team},
+     * {@code .max-total-bytes-per-team}; {@code <= 0} disables one).
+     */
+    void setTeamLibraryLimits(long maxPerTeam, long maxTotalBytesPerTeam);
+
     /** Every {@link AttachmentRootDeleted} announced since the test started. */
     List<AttachmentRootDeleted> rootDeletions();
 
@@ -98,6 +105,8 @@ public interface LibraryStoreContract {
     String LIB_USER = "user-6aba70011a25f8be";
     String LIB_KEY = "space-tenant-6aba70011a25f8be7920e1a1";
     String LIB_OTHER_KEY = "space-tenant-6aba70011a25f8be7920e1a2";
+    String LIB_TEAM_KEY = "t.engineering.6aba70011a25f8be";
+    String LIB_OTHER_TEAM_KEY = "t.sales.6aba70011a25f8bf";
     OwnerRef LIB_MINE = new OwnerRef(OwnerScope.USER, LIB_KEY, LIB_USER);
 
     private static byte[] text(String body) {
@@ -218,7 +227,8 @@ public interface LibraryStoreContract {
         assertThrows(AttachmentStoreException.class, () -> store().promote(view, ORIGIN, LIB_MINE, meta("x")), "a view");
         assertThrows(AttachmentNotFoundException.class, () -> store().promote("6aba70011a25f8be7920eeee", ORIGIN, LIB_MINE, meta("x")));
         assertThrows(IllegalArgumentException.class,
-                () -> store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_KEY, LIB_USER), meta("x")), "no team library yet");
+                () -> store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_KEY, LIB_USER), meta("x")),
+                "a file enters a team library only through the team add (WP-5b.2)");
         assertThrows(IllegalArgumentException.class,
                 () -> store().promote(root, ORIGIN, new OwnerRef(OwnerScope.CONVERSATION, LIB_OTHER, LIB_USER), meta("x")));
         assertTrue(ownerChanges().isEmpty());
@@ -588,8 +598,6 @@ public interface LibraryStoreContract {
 
         assertThrows(AttachmentNotFoundException.class, () -> store().moveOwner(root, LIB_OTHER_KEY, LIB_MINE), "not from a key that lacks it");
         assertThrows(IllegalArgumentException.class, () -> store().moveOwner(root, LIB_KEY, LIB_MINE), "not to itself");
-        assertThrows(IllegalArgumentException.class,
-                () -> store().moveOwner(root, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_KEY, null)), "no team library yet");
         LibraryEntry moved = store().moveOwner(root, LIB_KEY, theirs);
 
         assertEquals(LIB_OTHER_KEY, moved.ownerKey());
@@ -603,6 +611,40 @@ public interface LibraryStoreContract {
         assertEquals(1, lineageRows(root));
         assertTrue(store().listByOwner(LIB_KEY, null, true, 0, 10).isEmpty());
         assertEquals(new AttachmentOwnerChanged(root, LIB_KEY, LIB_OTHER_KEY, OwnerScope.USER), ownerChanges().get(ownerChanges().size() - 1));
+    }
+
+    @Test
+    default void moveIntoATeamKeepsTheContributorAndCountsAgainstTheTeam() throws Exception {
+        String root = upload(ORIGIN, "for the team").storageRef();
+        String view = textView(root, "u1", "its view", ORIGIN).storageRef();
+        promote(root, "handbook");
+        OwnerRef team = new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null);
+
+        LibraryEntry moved = store().moveOwner(root, LIB_KEY, team);
+
+        assertEquals(OwnerScope.TEAM, moved.scope());
+        assertEquals(LIB_TEAM_KEY, moved.ownerKey());
+        assertEquals(LIB_USER, moved.contributedBy(), "the contributor is the one who saved it, not whoever moved it");
+        assertEquals(List.of(root), refs(store().listByOwner(LIB_TEAM_KEY, null, false, 0, 10)));
+        assertEquals(OwnerScope.TEAM, store().ownerOf(view, ORIGIN).scope(), "the lineage moved with it");
+        assertEquals(new AttachmentOwnerChanged(root, LIB_KEY, LIB_TEAM_KEY, OwnerScope.TEAM), ownerChanges().get(ownerChanges().size() - 1));
+        assertArrayEquals(text("for the team"), store().openLibraryRange(LIB_TEAM_KEY, root, 0, 100).readAllBytes(),
+                "read by the team's owner key");
+
+        // And on to a second team: the team's own quota applies, not the user's.
+        setLibraryLimits(new LibraryStoreSupport.Limits(0, 0, 365, 1000));
+        setTeamLibraryLimits(1, 0);
+        String second = upload(ORIGIN, "another").storageRef();
+        promote(second, "another");
+        var full = assertThrows(AttachmentQuotaExceededException.class, () -> store().moveOwner(second, LIB_KEY, team));
+        assertEquals(AttachmentQuotaExceededException.SCOPE_LIBRARY, full.getScope());
+        assertEquals(LIB_KEY, store().getLibraryEntry(LIB_KEY, second).orElseThrow().ownerKey(), "a refused move leaves it where it was");
+
+        LibraryEntry onward = store().moveOwner(root, LIB_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null));
+        assertEquals(LIB_OTHER_TEAM_KEY, onward.ownerKey());
+        assertEquals(LIB_USER, onward.contributedBy());
+        assertTrue(store().getLibraryEntry(LIB_TEAM_KEY, root).isEmpty(), "gone from the first team");
+        assertEquals(second, store().moveOwner(second, LIB_KEY, team).storageRef(), "the first team has room again");
     }
 
     private static List<String> refs(List<LibraryEntry> entries) {

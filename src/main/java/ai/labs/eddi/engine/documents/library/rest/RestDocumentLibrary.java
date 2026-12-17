@@ -4,10 +4,15 @@
  */
 package ai.labs.eddi.engine.documents.library.rest;
 
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
@@ -16,8 +21,15 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
+import ai.labs.eddi.engine.documents.library.LibraryAccessCheck;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryLimits;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryRequests;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryRequests.TeamCaller;
+import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
+import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService.InvalidSettings;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
@@ -96,6 +108,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     /** Longest file name put into a {@code Content-Disposition} header. */
     static final int MAX_FILENAME_CHARS = 200;
 
+    private static final String TEAM_SCOPE = "team";
     private static final Map<String, String> NOT_FOUND_BODY = Map.of("error", "Not found", "code", "NOT_FOUND");
     private static final Pattern RANGE = Pattern.compile("(?i)bytes=(\\d*)-(\\d*)");
     private static final Pattern UNSAFE_ASCII_FILENAME = Pattern.compile("[^\\x20-\\x7E]|[\"\\\\]");
@@ -107,25 +120,43 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     private final IConversationMemoryStore memoryStore;
     private final DocumentSettings settings;
     private final Instance<DocumentJobService> jobs;
+    /**
+     * The team-library side of a request; {@code null}: no team library (every team
+     * path is the one 404).
+     */
+    private final TeamLibraryRequests teams;
 
     @Inject
     public RestDocumentLibrary(Instance<IAttachmentStore> attachmentStore, DocumentLibraryService library, ConversationAccessGuard guard,
-            IConversationMemoryStore memoryStore, DocumentSettings settings, Instance<DocumentJobService> jobs) {
+            IConversationMemoryStore memoryStore, DocumentSettings settings, Instance<DocumentJobService> jobs, TeamLibraryRequests teams) {
         this.attachmentStore = attachmentStore;
         this.library = library;
         this.guard = guard;
         this.memoryStore = memoryStore;
         this.settings = settings;
         this.jobs = jobs;
+        this.teams = teams;
+    }
+
+    /** Without team libraries: the personal library only. */
+    public RestDocumentLibrary(Instance<IAttachmentStore> attachmentStore, DocumentLibraryService library, ConversationAccessGuard guard,
+            IConversationMemoryStore memoryStore, DocumentSettings settings, Instance<DocumentJobService> jobs) {
+        this(attachmentStore, library, guard, memoryStore, settings, jobs, null);
     }
 
     // ------------------------------------------------------------------ list
 
     @Override
-    public LibraryDocumentPage listDocuments(String scope, String query, Boolean includeRemoved, Integer offset, Integer limit) {
+    public LibraryDocumentPage listDocuments(String scope, String query, Boolean includeRemoved, Integer offset, Integer limit, String team) {
+        if (!isBlank(team)) {
+            return listTeamDocuments(team, scope, query, includeRemoved, offset, limit);
+        }
         LibraryUser user = caller();
         Scope scopeFilter = null;
         if (scope != null && !scope.isBlank()) {
+            if (TEAM_SCOPE.equalsIgnoreCase(scope.strip())) {
+                throw teamRequired();
+            }
             scopeFilter = parseScope(scope);
         }
         int from = offset == null || offset < 0 ? 0 : offset;
@@ -340,13 +371,21 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     // ------------------------------------------------------------------ one
 
     @Override
-    public LibraryDocumentView readDocument(String ref) {
+    public LibraryDocumentView readDocument(String ref, String team) {
+        if (!isBlank(team)) {
+            TeamCaller caller = teamCaller();
+            TeamSpace space = teamOf(team);
+            return teamView(caller, space, teamEntry(requireStore(), caller, space, ref, AccessLevel.VIEW));
+        }
         LibraryUser user = caller();
         return view(entryOf(requireStore(), user, ref));
     }
 
     @Override
-    public LibraryDocumentView removeDocument(String ref) {
+    public LibraryDocumentView removeDocument(String ref, String team) {
+        if (!isBlank(team)) {
+            return changeTeamDocument(ref, team, true);
+        }
         LibraryUser user = caller();
         IAttachmentStore store = requireStore();
         LibraryEntry entry = entryOf(store, user, ref);
@@ -363,7 +402,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     }
 
     @Override
-    public LibraryDocumentView restoreDocument(String ref) {
+    public LibraryDocumentView restoreDocument(String ref, String team) {
+        if (!isBlank(team)) {
+            return changeTeamDocument(ref, team, false);
+        }
         LibraryUser user = caller();
         IAttachmentStore store = requireStore();
         LibraryEntry entry = entryOf(store, user, ref);
@@ -382,16 +424,23 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     // ------------------------------------------------------------------ content
 
     @Override
-    public Response downloadDocument(String ref, String range) {
-        LibraryUser user = caller();
+    public Response downloadDocument(String ref, String range, String team) {
         IAttachmentStore store = requireStore();
-        LibraryEntry entry = entryOf(store, user, ref);
+        LibraryEntry entry;
+        if (!isBlank(team)) {
+            TeamCaller caller = teamCaller();
+            entry = teamEntry(store, caller, teamOf(team), ref, AccessLevel.VIEW);
+        } else {
+            entry = entryOf(store, caller(), ref);
+        }
         if (entry.removed()) {
             throw notFound();
         }
         long size = Math.max(0, entry.sizeBytes());
         String disposition = contentDisposition(entry.filename());
-        String ownerKey = user.ownerKey();
+        // The entry's own owner key: it was found under the caller's key or a team
+        // library the caller may read, and the read checks it again.
+        String ownerKey = entry.ownerKey();
         String storageRef = entry.storageRef();
 
         ByteRange requested = ByteRange.parse(range, size);
@@ -542,6 +591,232 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         }
     }
 
+    // ------------------------------------------------------------------ teams
+
+    /**
+     * One team library, for a member or an administrator: the same paging and
+     * filtering as the personal listing, one owner per request.
+     */
+    private LibraryDocumentPage listTeamDocuments(String team, String scope, String query, Boolean includeRemoved, Integer offset,
+                                                  Integer limit) {
+        TeamCaller caller = teamCaller();
+        TeamSpace space = teamOf(team);
+        requireTeamLevel(caller, space, AccessLevel.VIEW);
+        if (scope != null && !scope.isBlank() && !TEAM_SCOPE.equalsIgnoreCase(scope.strip())) {
+            throw error(Response.Status.BAD_REQUEST, "UNKNOWN_SCOPE", "A team library's documents have the scope 'team'.");
+        }
+        int from = offset == null || offset < 0 ? 0 : offset;
+        int size = limit == null || limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, PageBounds.maxLimit());
+        String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        IAttachmentStore store = requireStore();
+
+        List<LibraryEntry> matched = new ArrayList<>();
+        for (LibraryEntry entry : scan(store, space.ownerKey(), Boolean.TRUE.equals(includeRemoved))) {
+            if (entry.scope() != OwnerScope.TEAM) {
+                continue;
+            }
+            if (!q.isEmpty() && !contains(entry.title(), q) && !contains(entry.slug(), q) && !contains(entry.filename(), q)) {
+                continue;
+            }
+            matched.add(entry);
+        }
+        int retention = teamRetentionDays(space);
+        List<LibraryDocumentView> items = new ArrayList<>();
+        for (int i = from; i < matched.size() && items.size() < size; i++) {
+            items.add(teamView(caller, space, matched.get(i), retention));
+        }
+        return new LibraryDocumentPage(items, from, size, matched.size());
+    }
+
+    /**
+     * Soft-removes or restores a team document: its contributor or an
+     * administrator.
+     */
+    private LibraryDocumentView changeTeamDocument(String ref, String team, boolean remove) {
+        TeamCaller caller = teamCaller();
+        TeamSpace space = teamOf(team);
+        IAttachmentStore store = requireStore();
+        LibraryEntry entry = teamEntry(store, caller, space, ref, AccessLevel.OWN);
+        if (entry.removed() != remove) {
+            try {
+                if (remove) {
+                    store.softRemove(space.ownerKey(), entry.storageRef(), Instant.now());
+                } else {
+                    store.restore(space.ownerKey(), entry.storageRef());
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Changing a team library document failed: %s", e.getClass().getSimpleName());
+                throw unavailable("The document could not be changed right now.");
+            }
+            entry = teamEntry(store, caller, space, ref, AccessLevel.OWN);
+        }
+        return teamView(caller, space, entry);
+    }
+
+    @Override
+    public LibraryDocumentView moveDocument(String ref, String team, MoveLibraryDocumentRequest request) {
+        TeamCaller caller = teamCaller();
+        if (isBlank(team)) {
+            throw error(Response.Status.BAD_REQUEST, "TEAM_REQUIRED", "Only a team document moves between teams: name its team, team=<space>.");
+        }
+        if (request == null || isBlank(request.team())) {
+            throw error(Response.Status.BAD_REQUEST, "MISSING_FIELD", "team is required: the team the document moves to.");
+        }
+        IAttachmentStore store = requireStore();
+        TeamSpace from = teamOf(team);
+        LibraryEntry entry = teamEntry(store, caller, from, ref, AccessLevel.OWN);
+        TeamSpace to = teamOf(request.team());
+        if (to.ownerKey().equals(from.ownerKey())) {
+            throw error(Response.Status.BAD_REQUEST, "SAME_TEAM", "The document is in that team already.");
+        }
+        // Moving in is adding: only into a team the caller belongs to (an
+        // administrator: any). The caller acts directly, so this request is their
+        // confirmation.
+        requireTeamLevel(caller, to, AccessLevel.EDIT);
+        if (entry.removed()) {
+            throw error(Response.Status.CONFLICT, "REMOVED", "Restore the document before moving it.");
+        }
+        LibraryEntry moved;
+        try {
+            moved = store.moveOwner(entry.storageRef(), from.ownerKey(), new OwnerRef(OwnerScope.TEAM, to.ownerKey(), null));
+        } catch (AttachmentQuotaExceededException e) {
+            library.countRefusal(Reason.LIBRARY_FULL);
+            throw error(Response.Status.CONFLICT, "LIBRARY_FULL", e.getMessage());
+        } catch (AttachmentNotFoundException e) {
+            throw notFound();
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Moving a team library document failed: %s", e.getClass().getSimpleName());
+            throw unavailable("The document could not be moved right now.");
+        }
+        return teamView(caller, to, moved);
+    }
+
+    @Override
+    public TeamLibrarySettingsView readTeamSettings(String spaceId) {
+        TeamSpace space = settingsTeam(spaceId);
+        TeamLibraryLimits operator = teams.settings().operatorLimits();
+        TeamLibrarySettings stored;
+        try {
+            stored = teams.settings().stored(space).orElse(TeamLibrarySettings.none(space.spaceId()));
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Reading a team library's settings failed: %s", e.getClass().getSimpleName());
+            throw unavailable("The team's settings could not be read right now.");
+        }
+        return new TeamLibrarySettingsView(stored, operator.tightenedBy(stored), operator);
+    }
+
+    @Override
+    public TeamLibrarySettingsView writeTeamSettings(String spaceId, TeamLibrarySettings settings) {
+        TeamSpace space = settingsTeam(spaceId);
+        if (settings == null) {
+            throw error(Response.Status.BAD_REQUEST, "MISSING_FIELD", "The settings are required.");
+        }
+        if (!isBlank(settings.spaceId())) {
+            Optional<TeamSpace> named = TeamSpace.parse(settings.spaceId());
+            if (named.isEmpty() || !named.get().ownerKey().equals(space.ownerKey())) {
+                throw error(Response.Status.BAD_REQUEST, "OTHER_TEAM", "The body names another team than the path.");
+            }
+        }
+        TeamLibraryLimits operator = teams.settings().operatorLimits();
+        TeamLibrarySettings saved;
+        try {
+            saved = teams.settings().write(space, settings);
+        } catch (InvalidSettings e) {
+            throw error(Response.Status.BAD_REQUEST, "INVALID_SETTINGS", e.getMessage());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Writing a team library's settings failed: %s", e.getClass().getSimpleName());
+            throw unavailable("The team's settings could not be changed right now.");
+        }
+        return new TeamLibrarySettingsView(saved, operator.tightenedBy(saved), operator);
+    }
+
+    /**
+     * The team of a settings path: administrators only; anyone else the one 404.
+     */
+    private TeamSpace settingsTeam(String spaceId) {
+        TeamCaller caller = teamCaller();
+        if (!caller.admin()) {
+            throw notFound();
+        }
+        return teamOf(spaceId);
+    }
+
+    /**
+     * The caller of a team path, verified by construction; with no team library, or
+     * no named principal, the one 404.
+     */
+    private TeamCaller teamCaller() {
+        if (teams == null) {
+            throw notFound();
+        }
+        return teams.current().orElseThrow(RestDocumentLibrary::notFound);
+    }
+
+    private static TeamSpace teamOf(String team) {
+        return TeamSpace.parse(team).orElseThrow(RestDocumentLibrary::notFound);
+    }
+
+    private static void requireTeamLevel(TeamCaller caller, TeamSpace space, AccessLevel required) {
+        if (!LibraryAccessCheck.allows(caller.levelForTeam(space), required)) {
+            throw notFound();
+        }
+    }
+
+    /**
+     * A document of the team library {@code space} that the caller holds
+     * {@code required} on, removed or not; else the one 404. A caller who may not
+     * read the library at all never causes a lookup.
+     */
+    private static LibraryEntry teamEntry(IAttachmentStore store, TeamCaller caller, TeamSpace space, String ref, AccessLevel required) {
+        requireTeamLevel(caller, space, AccessLevel.VIEW);
+        if (isBlank(ref)) {
+            throw notFound();
+        }
+        Optional<LibraryEntry> found;
+        try {
+            found = store.getLibraryEntry(space.ownerKey(), ref.strip());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Reading a team library document failed: %s", e.getClass().getSimpleName());
+            throw unavailable("The document library could not be read right now.");
+        }
+        LibraryEntry entry = found.filter(e -> e.scope() == OwnerScope.TEAM).orElseThrow(RestDocumentLibrary::notFound);
+        try {
+            LibraryAccessCheck.require(caller.levelFor(entry), required);
+        } catch (LibraryAccessCheck.NotVisible refused) {
+            throw notFound();
+        }
+        return entry;
+    }
+
+    private LibraryDocumentView teamView(TeamCaller caller, TeamSpace space, LibraryEntry entry) {
+        return teamView(caller, space, entry, teamRetentionDays(space));
+    }
+
+    /**
+     * The view of a team document; the contributor's name only for a member of the
+     * team — an administrator who is not one sees none.
+     */
+    private LibraryDocumentView teamView(TeamCaller caller, TeamSpace space, LibraryEntry entry, int defaultRetentionDays) {
+        String contributedBy = caller.isMember(space) ? teams.contributorLabel(entry.contributedBy()) : null;
+        int days = entry.retentionDays() != null ? entry.retentionDays() : defaultRetentionDays;
+        Instant from = entry.lastAccessedAt() != null ? entry.lastAccessedAt() : entry.savedAt();
+        Instant expiresAt = days <= 0 || from == null ? null : from.plus(Duration.ofDays(days));
+        return LibraryDocumentView.team(entry, space, processingState(entry.storageRef()), expiresAt, contributedBy);
+    }
+
+    /**
+     * The team's retention, its settings applied; the operator's when they cannot
+     * be read.
+     */
+    private int teamRetentionDays(TeamSpace space) {
+        try {
+            return teams.settings().effective(space).retentionDays();
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not read a team library's settings: %s", e.getClass().getSimpleName());
+            return teams.settings().operatorLimits().retentionDays();
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
 
     /**
@@ -627,7 +902,11 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     }
 
     private static WebApplicationException teamNotAvailable() {
-        return error(Response.Status.BAD_REQUEST, "TEAM_NOT_AVAILABLE", "Team libraries are not available in this version.");
+        return error(Response.Status.BAD_REQUEST, "TEAM_NOT_AVAILABLE", "Adding a file to a team library is not available in this version.");
+    }
+
+    private static WebApplicationException teamRequired() {
+        return error(Response.Status.BAD_REQUEST, "TEAM_REQUIRED", "Name the team: team=<space>, as GET /workspaces lists it.");
     }
 
     /** The one 404: the same body whatever the reason. */

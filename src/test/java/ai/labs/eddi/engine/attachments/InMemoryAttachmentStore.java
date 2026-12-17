@@ -320,7 +320,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     @Override
     public LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
             throws AttachmentStoreException {
-        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        LibraryStoreSupport.requirePromotionOwner(newOwner);
         Attachment root = storageRef != null ? blobs.get(storageRef) : null;
         if (root == null) {
             throw new AttachmentNotFoundException("Attachment not found");
@@ -345,8 +345,27 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) {
-        throw new UnsupportedOperationException();
+    public LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) throws AttachmentStoreException {
+        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        if (newOwner.ownerKey().equals(oldOwnerKey)) {
+            throw new IllegalArgumentException("A document moves to another owner, not to its own");
+        }
+        LibraryEntry e = library.get(storageRef);
+        if (e == null || !e.ownerKey().equals(oldOwnerKey)) {
+            throw new AttachmentNotFoundException("Library document not found");
+        }
+        long count = library.values().stream().filter(x -> x.ownerKey().equals(newOwner.ownerKey())).count();
+        if (libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
+            throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
+                    "The library is full: %d of %d documents. Remove a document first.".formatted(count, libraryMaxDocuments));
+        }
+        String slug = LibraryStoreSupport.uniqueSlug(e.slug(),
+                candidate -> library.values().stream().anyMatch(x -> x.ownerKey().equals(newOwner.ownerKey()) && x.slug().equals(candidate)));
+        LibraryEntry moved = new LibraryEntry(e.storageRef(), e.title(), slug, newOwner.scope(), newOwner.ownerKey(), e.agentScope(),
+                e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), tick(), e.lastAccessedAt(), e.removedAt(),
+                e.retentionDays());
+        library.put(storageRef, moved);
+        return moved;
     }
 
     @Override

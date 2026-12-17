@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservation;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.attachments.blob.BlobBackend;
 import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.blob.BlobKeys;
@@ -56,6 +57,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -345,6 +347,20 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     @ConfigProperty(name = "eddi.documents.library.max-grants-per-document",
                     defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT)
     int libraryMaxGrantsPerDocument = LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-per-team", defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_PER_TEAM)
+    long teamLibraryMaxPerTeam = LibraryStoreSupport.DEFAULT_MAX_PER_TEAM;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-total-bytes-per-team",
+                    defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM)
+    long teamLibraryMaxTotalBytesPerTeam = LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM;
+
+    /**
+     * A team's own settings, which tighten its quota; {@code null} outside CDI
+     * (tests).
+     */
+    @Inject
+    Instance<TeamLibraryPolicy> teamLibraryPolicy;
 
     /**
      * The longest a streamed upload may take: the reservation the store takes for
@@ -2139,7 +2155,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         boolean media = DerivedCaps.countsTowardOwnerQuota(kind);
         boolean conversationQuota = media && !library && maxTotalBytesPerConversation > 0;
         boolean userQuota = media && !library && userId != null && maxTotalBytesPerUser > 0;
-        boolean libraryQuota = media && library && libraryMaxTotalBytesPerUser > 0;
+        boolean libraryQuota = media && library;
         // Lock order: conversation → user → team → source, as every writer takes them;
         // a library's bucket locks in its owner's place.
         List<Lock> locks = bucketLocks(conversationQuota ? conversationId : null, userQuota ? userId : null);
@@ -2230,7 +2246,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                         bytes.length, 0, maxTotalBytesPerUser);
             }
             if (libraryQuota) {
-                LibraryStoreSupport.checkQuota(0, libraryUsage(scope, ownerKey)[1], 0, bytes.length, libraryLimits());
+                LibraryStoreSupport.checkQuota(0, libraryUsage(scope, ownerKey)[1], 0, bytes.length, libraryLimits(scope, ownerKey));
             }
             String storageRef = UUID.randomUUID().toString();
             Document metadata = new Document()
@@ -2513,8 +2529,18 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
 
     // ------------------------------------------------------------------ library
 
-    private LibraryStoreSupport.Limits libraryLimits() {
-        return new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument);
+    /**
+     * The limits of the library {@code ownerKey}: a personal library's are the
+     * per-user properties, a team library's the per-team ones, tightened by the
+     * team's settings.
+     */
+    private LibraryStoreSupport.Limits libraryLimits(OwnerScope scope, String ownerKey) {
+        TeamLibraryPolicy policy = teamLibraryPolicy != null && teamLibraryPolicy.isResolvable() ? teamLibraryPolicy.get() : null;
+        return LibraryStoreSupport.limitsFor(scope, ownerKey,
+                new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument),
+                new LibraryStoreSupport.Limits(teamLibraryMaxPerTeam, teamLibraryMaxTotalBytesPerTeam, libraryRetentionDays,
+                        libraryMaxGrantsPerDocument),
+                policy);
     }
 
     /** The roots a library owns, soft-removed ones included. */
@@ -2582,7 +2608,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     @Override
     public LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
             throws AttachmentStoreException {
-        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        LibraryStoreSupport.requirePromotionOwner(newOwner);
         if (meta == null) {
             throw new IllegalArgumentException("A library document needs its title and slug");
         }
@@ -2613,7 +2639,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             }
             oldOwnerKey = meta(root, META_OWNER_KEY) != null ? meta(root, META_OWNER_KEY) : conversationId;
             long[] usage = libraryUsage(newOwner.scope(), newOwner.ownerKey());
-            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), libraryLimits());
+            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef),
+                    libraryLimits(newOwner.scope(), newOwner.ownerKey()));
             String slug = LibraryStoreSupport.uniqueSlug(meta.slug(), candidate -> slugTaken(newOwner.ownerKey(), candidate));
             rekeyLineage(rootRef, newOwner);
             Date now = new Date();
@@ -2672,7 +2699,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 throw new AttachmentNotFoundException("Library document not found: " + storageRef);
             }
             long[] usage = libraryUsage(newOwner.scope(), newOwner.ownerKey());
-            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), libraryLimits());
+            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef),
+                    libraryLimits(newOwner.scope(), newOwner.ownerKey()));
             String slug = LibraryStoreSupport.uniqueSlug(meta(root, META_LIBRARY_SLUG), candidate -> slugTaken(newOwner.ownerKey(), candidate));
             rekeyLineage(rootRef, newOwner);
             var moved = filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), libraryRoots(oldOwnerKey)), Updates.combine(

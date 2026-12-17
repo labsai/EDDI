@@ -86,6 +86,7 @@ class GridFsAttachmentStoreIT extends MongoTestBase
         ownerChanged = new RecordingEvent<>();
         store.ownerChangedEvent = ownerChanged;
         setLibraryLimits(LibraryStoreSupport.Limits.defaults());
+        setTeamLibraryLimits(LibraryStoreSupport.DEFAULT_MAX_PER_TEAM, LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM);
         store.ensureIndexes();
         store.ensureLineageIndexes();
         store.ensureLibraryIndexes();
@@ -138,6 +139,12 @@ class GridFsAttachmentStoreIT extends MongoTestBase
     private GroupConversationStore groupConversations;
     private RecordingEvent<AttachmentRootDeleted> rootDeleted;
     private RecordingEvent<AttachmentOwnerChanged> ownerChanged;
+
+    @Override
+    public void setTeamLibraryLimits(long maxPerTeam, long maxTotalBytesPerTeam) {
+        store.teamLibraryMaxPerTeam = maxPerTeam;
+        store.teamLibraryMaxTotalBytesPerTeam = maxTotalBytesPerTeam;
+    }
 
     @Override
     public void setLibraryLimits(LibraryStoreSupport.Limits limits) {
