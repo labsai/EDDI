@@ -2886,6 +2886,9 @@ public class IngestionPipeline {
 
         /** What the work table compares: see {@link WorkPayloads#storedToken}. */
         private String queueToken(WorkItem item) {
+            if (item.action() == WorkItem.Action.DELETE) {
+                return IngestionWorkQueue.DELETE_TOKEN;
+            }
             return WorkPayloads.storedToken(item, GoogleDriveSourceConnector.HINT_VERSION,
                     source.settings().maxSegmentsPerRunOrDefault());
         }
