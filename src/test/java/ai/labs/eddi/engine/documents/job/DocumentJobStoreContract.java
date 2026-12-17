@@ -485,7 +485,7 @@ public interface DocumentJobStoreContract {
     @Test
     @DisplayName("cancelQueued cancels only the QUEUED row that was read, not a successor of a cancel and reopen")
     default void cancelQueuedNeedsTheSnapshot() {
-        DocumentJob snapshot = created(fresh("conv-"), fresh("root-"), fresh("user-"));
+        DocumentJob snapshot = store().read(created(fresh("conv-"), fresh("root-"), fresh("user-")).id()).orElseThrow();
         assertFalse(store().cancelQueued(snapshot.id(), snapshot.updatedAt().minusSeconds(1), "x"), "another version of the row");
         assertEquals(State.QUEUED, store().read(snapshot.id()).orElseThrow().state());
 

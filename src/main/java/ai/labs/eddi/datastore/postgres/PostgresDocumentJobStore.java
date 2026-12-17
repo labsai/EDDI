@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -659,7 +660,10 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     private static OffsetDateTime timestamp(Instant instant) {
-        return instant == null ? null : OffsetDateTime.ofInstant(instant, ZoneOffset.UTC);
+        // PostgreSQL keeps microseconds; truncating here makes what is written, and
+        // what a
+        // compare such as cancelQueued binds, the same value the column reads back as.
+        return instant == null ? null : OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
     }
 
     private static OffsetDateTime now() {
