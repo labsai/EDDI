@@ -1061,7 +1061,7 @@ public class SchedulePollerService {
             rearmHitlTimeout(schedule);
             return;
         }
-        if (AuditCheckpointSchedules.isCheckpoint(schedule.getMetadata())) {
+        if (AuditCheckpointSchedules.isServerOwned(schedule)) {
             rearmAuditCheckpoint(schedule);
             return;
         }

@@ -1313,6 +1313,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         } else if (DocumentJobSchedules.claims(schedule)) {
             name = DocumentJobSchedules.SCHEDULE_NAME;
             key = DocumentJobSchedules.METADATA_TYPE_KEY;
+        } else if (AuditCheckpointSchedules.claims(schedule)) {
+            name = AuditCheckpointSchedules.SCHEDULE_NAME;
+            key = AuditCheckpointSchedules.METADATA_TYPE_KEY;
         } else if (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())) {
             name = AlertSchedules.SCHEDULE_NAME;
             key = AlertSchedules.METADATA_TYPE_KEY;
@@ -1337,6 +1340,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         }
         if (DocumentJobSchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
             return "it runs the background document job sweeper";
+        }
+        if (AuditCheckpointSchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
+            return "it writes the audit ledger's checkpoints; to stop them, set eddi.audit.checkpoints.enabled=false";
         }
         return "it runs alert retries, digests and retention";
     }
@@ -1401,6 +1407,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         }
         if (DocumentJobSchedules.isSystem(stored)) {
             return DocumentJobSchedules.SCHEDULE_NAME;
+        }
+        if (AuditCheckpointSchedules.isSystem(stored)) {
+            return AuditCheckpointSchedules.SCHEDULE_NAME;
         }
         return AlertSchedules.SCHEDULE_NAME;
     }

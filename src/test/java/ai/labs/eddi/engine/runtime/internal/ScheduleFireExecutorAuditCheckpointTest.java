@@ -51,7 +51,28 @@ class ScheduleFireExecutorAuditCheckpointTest {
         schedule = new ScheduleConfiguration();
         schedule.setId("checkpoints");
         schedule.setName(AuditCheckpointSchedules.SCHEDULE_NAME);
+        schedule.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
         schedule.setMetadata(AuditCheckpointSchedules.checkpointMetadata());
+    }
+
+    /**
+     * Before the marker was reserved, any schedule editor could save a schedule
+     * with any metadata. Such a row is not the server's heartbeat: it must not run
+     * as a deployment-wide checkpoint job before the creator's access check.
+     */
+    @Test
+    void aStoredRowThatOnlyCarriesTheMarker_isNotRunAsTheCheckpointJob() throws Exception {
+        schedule.setName("my-job");
+        schedule.setAgentId("agent-1");
+        schedule.setTriggerType(ScheduleConfiguration.TriggerType.CRON);
+
+        try {
+            executor.fire(schedule, "node-1", 1);
+        } catch (RuntimeException ordinaryPathNeedsMoreWiringThanThisTestGives) {
+            // the point is only that it left the checkpoint fast-path
+        }
+
+        verifyNoInteractions(checkpoints);
     }
 
     @Test

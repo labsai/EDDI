@@ -723,6 +723,8 @@ class SchedulePollerServiceTest {
     void poll_staleClaimOfTheAuditCheckpointHeartbeat_atTheRetryLimit_isReArmed_neverDeadLettered() throws Exception {
         var schedule = makeCronSchedule("checkpoint-1", "0 9 * * *", null);
         schedule.setName(AuditCheckpointSchedules.SCHEDULE_NAME);
+        schedule.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
+        schedule.setAgentId(null);
         schedule.setMetadata(AuditCheckpointSchedules.checkpointMetadata());
         schedule.setFireStatus(FireStatus.CLAIMED);
         schedule.setFailCount(4); // would dead-letter an ordinary schedule

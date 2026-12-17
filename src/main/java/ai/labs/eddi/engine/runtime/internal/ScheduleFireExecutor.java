@@ -329,7 +329,7 @@ public class ScheduleFireExecutor {
             // evaluation, retention) — a system job like alert maintenance.
             return fireHitlAutonomyMaintenance(schedule, instanceId, attemptNumber);
         }
-        if (AuditCheckpointSchedules.isCheckpoint(md)) {
+        if (AuditCheckpointSchedules.isServerOwned(schedule)) {
             // Audit checkpoint fast-path — a system job like the two above.
             return fireAuditCheckpoint(schedule, instanceId, attemptNumber);
         }

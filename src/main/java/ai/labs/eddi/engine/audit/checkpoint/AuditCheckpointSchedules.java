@@ -45,6 +45,21 @@ public final class AuditCheckpointSchedules {
     }
 
     /**
+     * Whether a stored schedule has the shape the server gives its own heartbeat:
+     * the marker, the exact reserved name, no agent and a heartbeat trigger. The
+     * marker alone is not provenance: before this feature, any schedule editor
+     * could save a schedule with any metadata, so a stored row that carries the
+     * marker was not necessarily written by EDDI. Execution (which skips the
+     * creator's access check) and startup adoption therefore require this shape; a
+     * row that has the marker but not the shape is an ordinary schedule and takes
+     * the ordinary path.
+     */
+    public static boolean isServerOwned(ScheduleConfiguration schedule) {
+        return schedule != null && isCheckpoint(schedule.getMetadata()) && SCHEDULE_NAME.equals(schedule.getName()) && schedule.getAgentId() == null
+                && schedule.getTriggerType() == ScheduleConfiguration.TriggerType.HEARTBEAT;
+    }
+
+    /**
      * Whether a client-supplied schedule body claims the reserved name or marker —
      * refused over REST: only the server creates it.
      */

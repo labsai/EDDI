@@ -55,12 +55,12 @@ public class AuditCheckpointSchedule {
      */
     Optional<ScheduleConfiguration> installed() throws Exception {
         Optional<ScheduleConfiguration> byName = scheduleStore.readScheduleByName(AuditCheckpointSchedules.SCHEDULE_NAME);
-        if (byName.isPresent() && AuditCheckpointSchedules.isCheckpoint(byName.get().getMetadata())) {
+        if (byName.isPresent() && AuditCheckpointSchedules.isServerOwned(byName.get())) {
             return byName;
         }
         for (int offset = 0; offset < SCAN_LIMIT; offset += SCAN_PAGE) {
             List<ScheduleConfiguration> page = scheduleStore.readAllSchedules(SCAN_PAGE, offset, true);
-            Optional<ScheduleConfiguration> marked = page.stream().filter(s -> AuditCheckpointSchedules.isCheckpoint(s.getMetadata())).findFirst();
+            Optional<ScheduleConfiguration> marked = page.stream().filter(AuditCheckpointSchedules::isServerOwned).findFirst();
             if (marked.isPresent() || page.size() < SCAN_PAGE) {
                 return marked;
             }
@@ -78,11 +78,24 @@ public class AuditCheckpointSchedule {
             Optional<ScheduleConfiguration> existing = installed();
             if (existing.isPresent()) {
                 ScheduleConfiguration schedule = existing.get();
+                if (schedule.getFireStatus() == ScheduleConfiguration.FireStatus.DEAD_LETTERED) {
+                    // An older node that shared the store claimed the agentless heartbeat and
+                    // failed it down the conversation path until it was dead-lettered. Nothing
+                    // else would ever fire it again: the server owns this row, so it requeues it.
+                    scheduleStore.requeueDeadLetter(schedule.getId());
+                    LOGGER.warnf("The %s system schedule had been dead-lettered; requeued it", AuditCheckpointSchedules.SCHEDULE_NAME);
+                    schedule = scheduleStore.readSchedule(schedule.getId());
+                }
                 if (!Long.valueOf(seconds).equals(schedule.getHeartbeatIntervalSeconds())) {
                     schedule.setHeartbeatIntervalSeconds(seconds);
                     scheduleStore.updateSchedule(schedule.getId(), schedule);
                     LOGGER.infof("The %s system schedule now runs every %ds", AuditCheckpointSchedules.SCHEDULE_NAME, seconds);
                 }
+                return;
+            }
+            if (scheduleStore.readScheduleByName(AuditCheckpointSchedules.SCHEDULE_NAME).isPresent()) {
+                LOGGER.warnf("A schedule named %s exists that the server did not create (it has an agent, another trigger or no marker); "
+                        + "no audit checkpoints are written until it is renamed or deleted", AuditCheckpointSchedules.SCHEDULE_NAME);
                 return;
             }
             ScheduleConfiguration schedule = new ScheduleConfiguration();

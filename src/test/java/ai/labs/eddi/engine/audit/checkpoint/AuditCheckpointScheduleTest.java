@@ -41,6 +41,7 @@ class AuditCheckpointScheduleTest {
         s.setId("id-" + name);
         s.setName(name);
         s.setAgentId(agentId);
+        s.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
         s.setMetadata(metadata);
         return s;
     }
@@ -165,14 +166,52 @@ class AuditCheckpointScheduleTest {
          * A user's schedule that merely carries the name is not the system one.
          */
         @Test
-        void aSameNamedScheduleWithoutTheMarker_doesNotCount_theMarkedOneIsFoundByScan() throws Exception {
+        void aSameNamedScheduleWithoutTheMarker_doesNotCount_noScheduleIsCreatedOverIt() throws Exception {
             when(store.readScheduleByName("audit-checkpoints")).thenReturn(Optional.of(schedule("audit-checkpoints", "agent-1", null)));
-            ScheduleConfiguration marked = schedule("renamed", null, AuditCheckpointSchedules.checkpointMetadata());
-            marked.setHeartbeatIntervalSeconds(3600L);
-            when(store.readAllSchedules(anyInt(), eq(0), anyBoolean())).thenReturn(List.of(schedule("other", "agent-2", null), marked));
+            when(store.readAllSchedules(anyInt(), eq(0), anyBoolean())).thenReturn(List.of());
 
             new AuditCheckpointSchedule(store, settings(true, Duration.ofHours(1))).ensure();
 
+            verify(store, never()).createSchedule(any());
+            verify(store, never()).updateSchedule(any(), any());
+        }
+
+        /**
+         * A stored row that only carries the marker (an editor could save any metadata
+         * before the marker meant something) is not adopted; the server creates its
+         * own.
+         */
+        @Test
+        void aRowThatOnlyCarriesTheMarker_isNotAdopted_theServerCreatesItsOwn() throws Exception {
+            when(store.readScheduleByName("audit-checkpoints")).thenReturn(Optional.empty());
+            ScheduleConfiguration legacy = schedule("renamed", "agent-1", AuditCheckpointSchedules.checkpointMetadata());
+            when(store.readAllSchedules(anyInt(), eq(0), anyBoolean())).thenReturn(List.of(legacy));
+
+            new AuditCheckpointSchedule(store, settings(true, Duration.ofHours(1))).ensure();
+
+            ArgumentCaptor<ScheduleConfiguration> created = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+            verify(store).createSchedule(created.capture());
+            assertEquals("audit-checkpoints", created.getValue().getName());
+            assertNull(created.getValue().getAgentId());
+            verify(store, never()).updateSchedule(any(), any());
+        }
+
+        /**
+         * An older node sharing the store can claim the agentless heartbeat and
+         * dead-letter it down the conversation path; the server owns the row and
+         * requeues it at startup.
+         */
+        @Test
+        void aDeadLetteredHeartbeat_isRequeuedAtStartup() throws Exception {
+            ScheduleConfiguration dead = schedule("audit-checkpoints", null, AuditCheckpointSchedules.checkpointMetadata());
+            dead.setHeartbeatIntervalSeconds(3600L);
+            dead.setFireStatus(ScheduleConfiguration.FireStatus.DEAD_LETTERED);
+            when(store.readScheduleByName("audit-checkpoints")).thenReturn(Optional.of(dead));
+            when(store.readSchedule("id-audit-checkpoints")).thenReturn(dead);
+
+            new AuditCheckpointSchedule(store, settings(true, Duration.ofHours(1))).ensure();
+
+            verify(store).requeueDeadLetter("id-audit-checkpoints");
             verify(store, never()).createSchedule(any());
         }
 
