@@ -42,6 +42,13 @@ import static org.junit.jupiter.api.Assertions.*;
 @DisplayName("KvLeaseManager — round trips and scale")
 class KvLeaseManagerScaleTest {
 
+    /**
+     * How long a renewal pass whose outcome the test asserts may take: a loaded
+     * runner can stall the I/O executor past the one-heartbeat budget of the real
+     * tick.
+     */
+    private static final Duration RENEWALS_DONE = Duration.ofSeconds(10);
+
     private ScheduledExecutorService scheduler;
     private ExecutorService io;
     private InMemorySharedKv kv;
@@ -229,7 +236,7 @@ class KvLeaseManagerScaleTest {
         assertTrue(kv.get("c.conv1").isPresent(), "not released on the server");
         kv.delete("c.conv1");
         kv.create("c.conv1", "{\"node\":\"z\",\"boot\":\"z1\",\"since\":1}".getBytes());
-        a.heartbeatAll();
+        a.heartbeatAll(RENEWALS_DONE);
         assertTrue(lease.isLost());
         assertFalse(firstTurnCallback.get(), "the finished turn's callbacks were dropped at the handoff");
         assertFalse(a.handOver(lease), "a lost lease is never handed over");

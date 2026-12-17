@@ -1,17 +1,26 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import { Link } from "react-router-dom";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
-import { HEALTH_AGENTS } from "@eddi/app-kit/test/mocks/health-fixtures";
+import { HEALTH_AGENTS, compareFor } from "@eddi/app-kit/test/mocks/health-fixtures";
 import { resetHealthMockState } from "@eddi/app-kit/test/mocks/health-handlers";
-import { Link } from "react-router-dom";
 import { AgentHealthPanel } from "../agent-health-panel";
-import { api } from "../deps";
 import { healthKeys } from "../use-agent-health";
+import { formatShortDate } from "../format";
+import { api } from "../deps";
 
-afterEach(() => resetHealthMockState());
+// The profile, report links and export are offered only while the mock API answers them.
+const mockFlag = window as unknown as Record<string, unknown>;
+beforeEach(() => {
+  mockFlag.__EDDI_MOCK_ACTIVE__ = true;
+});
+afterEach(() => {
+  resetHealthMockState();
+  delete mockFlag.__EDDI_MOCK_ACTIVE__;
+});
 
 function panel(agentId: string, props: { canEdit?: boolean; latestVersion?: number } = {}) {
   return (
@@ -43,7 +52,7 @@ describe("AgentHealthPanel", () => {
       expect(urls).toEqual([]);
 
       await userEvent.click(screen.getByTestId("agent-health-toggle"));
-      expect(await screen.findByTestId("health-status")).toBeInTheDocument();
+      expect(await screen.findByTestId("health-section-reliability")).toBeInTheDocument();
       expect(urls.some((u) => /\/agents\/[^/]+\/health(\?|$)/.test(u))).toBe(true);
     } finally {
       server.events.removeListener("request:start", listener);
@@ -59,10 +68,17 @@ describe("AgentHealthPanel", () => {
     expect(document.getElementById(bodyId)).not.toBeNull();
   });
 
-  it("shows a healthy agent: status, six sections, values in their units and the golden check", async () => {
-    renderPanel(HEALTH_AGENTS.healthy);
+  it("shows the status of a healthy agent once the backend sends one (H4)", async () => {
+    renderPanel(HEALTH_AGENTS.healthyH4);
     expect(await screen.findByTestId("health-status-ring")).toBeInTheDocument();
     expect(screen.getByTestId("health-status-label")).toBeInTheDocument();
+  });
+
+  it("shows a healthy agent: six sections, values in their units and the golden check", async () => {
+    renderPanel(HEALTH_AGENTS.healthy);
+    // H3: no status yet.
+    expect(await screen.findByTestId("health-section-reliability")).toBeInTheDocument();
+    expect(screen.queryByTestId("health-status-ring")).toBeNull();
     for (const id of ["reliability", "effectiveness", "quality", "efficiency", "adoption", "business"]) {
       expect(await screen.findByTestId(`health-section-${id}`)).toBeInTheDocument();
     }
@@ -160,6 +176,58 @@ describe("AgentHealthPanel", () => {
     expect(list.querySelectorAll("li").length).toBeGreaterThanOrEqual(3);
   });
 
+  it("describes a sparkline by its range, not as a movement from one value to the other", async () => {
+    renderPanel(HEALTH_AGENTS.healthy);
+    const failure = await measureCard("agentFailureRate");
+    const spark = await within(failure).findByTestId("health-sparkline");
+    expect(spark.getAttribute("aria-label")).toMatch(/between .+ and .+/);
+    expect(spark.getAttribute("aria-label")).not.toMatch(/from .+ to /);
+  });
+
+  it("dates a marker in the list by the UTC day the sparkline places it on", async () => {
+    // Late on 3 Nov in UTC, already 4 Nov east of it and earlier in the day west of it.
+    server.use(
+      http.get("*/agents/:agentId/health/series", ({ request }) => {
+        const measures = new URL(request.url).searchParams.getAll("measure");
+        return HttpResponse.json({
+          agentId: "x",
+          period: { from: "2026-10-12", to: "2026-11-10", days: 30 },
+          series: measures.map((m) => ({ measure: m, group: null, unit: "ratio", points: [] })),
+          markers: [{ id: "late", at: "2026-11-03T23:30:00Z", kind: "NOTE", label: "Late note" }],
+        });
+      }),
+    );
+    const before = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    try {
+      renderPanel(HEALTH_AGENTS.healthy);
+      const list = await within(await screen.findByTestId("health-section-reliability")).findByTestId("health-marker-list");
+      expect(list).toHaveTextContent(formatShortDate("2026-11-03"));
+      expect(list).not.toHaveTextContent(formatShortDate("2026-11-04"));
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
+
+  it("says so, with a retry, when the trends of a section fail to load", async () => {
+    let fail = true;
+    server.use(
+      http.get("*/agents/:agentId/health/series", () =>
+        fail ? HttpResponse.json({ error: "internal", message: "Boom" }, { status: 500 }) : undefined,
+      ),
+    );
+    renderPanel(HEALTH_AGENTS.healthy);
+    const section = await screen.findByTestId("health-section-reliability");
+    expect(await within(section).findByTestId("health-series-error")).toBeInTheDocument();
+    // The figures still render; only the trends are missing.
+    expect(within(await measureCard("agentFailureRate")).getByTestId("health-value")).toHaveTextContent("0.4%");
+    fail = false;
+    await userEvent.click(within(section).getByTestId("error-state-retry"));
+    await waitFor(() => expect(within(section).queryByTestId("health-series-error")).toBeNull());
+    expect(await within(section).findAllByTestId("health-sparkline")).not.toHaveLength(0);
+  });
+
   it("marks a critical measure with an image role, not just a tooltip", async () => {
     renderPanel(HEALTH_AGENTS.healthy);
     const failure = await measureCard("agentFailureRate");
@@ -196,17 +264,49 @@ describe("AgentHealthPanel", () => {
     await userEvent.click(within(coverage).getByTestId("health-map-outcomes"));
     const dialog = await screen.findByTestId("health-suggestions-dialog");
     expect(await within(dialog).findByText("order_confirmed")).toBeInTheDocument();
-    expect(within(dialog).getByTestId("health-suggestions").querySelectorAll("li")).toHaveLength(2);
+    expect(within(dialog).getByTestId("health-suggestions").querySelectorAll("li")).toHaveLength(3);
     expect(within(dialog).getByTestId("health-suggestions-config-link")).toHaveAttribute("href", `/manage/studio/${HEALTH_AGENTS.healthy}`);
   });
 
   it("hides the profile and report links from someone who cannot edit", async () => {
     renderPanel(HEALTH_AGENTS.healthy, { canEdit: false });
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     expect(screen.queryByTestId("health-open-profile")).toBeNull();
     expect(screen.queryByTestId("health-open-reports")).toBeNull();
     expect(screen.getByTestId("health-open-compare")).toBeInTheDocument();
     expect(screen.getByTestId("health-export-json")).toBeInTheDocument();
+  });
+
+  it("offers no profile, report links or export against a backend that has none of them yet", async () => {
+    delete mockFlag.__EDDI_MOCK_ACTIVE__;
+    renderPanel(HEALTH_AGENTS.healthy);
+    await screen.findByTestId("health-section-reliability");
+    expect(screen.getByTestId("health-open-compare")).toBeInTheDocument();
+    expect(screen.queryByTestId("health-open-profile")).toBeNull();
+    expect(screen.queryByTestId("health-open-reports")).toBeNull();
+    expect(screen.queryByTestId("health-export-json")).toBeNull();
+    expect(screen.queryByTestId("health-export-csv")).toBeNull();
+  });
+
+  it("opens and scrolls to the collapsed panel when a link adds #health", async () => {
+    const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      renderWithProviders(
+        <>
+          <Link to="#health" data-testid="to-health">health</Link>
+          <AgentHealthPanel agentId={HEALTH_AGENTS.healthy} latestVersion={8} canEdit />
+        </>,
+      );
+      expect(screen.getByTestId("agent-health-toggle")).toHaveAttribute("aria-expanded", "false");
+      await userEvent.click(screen.getByTestId("to-health"));
+      expect(screen.getByTestId("agent-health-toggle")).toHaveAttribute("aria-expanded", "true");
+      expect(await screen.findByTestId("health-section-reliability")).toBeInTheDocument();
+      expect(scroll).toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
   });
 
   it("explains a whole-panel 403 and disables compare and export", async () => {
@@ -220,7 +320,7 @@ describe("AgentHealthPanel", () => {
 
   it("changes the period from the filter bar", async () => {
     renderPanel(HEALTH_AGENTS.healthy);
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     expect(screen.getByTestId("health-period-30d")).toHaveAttribute("aria-pressed", "true");
     await userEvent.click(screen.getByTestId("health-period-7d"));
     expect(screen.getByTestId("health-period-7d")).toHaveAttribute("aria-pressed", "true");
@@ -228,7 +328,7 @@ describe("AgentHealthPanel", () => {
 
   it("closes the origin list on an outside click and on Escape", async () => {
     renderPanel(HEALTH_AGENTS.healthy);
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     const details = screen.getByTestId("health-origin-filter").closest("details")!;
     await userEvent.click(screen.getByTestId("health-origin-filter"));
     expect(details.open).toBe(true);
@@ -244,7 +344,7 @@ describe("AgentHealthPanel", () => {
 describe("version compare", () => {
   it("lists deltas with a verdict and keeps an insignificant change neutral", async () => {
     renderPanel(HEALTH_AGENTS.healthy);
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.click(screen.getByTestId("health-open-compare"));
     const rows = await screen.findAllByTestId("health-compare-row");
     const verdictOf = (id: number) => rows[id]!.getAttribute("data-verdict");
@@ -254,9 +354,20 @@ describe("version compare", () => {
     expect(verdictOf(4)).toBe("neutral");
   });
 
+  it("the mocked comparison agrees with itself: each delta is its two sides' values", () => {
+    const compare = compareFor("a", 7, 8);
+    const value = (sections: typeof compare.from.sections, id: string) =>
+      Object.values(sections).flatMap((section) => section?.measures ?? []).find((m) => m.id === id)?.value ?? null;
+    for (const d of compare.deltas) {
+      expect(d.from).toBe(value(compare.from.sections, d.measureId));
+      expect(d.to).toBe(value(compare.to.sections, d.measureId));
+      expect(d.delta).toBeCloseTo(d.to! - d.from!, 6);
+    }
+  });
+
   it("derives its defaults from the latest version when it arrives late, and keeps older below newer", async () => {
     const view = renderPanel(HEALTH_AGENTS.healthy, { latestVersion: 1 });
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     expect(screen.getByTestId("health-open-compare")).toBeDisabled();
     view.rerender(panel(HEALTH_AGENTS.healthy, { latestVersion: 8 }));
     await userEvent.click(screen.getByTestId("health-open-compare"));
@@ -279,7 +390,7 @@ describe("version compare", () => {
       }),
     );
     renderPanel(HEALTH_AGENTS.healthy);
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.click(screen.getByTestId("health-open-compare"));
     await waitFor(() => expect(seen.some((u) => u.includes("days=14"))).toBe(true));
     await userEvent.selectOptions(screen.getByTestId("health-compare-days"), "30");
@@ -347,7 +458,7 @@ describe("session drill-down", () => {
 
 describe("health profile editor", () => {
   const openProfile = async () => {
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.click(screen.getByTestId("health-open-profile"));
     await screen.findByTestId("health-threshold-resolutionRate-red");
   };
@@ -431,6 +542,217 @@ describe("health profile editor", () => {
     expect(puts).toBe(0);
   });
 
+  it("refuses to save a number too large to be finite, which would serialise as null", async () => {
+    let puts = 0;
+    server.use(http.put("*/agents/:agentId/health/profile", () => { puts += 1; return HttpResponse.json({}); }));
+    renderPanel(HEALTH_AGENTS.healthy);
+    await openProfile();
+    const budget = screen.getByTestId("health-budget-costPerResolvedUsd");
+    // 400 digits: Number() reads it as Infinity.
+    fireEvent.change(budget, { target: { value: "9".repeat(400) } });
+    await userEvent.click(screen.getByTestId("health-profile-save"));
+    expect(await screen.findByTestId("health-profile-bad-number")).toBeInTheDocument();
+    expect(puts).toBe(0);
+  });
+
+  it("a reopened editor starts from the profile the server has now, not a cached one", async () => {
+    renderPanel(HEALTH_AGENTS.healthy);
+    await openProfile();
+    await userEvent.click(screen.getByTestId("health-profile-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("health-profile-dialog")).not.toBeInTheDocument());
+    // Someone else saved meanwhile.
+    server.use(
+      http.get("*/agents/:agentId/health/profile", ({ params }) =>
+        HttpResponse.json({
+          agentId: String(params.agentId),
+          stored: true,
+          preset: "support",
+          critical: ["agentFailureRate", "resolutionRate"],
+          thresholds: { resolutionRate: { green: 0.7, red: 0.4 }, agentFailureRate: { green: 0.01, red: 0.03 } },
+          budgets: { costPerResolvedUsd: 7 },
+          slo: { agentTurnSuccess: 0.99, apdexTMs: 4000, minTurnsForBurnAlert: 50 },
+          overrides: [],
+        })),
+    );
+    await openProfile();
+    expect(screen.getByTestId("health-budget-costPerResolvedUsd")).toHaveValue("7");
+  });
+
+  it("a reopening asks the server again even when the app's cache would still call the profile fresh", async () => {
+    let budget = 5;
+    server.use(
+      http.get("*/agents/:agentId/health/profile", ({ params }) =>
+        HttpResponse.json({
+          agentId: String(params.agentId),
+          stored: true,
+          preset: "support",
+          critical: ["agentFailureRate"],
+          thresholds: { resolutionRate: { green: 0.7, red: 0.4 } },
+          budgets: { costPerResolvedUsd: budget },
+          slo: { agentTurnSuccess: 0.99, apdexTMs: 4000, minTurnsForBurnAlert: 50 },
+          overrides: [],
+        })),
+    );
+    const { queryClient } = renderPanel(HEALTH_AGENTS.healthy);
+    // As the app configures it: cached data counts as fresh for 30 s.
+    queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } });
+    await openProfile();
+    expect(screen.getByTestId("health-budget-costPerResolvedUsd")).toHaveValue("5");
+    await userEvent.click(screen.getByTestId("health-profile-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("health-profile-dialog")).not.toBeInTheDocument());
+    // Someone else saved within the 30 s.
+    budget = 9;
+    await openProfile();
+    expect(screen.getByTestId("health-budget-costPerResolvedUsd")).toHaveValue("9");
+  });
+
+  it("a reopening ignores an older GET still in flight and starts the draft from a request of its own", async () => {
+    // Requests that arrive while `hold` is set read the profile then and wait for `release`.
+    let budget = 5;
+    let hold = false;
+    let heldRequests = 0;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.get("*/agents/:agentId/health/profile", async ({ params }) => {
+        const seen = budget;
+        if (hold) {
+          heldRequests += 1;
+          await held;
+        }
+        return HttpResponse.json({
+          agentId: String(params.agentId),
+          stored: true,
+          preset: "support",
+          critical: ["agentFailureRate"],
+          thresholds: { resolutionRate: { green: 0.7, red: 0.4 } },
+          budgets: { costPerResolvedUsd: seen },
+          slo: { agentTurnSuccess: 0.99, apdexTMs: 4000, minTurnsForBurnAlert: 50 },
+          overrides: [],
+        });
+      }),
+    );
+    const { queryClient } = renderPanel(HEALTH_AGENTS.healthy);
+    await openProfile();
+    // A background GET reads the old profile and is held...
+    hold = true;
+    act(() => void queryClient.invalidateQueries({ queryKey: healthKeys.profile(HEALTH_AGENTS.healthy) }));
+    await waitFor(() => expect(heldRequests).toBeGreaterThan(0));
+    await userEvent.click(screen.getByTestId("health-profile-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("health-profile-dialog")).not.toBeInTheDocument());
+    // ...while someone saves a new one, and the editor is opened again.
+    hold = false;
+    budget = 9;
+    await openProfile();
+    expect(screen.getByTestId("health-budget-costPerResolvedUsd")).toHaveValue("9");
+    // The old answer arriving late changes nothing.
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByTestId("health-budget-costPerResolvedUsd")).toHaveValue("9");
+  });
+
+  it("a reopening before the first GET answered starts a request of its own, with nothing cached", async () => {
+    // Requests that arrive while `hold` is set read the profile then and wait for `release`.
+    let budget = 5;
+    let hold = false;
+    let heldRequests = 0;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.get("*/agents/:agentId/health/profile", async ({ params }) => {
+        const seen = budget;
+        if (hold) {
+          heldRequests += 1;
+          await held;
+        }
+        return HttpResponse.json({
+          agentId: String(params.agentId),
+          stored: true,
+          preset: "support",
+          critical: ["agentFailureRate"],
+          thresholds: { resolutionRate: { green: 0.7, red: 0.4 } },
+          budgets: { costPerResolvedUsd: seen },
+          slo: { agentTurnSuccess: 0.99, apdexTMs: 4000, minTurnsForBurnAlert: 50 },
+          overrides: [],
+        });
+      }),
+    );
+    renderPanel(HEALTH_AGENTS.healthy);
+    await screen.findByTestId("health-section-reliability");
+    // The first opening's GET reads the old profile and is held.
+    hold = true;
+    await userEvent.click(screen.getByTestId("health-open-profile"));
+    await waitFor(() => expect(heldRequests).toBeGreaterThan(0));
+    // Closed while it is still out, then the profile changes on the server.
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("health-profile-dialog")).not.toBeInTheDocument());
+    hold = false;
+    budget = 9;
+    await openProfile();
+    expect(screen.getByTestId("health-budget-costPerResolvedUsd")).toHaveValue("9");
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByTestId("health-budget-costPerResolvedUsd")).toHaveValue("9");
+  });
+
+  it("a background refetch while editing keeps the form and what is being typed", async () => {
+    // Requests that arrive while `hold` is set read the profile then and wait for `release`.
+    const budget = 5;
+    let hold = false;
+    let heldRequests = 0;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.get("*/agents/:agentId/health/profile", async ({ params }) => {
+        const seen = budget;
+        if (hold) {
+          heldRequests += 1;
+          await held;
+        }
+        return HttpResponse.json({
+          agentId: String(params.agentId),
+          stored: true,
+          preset: "support",
+          critical: ["agentFailureRate"],
+          thresholds: { resolutionRate: { green: 0.7, red: 0.4 } },
+          budgets: { costPerResolvedUsd: seen },
+          slo: { agentTurnSuccess: 0.99, apdexTMs: 4000, minTurnsForBurnAlert: 50 },
+          overrides: [],
+        });
+      }),
+    );
+    const { queryClient } = renderPanel(HEALTH_AGENTS.healthy);
+    await openProfile();
+    const red = screen.getByTestId("health-threshold-resolutionRate-red");
+    await userEvent.clear(red);
+    await userEvent.type(red, "33");
+    // A background refetch, as window focus or a save elsewhere triggers one, held in flight.
+    hold = true;
+    let refetch: Promise<void> = Promise.resolve();
+    act(() => {
+      refetch = queryClient.invalidateQueries({ queryKey: healthKeys.profile(HEALTH_AGENTS.healthy) });
+    });
+    await waitFor(() => expect(heldRequests).toBeGreaterThan(0));
+    // In flight: the form is still there, with what was typed.
+    expect(screen.getByTestId("health-profile-form")).toBeInTheDocument();
+    expect(screen.getByTestId("health-threshold-resolutionRate-red")).toHaveValue("33");
+    release();
+    await act(() => refetch);
+    expect(screen.getByTestId("health-threshold-resolutionRate-red")).toHaveValue("33");
+  });
+
+  it("a reopened editor whose refetch fails shows the error and no form, never the cached profile", async () => {
+    renderPanel(HEALTH_AGENTS.healthy);
+    await openProfile();
+    await userEvent.click(screen.getByTestId("health-profile-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("health-profile-dialog")).not.toBeInTheDocument());
+    // The cached profile is still in the query; the refetch on reopening fails.
+    server.use(http.get("*/agents/:agentId/health/profile", () => HttpResponse.json({ error: "X", message: "down" }, { status: 503 })));
+    await userEvent.click(screen.getByTestId("health-open-profile"));
+    expect(await screen.findByTestId("health-profile-load-error")).toBeInTheDocument();
+    expect(screen.queryByTestId("health-profile-form")).toBeNull();
+  });
+
   it("offers thresholds and critical flags for measures that are not on screen", async () => {
     renderPanel(HEALTH_AGENTS.healthy);
     await openProfile();
@@ -440,6 +762,62 @@ describe("health profile editor", () => {
     const green = screen.getByTestId("health-threshold-fallbackRate-green");
     await userEvent.type(green, "5");
     expect(green).toHaveValue("5");
+  });
+
+  it("removes a threshold row, keeping the other thresholds and the rest of the profile", async () => {
+    let body: { thresholds: Record<string, unknown>; budgets: Record<string, number> } | null = null;
+    server.use(
+      http.put("*/agents/:agentId/health/profile", async ({ request }) => {
+        body = (await request.json()) as typeof body;
+        return HttpResponse.json({ ...body, stored: true });
+      }),
+    );
+    renderPanel(HEALTH_AGENTS.healthy);
+    await openProfile();
+    await userEvent.click(screen.getByTestId("health-threshold-remove-agentFailureRate"));
+    expect(screen.queryByTestId("health-threshold-agentFailureRate")).toBeNull();
+    expect(screen.getByTestId("health-threshold-resolutionRate")).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("health-profile-save"));
+    await waitFor(() => expect(body).not.toBeNull());
+    expect(Object.keys(body!.thresholds)).toEqual(["resolutionRate"]);
+    expect(body!.budgets.costPerResolvedUsd).toBe(0.5);
+  });
+
+  it("keeps save and reset disabled while either one is in flight", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let deletes = 0;
+    let puts = 0;
+    server.use(
+      http.get("*/agents/:agentId/health/profile", () =>
+        HttpResponse.json({ stored: true, preset: "support", critical: [], thresholds: { resolutionRate: { green: 0.7, red: 0.4 } }, budgets: {}, slo: {}, overrides: [] }),
+      ),
+      http.put("*/agents/:agentId/health/profile", async ({ request }) => {
+        puts += 1;
+        await held;
+        return HttpResponse.json({ ...((await request.json()) as object), stored: true });
+      }),
+      http.delete("*/agents/:agentId/health/profile", () => {
+        deletes += 1;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    renderPanel(HEALTH_AGENTS.healthy);
+    await openProfile();
+    // Arm the reset first, then save: the armed reset must not fire while the save runs.
+    await userEvent.click(screen.getByTestId("health-profile-reset"));
+    await userEvent.click(screen.getByTestId("health-profile-save"));
+    await waitFor(() => expect(screen.getByTestId("health-profile-save")).toBeDisabled());
+    expect(screen.getByTestId("health-profile-reset")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("health-profile-reset"));
+    fireEvent.submit(screen.getByTestId("health-profile-form"));
+    expect(deletes).toBe(0);
+    release();
+    await waitFor(() => expect(screen.queryByTestId("health-profile-form")).toBeNull());
+    expect(deletes).toBe(0);
+    expect(puts).toBe(1);
   });
 
   it("lets an override target a whole section", async () => {
@@ -488,7 +866,7 @@ describe("owner report links", () => {
 
   it("lets a creator who can read ratings include the quality section", async () => {
     renderPanel(HEALTH_AGENTS.healthy);
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.click(screen.getByTestId("health-open-reports"));
     expect(await screen.findByTestId("health-report-section-quality")).toBeEnabled();
     expect(screen.queryByTestId("health-report-quality-note")).toBeNull();
@@ -496,7 +874,7 @@ describe("owner report links", () => {
 
   it("shows the link once: it is gone when the dialog is reopened", async () => {
     renderPanel(HEALTH_AGENTS.healthy);
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.click(screen.getByTestId("health-open-reports"));
     await userEvent.click(await screen.findByTestId("health-report-create"));
     expect(await screen.findByTestId("health-report-created")).toHaveTextContent("https://eddi.example/health-report/token-rep-1");
@@ -507,12 +885,33 @@ describe("owner report links", () => {
     expect(screen.queryByTestId("health-report-created")).toBeNull();
   });
 
+  it("takes the created link off the screen once that link is revoked, and only then", async () => {
+    renderPanel(HEALTH_AGENTS.healthy);
+    await screen.findByTestId("health-section-reliability");
+    await userEvent.click(screen.getByTestId("health-open-reports"));
+    await userEvent.click(await screen.findByTestId("health-report-create"));
+    expect(await screen.findByTestId("health-report-created")).toBeInTheDocument();
+    const list = await screen.findByTestId("health-report-list");
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(1));
+
+    // A failed revoke leaves the link working, so it stays.
+    server.use(http.delete("*/agents/:agentId/health/reports/:id", () => HttpResponse.json({ error: "X", message: "Could not revoke" }, { status: 500 }), { once: true }));
+    await userEvent.click(within(list).getByRole("button"));
+    await userEvent.click(within(list).getByTestId("health-report-revoke-confirm"));
+    expect(await screen.findByTestId("health-report-revoke-error")).toBeInTheDocument();
+    expect(screen.getByTestId("health-report-created")).toBeInTheDocument();
+
+    await userEvent.click(within(screen.getByTestId("health-report-list")).getByRole("button"));
+    await userEvent.click(within(screen.getByTestId("health-report-list")).getByTestId("health-report-revoke-confirm"));
+    await waitFor(() => expect(screen.queryByTestId("health-report-created")).toBeNull());
+  });
+
   it("says so when the server did not return the link", async () => {
     server.use(
       http.post("*/agents/:agentId/health/reports", () => HttpResponse.json({ id: "x", expiresAt: "2026-12-01T00:00:00Z", sections: ["reliability"] }, { status: 201 })),
     );
     renderPanel(HEALTH_AGENTS.healthy);
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.click(screen.getByTestId("health-open-reports"));
     await userEvent.click(await screen.findByTestId("health-report-create"));
     expect(await screen.findByTestId("health-report-no-url")).toBeInTheDocument();
@@ -521,7 +920,7 @@ describe("owner report links", () => {
 
   it("asks before revoking, lists and revokes, and shows a failed revoke", async () => {
     renderPanel(HEALTH_AGENTS.healthy);
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.click(screen.getByTestId("health-open-reports"));
     await userEvent.click(await screen.findByTestId("health-report-create"));
     const list = await screen.findByTestId("health-report-list");
@@ -557,14 +956,14 @@ describe("review follow-ups", () => {
     expect(screen.getByTestId("agent-health-toggle")).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(screen.getByTestId("to-health"));
     expect(screen.getByTestId("agent-health-toggle")).toHaveAttribute("aria-expanded", "true");
-    expect(await screen.findByTestId("health-status")).toBeInTheDocument();
+    expect(await screen.findByTestId("health-section-reliability")).toBeInTheDocument();
     // The toggle still closes it while the hash stays.
     await userEvent.click(screen.getByTestId("agent-health-toggle"));
     expect(screen.getByTestId("agent-health-toggle")).toHaveAttribute("aria-expanded", "false");
     window.localStorage.removeItem("eddi.manager.agentHealthOpen");
   });
 
-  it("keeps the trends on the shown summary's period until the new summary arrives", async () => {
+  it("fetches no trend of the new period before its summary arrives", async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => (release = r));
     const seriesPeriods: string[] = [];
@@ -581,10 +980,12 @@ describe("review follow-ups", () => {
     server.events.on("request:start", listener);
     try {
       renderPanel(HEALTH_AGENTS.healthy);
-      await screen.findByTestId("health-status");
+      await screen.findByTestId("health-section-reliability");
       await waitFor(() => expect(seriesPeriods.length).toBeGreaterThan(0));
       await userEvent.click(screen.getByTestId("health-period-7d"));
-      // The 30-day summary is still shown: no 7-day trend may be fetched beside it.
+      // The 7-day summary is still loading (no placeholder: the 30-day one is withdrawn),
+      // so no section card is mounted and no 7-day trend may be fetched yet.
+      expect(screen.queryByTestId("health-section-reliability")).toBeNull();
       await new Promise((r) => setTimeout(r, 150));
       expect(seriesPeriods).not.toContain("7d");
       release();
@@ -597,7 +998,7 @@ describe("review follow-ups", () => {
 
   it("keeps a chosen version selectable after new versions push it past the cap", async () => {
     const view = renderPanel(HEALTH_AGENTS.healthy, { latestVersion: 25 });
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.selectOptions(screen.getByTestId("health-version-filter"), "1");
     view.rerender(panel(HEALTH_AGENTS.healthy, { latestVersion: 26 }));
     expect(screen.getByTestId("health-version-filter")).toHaveValue("1");
@@ -605,7 +1006,7 @@ describe("review follow-ups", () => {
 
   it("offers the resolved older version in compare when it is beyond the cap", async () => {
     renderPanel(HEALTH_AGENTS.healthy, { latestVersion: 26 });
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.click(screen.getByTestId("health-open-compare"));
     await userEvent.selectOptions(await screen.findByTestId("health-compare-to"), "2");
     expect(screen.getByTestId("health-compare-from")).toHaveValue("1");
@@ -633,7 +1034,7 @@ describe("review follow-ups", () => {
     const view = renderPanel(HEALTH_AGENTS.healthy);
     const key = healthKeys.portfolio("7d", "attention", []);
     view.queryClient.setQueryData(key, { pages: [], pageParams: [] });
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.click(screen.getByTestId("health-open-profile"));
     await screen.findByTestId("health-threshold-resolutionRate-red");
     expect(view.queryClient.getQueryState(key)?.isInvalidated).toBe(false);
@@ -655,7 +1056,7 @@ describe("review follow-ups", () => {
     );
     try {
       renderPanel(HEALTH_AGENTS.healthy);
-      await screen.findByTestId("health-status");
+      await screen.findByTestId("health-section-reliability");
       await userEvent.click(screen.getByTestId("health-open-profile"));
       await screen.findByTestId("health-threshold-resolutionRate-red");
       await userEvent.click(screen.getByTestId("health-profile-save"));
@@ -668,7 +1069,7 @@ describe("review follow-ups", () => {
 
   it("drills into the sessions of the chosen version only", async () => {
     renderPanel(HEALTH_AGENTS.healthy);
-    await screen.findByTestId("health-status");
+    await screen.findByTestId("health-section-reliability");
     await userEvent.selectOptions(screen.getByTestId("health-version-filter"), "7");
     const resolution = await measureCard("resolutionRate");
     await userEvent.click(within(resolution).getByTestId("health-drill-resolutionRate"));
@@ -681,6 +1082,15 @@ describe("review follow-ups", () => {
 });
 
 describe("export", () => {
+  it("states visibly, not only in a tooltip, that the export ignores the version and origin filters", async () => {
+    renderPanel(HEALTH_AGENTS.healthy);
+    await screen.findByTestId("health-section-reliability");
+    const note = screen.getByTestId("health-export-note");
+    expect(note).toBeVisible();
+    expect(note).toHaveTextContent("not the version or origin filters");
+    expect(screen.getByTestId("health-export-json").closest("[role=group]")).toHaveAttribute("aria-describedby", note.id);
+  });
+
   it("goes through the API client with its auth header, and names the file after the agent and period", async () => {
     const createObjectURL = vi.fn<(blob: Blob) => string>(() => "blob:health");
     const revokeObjectURL = vi.fn();
@@ -701,7 +1111,7 @@ describe("export", () => {
     api.setAuthToken("tok-123");
     try {
       renderPanel(HEALTH_AGENTS.healthy);
-      await screen.findByTestId("health-status");
+      await screen.findByTestId("health-section-reliability");
       await userEvent.click(screen.getByTestId("health-period-7d"));
       await userEvent.click(screen.getByTestId("health-export-csv"));
       await waitFor(() => expect(downloads).toHaveLength(1));

@@ -240,7 +240,7 @@ Neither an agent nor a model can influence its own promotion:
   where `${caller:token}` is released. Independently of the target, **every request that carries a released
   `${caller:token}`** is marked — an httpcall header, or the `Authorization` of an MCP server (`mcpServers`,
   `mcpcalls`): the token is only ever released to this deployment, so such a request is one by definition. Every request to an MCP server that is this deployment is marked too, whatever its credential — a static key, a connection, or none. Calls to
-  any other host carry no EDDI header. Any non-read request with the header to `/hitl/samples/**`,
+  any other host do not carry it (only a mail-started turn sends one EDDI header everywhere, [the origin taint](email-integration.md#a-mail-cannot-change-its-own-rules)). Any non-read request with the header to `/hitl/samples/**`,
   `/hitl/autonomy/**` or `/hitl/analytics/rebuild` answers 403 `AGENT_ORIGINATED` — even with a forwarded
   `${caller:token}`. If agents reach this deployment under a name none of those cover, list it in
   `eddi.hitl.oversight.self-hosts`.
@@ -290,13 +290,17 @@ All `taskType: hitl`, with the acting principal as `actor`:
 The `hitlOversight` participant: deletes the audit samples of the user's conversations; replaces the user as a sample
 reviewer, as a decider in the decision facts and as the actor in the autonomy state with the ledger's keyed pseudonym;
 removes the `userId` from the decision facts of their conversations (the rows stay — they hold no content, and keep the
-analytics correct). Export includes their samples and decision rows.
+analytics correct). Export includes their samples and decision rows; another person named in a row (the owner of a
+conversation they decided in) is masked. A decision, review or autonomy action taken through a channel records the
+person in the channel's form — `mcp:<userId>`, or `slack:<slackUserId>` for a Slack user `slack:<team>:<slackUserId>` —
+and erasure and export cover those forms too; each form is replaced by its own keyed pseudonym, the one a rebuild writes
+for it.
 
 A rebuild (`POST /hitl/analytics/rebuild`, or the first-start one) does not undo this. The decision facts are a
 projection of the `hitl.approval` ledger entries, and an entry is filed under the conversation owner while it names the
 decider in `output.decidedBy` — so erasing a decider who is not the owner leaves the entry as it was, and a rebuild that
 re-inserted a row it had lost (retention, a failed write, a pre-6.7 entry imported for the first time) used to name the
-erased person again. Erasure now writes the person to the `gdpr_erased_subjects` record first (see
+erased person again. Erasure now writes the person, and their channel forms, to the `gdpr_erased_subjects` record first (see
 [GDPR Compliance](gdpr-compliance.md#1-right-to-erasure-gdpr-art-17--ccpa-1798105)), and the projector checks both
 identities of every row against it: for a decision made no later than the erasure it stores what erasure leaves — no
 `userId`, the same keyed pseudonym as decider — so the rebuilt counts match the erased ones. A decision made after the

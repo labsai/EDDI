@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -249,6 +250,63 @@ class HistorizedResourceStoreTest {
         when(primary.readHistoryLatest("id1")).thenReturn(newest);
 
         assertEquals(3, store.getNewestVersionIncludingDeleted("id1"));
+    }
+
+    @Test
+    void theCurrentVersionAndItsContentAreReadTogetherFromThePrimary() throws Exception {
+        IResourceStorage<String> primary = mock(IResourceStorage.class);
+        when(storage.primaryReads()).thenReturn(primary);
+        // A lagging replica still answers version 1.
+        when(storage.getCurrentVersion("id1")).thenReturn(1);
+        when(primary.getCurrentVersion("id1")).thenReturn(2);
+        IResourceStorage.IResource<String> resource = mock(IResourceStorage.IResource.class);
+        when(resource.getData()).thenReturn("retained");
+        when(primary.read("id1", 2)).thenReturn(resource);
+
+        var current = store.readCurrentOnPrimary("id1");
+
+        assertEquals(2, current.getKey());
+        assertEquals("retained", current.getValue());
+        verify(storage, never()).read(anyString(), anyInt());
+    }
+
+    @Test
+    void noCurrentVersionOnThePrimaryReadsAsNull() throws Exception {
+        when(storage.getCurrentVersion("id1")).thenReturn(-1);
+
+        assertNull(store.readCurrentOnPrimary("id1"));
+    }
+
+    @Test
+    void aVersionReplacedBetweenTheTwoReadsIsReadAgain() throws Exception {
+        when(storage.getCurrentVersion("id1")).thenReturn(1, 2);
+        when(storage.read("id1", 1)).thenReturn(null);
+        IResourceStorage.IResource<String> resource = mock(IResourceStorage.IResource.class);
+        when(resource.getData()).thenReturn("v2");
+        when(storage.read("id1", 2)).thenReturn(resource);
+
+        var current = store.readCurrentOnPrimary("id1");
+
+        assertEquals(2, current.getKey());
+        assertEquals("v2", current.getValue());
+    }
+
+    @Test
+    void aCurrentVersionThatKeepsChangingIsUnreadable() {
+        when(storage.getCurrentVersion("id1")).thenReturn(1, 2, 3);
+        when(storage.read(eq("id1"), anyInt())).thenReturn(null);
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> store.readCurrentOnPrimary("id1"));
+    }
+
+    @Test
+    void anUndeserializableCurrentVersionIsUnreadable() throws Exception {
+        when(storage.getCurrentVersion("id1")).thenReturn(1);
+        IResourceStorage.IResource<String> resource = mock(IResourceStorage.IResource.class);
+        when(resource.getData()).thenThrow(new IOException("corrupt"));
+        when(storage.read("id1", 1)).thenReturn(resource);
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> store.readCurrentOnPrimary("id1"));
     }
 
     @Test

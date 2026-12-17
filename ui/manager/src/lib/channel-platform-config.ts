@@ -21,6 +21,7 @@ const CHANNEL_PLATFORM_KEYS: Record<string, readonly string[]> = {
     "eventTypeHeader",
     "eventTypePath",
   ],
+  teams: ["appId", "tenantId", "connection", "allowedTenantIds", "conversationId", "hitlApprovalConversationId", "hitlApproverAadObjectIds"],
 };
 
 /** The keys an email integration reads (the backend refuses any other). */
@@ -28,7 +29,7 @@ const EMAIL_KEYS = [
   "mode", "transport", "connection", "host", "port", "address", "folder", "processedAction",
   "pollSeconds", "requireAuthentication", "senderAllowlist", "senderBlocklist", "identityMode",
   "correlateThreads", "attachments", "attachmentMimeTypes", "maxMessageBytes", "stripQuotedHistory",
-  "inputTemplate", "maxTurnsPerSenderPerDay", "dailyCostBudgetUsd", "ownerNotifyAddresses",
+  "inputTemplate", "maxTurnsPerSenderPerDay", "dailyCostBudgetUsd", "ownerNotifyAddresses", "ownerDigest",
   ...EMAIL_CONVERSATION_KEYS,
 ];
 
@@ -68,6 +69,23 @@ export function platformConfigForType(
 
 const SENDER_KEYS = ["senderAllowlist", "senderBlocklist"];
 
+function hasSenderEntries(list: string | undefined): boolean {
+  return (list ?? "").split(",").some((entry) => entry.trim() !== "");
+}
+
+/**
+ * Whether saving `next` over the stored `stored` platform config removes the
+ * last entry of a non-empty email sender allowlist — which opens the
+ * integration to every sender, and which the backend saves only with
+ * `confirmOpen`.
+ */
+export function emptiesSenderAllowlist(
+  stored: Record<string, string> | undefined,
+  next: Record<string, string> | undefined,
+): boolean {
+  return hasSenderEntries(stored?.senderAllowlist) && !hasSenderEntries(next?.senderAllowlist);
+}
+
 /**
  * The draft after the page adopts a newer stored version (the one a targeted
  * sender-list change wrote). Every field takes its stored value — another
@@ -93,6 +111,23 @@ export function adoptStoredVersion<
       continue;
     }
     if (!same(draft[k], base[k])) next[key] = draft[k];
+  }
+  // The sender roles are applied on their own and never edited in the draft: whatever
+  // else the user changed in emailControl (the S/MIME connection), the roles are the
+  // stored ones, or the next ordinary save would write the old policy back.
+  const storedControl = (stored as Record<string, unknown>).emailControl as Record<string, unknown> | undefined;
+  const mergedControl = next.emailControl as Record<string, unknown> | undefined;
+  // A null merged control is the S/MIME reset while Apply was pending (withSmime -> null):
+  // it is treated as empty, so the stored roles are still restored and the next save does
+  // not drop them (ROLES_DROPPED).
+  const storedHasRoles = !!storedControl && ["senderRoles", "rolePolicies"].some((key) => key in storedControl);
+  if ((mergedControl && mergedControl !== storedControl) || (!mergedControl && storedHasRoles)) {
+    const merged: Record<string, unknown> = { ...(mergedControl ?? {}) };
+    for (const key of ["senderRoles", "rolePolicies"]) {
+      if (storedControl && key in storedControl) merged[key] = storedControl[key];
+      else delete merged[key];
+    }
+    next.emailControl = merged;
   }
   const platformConfig: Record<string, string> = { ...stored.platformConfig };
   // Over the union of both key sets: a key the user cleared on this page is in

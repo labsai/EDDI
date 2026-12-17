@@ -10,16 +10,21 @@ import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSInteger;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.cos.COSString;
+import org.apache.pdfbox.pdmodel.PDDestinationNameTreeNode;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentInformation;
 import org.apache.pdfbox.pdmodel.PDDocumentNameDictionary;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.PDResources;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.common.PDStream;
+import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionGoTo;
-import org.apache.pdfbox.pdmodel.PDDestinationNameTreeNode;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination;
@@ -27,14 +32,32 @@ import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocume
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
 import org.apache.pdfbox.util.Matrix;
 
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBuffer;
+import java.awt.image.Raster;
+import java.awt.image.WritableRaster;
+import java.io.BufferedOutputStream;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.zip.Deflater;
+import java.util.zip.DeflaterOutputStream;
 
 /**
  * PDFs built in memory with PDFBox, for every test of document structure.
@@ -147,6 +170,32 @@ public final class PdfFixtures {
             PDDocumentOutline outline = outline(document);
             for (int i = 0; i < 10_000; i++) {
                 outline.addLast(item("Entry " + i, pages.get(i % 20)));
+            }
+        });
+    }
+
+    /**
+     * {@code chapters} chapters of {@code pagesEach} pages, each with
+     * {@code sections} sections of {@code subsections} subsections: more outline
+     * entries below the chapters than the outline cap, nested so that a depth-first
+     * read would spend the cap inside the first chapters. Section s of chapter c
+     * starts on page {@code s % pagesEach} of the chapter.
+     */
+    public static byte[] nestedOutline(int chapters, int pagesEach, int sections, int subsections) {
+        return build(document -> {
+            List<PDPage> pages = addTextPages(document, chapters * pagesEach);
+            PDDocumentOutline outline = outline(document);
+            for (int c = 0; c < chapters; c++) {
+                PDOutlineItem chapter = item("Chapter " + (c + 1), pages.get(c * pagesEach));
+                outline.addLast(chapter);
+                for (int s = 0; s < sections; s++) {
+                    PDPage page = pages.get(c * pagesEach + s % pagesEach);
+                    PDOutlineItem section = item("Section " + (c + 1) + "." + (s + 1), page);
+                    chapter.addLast(section);
+                    for (int u = 0; u < subsections; u++) {
+                        section.addLast(item("Subsection " + (c + 1) + "." + (s + 1) + "." + (u + 1), page));
+                    }
+                }
             }
         });
     }
@@ -334,6 +383,26 @@ public final class PdfFixtures {
     }
 
     /**
+     * One page and a structure tree whose {@code /K} is a chain of {@code depth}
+     * indirect arrays, each naming the next one twice, the last one holding a
+     * number: a few hundred bytes that a recursive clone without a visited set
+     * copies 2^depth times. Written by hand.
+     */
+    public static byte[] hostileStructureTree(int depth) {
+        List<byte[]> objects = new ArrayList<>();
+        objects.add(ascii("<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 4 0 R>>"));
+        objects.add(ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"));
+        objects.add(ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>"));
+        objects.add(ascii("<</Type/StructTreeRoot/K 5 0 R>>"));
+        for (int i = 0; i < depth; i++) {
+            int next = 6 + i;
+            objects.add(ascii("[" + next + " 0 R " + next + " 0 R]"));
+        }
+        objects.add(ascii("[1]"));
+        return rawPdf(objects);
+    }
+
+    /**
      * {@link #deepPageTree(int)} with its {@code startxref} pointing nowhere and
      * its cross-reference table unrecognisable, so PDFBox's parser rebuilds the
      * cross-reference table — and, doing so, walks the page tree recursively while
@@ -386,6 +455,31 @@ public final class PdfFixtures {
                 ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
                 ascii("<</Type/Pages/Kids[4 0 R 3 0 R]/Count 1>>"),
                 ascii("<</Type/Page/MediaBox[0 0 612 792]>>")));
+    }
+
+    /**
+     * One page, and {@code branches} distinct {@code /Pages} nodes that all share
+     * one {@code /Kids} array of {@code integers} numbers: a small file whose page
+     * tree has {@code branches × integers} entries for an iterator to walk, none of
+     * them a page. Written by hand.
+     */
+    public static byte[] sharedKidsOfNumbers(int branches, int integers) {
+        List<String> objects = new ArrayList<>();
+        int shared = 3;
+        int firstBranch = 4;
+        int page = firstBranch + branches;
+        objects.add("<</Type/Catalog/Pages 2 0 R>>");
+        StringBuilder rootKids = new StringBuilder(page + " 0 R ");
+        for (int i = 0; i < branches; i++) {
+            rootKids.append(firstBranch + i).append(" 0 R ");
+        }
+        objects.add("<</Type/Pages/Kids[" + rootKids + "]/Count 1>>");
+        objects.add("[" + "7 ".repeat(integers) + "]");
+        for (int i = 0; i < branches; i++) {
+            objects.add("<</Type/Pages/Kids " + shared + " 0 R/Count 0>>");
+        }
+        objects.add("<</Type/Page/MediaBox[0 0 612 792]>>");
+        return rawPdf(objects.stream().map(PdfFixtures::ascii).toList());
     }
 
     /**
@@ -707,6 +801,100 @@ public final class PdfFixtures {
         });
     }
 
+    /**
+     * {@link #twoColumn()} with a running header above the columns: one body-size
+     * line spanning both of them.
+     */
+    public static byte[] twoColumnWithHeader() {
+        return build(document -> {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            var page = new PDPage();
+            document.addPage(page);
+            try (var content = new PDPageContentStream(document, page)) {
+                content.beginText();
+                content.setFont(font, BODY_SIZE);
+                content.newLineAtOffset(50, 760);
+                content.showText("Journal of Examples, volume 12, issue 3, a running header that spans both columns of "
+                        + "this page");
+                content.endText();
+                for (String side : List.of("Left", "Right")) {
+                    content.beginText();
+                    content.setFont(font, BODY_SIZE);
+                    content.setLeading(14);
+                    content.newLineAtOffset("Left".equals(side) ? 50 : 320, 700);
+                    for (int line = 1; line <= 12; line++) {
+                        content.showText(side + " " + line + " short column text here");
+                        content.newLine();
+                    }
+                    content.endText();
+                }
+            }
+        });
+    }
+
+    /**
+     * Four pages without an outline, chapters at 18 pt and parts at 13 pt. "2
+     * Short" and "3 Long" both start on page 2, and "3 Long" has the parts "3.1
+     * First" (page 2) and "3.2 Second" (page 3). Page 4: "4 End".
+     */
+    public static byte[] twoChaptersOnOnePage() {
+        return build(document -> {
+            layoutPage(document, List.of(scaled(18, "1 Start")), 10, 1);
+            layoutPage(document, List.of(scaled(18, "2 Short")), 3, 11, List.of(scaled(18, "3 Long")), 3, 14,
+                    List.of(styled(13, "3.1 First")), 3, 17);
+            layoutPage(document, List.of(styled(13, "3.2 Second")), 10, 20);
+            layoutPage(document, List.of(scaled(18, "4 End")), 10, 30);
+        });
+    }
+
+    /**
+     * Three pages without an outline, chapters at 18 pt: "1 Start" on page 1, every
+     * one of {@code titles} as a chapter of its own on page 2, each above three
+     * body lines, and "End" on page 3.
+     */
+    public static byte[] chaptersOnOnePage(String... titles) {
+        return build(document -> {
+            layoutPage(document, List.of(scaled(18, "1 Start")), 10, 1);
+            Object[] layout = new Object[titles.length * 3];
+            for (int i = 0; i < titles.length; i++) {
+                layout[i * 3] = List.of(scaled(18, titles[i]));
+                layout[i * 3 + 1] = 3;
+                layout[i * 3 + 2] = 11 + i * 3;
+            }
+            layoutPage(document, layout);
+            layoutPage(document, List.of(scaled(18, "End")), 10, 60);
+        });
+    }
+
+    /**
+     * Four pages without an outline, chapters at 18 pt and parts at 13 pt. "2
+     * Short" and "3 Long" both start on page 2, each with a part that starts there
+     * too ("2.1 First", "3.1 Second"); "3.2 Third" starts on page 3. Page 4: "4
+     * End".
+     */
+    public static byte[] twoChaptersWithPartsOnOnePage() {
+        return build(document -> {
+            layoutPage(document, List.of(scaled(18, "1 Start")), 10, 1);
+            layoutPage(document, List.of(scaled(18, "2 Short")), 2, 11, List.of(styled(13, "2.1 First")), 2, 13,
+                    List.of(scaled(18, "3 Long")), 2, 15, List.of(styled(13, "3.1 Second")), 2, 17);
+            layoutPage(document, List.of(styled(13, "3.2 Third")), 10, 20);
+            layoutPage(document, List.of(scaled(18, "4 End")), 10, 30);
+        });
+    }
+
+    /**
+     * Three pages without an outline, chapters at 18 pt. Page 2 has one body line —
+     * a running header — above "2 Next"; page 3 has "Part Two" (26 pt) above "3
+     * Last". Neither page begins with the end of the chapter before.
+     */
+    public static byte[] headerAboveChapters() {
+        return build(document -> {
+            layoutPage(document, List.of(scaled(18, "1 First")), 10, 1);
+            layoutPage(document, List.of(), 1, 90, List.of(scaled(18, "2 Next")), 10, 11);
+            layoutPage(document, List.of(styled(26, "Part Two"), scaled(18, "3 Last")), 10, 21);
+        });
+    }
+
     /** A line of {@link #headingsOnly()} in a given size. */
     private record Styled(float size, String text, boolean scaledByMatrix) {
     }
@@ -764,6 +952,1016 @@ public final class PdfFixtures {
                 y -= BODY_SIZE;
             }
         }
+    }
+
+    // --- WP-4.2: large files, written to disk ---
+
+    /**
+     * A large PDF written straight to {@code target}, never held in memory: text
+     * pages like {@link #plain(int)}'s (so each estimates
+     * {@link #TOKENS_PER_PAGE}), an outline with a chapter every
+     * {@code pagesPerChapter} pages, and each page padded with an unreferenced,
+     * unfiltered stream so the file reaches about {@code targetBytes}. Nothing
+     * reads the padding; it is there to make the file large without making it slow.
+     *
+     * @return {@code target}
+     */
+    /**
+     * {@link #largeTo(Path, int, int, long)} with a chapter every 100 pages: the
+     * plan's signature.
+     */
+    public static Path largeTo(Path target, int pages, long targetBytes) {
+        return largeTo(target, pages, 100, targetBytes);
+    }
+
+    public static Path largeTo(Path target, int pages, int pagesPerChapter, long targetBytes) {
+        int chapters = pagesPerChapter > 0 ? (pages + pagesPerChapter - 1) / pagesPerChapter : 0;
+        // 1 catalog, 2 page tree, 3 font, 4 outline root; then per page: page,
+        // content, padding; then one item per chapter.
+        int firstPage = 5;
+        int firstItem = firstPage + 3 * pages;
+        int objectCount = firstItem + chapters - 1;
+        long padding = Math.max(0, targetBytes / Math.max(1, pages) - 1_600);
+        List<Long> offsets = new ArrayList<>(objectCount);
+        try (var out = new CountingOutput(new BufferedOutputStream(Files.newOutputStream(target), 1 << 16))) {
+            out.ascii("%PDF-1.4\n");
+            out.object(offsets, 1, chapters > 0
+                    ? "<</Type /Catalog /Pages 2 0 R /Outlines 4 0 R>>"
+                    : "<</Type /Catalog /Pages 2 0 R>>");
+            StringBuilder kids = new StringBuilder("<</Type /Pages /Count ").append(pages).append(" /Kids [");
+            for (int i = 0; i < pages; i++) {
+                kids.append(firstPage + 3 * i).append(" 0 R ");
+            }
+            out.object(offsets, 2, kids.append("]>>").toString());
+            out.object(offsets, 3, "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding>>");
+            out.object(offsets, 4, chapters > 0
+                    ? "<</Type /Outlines /First " + firstItem + " 0 R /Last " + (firstItem + chapters - 1)
+                            + " 0 R /Count " + chapters + ">>"
+                    : "<</Type /Outlines /Count 0>>");
+            byte[] filler = new byte[(int) Math.min(padding, 1 << 16)];
+            for (int i = 0; i < filler.length; i++) {
+                filler[i] = (byte) (i % 64 == 63 ? '\n' : 'x');
+            }
+            for (int p = 1; p <= pages; p++) {
+                int page = firstPage + 3 * (p - 1);
+                out.object(offsets, page, "<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources "
+                        + "<</Font <</F1 3 0 R>>>> /Contents " + (page + 1) + " 0 R>>");
+                StringBuilder text = new StringBuilder("BT /F1 9 Tf 12 TL 40 740 Td\n");
+                for (int line = 1; line <= LINES_PER_PAGE; line++) {
+                    text.append('(').append(line(p, line)).append(") Tj T*\n");
+                }
+                byte[] content = ascii(text.append("ET").toString());
+                out.object(offsets, page + 1, new String(stream("", content), StandardCharsets.ISO_8859_1));
+                offsets.add(out.count());
+                out.ascii((page + 2) + " 0 obj\n<</Length " + padding + ">>stream\n");
+                for (long left = padding; left > 0; left -= filler.length) {
+                    out.write(filler, 0, (int) Math.min(left, filler.length));
+                }
+                out.ascii("\nendstream\nendobj\n");
+            }
+            for (int c = 0; c < chapters; c++) {
+                int item = firstItem + c;
+                int page = firstPage + 3 * (c * pagesPerChapter);
+                out.object(offsets, item, "<</Title (Chapter " + (c + 1) + ") /Parent 4 0 R"
+                        + (c > 0 ? " /Prev " + (item - 1) + " 0 R" : "")
+                        + (c + 1 < chapters ? " /Next " + (item + 1) + " 0 R" : "")
+                        + " /Dest [" + page + " 0 R /Fit]>>");
+            }
+            long xref = out.count();
+            out.ascii("xref\n0 " + (objectCount + 1) + "\n0000000000 65535 f \n");
+            for (long offset : offsets) {
+                out.ascii(String.format("%010d 00000 n \n", offset));
+            }
+            out.ascii("trailer<</Size " + (objectCount + 1) + "/Root 1 0 R>>\nstartxref\n" + xref + "\n%%EOF\n");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return target;
+    }
+
+    /**
+     * {@link #plain(int)} written to {@code target} with its {@code startxref}
+     * pointing nowhere and its table unrecognisable: only PDFBox's lenient,
+     * brute-force rebuild of the cross-reference table can open it.
+     *
+     * @return {@code target}
+     */
+    /** {@link #brokenXrefTo(Path, int)} with three pages: the plan's signature. */
+    public static Path brokenXrefTo(Path target) {
+        return brokenXrefTo(target, 3);
+    }
+
+    public static Path brokenXrefTo(Path target, int pages) {
+        String text = new String(plain(pages), StandardCharsets.ISO_8859_1);
+        int at = text.lastIndexOf("startxref") + "startxref".length();
+        while (text.charAt(at) == '\r' || text.charAt(at) == '\n') {
+            at++;
+        }
+        int end = at;
+        while (Character.isDigit(text.charAt(end))) {
+            end++;
+        }
+        String broken = text.substring(0, at) + "999999999" + text.substring(end);
+        try {
+            Files.write(target, broken.replace("xref", "xrex").getBytes(StandardCharsets.ISO_8859_1));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return target;
+    }
+
+    /**
+     * Text pages like {@link #plain(int)}'s whose Flate content stream also carries
+     * {@code paddingBytes} of spaces: each page decodes to that much more, and the
+     * document to {@code pages} times it — a document that only fits a decode
+     * budget a window at a time.
+     */
+    /**
+     * {@code pages} pages of text in PDFBox's bundled Liberation Sans, embedded in
+     * full (about 400 KB of font program) as an indirect font, each page setting it
+     * {@code tfPerPage} times: what a word processor's output looks like to a
+     * reader that would build the font again on every {@code Tf}.
+     */
+    public static byte[] embeddedFontPages(int pages, int tfPerPage) {
+        return build(document -> {
+            PDType0Font font;
+            try (var in = PDDocument.class.getResourceAsStream("/org/apache/pdfbox/resources/ttf/LiberationSans-Regular.ttf")) {
+                font = PDType0Font.load(document, in, false);
+            }
+            for (int p = 1; p <= pages; p++) {
+                var page = new PDPage();
+                document.addPage(page);
+                try (var content = new PDPageContentStream(document, page)) {
+                    content.beginText();
+                    content.newLineAtOffset(40, 740);
+                    for (int t = 1; t <= tfPerPage; t++) {
+                        content.setFont(font, 9);
+                        content.showText("Page " + p + " run " + t + " ");
+                    }
+                    content.endText();
+                }
+            }
+        });
+    }
+
+    public static byte[] heavyPages(int pages, int paddingBytes) {
+        return build(document -> {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            byte[] padding = new byte[paddingBytes];
+            Arrays.fill(padding, (byte) ' ');
+            for (int p = 1; p <= pages; p++) {
+                var page = new PDPage();
+                document.addPage(page);
+                page.setResources(new PDResources());
+                COSName fontName = page.getResources().add(font);
+                var stream = new PDStream(document);
+                try (OutputStream out = stream.createOutputStream(COSName.FLATE_DECODE)) {
+                    StringBuilder text = new StringBuilder("BT /").append(fontName.getName())
+                            .append(" 9 Tf 12 TL 40 740 Td\n");
+                    for (int line = 1; line <= LINES_PER_PAGE; line++) {
+                        text.append('(').append(line(p, line)).append(") Tj T*\n");
+                    }
+                    out.write(ascii(text.append("ET\n").toString()));
+                    out.write(padding);
+                }
+                page.setContents(stream);
+            }
+        });
+    }
+
+    /**
+     * One text page and {@code extraObjects} tiny unreferenced objects, written
+     * straight to {@code target} with a classic cross-reference table that lists
+     * every one: a file whose table, not its pages, is what costs memory.
+     *
+     * @return {@code target}
+     */
+    public static Path manyObjectsTo(Path target, int extraObjects) {
+        int objectCount = 5 + extraObjects;
+        List<Long> offsets = new ArrayList<>(objectCount);
+        try (var out = new CountingOutput(new BufferedOutputStream(Files.newOutputStream(target), 1 << 16))) {
+            out.ascii("%PDF-1.4\n");
+            out.object(offsets, 1, "<</Type /Catalog /Pages 2 0 R>>");
+            out.object(offsets, 2, "<</Type /Pages /Count 1 /Kids [4 0 R]>>");
+            out.object(offsets, 3, "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding>>");
+            out.object(offsets, 4, "<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources "
+                    + "<</Font <</F1 3 0 R>>>> /Contents 5 0 R>>");
+            byte[] content = ascii("BT /F1 9 Tf 40 740 Td (" + line(1, 1) + ") Tj ET");
+            out.object(offsets, 5, new String(stream("", content), StandardCharsets.ISO_8859_1));
+            for (int i = 6; i <= objectCount; i++) {
+                out.object(offsets, i, "<<>>");
+            }
+            long xref = out.count();
+            out.ascii("xref\n0 " + (objectCount + 1) + "\n0000000000 65535 f \n");
+            for (long offset : offsets) {
+                out.ascii(String.format("%010d 00000 n \n", offset));
+            }
+            out.ascii("trailer<</Size " + (objectCount + 1) + "/Root 1 0 R>>\nstartxref\n" + xref + "\n%%EOF\n");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return target;
+    }
+
+    /** Writes a fixture to a file. */
+    public static Path writeTo(Path target, byte[] pdf) {
+        try {
+            return Files.write(target, pdf);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** An output stream that knows how many bytes went through it. */
+    private static final class CountingOutput extends FilterOutputStream {
+        private long count;
+
+        CountingOutput(OutputStream out) {
+            super(out);
+        }
+
+        long count() {
+            return count;
+        }
+
+        void ascii(String text) throws IOException {
+            write(text.getBytes(StandardCharsets.ISO_8859_1));
+        }
+
+        void object(List<Long> offsets, int number, String body) throws IOException {
+            if (offsets.size() != number - 1) {
+                throw new IllegalStateException("object " + number + " written out of order");
+            }
+            offsets.add(count);
+            ascii(number + " 0 obj\n" + body + "\nendobj\n");
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            out.write(b);
+            count++;
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            out.write(bytes, offset, length);
+            count += length;
+        }
+    }
+
+    // --- WP-2b.2a: embedded images
+
+    /** Width and height of the RGB JPEG {@link #withImages(int)} embeds. */
+    public static final int PHOTO_WIDTH = 64;
+    public static final int PHOTO_HEIGHT = 48;
+
+    /**
+     * {@code pages} pages (at least two), each starting with a 16 × 16 "logo" at
+     * the top left — one XObject, drawn on every page — then:
+     * <ul>
+     * <li>page 1: a text line, the RGB JPEG {@link #photoJpeg()} at x 100, 200 ×
+     * 150 with its top 150 below the page's top, a second text line, a 32 × 32
+     * Flate RGB image at x 50, 100 × 100, its top 600 below the page's top, and a 4
+     * × 4 gray inline image at x 300, 40 × 40, its top 700 below the top;</li>
+     * <li>page 2: a form XObject, translated by (200, 300), that draws the photo at
+     * 100 × 100, and a CMYK JPEG ({@link #cmykJpeg()}, 40 × 30) at x 10, 80 × 60,
+     * its top 200 below the top;</li>
+     * <li>later pages: the logo only.</li>
+     * </ul>
+     * Pages are US Letter (612 × 792).
+     */
+    public static byte[] withImages(int pages) {
+        return build(document -> {
+            COSStream logo = imageXObject(document, 16, 16, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(solid(16 * 16 * 3, (byte) 0x40)));
+            COSStream photo = imageXObject(document, PHOTO_WIDTH, PHOTO_HEIGHT, 8, COSName.DEVICERGB,
+                    COSName.DCT_DECODE, photoJpeg());
+            COSStream flate = imageXObject(document, 32, 32, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(noise(32 * 32 * 3, 7)));
+            COSStream cmyk = imageXObject(document, 40, 30, 8, COSName.DEVICECMYK, COSName.DCT_DECODE, cmykJpeg());
+            COSStream form = formXObject(document, "q 100 0 0 100 0 0 cm /Photo Do Q", Map.of("Photo", photo));
+            for (int p = 1; p <= Math.max(2, pages); p++) {
+                var page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                var xObjects = new LinkedHashMap<String, COSStream>();
+                xObjects.put("Logo", logo);
+                var content = new StringBuilder("q 16 0 0 16 0 776 cm /Logo Do Q\n");
+                if (p == 1) {
+                    xObjects.put("Photo", photo);
+                    xObjects.put("Flate", flate);
+                    content.append("BT /F1 10 Tf 50 760 Td (Before the photo) Tj ET\n")
+                            .append("q 200 0 0 150 100 492 cm /Photo Do Q\n")
+                            .append("BT /F1 10 Tf 50 400 Td (After the photo) Tj ET\n")
+                            .append("q 100 0 0 100 50 92 cm /Flate Do Q\n")
+                            .append("q 40 0 0 40 300 52 cm BI /W 4 /H 4 /BPC 8 /CS /G ID ")
+                            .append(new String(solid(16, (byte) 0x80), StandardCharsets.ISO_8859_1))
+                            .append(" EI Q\n");
+                } else if (p == 2) {
+                    xObjects.put("Form", form);
+                    xObjects.put("Cmyk", cmyk);
+                    content.append("/Form Do\n").append("q 80 0 0 60 10 532 cm /Cmyk Do Q\n");
+                }
+                page.setResources(resources(xObjects));
+                setContent(document, page, content.toString().getBytes(StandardCharsets.ISO_8859_1));
+            }
+        });
+    }
+
+    /** The RGB JPEG {@link #withImages(int)} embeds, {@value #PHOTO_WIDTH} × 48. */
+    public static byte[] photoJpeg() {
+        var image = new BufferedImage(PHOTO_WIDTH, PHOTO_HEIGHT, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < PHOTO_HEIGHT; y++) {
+            for (int x = 0; x < PHOTO_WIDTH; x++) {
+                image.setRGB(x, y, (x * 4) << 16 | (y * 5) << 8 | 0x60);
+            }
+        }
+        return jpeg(image, null);
+    }
+
+    /** A four-component (CMYK) JPEG, 40 × 30, as print producers embed them. */
+    public static byte[] cmykJpeg() {
+        WritableRaster raster = Raster.createInterleavedRaster(DataBuffer.TYPE_BYTE, 40, 30, 4, null);
+        for (int y = 0; y < 30; y++) {
+            for (int x = 0; x < 40; x++) {
+                raster.setPixel(x, y, new int[]{x * 6, y * 8, 40, 10});
+            }
+        }
+        return jpeg(null, raster);
+    }
+
+    /**
+     * One page drawing one image XObject whose dictionary declares {@code width} ×
+     * {@code height} RGB pixels while its data is a hundred compressed zero bytes.
+     */
+    public static byte[] imageBombDeclared(long width, long height) {
+        return singleImage("/Width " + width + " /Height " + height + " /BitsPerComponent 8 /ColorSpace /DeviceRGB",
+                zlib(new byte[100]), "/FlateDecode");
+    }
+
+    /**
+     * One page drawing a 10 × 10 RGB image whose {@code /SMask} declares
+     * {@code maskWidth} × {@code maskHeight} gray pixels.
+     */
+    public static byte[] imageBombMask(long maskWidth, long maskHeight) {
+        return build(document -> {
+            COSStream mask = document.getDocument().createCOSStream();
+            mask.setItem(COSName.TYPE, COSName.XOBJECT);
+            mask.setItem(COSName.SUBTYPE, COSName.IMAGE);
+            mask.setLong(COSName.WIDTH, maskWidth);
+            mask.setLong(COSName.HEIGHT, maskHeight);
+            mask.setInt(COSName.BITS_PER_COMPONENT, 8);
+            mask.setItem(COSName.COLORSPACE, COSName.DEVICEGRAY);
+            writeRaw(mask, zlib(new byte[100]), COSName.FLATE_DECODE);
+            COSStream image = imageXObject(document, 10, 10, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(solid(300, (byte) 1)));
+            image.setItem(COSName.SMASK, mask);
+            addImagePage(document, image);
+        });
+    }
+
+    /**
+     * One page drawing a {@code width} × {@code height} gray image whose Flate data
+     * inflates to {@code inflatedBytes} — far more than the image declares. The raw
+     * pre-scan skips image streams, so only the decode budget can see it.
+     */
+    public static byte[] imageBombFlate(int width, int height, long inflatedBytes) {
+        return singleImage("/Width " + width + " /Height " + height + " /BitsPerComponent 8 /ColorSpace /DeviceGray",
+                zlibZeros(inflatedBytes), "/FlateDecode");
+    }
+
+    /**
+     * One page drawing one image XObject with the given dictionary entries (beyond
+     * {@code /Type}, {@code /Subtype} and {@code /Length}), data and filter, at 0,
+     * 0, 100 × 100.
+     */
+    public static byte[] singleImage(String entries, byte[] data, String filter) {
+        String dictionary = "/Type /XObject /Subtype /Image " + entries + (filter == null ? "" : " /Filter " + filter);
+        byte[] content = ascii("q 100 0 0 100 0 0 cm /Im1 Do Q");
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im1 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", content), stream(" " + dictionary, data)));
+    }
+
+    /**
+     * As {@link #singleImage}, with a {@code /ColorSpace} resource dictionary on
+     * the page: {@code colourSpaces} is the text between its {@code <<} and
+     * {@code >>}, for example {@code /CS0 /DeviceGray}.
+     */
+    public static byte[] singleImageWithColourSpaces(String colourSpaces, String entries, byte[] data, String filter) {
+        String dictionary = "/Type /XObject /Subtype /Image " + entries + (filter == null ? "" : " /Filter " + filter);
+        byte[] content = ascii("q 100 0 0 100 0 0 cm /Im1 Do Q");
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im1 5 0 R>>"
+                        + "/ColorSpace<<" + colourSpaces + ">>>>/Contents 4 0 R>>"),
+                stream("", content), stream(" " + dictionary, data)));
+    }
+
+    /**
+     * One page drawing a 10 × 10 gray image whose {@code /SMask} is a stream with
+     * exactly these dictionary entries, data and filter.
+     */
+    public static byte[] imageWithMaskStream(String maskEntries, byte[] maskData, String maskFilter) {
+        String mask = "/Type /XObject /Subtype /Image " + maskEntries
+                + (maskFilter == null ? "" : " /Filter " + maskFilter);
+        byte[] content = ascii("q 100 0 0 100 0 0 cm /Im1 Do Q");
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im1 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", content),
+                stream(" /Type /XObject /Subtype /Image /Width 10 /Height 10 /BitsPerComponent 8"
+                        + " /ColorSpace /DeviceGray /SMask 6 0 R /Filter /FlateDecode", zlib(new byte[100])),
+                stream(" " + mask, maskData)));
+    }
+
+    /**
+     * One page drawing form A, where A draws a 2 × 2 image and form B, B draws A
+     * again, and form C — drawn by B too — draws itself.
+     */
+    public static byte[] formCycle() {
+        byte[] image = zlib(solid(12, (byte) 9));
+        String imageDictionary = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8"
+                + " /ColorSpace /DeviceRGB /Filter /FlateDecode";
+        String form = "/Type /XObject /Subtype /Form /BBox [0 0 612 792]";
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</A 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", ascii("/A Do")),
+                // 5: A
+                stream(" " + form + " /Resources <</XObject <</Im 8 0 R /B 6 0 R>>>>",
+                        ascii("q 10 0 0 10 0 0 cm /Im Do Q /B Do")),
+                // 6: B
+                stream(" " + form + " /Resources <</XObject <</A 5 0 R /C 7 0 R>>>>", ascii("/A Do /C Do")),
+                // 7: C
+                stream(" " + form + " /Resources <</XObject <</C 7 0 R>>>>", ascii("/C Do /C Do")),
+                // 8: the image
+                stream(" " + imageDictionary, image)));
+    }
+
+    /**
+     * One page drawing a chain of {@code depth} nested forms; the innermost draws a
+     * 2 × 2 image.
+     */
+    public static byte[] formChain(int depth) {
+        List<byte[]> objects = new ArrayList<>(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"),
+                ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</F 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", ascii("/F Do"))));
+        String form = "/Type /XObject /Subtype /Form /BBox [0 0 612 792]";
+        for (int level = 1; level <= depth; level++) {
+            int self = 4 + level;
+            int next = self + 1;
+            objects.add(level < depth
+                    ? stream(" " + form + " /Resources <</XObject <</F " + next + " 0 R>>>>", ascii("/F Do"))
+                    : stream(" " + form + " /Resources <</XObject <</Im " + next + " 0 R>>>>",
+                            ascii("q 10 0 0 10 0 0 cm /Im Do Q")));
+        }
+        objects.add(stream(" /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8"
+                + " /ColorSpace /DeviceRGB /Filter /FlateDecode", zlib(solid(12, (byte) 9))));
+        return rawPdf(objects);
+    }
+
+    /**
+     * One page drawing form F1, where every form F(n) draws F(n+1) {@code fanOut}
+     * times, {@code depth} levels deep, and the last draws a 2 × 2 image: a few
+     * hundred bytes that ask for fanOut^depth draws.
+     */
+    public static byte[] formFanOut(int fanOut, int depth) {
+        List<byte[]> objects = new ArrayList<>(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"),
+                ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</F 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", ascii("/F Do"))));
+        String form = "/Type /XObject /Subtype /Form /BBox [0 0 612 792]";
+        for (int level = 1; level <= depth; level++) {
+            int next = 5 + level;
+            objects.add(level < depth
+                    ? stream(" " + form + " /Resources <</XObject <</F " + next + " 0 R>>>>",
+                            ascii("/F Do ".repeat(fanOut)))
+                    : stream(" " + form + " /Resources <</XObject <</Im " + next + " 0 R>>>>",
+                            ascii("/Im Do ".repeat(fanOut))));
+        }
+        objects.add(stream(" /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8"
+                + " /ColorSpace /DeviceRGB /Filter /FlateDecode", zlib(solid(12, (byte) 9))));
+        return rawPdf(objects);
+    }
+
+    /**
+     * {@code count} distinct {@code edge} × {@code edge} RGB images, each a few
+     * dozen compressed bytes, {@code perPage} drawn on each page.
+     */
+    public static byte[] imageBombMany(int count, int perPage, int edge) {
+        return build(document -> {
+            int drawn = 0;
+            while (drawn < count) {
+                var page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                var xObjects = new LinkedHashMap<String, COSStream>();
+                var content = new StringBuilder();
+                for (int i = 0; i < perPage && drawn < count; i++, drawn++) {
+                    String name = "I" + i;
+                    xObjects.put(name, imageXObject(document, edge, edge, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                            zlib(solid(edge * edge * 3, (byte) drawn))));
+                    content.append("q 5 0 0 5 ").append(i % 100 * 6).append(' ').append(i / 100 * 6).append(" cm /")
+                            .append(name).append(" Do Q\n");
+                }
+                page.setResources(resources(xObjects));
+                setContent(document, page, zlib(content.toString().getBytes(StandardCharsets.US_ASCII)),
+                        COSName.FLATE_DECODE);
+            }
+        });
+    }
+
+    /**
+     * One page whose Flate content opens {@code saves} graphics states ({@code q})
+     * without closing them, then draws a 2 × 2 image: a few kilobytes that would
+     * otherwise hold one saved state per two bytes decoded.
+     */
+    public static byte[] nestedSaves(int saves) {
+        byte[] content = zlib(("q ".repeat(saves) + "10 0 0 10 0 0 cm /Im Do").getBytes(StandardCharsets.US_ASCII));
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream(" /Filter /FlateDecode", content),
+                stream(" /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8"
+                        + " /ColorSpace /DeviceRGB /Filter /FlateDecode", zlib(solid(12, (byte) 9)))));
+    }
+
+    /**
+     * One page drawing a {@code width} × {@code height} gray inline image, its
+     * samples stored unfiltered in the content stream.
+     */
+    public static byte[] inlineImage(int width, int height) {
+        return build(document -> {
+            var page = new PDPage(PDRectangle.LETTER);
+            document.addPage(page);
+            var content = new ByteArrayOutputStream();
+            content.writeBytes(ascii("q 100 0 0 100 0 0 cm BI /W " + width + " /H " + height + " /BPC 8 /CS /G ID "));
+            content.writeBytes(solid(width * height, (byte) 0x80));
+            content.writeBytes(ascii(" EI Q"));
+            setContent(document, page, content.toByteArray());
+        });
+    }
+
+    /**
+     * One page drawing one inline image with exactly these parameters (between
+     * {@code BI} and {@code ID}) and data.
+     */
+    public static byte[] inlineRaw(String parameters, byte[] data) {
+        return build(document -> {
+            var page = new PDPage(PDRectangle.LETTER);
+            document.addPage(page);
+            var content = new ByteArrayOutputStream();
+            content.writeBytes(ascii("q 100 0 0 100 0 0 cm BI " + parameters + " ID "));
+            content.writeBytes(data);
+            content.writeBytes(ascii(" EI Q"));
+            setContent(document, page, content.toByteArray());
+        });
+    }
+
+    /**
+     * One page drawing {@code count} gray inline images of {@code width} ×
+     * {@code height}, one after the other.
+     */
+    public static byte[] inlineImages(int count, int width, int height) {
+        return build(document -> {
+            var page = new PDPage(PDRectangle.LETTER);
+            document.addPage(page);
+            var content = new ByteArrayOutputStream();
+            for (int i = 0; i < count; i++) {
+                content.writeBytes(ascii("q 10 0 0 10 0 0 cm BI /W " + width + " /H " + height + " /BPC 8 /CS /G ID "));
+                content.writeBytes(solid(width * height, (byte) 0x80));
+                content.writeBytes(ascii(" EI Q\n"));
+            }
+            setContent(document, page, content.toByteArray());
+        });
+    }
+
+    /**
+     * One page drawing a {@code width} × {@code height} RGB image whose
+     * {@code /SMask} declares {@code maskWidth} × {@code maskHeight} gray pixels.
+     */
+    public static byte[] imageBombMask(int width, int height, long maskWidth, long maskHeight) {
+        return build(document -> {
+            COSStream mask = document.getDocument().createCOSStream();
+            mask.setItem(COSName.TYPE, COSName.XOBJECT);
+            mask.setItem(COSName.SUBTYPE, COSName.IMAGE);
+            mask.setLong(COSName.WIDTH, maskWidth);
+            mask.setLong(COSName.HEIGHT, maskHeight);
+            mask.setInt(COSName.BITS_PER_COMPONENT, 8);
+            mask.setItem(COSName.COLORSPACE, COSName.DEVICEGRAY);
+            writeRaw(mask, zlib(new byte[100]), COSName.FLATE_DECODE);
+            COSStream image = imageXObject(document, width, height, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(solid(width * height * 3, (byte) 1)));
+            image.setItem(COSName.SMASK, mask);
+            addImagePage(document, image);
+        });
+    }
+
+    /**
+     * As {@link #operandFlood}, with the Flate stream the one member of a
+     * {@code /Contents} array.
+     */
+    public static byte[] operandFloodInContentsArray(long inflatedBytes) {
+        byte[] content = zlibRepeated("1 ".getBytes(StandardCharsets.US_ASCII), inflatedBytes);
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents [4 0 R]>>"),
+                stream(" /Filter /FlateDecode", content)));
+    }
+
+    /**
+     * One page with a {@code width × height} gray Flate image whose {@code /SMask}
+     * declares {@code maskWidth × maskHeight} gray but holds {@code maskData} under
+     * {@code maskFilter} — a JPEG whose own frame may say something else.
+     */
+    public static byte[] imageWithMaskStream(int width, int height, long maskWidth, long maskHeight, byte[] maskData,
+                                             COSName maskFilter) {
+        return build(document -> {
+            COSStream mask = document.getDocument().createCOSStream();
+            mask.setItem(COSName.TYPE, COSName.XOBJECT);
+            mask.setItem(COSName.SUBTYPE, COSName.IMAGE);
+            mask.setLong(COSName.WIDTH, maskWidth);
+            mask.setLong(COSName.HEIGHT, maskHeight);
+            mask.setInt(COSName.BITS_PER_COMPONENT, 8);
+            mask.setItem(COSName.COLORSPACE, COSName.DEVICEGRAY);
+            writeRaw(mask, maskData, maskFilter);
+            COSStream image = imageXObject(document, width, height, 8, COSName.DEVICEGRAY, COSName.FLATE_DECODE,
+                    zlib(solid(width * height, (byte) 1)));
+            image.setItem(COSName.SMASK, mask);
+            addImagePage(document, image);
+        });
+    }
+
+    /**
+     * One page whose Flate content inflates to {@code inflatedBytes} of operands
+     * ({@code "1 "}) and not one operator: nothing a content-stream interpreter
+     * counts in operators, all of it held as operands.
+     */
+    public static byte[] operandFlood(long inflatedBytes) {
+        byte[] content = zlibRepeated("1 ".getBytes(StandardCharsets.US_ASCII), inflatedBytes);
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>"),
+                stream(" /Filter /FlateDecode", content)));
+    }
+
+    /**
+     * One page that opens {@code saves} graphics states, then draws a form that
+     * scales by 2 inside its own {@code q … Q} and afterwards draws a 2 × 2 image
+     * at 10 × 10.
+     */
+    public static byte[] formAfterSaves(int saves) {
+        String form = "/Type /XObject /Subtype /Form /BBox [0 0 612 792]";
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Fm 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", ascii("q ".repeat(saves) + "/Fm Do")),
+                stream(" " + form + " /Resources <</XObject <</Im 6 0 R>>>>",
+                        ascii("q 2 0 0 2 0 0 cm Q q 10 0 0 10 0 0 cm /Im Do Q")),
+                stream(" /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8"
+                        + " /ColorSpace /DeviceRGB /Filter /FlateDecode", zlib(solid(12, (byte) 9)))));
+    }
+
+    /**
+     * One page drawing the same unfiltered form {@code draws} times, the form
+     * {@code formBytes} of comment and no operator: every draw parses it again.
+     */
+    public static byte[] formRepeated(int draws, int formBytes) {
+        byte[] form = ascii("%" + "x".repeat(Math.max(0, formBytes - 2)) + "\n");
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Fm 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", ascii("/Fm Do ".repeat(draws))),
+                stream(" /Type /XObject /Subtype /Form /BBox [0 0 612 792]", form)));
+    }
+
+    /**
+     * One page drawing a form PDFBox cannot read (an unknown filter), then a 2 × 2
+     * image.
+     */
+    public static byte[] malformedForm() {
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Bad 5 0 R /Im 6 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", ascii("/Bad Do q 10 0 0 10 0 0 cm /Im Do Q")),
+                stream(" /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Filter /NoSuchFilter", ascii("q Q")),
+                stream(" /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8"
+                        + " /ColorSpace /DeviceRGB /Filter /FlateDecode", zlib(solid(12, (byte) 9)))));
+    }
+
+    /**
+     * {@code jpeg} with its first frame header rewritten: the given marker
+     * ({@code 0xC0}…), precision, width and height.
+     */
+    public static byte[] patchFrame(byte[] jpeg, int marker, int precision, int width, int height) {
+        byte[] patched = jpeg.clone();
+        for (int at = 2; at + 9 < patched.length;) {
+            int code = patched[at + 1] & 0xFF;
+            if (code >= 0xC0 && code <= 0xC3) {
+                patched[at + 1] = (byte) marker;
+                patched[at + 4] = (byte) precision;
+                patched[at + 5] = (byte) (height >> 8);
+                patched[at + 6] = (byte) height;
+                patched[at + 7] = (byte) (width >> 8);
+                patched[at + 8] = (byte) width;
+                return patched;
+            }
+            at += 2 + (((patched[at + 2] & 0xFF) << 8) | (patched[at + 3] & 0xFF));
+        }
+        throw new IllegalArgumentException("no frame header");
+    }
+
+    /**
+     * {@code jpeg} with {@code count} APP15 segments of {@code bytes} each (at most
+     * 65,533) inserted after its start-of-image marker, as cameras put EXIF
+     * thumbnails and ICC profiles before the frame header.
+     */
+    public static byte[] withAppSegments(byte[] jpeg, int count, int bytes) {
+        var out = new ByteArrayOutputStream();
+        out.write(jpeg, 0, 2);
+        for (int i = 0; i < count; i++) {
+            int length = bytes + 2;
+            out.write(0xFF);
+            out.write(0xEF);
+            out.write(length >> 8);
+            out.write(length);
+            out.writeBytes(new byte[bytes]);
+        }
+        out.write(jpeg, 2, jpeg.length - 2);
+        return out.toByteArray();
+    }
+
+    // --- WP-2b.2b: figures among text, logos, rules, icons, captions
+
+    /**
+     * {@code pages} US Letter pages of figures among text. Every page draws, in
+     * this order:
+     * <ul>
+     * <li>a 120 × 60 "logo" (one XObject, the same on every page) at the top
+     * left;</li>
+     * <li>page 1 only: the caption line "Fig. 7 A photo" at x 300, its baseline 92
+     * below the top, then the RGB JPEG {@link #photoJpeg()} at x 300, 128 × 96, its
+     * top 96 below the page's top — just under its caption;</li>
+     * <li>the line "Intro text on page p" (baseline 152 below the top);</li>
+     * <li>that page's own figure, 100 × 80 pixels of noise, at x 100, 200 × 160,
+     * its top 232 below the page's top, then the caption line "Figure p: Revenue by
+     * region" just under it (baseline 412 below the top);</li>
+     * <li>the line "After the figure on page p" (baseline 492 below the top);</li>
+     * <li>a rule: 1000 × 48 pixels, drawn 500 × 24;</li>
+     * <li>an icon: 10 × 10 pixels;</li>
+     * <li>page 2 only: its figure a second time, at x 300, 100 × 80, its top 612
+     * below the page's top, with no caption near it.</li>
+     * </ul>
+     * Image ids: page 1 {@code i-1-1} logo, {@code i-1-2} photo, {@code i-1-3}
+     * figure, {@code i-1-4} rule, {@code i-1-5} icon; page 2 {@code i-2-1} logo,
+     * {@code i-2-2} figure, {@code i-2-3} rule, {@code i-2-4} icon, {@code i-2-5}
+     * the figure again; later pages as page 2 without the last.
+     */
+    public static byte[] figures(int pages) {
+        return build(document -> {
+            COSStream logo = imageXObject(document, 120, 60, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(solid(120 * 60 * 3, (byte) 0x30)));
+            COSStream photo = imageXObject(document, PHOTO_WIDTH, PHOTO_HEIGHT, 8, COSName.DEVICERGB,
+                    COSName.DCT_DECODE, photoJpeg());
+            COSStream rule = imageXObject(document, 1000, 48, 8, COSName.DEVICEGRAY, COSName.FLATE_DECODE,
+                    zlib(solid(1000 * 48, (byte) 0)));
+            COSStream icon = imageXObject(document, 10, 10, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(solid(300, (byte) 0x70)));
+            for (int p = 1; p <= pages; p++) {
+                COSStream figure = imageXObject(document, 100, 80, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                        zlib(noise(100 * 80 * 3, p)));
+                var page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                var xObjects = new LinkedHashMap<String, COSStream>();
+                xObjects.put("Logo", logo);
+                xObjects.put("Figure", figure);
+                xObjects.put("Rule", rule);
+                xObjects.put("Icon", icon);
+                var content = new StringBuilder("q 120 0 0 60 40 712 cm /Logo Do Q\n");
+                if (p == 1) {
+                    xObjects.put("Photo", photo);
+                    content.append("BT /F1 10 Tf 300 700 Td (Fig. 7 A photo) Tj ET\n")
+                            .append("q 128 0 0 96 300 600 cm /Photo Do Q\n");
+                }
+                content.append("BT /F1 10 Tf 50 640 Td (Intro text on page ").append(p).append(") Tj ET\n")
+                        .append("q 200 0 0 160 100 400 cm /Figure Do Q\n")
+                        .append("BT /F1 10 Tf 100 380 Td (Figure ").append(p).append(": Revenue by region) Tj ET\n")
+                        .append("BT /F1 10 Tf 50 300 Td (After the figure on page ").append(p).append(") Tj ET\n")
+                        .append("q 500 0 0 24 50 250 cm /Rule Do Q\n")
+                        .append("q 10 0 0 10 50 200 cm /Icon Do Q\n");
+                if (p == 2) {
+                    content.append("q 100 0 0 80 300 100 cm /Figure Do Q\n");
+                }
+                page.setResources(resources(xObjects));
+                setContent(document, page, content.toString().getBytes(StandardCharsets.ISO_8859_1));
+            }
+        });
+    }
+
+    // --- WP-2b.3: an outlined document with figures
+
+    /**
+     * Six US Letter pages in three outlined chapters — "Chapter 1" pages 1–2,
+     * "Chapter 2" pages 3–4, "Chapter 3" pages 5–6 — with a 120 × 60 logo at the
+     * top of every page (a repeated image) and:
+     * <ul>
+     * <li>every page but 6: a line "Text on page n" at the top;</li>
+     * <li>page 3: a 100 × 80 figure, its caption "Figure 2.1: Revenue by region"
+     * just below it, then a line "After figure 2.1";</li>
+     * <li>page 4: a second 100 × 80 figure captioned "Figure 2.2: Costs [draft]",
+     * then a line "After figure 2.2";</li>
+     * <li>page 6: one 200 × 260 image and no text — a scanned page.</li>
+     * </ul>
+     * Each figure is its own image stream, so each is stored once.
+     */
+    public static byte[] outlinedFigures() {
+        return build(document -> {
+            COSStream logo = imageXObject(document, 120, 60, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(solid(120 * 60 * 3, (byte) 0x30)));
+            COSStream first = imageXObject(document, 100, 80, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(noise(100 * 80 * 3, 21)));
+            COSStream second = imageXObject(document, 100, 80, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(noise(100 * 80 * 3, 22)));
+            COSStream scan = imageXObject(document, 200, 260, 8, COSName.DEVICEGRAY, COSName.FLATE_DECODE,
+                    zlib(noise(200 * 260, 23)));
+            List<PDPage> pages = new ArrayList<>();
+            for (int p = 1; p <= 6; p++) {
+                var page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                pages.add(page);
+                var xObjects = new LinkedHashMap<String, COSStream>();
+                xObjects.put("Logo", logo);
+                var content = new StringBuilder("q 120 0 0 60 40 712 cm /Logo Do Q\n");
+                if (p != 6) {
+                    content.append("BT /F1 10 Tf 50 680 Td (Text on page ").append(p).append(") Tj ET\n");
+                }
+                if (p == 3 || p == 4) {
+                    xObjects.put("Figure", p == 3 ? first : second);
+                    content.append("q 200 0 0 160 100 400 cm /Figure Do Q\n")
+                            .append("BT /F1 10 Tf 100 380 Td (")
+                            .append(p == 3 ? "Figure 2.1: Revenue by region" : "Figure 2.2: Costs [draft]")
+                            .append(") Tj ET\n")
+                            .append("BT /F1 10 Tf 50 300 Td (After figure 2.").append(p - 2).append(") Tj ET\n");
+                }
+                if (p == 6) {
+                    xObjects.put("Scan", scan);
+                    content.append("q 400 0 0 520 100 150 cm /Scan Do Q\n");
+                }
+                page.setResources(resources(xObjects));
+                setContent(document, page, content.toString().getBytes(StandardCharsets.ISO_8859_1));
+            }
+            PDDocumentOutline outline = outline(document);
+            for (int c = 0; c < 3; c++) {
+                outline.addLast(item("Chapter " + (c + 1), pages.get(c * 2)));
+            }
+        });
+    }
+
+    /** {@code data}, zlib-compressed, for a test's own image stream. */
+    static byte[] deflate(byte[] data) {
+        return zlib(data);
+    }
+
+    private static COSStream imageXObject(PDDocument document, int width, int height, int bits, COSName colorSpace,
+                                          COSName filter, byte[] encoded)
+            throws IOException {
+        COSStream stream = document.getDocument().createCOSStream();
+        stream.setItem(COSName.TYPE, COSName.XOBJECT);
+        stream.setItem(COSName.SUBTYPE, COSName.IMAGE);
+        stream.setInt(COSName.WIDTH, width);
+        stream.setInt(COSName.HEIGHT, height);
+        stream.setInt(COSName.BITS_PER_COMPONENT, bits);
+        stream.setItem(COSName.COLORSPACE, colorSpace);
+        writeRaw(stream, encoded, filter);
+        return stream;
+    }
+
+    private static COSStream formXObject(PDDocument document, String content, Map<String, COSStream> xObjects)
+            throws IOException {
+        COSStream stream = document.getDocument().createCOSStream();
+        stream.setItem(COSName.TYPE, COSName.XOBJECT);
+        stream.setItem(COSName.SUBTYPE, COSName.FORM);
+        var bbox = new COSArray();
+        for (int value : new int[]{0, 0, 612, 792}) {
+            bbox.add(COSInteger.get(value));
+        }
+        stream.setItem(COSName.BBOX, bbox);
+        var matrix = new COSArray();
+        for (int value : new int[]{1, 0, 0, 1, 200, 300}) {
+            matrix.add(COSInteger.get(value));
+        }
+        stream.setItem(COSName.MATRIX, matrix);
+        stream.setItem(COSName.RESOURCES, resources(xObjects).getCOSObject());
+        writeRaw(stream, content.getBytes(StandardCharsets.US_ASCII), null);
+        return stream;
+    }
+
+    private static void writeRaw(COSStream stream, byte[] encoded, COSName filter) throws IOException {
+        try (OutputStream out = stream.createRawOutputStream()) {
+            out.write(encoded);
+        }
+        if (filter != null) {
+            stream.setItem(COSName.FILTER, filter);
+        }
+    }
+
+    private static PDResources resources(Map<String, COSStream> xObjects) {
+        var fonts = new COSDictionary();
+        fonts.setItem(COSName.getPDFName("F1"), new PDType1Font(Standard14Fonts.FontName.HELVETICA).getCOSObject());
+        var xObjectDictionary = new COSDictionary();
+        xObjects.forEach((name, stream) -> xObjectDictionary.setItem(COSName.getPDFName(name), stream));
+        var resources = new COSDictionary();
+        resources.setItem(COSName.FONT, fonts);
+        resources.setItem(COSName.XOBJECT, xObjectDictionary);
+        return new PDResources(resources);
+    }
+
+    private static void addImagePage(PDDocument document, COSStream image) throws IOException {
+        var page = new PDPage(PDRectangle.LETTER);
+        document.addPage(page);
+        page.setResources(resources(Map.of("Im1", image)));
+        setContent(document, page, ascii("q 100 0 0 100 0 0 cm /Im1 Do Q"));
+    }
+
+    private static void setContent(PDDocument document, PDPage page, byte[] content) throws IOException {
+        setContent(document, page, content, null);
+    }
+
+    private static void setContent(PDDocument document, PDPage page, byte[] content, COSName filter)
+            throws IOException {
+        COSStream stream = document.getDocument().createCOSStream();
+        writeRaw(stream, content, filter);
+        page.getCOSObject().setItem(COSName.CONTENTS, stream);
+    }
+
+    private static byte[] solid(int length, byte value) {
+        byte[] bytes = new byte[length];
+        Arrays.fill(bytes, value);
+        return bytes;
+    }
+
+    /** Deterministic pseudo-random bytes, which compress badly. */
+    static byte[] noise(int length, long seed) {
+        byte[] bytes = new byte[length];
+        new Random(seed).nextBytes(bytes);
+        return bytes;
+    }
+
+    private static byte[] jpeg(BufferedImage image, Raster raster) {
+        ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        var out = new ByteArrayOutputStream();
+        try (var stream = new MemoryCacheImageOutputStream(out)) {
+            writer.setOutput(stream);
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            param.setCompressionQuality(0.9f);
+            writer.write(null, image != null ? new IIOImage(image, null, null) : new IIOImage(raster, null, null),
+                    param);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            writer.dispose();
+        }
+        return out.toByteArray();
+    }
+
+    /** Zlib data inflating to {@code bytes} bytes of {@code unit} repeated. */
+    private static byte[] zlibRepeated(byte[] unit, long bytes) {
+        var out = new ByteArrayOutputStream();
+        var deflater = new Deflater(Deflater.BEST_COMPRESSION);
+        byte[] block = new byte[64 * 1024 / unit.length * unit.length];
+        for (int i = 0; i < block.length; i++) {
+            block[i] = unit[i % unit.length];
+        }
+        try (var zip = new DeflaterOutputStream(out, deflater, 64 * 1024)) {
+            for (long left = bytes; left > 0; left -= block.length) {
+                zip.write(block, 0, (int) Math.min(block.length, left));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            deflater.end();
+        }
+        return out.toByteArray();
+    }
+
+    /**
+     * Zlib data inflating to {@code bytes} zero bytes, compressed as it is made.
+     */
+    private static byte[] zlibZeros(long bytes) {
+        var out = new ByteArrayOutputStream();
+        var deflater = new Deflater(Deflater.BEST_COMPRESSION);
+        try (var zip = new DeflaterOutputStream(out, deflater, 64 * 1024)) {
+            byte[] zeros = new byte[64 * 1024];
+            for (long left = bytes; left > 0; left -= zeros.length) {
+                zip.write(zeros, 0, (int) Math.min(zeros.length, left));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            deflater.end();
+        }
+        return out.toByteArray();
     }
 
     // --- building blocks

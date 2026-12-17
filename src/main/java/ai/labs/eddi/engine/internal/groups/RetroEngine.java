@@ -166,6 +166,10 @@ public final class RetroEngine {
         }
         RetroConfig config = retroConfig != null ? retroConfig : new RetroConfig();
         String teamOwner = IUserMemoryStore.TEAM_OWNER_PREFIX + gc.getGroupId();
+        // A lesson a mail-started discussion produced carries its taint: every later
+        // member conversation of the group loads the team's lessons, and one no mail
+        // started is not shown it (UserMemoryEntry#origin).
+        String origin = gc.getOrigin();
 
         // maxLessonsPerRun bounds the whole HARVEST, not each transcript entry —
         // a multi-participant or multi-repeat RETRO phase produces several RETRO
@@ -184,7 +188,7 @@ public final class RetroEngine {
                     String value = lesson.context() != null ? lesson.lesson() + " (applies: " + lesson.context() + ")" : lesson.lesson();
                     userMemoryStore.upsert(new UserMemoryEntry(null, teamOwner, KEY_PREFIX + lessonHash(lesson.keyText()), value,
                             "context", Visibility.group, RETRO_SOURCE, List.of(gc.getGroupId()), gc.getId(), false, 0,
-                            Instant.now(), Instant.now()));
+                            Instant.now(), Instant.now()).withOrigin(origin));
                     stored++;
                     remaining--;
                 } catch (Exception e) {
@@ -215,7 +219,9 @@ public final class RetroEngine {
      */
     private static void evictPastCap(IUserMemoryStore store, String teamOwner, String groupId, int maxStoredLessons) {
         try {
-            List<UserMemoryEntry> entries = store.getVisibleEntries(teamOwner, RETRO_SOURCE, List.of(groupId), "most_recent", -1)
+            // Every lesson counts against the cap, a tainted one too — or those would never
+            // be evicted.
+            List<UserMemoryEntry> entries = store.getVisibleEntries(teamOwner, RETRO_SOURCE, List.of(groupId), "most_recent", -1, true)
                     .stream()
                     // Newest created first; entries without a createdAt (pre-stamp
                     // documents) count as oldest and are evicted first.

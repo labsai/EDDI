@@ -277,6 +277,35 @@ class CascadeConfigValidatorTest {
     }
 
     @Test
+    @DisplayName("same-type step with its own endpoint and no apiKey — refused: another endpoint is a crossing")
+    void sameTypeStepOnAnotherEndpointMissingApiKey_refused() {
+        var typed = step("openai", null);
+        typed.setParameters(Map.of("baseUrl", "https://api.some-hosted-vendor.example/v1"));
+        var untyped = step(null, null);
+        untyped.setParameters(Map.of("baseURL", "https://other.example/v1"));
+        var c = enabled(List.of(step("openai", 0.7), typed, untyped));
+
+        var ex = assertThrows(WorkflowConfigurationException.class,
+                () -> CascadeConfigValidator.validate(configWith(c, Map.of("apiKey", "k", "baseUrl", "https://api.openai.com/v1"))));
+
+        assertTrue(ex.getMessage().contains("step 1") && ex.getMessage().contains("'baseUrl'"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("step 2") && ex.getMessage().contains("'baseURL'"),
+                "a step without a type runs on the task's provider and is judged the same way: " + ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("same-type step whose endpoint is the task's (any case, trailing slash), or that brings its own apiKey — ok")
+    void sameTypeStepOnTheTasksEndpointOrWithOwnKey_ok() {
+        var sameEndpoint = step("openai", null);
+        sameEndpoint.setParameters(Map.of("baseURL", " https://API.openai.com/v1/ "));
+        var ownKey = step("openai", null);
+        ownKey.setParameters(Map.of("baseUrl", "https://api.some-hosted-vendor.example/v1", "apiKey", "${eddivault:vendor-key}"));
+        var c = enabled(List.of(step("openai", 0.7), sameEndpoint, ownKey));
+
+        assertDoesNotThrow(() -> CascadeConfigValidator.validate(configWith(c, Map.of("apiKey", "k", "baseUrl", "https://api.openai.com/v1"))));
+    }
+
+    @Test
     @DisplayName("cross-provider judge without apiKey — validates (warns only)")
     void crossProviderJudgeMissingApiKey_ok() {
         var c = enabled(List.of(step("openai", null)));

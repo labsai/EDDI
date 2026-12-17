@@ -166,6 +166,11 @@ test.describe("Platform Operator under Keycloak, calling as the signed-in user",
     await expect
       .poll(() => conversationEnds.length, { message: "the probes did not end their conversations", timeout: 60_000 })
       .toBeGreaterThanOrEqual(2);
+    // The read canary reports a pass silently; the page records when it settled.
+    await expect(page.getByTestId("operator-page"), `the read canary never finished
+browser console:
+${recentConsole()}`)
+      .toHaveAttribute("data-read-canary", /^(pass|fail)$/, { timeout: ACTIVATION_TIMEOUT });
     const canaryWarning = page.getByTestId("operator-canary-warning");
     await expect
       .poll(async () => ((await canaryWarning.count()) > 0 ? await canaryWarning.innerText() : ""), {

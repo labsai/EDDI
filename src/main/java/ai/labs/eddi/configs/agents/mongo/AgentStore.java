@@ -35,6 +35,7 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.RestUtilities.extractResourceId;
@@ -72,10 +73,7 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         RuntimeUtilities.checkCollectionNoNullElements(agentConfiguration.getWorkflows(), WORKFLOWS_FIELD);
         validateWorkflowUris(agentConfiguration);
         canonicalizeWorkflowUris(agentConfiguration);
-        HitlConfigValidation.validate(agentConfiguration.getHitlConfig());
-        validateUserMemoryConfig(agentConfiguration);
-        validateContinuation(agentConfiguration);
-        AgentPresentationValidator.validate(agentConfiguration);
+        validateSettings(agentConfiguration);
         // Store-owned: whatever the body claims is replaced. A new agent — including a
         // duplicate or an import — starts its own chain, compatible with nothing.
         agentConfiguration.setCompatibilityGeneration(FIRST_COMPATIBILITY_GENERATION);
@@ -92,10 +90,9 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
      * current, so that PUT's version check still passed and its successor erased
      * the marker. Here the version moves on, and that PUT is refused as modified.
      * <p>
-     * Not through {@link #update} either: that reads from the nearest member, which
-     * right after the create may not have the agent yet, and its generation rule
-     * would make this an incompatible change. The stored configuration is written
-     * back unchanged except for the marker, so its generation is kept.
+     * Not through {@link #update} either: its generation rule would make this an
+     * incompatible change. The stored configuration is written back unchanged
+     * except for the marker, so its generation is kept.
      * <p>
      * The {@link HistorizedResourceStore} over the primary view is built per call,
      * so its per-id locks do not serialise the stamp against a same-node permanent
@@ -107,8 +104,8 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         RuntimeUtilities.checkNotNull(id, "id");
         RuntimeUtilities.checkNotNull(version, "version");
         RuntimeUtilities.checkNotNull(dynamicOrigin, "dynamicOrigin");
-        // From the primary: this runs right after the create, and a lagging nearest
-        // member would answer "not found" and fail the setup. The update below reads
+        // From the primary: this runs right after the create, and a lagging secondary
+        // would answer "not found" and fail the setup. The update below reads
         // through the same view and archives the version it read.
         IResourceStorage<AgentConfiguration> primary = resourceStorage.primaryReads();
         IResourceStorage.IResource<AgentConfiguration> current = primary.read(id, version);
@@ -141,10 +138,7 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         RuntimeUtilities.checkCollectionNoNullElements(agentConfiguration.getWorkflows(), WORKFLOWS_FIELD);
         validateWorkflowUris(agentConfiguration);
         canonicalizeWorkflowUris(agentConfiguration);
-        HitlConfigValidation.validate(agentConfiguration.getHitlConfig());
-        validateUserMemoryConfig(agentConfiguration);
-        validateContinuation(agentConfiguration);
-        AgentPresentationValidator.validate(agentConfiguration);
+        validateSettings(agentConfiguration);
         // Only the current version can be updated (the historized store refuses any
         // other), so the version replaced here always carries the agent's highest
         // generation and this rule keeps generations monotonic without looking at
@@ -194,6 +188,25 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
                         + WORKFLOW_RESOURCE_URI + "<id>" + VERSION_QUERY_PARAM + "<version>, got: " + uri);
             }
         }
+    }
+
+    /**
+     * The checks {@link #create} and {@link #update} apply to the agent's own
+     * settings — everything but its workflow list: the HITL config, the Dream
+     * consolidation settings, the continuation bounds and the presentation blocks
+     * ({@code appearance}, {@code titleGeneration}). Public so that a path which
+     * writes other resources before the agent (an upgrade or a sync,
+     * {@code UpgradeExecutor}) can refuse settings the update would refuse before
+     * its first write.
+     *
+     * @throws IllegalArgumentException
+     *             naming the offending field
+     */
+    public static void validateSettings(AgentConfiguration agentConfiguration) {
+        HitlConfigValidation.validate(agentConfiguration.getHitlConfig());
+        validateUserMemoryConfig(agentConfiguration);
+        validateContinuation(agentConfiguration);
+        AgentPresentationValidator.validate(agentConfiguration);
     }
 
     /**
@@ -347,5 +360,11 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         } catch (IResourceStore.ResourceNotFoundException e) {
             return null;
         }
+    }
+
+    @Override
+    public CurrentAgent readCurrentOnPrimary(String id) throws IResourceStore.ResourceStoreException {
+        Map.Entry<Integer, AgentConfiguration> current = readCurrentEntryOnPrimary(id);
+        return current == null ? null : new CurrentAgent(current.getKey(), current.getValue());
     }
 }

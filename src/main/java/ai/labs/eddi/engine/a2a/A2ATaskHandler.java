@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.CancelOutcome;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IConversationService.StreamingResponseHandler;
+import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.TaskId;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
@@ -410,6 +411,12 @@ public class A2ATaskHandler {
         if (text.isBlank() && request.files().isEmpty()) {
             throw new InvalidA2ARequestException("No text content found in message parts");
         }
+        if (text.isBlank()) {
+            // The engine records no user message for a blank input, and the files are
+            // forwarded on the turn's user message: without one the model would never
+            // see them, or see them on an earlier turn's message.
+            text = filesOnlyInput(request.files().size());
+        }
 
         // A2A sits outside the workspace model on purpose — a peer is a remote system,
         // not an EDDI user. The gate this surface claims is isA2aEnabled() on the
@@ -559,6 +566,7 @@ public class A2ATaskHandler {
         } catch (IConversationService.ConversationEndedException | IConversationService.AgentMismatchException e) {
             if (!prepared.conversationFromContext()) {
                 LOGGER.warnf("A2A task %s could not run: %s", sanitize(prepared.record().taskId()), e.getMessage());
+                settler.discardFiles();
                 settler.settle(TaskState.rejected, STATUS_INACTIVE, null);
                 return;
             }
@@ -605,7 +613,15 @@ public class A2ATaskHandler {
         // The peer is a remote party: the detail stays in the log, the task says only
         // that it failed.
         LOGGER.errorf(e, "A2A task %s failed to start", sanitize(settler.prepared.record().taskId()));
+        // Refused before it ran (a tenant quota, turn capacity, an undeployed agent):
+        // no turn will read the message's files.
+        settler.discardFiles();
         settler.settle(TaskState.failed, STATUS_FAILED, null);
+    }
+
+    /** The input of a message that carries files and no text. */
+    static String filesOnlyInput(int files) {
+        return "(" + files + (files == 1 ? " file" : " files") + " attached, no message text)";
     }
 
     private void runTurn(Prepared prepared, Settler settler, Consumer<StreamEvent> sink) throws Exception {
@@ -677,6 +693,13 @@ public class A2ATaskHandler {
                     @Override
                     public void onError(Throwable error) {
                         LOGGER.warnf("A2A streamed task %s failed: %s", sanitize(taskId), error == null ? "unknown" : error.getMessage());
+                        if (error instanceof IConversation.ConversationNotReadyException) {
+                            // Refused when its turn came up, before anything of the message
+                            // was read: no turn will read its files. Every other error ends a
+                            // turn that ran, or one another node runs again after this one
+                            // lost the conversation's lease; those keep their files.
+                            settler.discardFiles();
+                        }
                         settler.settle(TaskState.failed, STATUS_FAILED, null);
                     }
                 });
@@ -699,6 +722,20 @@ public class A2ATaskHandler {
 
         void retarget(Prepared moved) {
             this.prepared = moved;
+        }
+
+        /**
+         * Deletes the message's stored files when its turn was not admitted (busy,
+         * ended, refused before it ran): no turn will read them, and each retry of the
+         * message would store another copy against the conversation's and the peer's
+         * quotas. Never for a task that has settled — a turn that ran, or a timeout —
+         * whose files are not this call's to take back.
+         */
+        void discardFiles() {
+            if (done.get()) {
+                return;
+            }
+            inboundFiles.discard(prepared.attachments(), prepared.record().conversationId());
         }
 
         void enqueue(String conversationId) {
@@ -727,6 +764,7 @@ public class A2ATaskHandler {
         }
 
         void settleSkipped(SimpleConversationMemorySnapshot snapshot) {
+            discardFiles();
             ConversationState state = snapshot == null ? null : snapshot.getConversationState();
             if (state == ConversationState.AWAITING_HUMAN) {
                 settle(TaskState.input_required, STATUS_SKIPPED_AWAITING_APPROVAL, null);

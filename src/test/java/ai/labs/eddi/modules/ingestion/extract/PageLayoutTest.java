@@ -98,6 +98,50 @@ class PageLayoutTest {
     }
 
     @Test
+    @DisplayName("finds columns under a running header that spans both, but not when wide lines are many")
+    void columnsUnderAWideLine() {
+        List<Line> lines = new ArrayList<>();
+        lines.add(line("A running header that spans the full width of the page, both columns", 50, 60, 10));
+        for (int i = 0; i < 6; i++) {
+            lines.add(line("Left column text", 50, 100 + i * 14, 10));
+            lines.add(line("Right column text", 320, 100 + i * 14, 10));
+        }
+        assertTrue(PageLayout.multiColumn(lines, 10), "one wide line is set aside");
+
+        for (int i = 0; i < 3; i++) {
+            lines.add(line("A wide line of prose that runs across the gap between the columns", 50, 200 + i * 14, 10));
+        }
+        assertFalse(PageLayout.multiColumn(lines, 10), "four wide lines of sixteen are prose, not a header");
+    }
+
+    @Test
+    @DisplayName("a heading stands apart: a paragraph set larger than a page of small print is not a run of headings")
+    void headingsStandApart() {
+        List<Line> lines = new ArrayList<>();
+        // A page that is mostly footnotes at 8 pt, so its body size is 8.
+        for (int i = 0; i < 12; i++) {
+            lines.add(line("A footnote line in small print that makes up most of this page of text", 50, 400 + i * 10, 8));
+        }
+        // Ordinary 12 pt text above them: five lines of one paragraph.
+        for (int i = 0; i < 5; i++) {
+            lines.add(line("An ordinary line of the page's running text at twelve points", 50, 200 + i * 15, 12));
+        }
+        // A heading of two lines, and one that stands alone.
+        lines.add(line("A heading that wraps", 50, 60, 18));
+        lines.add(line("onto a second line", 50, 82, 18));
+        lines.add(line("A line on its own", 50, 320, 12));
+        float bodySize = PageLayout.bodySize(lines);
+        assertEquals(8f, bodySize);
+        List<Line> ordered = PageLayout.readingOrder(lines);
+
+        List<String> headings = ordered.stream().filter(PageLayout.headings(ordered, bodySize)::contains).map(Line::text).toList();
+
+        assertEquals(List.of("A heading that wraps", "onto a second line", "A line on its own"), headings);
+        assertTrue(ordered.stream().filter(l -> l.fontSize() == 12).allMatch(l -> PageLayout.isHeading(l, bodySize)),
+                "by size alone every 12 pt line would be a heading");
+    }
+
+    @Test
     @DisplayName("does not take indented paragraphs, a centred heading or a short page for columns")
     void notColumns() {
         List<Line> indented = new ArrayList<>();

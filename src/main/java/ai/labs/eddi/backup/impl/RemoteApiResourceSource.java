@@ -30,6 +30,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
+import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -340,22 +341,50 @@ public class RemoteApiResourceSource implements IResourceSource {
     /**
      * The most UTF-8 response-body bytes one sync reads from its source, all
      * requests together, error bodies included:
-     * {@value #MAX_TOTAL_RESPONSE_BYTES_PROPERTY}, default
-     * {@value #DEFAULT_MAX_TOTAL_RESPONSE_BYTES}. Every document read is kept for
+     * {@value #MAX_TOTAL_RESPONSE_BYTES_PROPERTY}. Every document read is kept for
      * the rest of the sync ({@link #documentsByPath}), so the per-response cap
      * times the request budget — 16 MiB times 10,000 — was the only bound on the
      * heap one sync could take, and a source serving many large documents decided
      * it. Counted as the UTF-8 length of each body, so a non-ASCII character costs
      * up to three bytes of it, not one.
+     * <p>
+     * Unset, the budget follows the heap ({@link #defaultMaxTotalResponseBytes}):
+     * {@value #DEFAULT_MAX_TOTAL_RESPONSE_BYTES} at most, and no more than one
+     * thirty-second of the JVM's maximum heap. A fixed 256 MiB times the four
+     * operations a node admits at once was more than a small heap holds, and the
+     * documents are held decoded and parsed, which takes several times their size
+     * on the wire.
      */
     static final String MAX_TOTAL_RESPONSE_BYTES_PROPERTY = "eddi.backup.sync.max-total-response-bytes";
     static final long DEFAULT_MAX_TOTAL_RESPONSE_BYTES = 256L * 1024 * 1024;
+    /** The share of the maximum heap the default budget may take: 1/32. */
+    static final int DEFAULT_BUDGET_HEAP_DIVISOR = 32;
+
+    /**
+     * How long one sync, or one batch of sync previews, may go on reading its
+     * source, from its first read to its last: {@value #MAX_DURATION_PROPERTY},
+     * default 10 minutes. How long a sync runs was the source's to decide — up to
+     * {@value #MAX_REQUESTS_PROPERTY} requests of up to 30 seconds each — and it
+     * holds one of the node's few import slots ({@code BackupConcurrencyGate}) all
+     * the while, so four sources answering just under the timeout kept every
+     * import, preview and remote listing on the node refused for days. Past the
+     * deadline no further request is sent, and a request in flight is cut off at
+     * it.
+     */
+    static final String MAX_DURATION_PROPERTY = "eddi.backup.sync.max-duration";
+    static final Duration DEFAULT_MAX_DURATION = Duration.ofMinutes(10);
 
     private ResponseBudget responseBudget = ResponseBudget.configured();
 
     /** For tests: the total budget, so it can be crossed without megabytes. */
     RemoteApiResourceSource withMaxTotalResponseBytes(long maxBytes) {
         this.responseBudget = new ResponseBudget(maxBytes);
+        return this;
+    }
+
+    /** For tests: the deadline on a clock the test moves. */
+    RemoteApiResourceSource withMaxDuration(Duration maxDuration, LongSupplier nanoClock) {
+        this.responseBudget = new ResponseBudget(responseBudget.maxBytes(), maxDuration, nanoClock);
         return this;
     }
 
@@ -371,15 +400,49 @@ public class RemoteApiResourceSource implements IResourceSource {
     }
 
     /**
-     * The response bytes one sync, or one batch of sync previews, may read. Not
-     * thread-safe: the sources sharing one read one after another.
+     * What one sync, or one batch of sync previews, may read from its source: the
+     * response bytes, and the time it may spend reading them, counted from when the
+     * budget was created. Not thread-safe: the sources sharing one read one after
+     * another.
      */
     static final class ResponseBudget {
         private final long maxBytes;
         private long bytesRead;
+        private final Duration maxDuration;
+        private final LongSupplier nanoClock;
+        private final long startedNanos;
 
         ResponseBudget(long maxBytes) {
+            this(maxBytes, configuredMaxDuration(), System::nanoTime);
+        }
+
+        ResponseBudget(long maxBytes, Duration maxDuration, LongSupplier nanoClock) {
             this.maxBytes = maxBytes;
+            this.maxDuration = maxDuration;
+            this.nanoClock = nanoClock;
+            this.startedNanos = nanoClock.getAsLong();
+        }
+
+        Duration maxDuration() {
+            return maxDuration;
+        }
+
+        /**
+         * The timeout for the next request to {@code source}: {@code perRequest}, or
+         * what is left until the deadline when that is less.
+         *
+         * @throws RequestBudgetExceededException
+         *             the deadline has passed — the whole sync fails, as for the
+         *             request and byte budgets: skipping one document would let an
+         *             upgrade read the rest as removed
+         */
+        Duration timeoutFor(Duration perRequest, Object source) {
+            long left = maxDuration.toNanos() - (nanoClock.getAsLong() - startedNanos);
+            if (left <= 0) {
+                throw new RequestBudgetExceededException("The sync stopped after reading from " + source + " for " + maxDuration.toSeconds()
+                        + " seconds (" + MAX_DURATION_PROPERTY + "): the source answers more slowly than this instance waits for one sync");
+            }
+            return left < perRequest.toNanos() ? Duration.ofNanos(left) : perRequest;
         }
 
         /** A budget of {@code eddi.backup.sync.max-total-response-bytes}. */
@@ -413,12 +476,38 @@ public class RemoteApiResourceSource implements IResourceSource {
     }
 
     static long maxTotalResponseBytes() {
+        long byHeap = defaultMaxTotalResponseBytes(Runtime.getRuntime().maxMemory());
         try {
-            long configured = ConfigProvider.getConfig().getOptionalValue(MAX_TOTAL_RESPONSE_BYTES_PROPERTY, Long.class)
-                    .orElse(DEFAULT_MAX_TOTAL_RESPONSE_BYTES);
-            return configured > 0 ? configured : DEFAULT_MAX_TOTAL_RESPONSE_BYTES;
+            long configured = ConfigProvider.getConfig().getOptionalValue(MAX_TOTAL_RESPONSE_BYTES_PROPERTY, Long.class).orElse(byHeap);
+            return configured > 0 ? configured : byHeap;
         } catch (RuntimeException e) {
+            return byHeap;
+        }
+    }
+
+    /**
+     * The total budget when {@value #MAX_TOTAL_RESPONSE_BYTES_PROPERTY} is not set:
+     * {@value #DEFAULT_MAX_TOTAL_RESPONSE_BYTES} bytes, or one
+     * {@value #DEFAULT_BUDGET_HEAP_DIVISOR}th of {@code maxHeapBytes} when that is
+     * less — never below the cap on one response, so a document that may be read at
+     * all can still be. A heap of unknown size ({@code Long.MAX_VALUE}, as the JVM
+     * reports "no limit") counts as large.
+     */
+    static long defaultMaxTotalResponseBytes(long maxHeapBytes) {
+        if (maxHeapBytes <= 0 || maxHeapBytes == Long.MAX_VALUE) {
             return DEFAULT_MAX_TOTAL_RESPONSE_BYTES;
+        }
+        long byHeap = Math.min(DEFAULT_MAX_TOTAL_RESPONSE_BYTES, maxHeapBytes / DEFAULT_BUDGET_HEAP_DIVISOR);
+        return Math.max(byHeap, DEFAULT_MAX_RESPONSE_BYTES);
+    }
+
+    static Duration configuredMaxDuration() {
+        try {
+            Duration configured = ConfigProvider.getConfig().getOptionalValue(MAX_DURATION_PROPERTY, Duration.class)
+                    .orElse(DEFAULT_MAX_DURATION);
+            return configured.isZero() || configured.isNegative() ? DEFAULT_MAX_DURATION : configured;
+        } catch (RuntimeException e) {
+            return DEFAULT_MAX_DURATION;
         }
     }
 
@@ -740,8 +829,8 @@ public class RemoteApiResourceSource implements IResourceSource {
             // extension, scrub secrets, gather snippets and schedules and zip
             // the lot before it answers. A large agent legitimately takes
             // longer than a config read.
-            OutboundRequest exportRequest = peerRequest(baseUri.resolve(exportPath), ARCHIVE_DOWNLOAD_TIMEOUT, authToken, peerSsrf)
-                    .method("POST").build();
+            OutboundRequest exportRequest = peerRequest(baseUri.resolve(exportPath), budget.timeoutFor(ARCHIVE_DOWNLOAD_TIMEOUT, baseUri),
+                    authToken, peerSsrf).method("POST").build();
             // codeql[java/ssrf] False Positive: connecting to the operator-approved
             // remote EDDI instance is the feature
             OutboundResponse<Void> exportResponse = http.send(exportRequest, BodyMode.discard());
@@ -758,7 +847,7 @@ public class RemoteApiResourceSource implements IResourceSource {
             }
 
             OutboundRequest downloadRequest = peerRequest(baseUri.resolve("backup/export/" + encodePathSegment(archiveName)),
-                    ARCHIVE_DOWNLOAD_TIMEOUT, authToken, peerSsrf).build();
+                    budget.timeoutFor(ARCHIVE_DOWNLOAD_TIMEOUT, baseUri), authToken, peerSsrf).build();
             // The archive is capped as it is read: a declared Content-Length over the
             // cap is refused before anything is read, and a body without one, or
             // longer than it claimed, stops one byte past the cap.
@@ -810,8 +899,8 @@ public class RemoteApiResourceSource implements IResourceSource {
     private static int latestAgentVersion(OutboundHttp http, URI baseUri, String agentId, String authToken, SsrfPolicy peerSsrf,
                                           ResponseBudget budget) {
         try {
-            OutboundRequest request = peerRequest(baseUri.resolve("agentstore/agents/descriptors?index=0&limit=0"), REQUEST_TIMEOUT,
-                    authToken, peerSsrf).header("Accept", "application/json").build();
+            OutboundRequest request = peerRequest(baseUri.resolve("agentstore/agents/descriptors?index=0&limit=0"),
+                    budget.timeoutFor(REQUEST_TIMEOUT, baseUri), authToken, peerSsrf).header("Accept", "application/json").build();
             OutboundResponse<String> response = sendJson(http, request);
             // Charged before the status, like every other sync read: an error body
             // was read just the same.
@@ -1100,8 +1189,12 @@ public class RemoteApiResourceSource implements IResourceSource {
             throw new RequestBudgetExceededException("The sync stopped after " + maxRequests + " requests to " + baseUrl
                     + " (" + MAX_REQUESTS_PROPERTY + "): the source names more documents than this instance reads for one sync");
         }
+        // Before the request, and its timeout held to what is left: a source that
+        // answers each read just under the per-request timeout would otherwise keep
+        // this sync, and the import slot it holds, for as long as it likes.
+        Duration timeout = responseBudget.timeoutFor(REQUEST_TIMEOUT, baseUrl);
         try {
-            OutboundRequest request = peerRequest(requestUri, REQUEST_TIMEOUT, authToken, peerSsrf).header("Accept", "application/json").build();
+            OutboundRequest request = peerRequest(requestUri, timeout, authToken, peerSsrf).header("Accept", "application/json").build();
             OutboundResponse<String> response = sendJson(http, request);
 
             // Counted before the status: an error body was read just the same, and
@@ -1131,6 +1224,10 @@ public class RemoteApiResourceSource implements IResourceSource {
             Thread.currentThread().interrupt();
             throw new RemoteReadException("Interrupted while reading " + baseUrl + path, e);
         } catch (IOException e) {
+            // A read cut off at the deadline is the deadline, not one unreadable
+            // document: the callers skip a failed document and go on, and the upgrade
+            // would then read it as removed. Throws when the time is up.
+            responseBudget.timeoutFor(REQUEST_TIMEOUT, baseUrl);
             if (isTooLarge(e)) {
                 throw new RemoteReadException("Remote " + baseUrl + path + " was refused: " + e.getMessage(), e);
             }
@@ -1189,8 +1286,10 @@ public class RemoteApiResourceSource implements IResourceSource {
     }
 
     /**
-     * The sync used up {@value #MAX_REQUESTS_PROPERTY}. Never skipped like one
-     * unreadable document: the whole sync fails, as for an over-sized response.
+     * The sync used up one of its budgets: {@value #MAX_REQUESTS_PROPERTY},
+     * {@value #MAX_TOTAL_RESPONSE_BYTES_PROPERTY} or
+     * {@value #MAX_DURATION_PROPERTY}. Never skipped like one unreadable document:
+     * the whole sync fails, as for an over-sized response.
      */
     static final class RequestBudgetExceededException extends RemoteReadException {
 

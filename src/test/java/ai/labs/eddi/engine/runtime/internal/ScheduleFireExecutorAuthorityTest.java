@@ -4,24 +4,38 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
+import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
+import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceContext;
+import ai.labs.eddi.engine.security.spaces.Subjects;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
+import io.quarkus.security.identity.SecurityIdentity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -69,6 +83,63 @@ class ScheduleFireExecutorAuthorityTest {
     private void lastSignIn(Instant at, String... teams) {
         var user = new DirectoryUser("alice", "sub-1", "alice", null, false, "Alice", List.of(teams), CREATED.minusSeconds(3600), at);
         when(directory.lookup(List.of("alice"))).thenReturn(Map.of("alice", user));
+    }
+
+    /**
+     * A team cadence is checked against its group's descriptor with the real guard:
+     * whoever may use the group (its owner, a member of a team it is shared with)
+     * keeps the cadence; anybody else does not.
+     */
+    @Nested
+    class TeamCadenceAgainstTheRealGuard {
+
+        private static final String GROUP_ID = "aabbccddeeff001122334455";
+
+        private ScheduleConfiguration cadence(String creator, List<String> teams) {
+            var s = new ScheduleConfiguration();
+            s.setId("sched-cadence");
+            s.setCreatedBy(creator);
+            s.setCreatorTeams(teams);
+            s.setCreatedAt(CREATED);
+            s.setMetadata(Map.of(TeamCadenceService.METADATA_TYPE_KEY, TeamCadenceService.METADATA_TYPE_CADENCE,
+                    TeamCadenceService.METADATA_GROUP_ID_KEY, GROUP_ID, TeamCadenceService.METADATA_CADENCE_ID_KEY, "cadence-1"));
+            return s;
+        }
+
+        @BeforeEach
+        void realGuardOverASharedGroup() throws Exception {
+            var group = new DocumentDescriptor();
+            group.setOwnerId("alice");
+            group.setSpaceId(Subjects.personalSpace("alice"));
+            group.setVisibility(ResourceVisibility.space.wireName());
+            group.setGrants(List.of(new ResourceGrant(Subjects.team("support"), AccessLevel.EDIT.name(), "alice", new Date(0))));
+            DescriptorAccess.rebuildIndex(group);
+            var store = mock(IDocumentDescriptorStore.class);
+            when(store.readCurrentDescriptor(GROUP_ID)).thenReturn(group);
+            var settings = new WorkspaceSettings(true, true, "groups", WorkspaceSettings.LEGACY_SHARED, Optional.empty());
+            var identity = mock(SecurityIdentity.class);
+            when(identity.isAnonymous()).thenReturn(true);
+            set("resourceAccessGuard", new ResourceAccessGuard(identity, new OwnershipValidator(settings.isStampingOwnership()),
+                    new SpaceContext(identity, settings), settings, store));
+            when(directory.isActive()).thenReturn(false);
+        }
+
+        @Test
+        void theOwnerAndATeamTheGroupIsSharedWithKeepTheirCadence() {
+            assertEquals(ResourceAccessGuard.UseCheck.ALLOWED, executor.creatorUseCheck(cadence("alice", List.of())));
+            assertEquals(ResourceAccessGuard.UseCheck.ALLOWED, executor.creatorUseCheck(cadence("bob", List.of(Subjects.team("support")))));
+        }
+
+        @Test
+        void aCreatorWhoCanNoLongerUseTheGroupIsDenied() {
+            assertEquals(ResourceAccessGuard.UseCheck.DENIED, executor.creatorUseCheck(cadence("bob", List.of(Subjects.team("sales")))));
+            assertEquals(ResourceAccessGuard.UseCheck.DENIED, executor.creatorUseCheck(cadence("mallory", List.of())));
+        }
+
+        @Test
+        void aCadenceWithoutAnAccessSnapshotIsNotReChecked() {
+            assertNull(executor.creatorUseCheck(cadence("mallory", null)));
+        }
     }
 
     @Nested

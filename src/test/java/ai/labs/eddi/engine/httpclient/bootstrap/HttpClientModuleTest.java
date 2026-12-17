@@ -9,6 +9,9 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.net.HostAndPort;
+import io.vertx.core.http.HttpClientBuilder;
+import io.vertx.core.http.HttpClientAgent;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.RequestOptions;
@@ -25,6 +28,7 @@ import org.mockito.ArgumentCaptor;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.concurrent.Callable;
+import java.util.Set;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -168,20 +173,20 @@ class HttpClientModuleTest {
     @SuppressWarnings("unchecked")
     void producedClientRefusesARedirectToTheMetadataService() {
         Vertx vertx = inlineBlockingVertx();
-        HttpClient httpClient = mock(HttpClient.class);
-        HttpClientOptions options = new HttpClientOptions();
-        when(vertx.createHttpClient(options)).thenReturn(httpClient);
+        HttpClientBuilder builder = mock(HttpClientBuilder.class, RETURNS_SELF);
+        HttpClientAgent httpClient = mock(HttpClientAgent.class);
+        when(vertx.httpClientBuilder()).thenReturn(builder);
+        when(builder.build()).thenReturn(httpClient);
         // What the default handler returns for "302 Location:
         // http://169.254.169.254/latest/meta-data/".
         Function<HttpClientResponse, Future<RequestOptions>> followsToMetadata = response -> Future
                 .succeededFuture(new RequestOptions().setHost("169.254.169.254").setURI("/latest/meta-data/"));
-        when(httpClient.redirectHandler()).thenReturn(followsToMetadata);
 
         // The client provideHttpClient wraps into its WebClient.
-        assertSame(httpClient, HttpClientModule.guardedHttpClient(vertx, options));
+        assertSame(httpClient, HttpClientModule.guardedHttpClient(vertx, new HttpClientOptions(), Set.of(), 5, followsToMetadata));
 
         ArgumentCaptor<Function<HttpClientResponse, Future<RequestOptions>>> installed = ArgumentCaptor.forClass(Function.class);
-        verify(httpClient).redirectHandler(installed.capture());
+        verify(builder).withRedirectHandler(installed.capture());
         Future<RequestOptions> hop = installed.getValue().apply(mock(HttpClientResponse.class));
         assertTrue(hop.failed(), "the redirect must not be followed");
         assertInstanceOf(IllegalArgumentException.class, hop.cause());
@@ -190,8 +195,7 @@ class HttpClientModuleTest {
     private static HttpClientRequest requestFrom(String absoluteUri, String host, int port) {
         HttpClientRequest request = mock(HttpClientRequest.class);
         when(request.absoluteURI()).thenReturn(absoluteUri);
-        when(request.getHost()).thenReturn(host);
-        when(request.getPort()).thenReturn(port);
+        when(request.authority()).thenReturn(HostAndPort.create(host, port));
         return request;
     }
 

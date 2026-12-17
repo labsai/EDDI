@@ -6,7 +6,9 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -38,17 +40,20 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -62,6 +67,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -487,6 +493,102 @@ class ConversationServicePlanHashTest {
             verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), any());
             assertEquals(HitlPlanBinding.Outcome.PLAN_HASH_UNAVAILABLE.name(), decision.getPlanBinding());
             assertEquals(HitlPlanHash.UNAVAILABLE, decision.getCommittedPlanHash());
+        }
+    }
+
+    /**
+     * The memory of a CONVERSATION_START turn has no conversation id: the first
+     * store creates it. The plan hash covers the id, so a pause raised by that turn
+     * must end up stored with a hash over the id the store returned, or no decision
+     * on it ever verifies.
+     */
+    @Nested
+    @DisplayName("a pause raised by the first turn of a conversation")
+    class StartTurnPause {
+
+        /** Starts a conversation whose first turn left {@code paused} behind. */
+        private ConversationMemorySnapshot startInto(ConversationMemorySnapshot paused) throws Exception {
+            paused.setConversationId(null);
+            IConversationMemory memory = ConversationMemoryUtilities.convertConversationMemorySnapshot(paused);
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), any());
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            doReturn(conversation).when(agent).startConversation(eq(USER_ID), any(), any(), any());
+            doReturn(memory).when(conversation).getConversationMemory();
+            // The store assigns the id to the document it inserts, as both stores do.
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, new LinkedHashMap<>());
+
+            var stored = ArgumentCaptor.forClass(ConversationMemorySnapshot.class);
+            verify(conversationMemoryStore).storeConversationMemorySnapshotIfState(stored.capture(), eq(ConversationState.AWAITING_HUMAN));
+            return stored.getValue();
+        }
+
+        @Test
+        @DisplayName("a RULE pause is stored under its id with a hash a reload verifies, and an approval of it is accepted")
+        void rulePauseIsDecidable() throws Exception {
+            var stored = startInto(ruleSnapshot(List.of("ask_supervisor", "PAUSE_CONVERSATION")));
+
+            assertEquals(CONVERSATION_ID, stored.getConversationId());
+            IConversationMemory reloaded = ConversationMemoryUtilities.convertConversationMemorySnapshot(stored);
+            assertEquals(HitlPlanHash.forPause(reloaded), stored.getHitlPlanHash(),
+                    "the stored hash must be the one every later decision re-derives from the loaded conversation");
+
+            doReturn(stored).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            deployAgent();
+            var decision = approve(stored.getHitlPlanHash());
+
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), any());
+            assertEquals(HitlPlanBinding.Outcome.MATCHED.name(), decision.getPlanBinding());
+        }
+
+        @Test
+        @DisplayName("a TOOL_CALL pause carries the same id-bound hash on its batch, which the tool loop re-derives")
+        void toolPauseIsDecidable() throws Exception {
+            var stored = startInto(toolSnapshot("{\"amount\":250}"));
+
+            assertEquals(CONVERSATION_ID, stored.getConversationId());
+            String expected = HitlPlanHash.forToolBatch(CONVERSATION_ID, AGENT_ID, AGENT_VERSION, stored.getHitlPendingToolCalls());
+            assertEquals(expected, stored.getHitlPlanHash());
+            assertEquals(expected, stored.getHitlPendingToolCalls().getPlanHash());
+        }
+
+        @Test
+        @DisplayName("the timeout is armed only after the id-bound hash is stored")
+        void timeoutArmedAfterTheHashIsStored() throws Exception {
+            hitlTimeout("AUTO_APPROVE");
+            startInto(ruleSnapshot(List.of("PAUSE_CONVERSATION")));
+
+            var order = inOrder(conversationMemoryStore, scheduleStore);
+            order.verify(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), eq(ConversationState.AWAITING_HUMAN));
+            order.verify(scheduleStore).createSchedule(any());
+        }
+
+        @Test
+        @DisplayName("when the id-bound hash cannot be stored, the conversation is discarded and the start fails")
+        void discardedWhenTheHashCannotBeStored() throws Exception {
+            hitlTimeout("AUTO_APPROVE");
+            doReturn(false).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), eq(ConversationState.AWAITING_HUMAN));
+
+            assertThrows(ResourceStoreException.class, () -> startInto(ruleSnapshot(List.of("PAUSE_CONVERSATION"))));
+
+            verify(conversationMemoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
+            verify(scheduleStore, never()).createSchedule(any());
+            verify(conversationSetup, never()).createConversationDescriptor(any(), any(), any(), any(), any(), any());
+        }
+
+        private void hitlTimeout(String policy) throws Exception {
+            var hitl = new AgentConfiguration.HitlConfig();
+            hitl.setTimeoutPolicy(HitlTimeoutPolicy.valueOf(policy));
+            hitl.setApprovalTimeout("PT1M");
+            var agentConfig = new AgentConfiguration();
+            agentConfig.setHitlConfig(hitl);
+            doReturn(agentConfig).when(agentStore).read(AGENT_ID, AGENT_VERSION);
         }
     }
 

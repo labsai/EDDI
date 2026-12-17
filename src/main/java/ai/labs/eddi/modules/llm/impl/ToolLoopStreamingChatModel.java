@@ -300,6 +300,7 @@ class ToolLoopStreamingChatModel implements ChatModel {
                     ? AbandonableStreamCall.forwardingTo(this::forwardToken)
                     : AbandonableStreamCall.discardingPartials();
         }
+        latestCall = call;
         delegate.chat(chatRequest, call);
 
         AbandonableStreamCall.Outcome outcome;
@@ -307,7 +308,13 @@ class ToolLoopStreamingChatModel implements ChatModel {
             outcome = call.await(policy);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            reportPartial(call);
+            // A caller that records the fragment itself (the legacy path: an attempt the
+            // turn deadline abandoned is interrupted on its own thread while the
+            // pipeline thread already handles the failure on the same step) reads it
+            // through textOfLatestCall; for every other caller it is recorded here.
+            if (!callerRecordsInterruptedPartial) {
+                reportPartial(call);
+            }
             // Typed, so no caller retries it or sends another request for it.
             throw new CallCancelledException(String.format("[%s] Streaming chat request interrupted", modelType), e);
         }
@@ -437,6 +444,32 @@ class ToolLoopStreamingChatModel implements ChatModel {
         if (!text.isEmpty()) {
             policy.partialTextSink().accept(text);
         }
+    }
+
+    /** The last call this bridge started; read across threads. */
+    private volatile AbandonableStreamCall latestCall;
+
+    /**
+     * Set by a caller that records an interrupted call's fragment itself, on its
+     * own thread ({@link #textOfLatestCall}); the bridge then writes nothing from
+     * the interrupted thread.
+     */
+    private boolean callerRecordsInterruptedPartial;
+
+    /** See {@link #callerRecordsInterruptedPartial}. */
+    ToolLoopStreamingChatModel leavingInterruptedPartialToCaller() {
+        this.callerRecordsInterruptedPartial = true;
+        return this;
+    }
+
+    /**
+     * The text the last call forwarded to the client, read safely from any thread —
+     * for a caller whose attempt was abandoned (the turn deadline) and that records
+     * the fragment itself, on the pipeline thread.
+     */
+    String textOfLatestCall() {
+        AbandonableStreamCall call = latestCall;
+        return call != null ? shownText(call) : "";
     }
 
     /**

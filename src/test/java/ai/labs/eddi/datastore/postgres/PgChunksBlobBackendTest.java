@@ -14,10 +14,17 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -77,5 +84,42 @@ class PgChunksBlobBackendTest {
         assertThrows(IOException.class, () -> backend.put("k1", new ByteArrayInputStream(new byte[]{1, 2, 3}), 3, 3));
 
         verify(connection, never()).prepareStatement(argThat((String sql) -> sql.startsWith("DELETE")));
+    }
+
+    /**
+     * A fenced chunk whose rollback fails is still open: handing the connection
+     * back with auto-commit reset would commit it. The connection is aborted
+     * instead.
+     */
+    @Test
+    void failedRollbackAbortsTheConnectionInsteadOfCommittingTheChunk() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
+        PreparedStatement insert = mock(PreparedStatement.class);
+        when(insert.executeUpdate()).thenReturn(1);
+        when(connection.prepareStatement(anyString())).thenReturn(insert);
+        // The schema transaction commits first; only the chunk's commit fails.
+        doNothing().doThrow(new SQLException("commit failed")).when(connection).commit();
+        List<String> calls = new ArrayList<>();
+        doAnswer(inv -> {
+            calls.add("rollback");
+            throw new SQLException("rollback failed");
+        }).when(connection).rollback();
+        doAnswer(inv -> {
+            calls.add("abort");
+            return null;
+        }).when(connection).abort(any());
+        doAnswer(inv -> {
+            calls.add("autocommit-" + inv.getArgument(0));
+            return null;
+        }).when(connection).setAutoCommit(anyBoolean());
+        var backend = new PgChunksBlobBackend(() -> dataSource, 1024);
+
+        assertThrows(IOException.class, () -> backend.put("k1", new ByteArrayInputStream(new byte[]{1, 2, 3}), 3, 3, conn -> true));
+
+        int rollback = calls.indexOf("rollback");
+        assertEquals("abort", calls.get(rollback + 1), "nothing may reset auto-commit on the open transaction: " + calls);
     }
 }

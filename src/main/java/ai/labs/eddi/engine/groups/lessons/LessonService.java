@@ -93,11 +93,23 @@ public class LessonService {
 
     /**
      * A team's own lessons, newest first, at most {@code limit} (and
-     * {@value #MAX_OWN}).
+     * {@value #MAX_OWN}) — those a mail-started discussion produced included
+     * ({@link UserMemoryEntry#isTainted()}): the view of the people who manage the
+     * team and of the consolidation, never of an agent's prompt.
      */
     public List<UserMemoryEntry> lessonsOf(String groupId, int limit) {
+        return lessonsOf(groupId, limit, true);
+    }
+
+    /**
+     * {@link #lessonsOf(String, int)}, without the tainted lessons unless
+     * {@code includeTainted}.
+     */
+    public List<UserMemoryEntry> lessonsOf(String groupId, int limit, boolean includeTainted) {
         try {
-            return userMemoryStore.getVisibleEntries(IUserMemoryStore.TEAM_OWNER_PREFIX + groupId, RETRO_SOURCE, List.of(groupId), "most_recent", -1)
+            return userMemoryStore
+                    .getVisibleEntries(IUserMemoryStore.TEAM_OWNER_PREFIX + groupId, RETRO_SOURCE, List.of(groupId), "most_recent", -1,
+                            includeTainted)
                     .stream().filter(e -> e.key() != null && e.key().startsWith(KEY_PREFIX))
                     .sorted(Comparator.comparing(UserMemoryEntry::updatedAt, Comparator.nullsFirst(Comparator.naturalOrder())).reversed())
                     .limit(Math.max(0, Math.min(limit, MAX_OWN))).toList();
@@ -118,6 +130,14 @@ public class LessonService {
      * {@code maxSharedLessons}. A reader with no {@code lessonConfig} gets nothing.
      */
     public SharedLessons sharedWith(String readerGroupId) {
+        return sharedWith(readerGroupId, true);
+    }
+
+    /**
+     * {@link #sharedWith(String)}, without the tainted lessons unless
+     * {@code includeTainted}.
+     */
+    public SharedLessons sharedWith(String readerGroupId, boolean includeTainted) {
         LessonConfig reader = configOf(readerGroupId);
         if (reader == null || reader.readFrom().isEmpty()) {
             return new SharedLessons(readerGroupId, List.of(), List.of());
@@ -137,7 +157,7 @@ public class LessonService {
                 continue;
             }
             String name = owner.getName() != null ? owner.getName() : ownerId;
-            for (UserMemoryEntry entry : lessonsOf(ownerId, reader.maxSharedLessons())) {
+            for (UserMemoryEntry entry : lessonsOf(ownerId, reader.maxSharedLessons(), includeTainted)) {
                 pool.add(new Owned(ownerId, name, entry));
             }
         }
@@ -162,7 +182,9 @@ public class LessonService {
      */
     public String sharedDigest(String readerGroupId) {
         try {
-            SharedLessons shared = sharedWith(readerGroupId);
+            // Quoted into a RETRO prompt: a lesson a mail-started discussion produced is
+            // left out, whatever the reading discussion's own origin.
+            SharedLessons shared = sharedWith(readerGroupId, false);
             if (shared.groups().isEmpty()) {
                 return "";
             }

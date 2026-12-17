@@ -44,8 +44,13 @@ import java.util.Map;
 @ApplicationScoped
 public class WebSourceConnector implements SourceConnector {
 
-    /** Logged when a crawl reports coverage its sitemaps did not deliver. */
-    static final String INCOMPLETE_SITEMAPS = "incomplete sitemap discovery";
+    /**
+     * Logged when a crawl's discovery was not the whole source: a sitemap was cut
+     * short or left unread, or a page the source had ingested before, and whose
+     * links the crawl follows, could not be read.
+     */
+    static final String INCOMPLETE_SITEMAPS = "incomplete discovery (a sitemap was cut short or unread, or a known page that links "
+            + "to others could not be read)";
 
     private final WebCrawler crawler;
 
@@ -159,6 +164,13 @@ public class WebSourceConnector implements SourceConnector {
             return context.knownVersion(documentId)
                     .map(known -> new ConditionalHeaders(known.etag(), known.lastModified()))
                     .orElseGet(ConditionalHeaders::none);
+        }
+
+        @Override
+        public boolean isKnown(String documentId) {
+            // Not knownVersion: a rebuild empties that, and a stored hub that cannot be
+            // read must still stop deletions from being reconciled.
+            return context.storedByEarlierRun(documentId);
         }
 
         @Override

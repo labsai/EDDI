@@ -133,8 +133,18 @@ describe("GroupWizardPage - Create Agent on a member card", () => {
     await user.click(screen.getByTestId("gw-add-member"));
     await user.type(await screen.findByTestId("member-name-0"), "Alice");
     await user.click(screen.getByTestId("gw-add-moderator"));
-    await user.type(await screen.findByTestId("gw-bulk-apikey-input"), "sk-test-key");
-    await user.click(screen.getByTestId("gw-bulk-apply"));
+    // The shared-key form only feeds the setup endpoint, which an editor cannot
+    // call, and the blockers name the refusal once rather than also asking for a key.
+    expect(screen.queryByTestId("gw-bulk-apikey-input")).not.toBeInTheDocument();
+    const blockers = screen.getByTestId("group-wizard-blockers");
+    expect(blockers).toHaveTextContent(/Moderator: creating a new agent needs an administrator/i);
+    expect(blockers).not.toHaveTextContent(/Moderator: add an API key/i);
+
+    // Give both cards a key, so the role gate is the only thing left that can
+    // disable their create buttons (a missing key disables them on its own).
+    await user.type(await screen.findByTestId("gw-apikey-0-input"), "sk-test-key");
+    await user.type(await screen.findByTestId("gw-moderator-apikey-input"), "sk-test-key");
+    expect(screen.queryByTestId("gw-apikey-required-0")).not.toBeInTheDocument();
 
     const createMember = screen.getByTestId("gw-create-agent-0");
     const createModerator = screen.getByTestId("gw-create-moderator");

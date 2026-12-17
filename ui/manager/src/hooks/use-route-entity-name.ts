@@ -1,5 +1,6 @@
 import { useLocation } from "react-router-dom";
 import { useAgentVersions } from "@eddi/app-kit/hooks/use-agents";
+import { useMayOpenScreen } from "@eddi/app-kit/hooks/use-auth";
 import { entityFromPath } from "@/lib/route-registry";
 
 /**
@@ -13,6 +14,9 @@ import { entityFromPath } from "@/lib/route-registry";
 export function useRouteEntityName(): string | undefined {
   const { pathname } = useLocation();
   const entity = entityFromPath(pathname);
-  const { data: versions } = useAgentVersions(entity?.kind === "agent" ? entity.id : "");
+  // The agent descriptors are an author endpoint; behind a denied agent page
+  // (the layout runs this outside the route gate) the lookup is only a 403.
+  const mayReadAgents = useMayOpenScreen()("/manage/agents");
+  const { data: versions } = useAgentVersions(entity?.kind === "agent" && mayReadAgents ? entity.id : "");
   return entity?.kind === "agent" ? versions?.[0]?.name || undefined : undefined;
 }

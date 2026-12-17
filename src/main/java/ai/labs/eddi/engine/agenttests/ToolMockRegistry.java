@@ -179,6 +179,19 @@ public final class ToolMockRegistry {
             return !mockMode || unmockedLive;
         }
 
+        /** Whether this conversation may run any call for real. */
+        boolean allowsLiveCalls() {
+            return allowsLive();
+        }
+
+        /**
+         * Whether this LLM tool call, made now, would run for real rather than be
+         * answered by a mock or refused. Records nothing.
+         */
+        boolean wouldRunLive(String tool, String arguments, String source) {
+            return tool != null && !INTERNAL_TOOLS.contains(tool) && decide(tool, arguments, source, true).outcome() == Outcome.LIVE;
+        }
+
         private void record(String tool, String arguments, String source, Outcome outcome) {
             synchronized (calls) {
                 calls.add(new RecordedCall(turn, tool, arguments, source, outcome));

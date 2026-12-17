@@ -1031,8 +1031,10 @@ class PostgresUserMemoryStoreUnitTest {
         verify(preparedStatement).setString(7, "ACCEPTED");
         verify(preparedStatement).setString(9, "[]");
         verify(preparedStatement).setString(10, "agent-1");
-        verify(preparedStatement).setString(11, "id-1");
-        verify(preparedStatement).setTimestamp(12, Timestamp.from(readAt));
+        // The origin of the new value (none here), then the row and the version read.
+        verify(preparedStatement).setString(11, null);
+        verify(preparedStatement).setString(12, "id-1");
+        verify(preparedStatement).setTimestamp(13, Timestamp.from(readAt));
     }
 
     // ─── a role without DDL rights (schema step refused) ────────

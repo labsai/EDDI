@@ -12,7 +12,8 @@ import {
 } from "lucide-react";
 import { getResourceType } from "@eddi/app-kit/lib/api/resources";
 import { parseResourceUri } from "@eddi/app-kit/lib/api/agents";
-import { useResourceDescriptors, useDeleteResource, useDuplicateResource } from "@/hooks/use-resources";
+import { useInfiniteResourceDescriptors, useDeleteResource, useDuplicateResource } from "@/hooks/use-resources";
+import { InfiniteScrollSentinel } from "@/components/shared/infinite-scroll-sentinel";
 import { ResourceCard } from "@/components/resources/resource-card";
 import { CreateResourceDialog } from "@/components/resources/create-resource-dialog";
 import type { AgentDescriptor } from "@eddi/app-kit/lib/api/agents";
@@ -56,12 +57,17 @@ export function ResourceListPage() {
 
   const rt = getResourceType(type ?? "");
 
-  const { data: items, isLoading, isError, error, refetch } = useResourceDescriptors(
-    type ?? "",
-    100,
-    0,
-    search
-  );
+  const {
+    data,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteResourceDescriptors(type ?? "", search);
+  const items = data?.pages.flat();
   const deleteMutation = useDeleteResource(type ?? "");
   const duplicateMutation = useDuplicateResource(type ?? "");
 
@@ -206,6 +212,8 @@ export function ResourceListPage() {
         <>
           <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             {t("resources.count", { count: enrichedItems.length })}
+            {/* More pages exist: the count is of what is loaded so far. */}
+            {hasNextPage && "+"}
           </p>
 
           {view === "card" ? (
@@ -336,6 +344,12 @@ export function ResourceListPage() {
               </table>
             </div>
           )}
+
+          <InfiniteScrollSentinel
+            onLoadMore={() => void fetchNextPage()}
+            isFetchingMore={isFetchingNextPage}
+            hasMore={!!hasNextPage}
+          />
         </>
       )}
 

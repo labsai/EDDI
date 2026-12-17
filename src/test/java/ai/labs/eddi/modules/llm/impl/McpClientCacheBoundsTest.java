@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.modules.llm.tools.ToolFailureException;
+import ai.labs.eddi.secrets.SecretAccess;
+
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
@@ -320,7 +323,7 @@ class McpClientCacheBoundsTest {
         String a = "http://a.example/mcp";
         String b = "http://b.example/mcp";
 
-        var tools = manager.discoverTools(List.of(config(a), config(b)));
+        var tools = manager.discoverTools(List.of(config(a), config(b)), SecretAccess.outsideAgentGrants("test"));
         assertEquals(2, tools.executors().size(), "both servers' tools are returned: " + tools.executors().keySet());
         manager.runCacheMaintenance();
         awaitClosed(1);
@@ -344,7 +347,7 @@ class McpClientCacheBoundsTest {
             entered.countDown();
             await(release);
         }));
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
 
         Future<String> inFlight = pool.submit(() -> call(tools, url));
         assertTrue(entered.await(10, TimeUnit.SECONDS));
@@ -379,7 +382,7 @@ class McpClientCacheBoundsTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var manager = busyServer(entered, release);
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
 
         Future<String> inFlight = pool.submit(() -> call(tools, url));
         assertTrue(entered.await(10, TimeUnit.SECONDS));
@@ -421,7 +424,7 @@ class McpClientCacheBoundsTest {
             var entered = new CountDownLatch(1);
             var release = new CountDownLatch(1);
             var manager = manager(16, c -> busyResourceClient(c.getUrl(), entered, release));
-            var bridge = manager.resourceBridgeTools(config(url));
+            var bridge = manager.resourceBridgeTools(config(url), SecretAccess.outsideAgentGrants("test"));
             String suffix = "list".equals(tool) ? "_list_resources" : "_read_resource";
             var executor = bridge.executors().entrySet().stream().filter(e -> e.getKey().endsWith(suffix)).findFirst().orElseThrow()
                     .getValue();
@@ -452,7 +455,7 @@ class McpClientCacheBoundsTest {
         manager.registerSecretInvalidation();
         ArgumentCaptor<Consumer<SecretReference>> listener = ArgumentCaptor.forClass(Consumer.class);
         verify(secretResolver).registerInvalidationListener(listener.capture());
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
 
         Future<String> inFlight = pool.submit(() -> call(tools, url));
         assertTrue(entered.await(10, TimeUnit.SECONDS));
@@ -472,7 +475,7 @@ class McpClientCacheBoundsTest {
         var manager = manager(16, c -> toolClient(c.getUrl(), () -> {
             throw new IllegalStateException("tool blew up");
         }));
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
 
         assertThrows(IllegalStateException.class, () -> call(tools, url));
         manager.closeClient(url);
@@ -508,7 +511,7 @@ class McpClientCacheBoundsTest {
                 return client;
             }
         };
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
         retireOnNextLookup.set(true);
 
         assertEquals("answered by " + url, call(tools, url));
@@ -528,7 +531,7 @@ class McpClientCacheBoundsTest {
             when(client.executeToolAsync(any(), any())).thenReturn(pending);
             return client;
         });
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
 
         var call = tools.executors().get(toolName(url)).executeAsync(request(url), null);
         assertTrue(call.cancel(true));
@@ -549,7 +552,7 @@ class McpClientCacheBoundsTest {
             return toolClient(c.getUrl(), () -> {
             });
         });
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
         manager.closeClient(url);
         serverDown.set(true);
 
@@ -578,7 +581,7 @@ class McpClientCacheBoundsTest {
             return toolClient(c.getUrl(), () -> {
             });
         });
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
         manager.closeClient(url);
         serverDown.set(true);
         for (int i = 0; i < 3; i++) {
@@ -607,11 +610,64 @@ class McpClientCacheBoundsTest {
             return toolClient(c.getUrl(), () -> {
             });
         });
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
         manager.closeClient(url);
         down.set(true);
         holder[0] = manager;
         return tools;
+    }
+
+    @Test
+    @DisplayName("a build its builder's own turn interrupted is retried by the waiters and not counted by the breaker")
+    void interruptedBuildIsRetriedByTheWaiters() throws Exception {
+        String url = "http://interrupted.example/mcp";
+        var gate = new CountDownLatch(1);
+        var attempts = new AtomicInteger();
+        var manager = manager(16, c -> {
+            if (attempts.incrementAndGet() == 1) {
+                buildStarted.countDown();
+                await(gate);
+                // What a tool timeout's cancel(true) leaves behind in the handshake.
+                throw new IllegalStateException("handshake aborted", new InterruptedException("tool call timed out"));
+            }
+            return recordingClient(c.getUrl());
+        });
+
+        Future<McpClient> builder = pool.submit(() -> manager.getOrCreateClient(config(url)));
+        assertTrue(buildStarted.await(10, TimeUnit.SECONDS));
+        int baseline = manager.buildWaiterCount(config(url));
+        Future<McpClient> waiter = pool.submit(() -> manager.getOrCreateClient(config(url)));
+        awaitCondition(() -> manager.buildWaiterCount(config(url)) == baseline + 1, () -> {
+        });
+        gate.countDown();
+
+        var builderFailure = assertThrows(ExecutionException.class, () -> builder.get(10, TimeUnit.SECONDS));
+        assertEquals("handshake aborted", builderFailure.getCause().getMessage(), "the builder keeps its own failure");
+        assertTrue(waiter.get(10, TimeUnit.SECONDS) != null, "the waiter built a client of its own");
+        assertEquals(2, attempts.get());
+        assertEquals(0, manager.recentFailureCount(config(url)), "an interrupted build says nothing about the server");
+    }
+
+    @Test
+    @DisplayName("the resource bridge names an unnamed server by its redacted URL, in descriptions and in errors")
+    void resourceBridgeRedactsAnUnnamedServer() {
+        String secret = "fixturefixturefixture";
+        String url = "http://keyed-resources.example/mcp?access_token=" + secret;
+        var manager = manager(16, c -> {
+            throw new IllegalStateException("connection refused: " + c.getUrl());
+        });
+        var unnamed = new McpServerConfig();
+        unnamed.setUrl(url);
+
+        var bridge = manager.resourceBridgeTools(unnamed, SecretAccess.outsideAgentGrants("test"));
+        bridge.toolSpecs().forEach(spec -> assertFalse(spec.description().contains(secret), spec.description()));
+        for (var executor : bridge.executors().values()) {
+            var failure = assertThrows(ToolFailureException.class,
+                    () -> executor.execute(ToolExecutionRequest.builder().name("x").arguments("{\"uri\":\"eddi://doc\"}").build(), null));
+            String result = failure.getMessage();
+            assertTrue(result.contains("keyed-resources.example"), result);
+            assertFalse(result.contains(secret), "the token must not reach the model: " + result);
+        }
     }
 
     @Test
@@ -658,7 +714,7 @@ class McpClientCacheBoundsTest {
             return toolClient(c.getUrl(), () -> {
             });
         });
-        var tools = manager.discoverTools(List.of(config(url)));
+        var tools = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
         manager.closeClient(url);
         serverDown.set(true);
         for (int i = 0; i < 2; i++) {
@@ -709,7 +765,7 @@ class McpClientCacheBoundsTest {
         var manager = manager(16, c -> {
             throw new IllegalStateException("connection refused");
         });
-        var result = manager.discoverTools(List.of(config(url)));
+        var result = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
         assertEquals(McpToolProviderManager.McpFailureKind.CONNECTION_FAILURE, result.failures().get(0).kind());
         assertEquals(1, manager.recentFailureCount(config(url)));
     }
@@ -726,12 +782,12 @@ class McpClientCacheBoundsTest {
         });
 
         List<Future<McpToolProviderManager.McpToolsResult>> discoveries = new ArrayList<>();
-        discoveries.add(pool.submit(() -> manager.discoverTools(List.of(config(url)))));
+        discoveries.add(pool.submit(() -> manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"))));
         assertTrue(buildStarted.await(10, TimeUnit.SECONDS));
         // The cache itself may hang a stage on the claim; count waiters from there.
         int baseline = manager.buildWaiterCount(config(url));
         for (int i = 0; i < 2; i++) {
-            discoveries.add(pool.submit(() -> manager.discoverTools(List.of(config(url)))));
+            discoveries.add(pool.submit(() -> manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"))));
         }
         awaitCondition(() -> manager.buildWaiterCount(config(url)) == baseline + 2, () -> {
         });
@@ -761,7 +817,7 @@ class McpClientCacheBoundsTest {
                 throw new McpToolProviderManager.ClientRetiredException("evicted again as soon as it was built");
             }
         };
-        var result = manager.discoverTools(List.of(config(url)));
+        var result = manager.discoverTools(List.of(config(url)), SecretAccess.outsideAgentGrants("test"));
         assertEquals(1, result.failures().size(), "the server is still reported as contributing nothing");
         assertEquals(0, manager.recentFailureCount(config(url)), "the cache's churn says nothing about the server");
     }

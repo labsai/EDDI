@@ -538,6 +538,34 @@ public class ClusterPresence {
     }
 
     /**
+     * Every presence record, read from the bucket now (never the watch or a cache),
+     * and complete or not at all: a record that cannot be parsed throws
+     * {@link ClusterUnavailableException} instead of being left out, because a
+     * caller deciding what every member does (a security gate) must not be told
+     * "all members agree" over a list that silently lacks one.
+     */
+    public List<Map<String, Object>> currentMembersStrict() {
+        List<Map<String, Object>> members = new ArrayList<>();
+        for (String key : nodes.keys()) {
+            if (!key.startsWith(KEY_PREFIX)) {
+                continue;
+            }
+            Optional<ISharedKv.Versioned> value = nodes.get(key);
+            if (value.isEmpty()) {
+                continue;
+            }
+            try {
+                members.add(JSON.readValue(value.get().value(), new TypeReference<Map<String, Object>>() {
+                }));
+            } catch (IOException e) {
+                throw new ClusterUnavailableException("presence record " + key + " is unreadable");
+            }
+        }
+        members.sort(Comparator.comparing(m -> String.valueOf(m.get("node"))));
+        return members;
+    }
+
+    /**
      * How long ago this node saw {@code nodeId}'s presence record written, on its
      * own monotonic clock — never the writer's {@code updatedAt} against this
      * node's wall clock, which misjudges every member whose clock is skewed. Read

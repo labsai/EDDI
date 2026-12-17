@@ -18,7 +18,7 @@ import {
 
 /* ─── Query Keys ─── */
 
-const secretKeys = {
+export const secretKeys = {
   all: ["secrets"] as const,
   list: (tenantId: string) => ["secrets", "list", tenantId] as const,
   health: ["secrets", "health"] as const,
@@ -108,6 +108,7 @@ export function useUpdateSecretGrant() {
       allowedAgents: string[];
       description?: string;
       allowedHosts?: string[];
+      expectedAllowedAgents?: string[];
     }) => updateSecretGrant(args),
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({ queryKey: secretKeys.list(vars.tenantId) });

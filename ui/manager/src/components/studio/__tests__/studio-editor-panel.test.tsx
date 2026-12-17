@@ -6,7 +6,8 @@ import {
   StudioEditorEmpty,
 } from "@/components/studio/studio-editor-panel";
 import { server } from "@eddi/app-kit/test/mocks/server";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
+import { toast } from "sonner";
 
 // Mock monaco editor since it's externalized
 vi.mock("@monaco-editor/react", () => ({
@@ -213,6 +214,143 @@ describe("StudioEditorPanel", () => {
         screen.getByTestId("studio-editor-panel")
       ).toBeInTheDocument();
     });
+  });
+
+  // The store writes against the current version only, so a save of an older
+  // one is a 409 whatever was changed. A step pins the version it was saved at;
+  // a config edited elsewhere since is newer than the pin.
+  it("shows a pinned older config version to read, with the way to the latest, which is editable", async () => {
+    let writes = 0;
+    server.use(
+      http.get("*/llmstore/llms/:id/currentversion", () => HttpResponse.json(3)),
+      http.put("*/llmstore/llms/:id", () => {
+        writes++;
+        return new HttpResponse("Resource already modified. Local update is necessary.", { status: 409 });
+      }),
+    );
+    renderWithProviders(
+      <StudioEditorPanel
+        {...defaultProps}
+        workflowStep={{
+          type: "eddi://ai.labs.llm",
+          extensions: {},
+          config: { uri: "eddi://ai.labs.llm/llmstore/llms/res1?version=1" },
+        }}
+      />
+    );
+    expect(await screen.findByTestId("studio-old-version-notice")).toHaveTextContent(/switch to the latest to edit/i);
+    await screen.findByTestId("config-editor-layout");
+    expect(screen.queryByTestId("save-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("compatible-version-checkbox")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("studio-switch-to-latest"));
+    await waitFor(() => expect(screen.queryByTestId("studio-old-version-notice")).not.toBeInTheDocument());
+    expect(await screen.findByTestId("save-btn")).toBeInTheDocument();
+    expect(writes).toBe(0);
+  });
+
+  // Switching stage saves through the panel's registered saver, not the
+  // layout's Save button, so it must refuse the same way while a field shows a
+  // value the draft does not hold (here a per-task tool-approval timeout).
+  it("refuses the stage-switch save while a form field holds a value that cannot be saved", async () => {
+    let writes = 0;
+    server.use(
+      http.get("*/llmstore/llms/:id/currentversion", () => HttpResponse.json(1)),
+      http.get("*/llmstore/llms/:id", () =>
+        HttpResponse.json({
+          tasks: [
+            {
+              id: "task1",
+              type: "openai",
+              actions: ["*"],
+              parameters: { systemMessage: "Help." },
+              toolApprovals: { requireApproval: ["web_search"], timeoutPolicy: "AUTO_APPROVE", approvalTimeout: "PT15M" },
+            },
+          ],
+        }),
+      ),
+      http.put("*/llmstore/llms/:id", () => {
+        writes++;
+        return new HttpResponse(null, { status: 200 });
+      }),
+    );
+    let saver: (() => Promise<boolean>) | null = null;
+    renderWithProviders(
+      <StudioEditorPanel
+        {...defaultProps}
+        registerSaver={(_, save) => {
+          saver = save;
+        }}
+        workflowStep={{
+          type: "eddi://ai.labs.llm",
+          extensions: {},
+          config: { uri: "eddi://ai.labs.llm/llmstore/llms/res1?version=1" },
+        }}
+      />
+    );
+    await screen.findByTestId("save-btn");
+    const timeout = await screen.findByTestId("task-tool-approval-timeout");
+    fireEvent.change(timeout, { target: { value: "PT30M" } });
+    fireEvent.blur(timeout);
+    await waitFor(() => expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument());
+    fireEvent.change(timeout, { target: { value: "24h" } });
+    fireEvent.blur(timeout);
+
+    const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
+    await waitFor(() => expect(saver).not.toBeNull());
+    expect(await saver!()).toBe(false);
+    expect(writes).toBe(0);
+    // Refused for the field, before any write was tried.
+    expect(errorToast).toHaveBeenCalledWith(expect.stringMatching(/tool approval field marked in red/));
+    errorToast.mockRestore();
+  });
+
+  it("offers no save until the version list says whether the pinned version is the latest", async () => {
+    server.use(
+      http.get("*/llmstore/llms/:id/currentversion", async () => {
+        await delay(300);
+        return HttpResponse.json(3);
+      }),
+    );
+    renderWithProviders(
+      <StudioEditorPanel
+        {...defaultProps}
+        workflowStep={{
+          type: "eddi://ai.labs.llm",
+          extensions: {},
+          config: { uri: "eddi://ai.labs.llm/llmstore/llms/res1?version=1" },
+        }}
+      />
+    );
+    await screen.findByTestId("config-editor-layout");
+    expect(screen.queryByTestId("save-btn")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("studio-old-version-notice")).toBeInTheDocument();
+    expect(screen.queryByTestId("save-btn")).not.toBeInTheDocument();
+  });
+
+  it("keeps Save and Discard when a newer version appears under unsaved edits", async () => {
+    let current = 3;
+    server.use(http.get("*/llmstore/llms/:id/currentversion", () => HttpResponse.json(current)));
+    const { queryClient } = renderWithProviders(
+      <StudioEditorPanel
+        {...defaultProps}
+        workflowStep={{
+          type: "eddi://ai.labs.llm",
+          extensions: {},
+          config: { uri: "eddi://ai.labs.llm/llmstore/llms/res1?version=3" },
+        }}
+      />
+    );
+    await screen.findByTestId("save-btn");
+    fireEvent.change(await screen.findByTestId("model-type-select"), { target: { value: "azure-openai" } });
+    await waitFor(() => expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument());
+
+    current = 4;
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect(screen.getByTestId("studio-old-version-notice")).toHaveTextContent(/discard them/i));
+    expect(screen.getByTestId("save-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("discard-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("studio-switch-to-latest")).toBeDisabled();
   });
 
   it("displays the extension type name when URI is empty", () => {

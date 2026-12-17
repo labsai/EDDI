@@ -134,6 +134,23 @@ describe("WorkforceThread – retry after a failed turn", () => {
   });
 
 
+  it("a pause signalled after part of the reply keeps the question and the partial reply", async () => {
+    // The turn ran: withdrawing the question from under its half-answer and
+    // saying "not sent" would be untrue.
+    setupMocks(async function* () {
+      yield { type: "token", data: "Half an ans" };
+      yield { type: "error", data: JSON.stringify({ message: "waiting", code: "awaiting_approval" }) };
+    });
+
+    await renderAndSend("Why did it break?");
+
+    await waitFor(() => expect(screen.getByText(/paused waiting/i)).toBeInTheDocument());
+    expect(screen.getByTestId("thread-send-error")).not.toHaveTextContent(/was not sent/i);
+    expect(countOf("Why did it break?")).toBe(1);
+    expect(countOf("Half an ans")).toBe(1);
+    expect(screen.getByTestId("thread-review-approvals")).toBeInTheDocument();
+  });
+
   it("a 409 that is not a pause is a plain refusal: the question comes back, a Retry is offered", async () => {
     setupMocks((() => {
       throw { status: 409, message: "processing another turn" };

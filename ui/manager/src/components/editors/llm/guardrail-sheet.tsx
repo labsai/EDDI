@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { AlertTriangle, Plus, Trash2, X } from "lucide-react";
 import { ProviderSelect } from "@eddi/app-kit/components/shared/provider-select";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
+import { useOwningAgentId } from "@/hooks/use-owning-agent";
 import { NumberInput } from "@eddi/app-kit/components/editors/number-input";
 import { modelParamSpec } from "./model-params";
 import { PiiKindsPicker } from "./pii-kinds-picker";
@@ -102,10 +103,11 @@ function PatternProblems({ patterns, t, blocking = false }: { patterns: string |
         (() => {
           const text = t(
             "llmEditor.grPatternUnchecked",
-            "Line {{lines}} uses syntax this page cannot check. The server does not check patterns when it saves or deploys: a line it cannot compile is ignored at run time.",
+            "Line {{lines}} uses syntax this page cannot check. The server does not check patterns when the configuration is saved, but it refuses to deploy an agent with a line it cannot compile.",
             { lines: unchecked.map((p) => p.line).join(", ") },
           );
-          // A blocking filter whose lines are ignored screens nothing: say it as a warning.
+          // A warning on a blocking filter, a note otherwise; either way a line the server
+          // cannot compile fails the deploy.
           return blocking ? (
             <Warning testId="guardrail-pattern-unchecked">{text}</Warning>
           ) : (
@@ -1115,6 +1117,8 @@ function ModelCallFields({
   baseUrlPlaceholder?: string;
 }) {
   const { t } = useTranslation();
+  // A key created from the API-key field below is granted to this agent only.
+  const owningAgentId = useOwningAgentId();
   const p = value.parameters ?? {};
   const provider = p.provider ?? "";
   const spec = modelParamSpec(provider);
@@ -1186,6 +1190,8 @@ function ModelCallFields({
             onChange={(v) => setParam(credentialKey, v)}
             readOnly={readOnly}
             testId={`guardrail-${prefix}-api-key`}
+            agentId={owningAgentId}
+            destinationUrl={p.baseUrl || undefined}
           />
         </Field>
       )}

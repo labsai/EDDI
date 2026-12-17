@@ -100,6 +100,23 @@ class ChannelConnectionCredentialsTest {
             assertEquals(1, rejected("fakechat", "connection_not_usable"));
         }
 
+        /**
+         * o30-1: email is not connection-backed, so validateForSave skipped it, yet its
+         * mailbox login is the named connection's.
+         */
+        @Test
+        @DisplayName("requireUsableConnection: the USE check alone, for a type that is not connection-backed (email)")
+        void useCheckForEmail() {
+            assertEquals(List.of(), credentials.requireUsableConnection(Map.of("connection", "mailbox")));
+            verify(accessGuard).requireUseAccess(CONNECTION_ID, "connection");
+
+            doThrow(new ForbiddenException("no")).when(accessGuard).requireUseAccess(CONNECTION_ID, "connection");
+            var errors = credentials.requireUsableConnection(Map.of("connection", "${connection:mailbox}"));
+            assertEquals(1, errors.size());
+            assertTrue(errors.getFirst().contains("no usable connection 'mailbox'"), errors.getFirst());
+            assertEquals(List.of(), credentials.requireUsableConnection(Map.of("host", "imap.contoso.com")), "nothing named, nothing to check");
+        }
+
         @Test
         @DisplayName("a missing connection gets exactly the same answer as a forbidden one")
         void missingIsIndistinguishable() throws Exception {
@@ -238,7 +255,7 @@ class ChannelConnectionCredentialsTest {
             assertSame(cred, credentials.resolve(integration, target));
             assertSame(cred, credentials.resolve(integration, target));
             verify(resolver, times(2)).resolveService(eq("${connection:bot}"), eq(target), eq(Set.of(AuthType.OAUTH2_CLIENT_CREDENTIALS)));
-            verify(resolver, never()).resolve(any(), any(), any());
+            verify(resolver, never()).resolve(any(), any(), any(), any());
         }
 
         @Test

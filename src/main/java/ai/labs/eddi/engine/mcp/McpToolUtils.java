@@ -217,11 +217,10 @@ final class McpToolUtils {
      * <em>newest</em> entries (the tail; the lists are oldest-first), never cutting
      * inside a value: each list in {@code listFields} keeps the longest tail that
      * lets the document fit, and the result gains {@code truncated: true},
-     * {@code totalChars}, {@code returnedChars}, {@code total<Field>} /
-     * {@code returned<Field>} per shortened list and {@code hint}. When no tail
-     * fits, the lists are emptied; a document that is still too large (one huge
-     * value) becomes just the {@code truncated} envelope with the counts and the
-     * hint.
+     * {@code totalChars}, {@code total<Field>} / {@code returned<Field>} per
+     * shortened list and {@code hint}. When no tail fits, the lists are emptied; a
+     * document that is still too large (one huge value) becomes just the
+     * {@code truncated} envelope with the counts and the hint.
      *
      * @param listFields
      *            top-level array members that may be shortened, e.g.

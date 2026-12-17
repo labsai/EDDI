@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -29,7 +30,7 @@ class EmailHitlResumeObserverTest {
         observer.onResumeCompleted(new HitlResumeCompletedEvent("conv-1", HitlVerdict.APPROVED, "approver", null));
 
         verify(replies).onPauseCommitted(eq("conv-1"), eq("1700000000000"), any());
-        verify(replies).onResumeCompleted(eq("conv-1"), eq(HitlVerdict.APPROVED), any());
+        verify(replies).onResumeCompleted(eq("conv-1"), eq(HitlVerdict.APPROVED), isNull(), any());
 
         when(replies.onPauseCommitted(any(), any(), any())).thenThrow(new IllegalStateException("store down"));
         assertDoesNotThrow(() -> observer.onPauseCommitted(new HitlPauseCommittedEvent("conv-1", "1")));

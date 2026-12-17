@@ -425,6 +425,27 @@ class ArtifactValidatorsTest {
         assertDoesNotThrow(() -> ArtifactValidators.requireValidSpecs(config(new ArtifactValidator(ValidatorKind.REGEX, "^\\d{4}-\\d{2}$"))));
     }
 
+    /**
+     * A schema in another dialect is refused when the group is saved; one stored
+     * before that refusal existed is still not run (its cost cannot be bounded),
+     * but the write is refused with what is actually wrong, not with a timeout.
+     */
+    @Test
+    @DisplayName("an unsupported construct is refused at save, and a stored one refuses writes with an accurate message")
+    void unsupportedConstruct_refusedAtSaveAndNamedAtWrite() {
+        String spec = "{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\"}";
+
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> ArtifactValidators.requireValidSpecs(config(new ArtifactValidator(ValidatorKind.JSON_SCHEMA, spec))));
+        assertTrue(e.getMessage().contains("2020-12"), e.getMessage());
+
+        String rejection = ArtifactValidators.firstRejection(schemaChain(spec), "{}");
+        assertNotNull(rejection, "a stored schema whose cost cannot be bounded must not be run");
+        assertTrue(rejection.contains("does not support") || rejection.contains("do not support"), rejection);
+        assertTrue(rejection.contains("2020-12"), rejection);
+        assertFalse(rejection.contains("in time"), "it did not time out: " + rejection);
+    }
+
     @Test
     @DisplayName("only the bundled meta-schema classpath prefixes are loadable")
     void loadableIris() {

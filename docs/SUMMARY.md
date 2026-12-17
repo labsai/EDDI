@@ -42,6 +42,7 @@
 - [Semantic Parser](semantic-parser.md)
 - [Passing Context Information](passing-context-information.md)
 - [Multimodal Attachments](attachments-guide.md)
+- [Document Handover — Chapters of a PDF](document-handover.md)
 
 ## Conversations & Orchestration
 
@@ -80,6 +81,8 @@
 - [Webhook Triggers (CloudEvents)](webhook-triggers.md)
 - [Email Integration](email-integration.md)
   - [Email Providers](email-providers.md)
+- [Microsoft 365 Setup (Entra ID)](microsoft-365.md)
+- [Microsoft Teams Integration](teams-integration.md)
 - [OpenAI-Compatible API (Open WebUI)](open-webui-integration.md)
 - [Embedding the Chat UI](chat-ui-embedding.md)
 - [Workforce for End Users](workforce-guide.md)
@@ -95,6 +98,7 @@
 - [Secrets Vault](secrets-vault.md)
 - [Global Variables](global-variables.md)
 - [Audit Ledger](audit-ledger.md)
+- [Configuration Change History](config-change-history.md)
 - [Tenant Quotas](tenant-quotas.md)
   - [Team Budgets](team-budgets.md)
   - [Spend-Control Changes](spend-control-changes.md)

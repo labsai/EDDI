@@ -4,6 +4,14 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import ai.labs.eddi.engine.attachments.blob.StreamedUpload;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,6 +37,13 @@ import java.util.Optional;
  * root ({@link #grantAccess} given a derived ref grants its root). Deleting a
  * root deletes its lineage, then announces {@link AttachmentRootDeleted}.
  * Listings and file-count quotas see roots only.
+ * <p>
+ * <strong>Libraries:</strong> a root {@linkplain #promote promoted} to a
+ * library (owner scope {@link OwnerScope#USER}) belongs to the library with its
+ * lineage. Its conversation id is then origin information only: the
+ * conversation it came from reads it through a grant like any other, cannot
+ * delete it, and does not list or count it as its own. The library methods work
+ * by owner key.
  * <p>
  * This is the single blob-store abstraction for EDDI; the former
  * {@code IAttachmentStorage} was folded into it so uploads, LLM forwarding,
@@ -71,7 +86,8 @@ public interface IAttachmentStore {
      * the optional per-user quota ({@code eddi.attachments.max-per-user},
      * {@code max-total-bytes-per-user}) are checked and the blob inserted under one
      * lock per quota scope, so concurrent uploads cannot each pass the check and
-     * together exceed the limit.
+     * together exceed the limit. Usage is the stored blobs plus the live
+     * {@linkplain #reserve reservations} of the scope.
      *
      * @param userId
      *            the user the blob counts against — the owner of the conversation;
@@ -93,10 +109,69 @@ public interface IAttachmentStore {
      *            the conversation requesting access (must own the blob or hold a
      *            grant)
      * @return the raw bytes
+     * @throws AttachmentTooLargeForMemoryException
+     *             if the blob is larger than
+     *             {@code eddi.attachments.max-size-bytes} — such a blob is read
+     *             with {@link #open} or {@link #materialize}, never into one array
      * @throws AttachmentStoreException
      *             if not found or access is denied (not owner and not granted)
      */
     byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException;
+
+    /** The most bytes one Java array can hold, with the VM's header allowance. */
+    long MAX_ARRAY_BYTES = Integer.MAX_VALUE - 8L;
+
+    /**
+     * Loads an attachment's bytes for a caller that has a limit of its own: like
+     * {@link #load}, but a blob above the store's memory guard (a guard lowered
+     * after the blob was stored, say) is read through {@link #open} when it fits
+     * {@code maxBytes}, so a readable attachment never fails only because the guard
+     * moved. At most {@code maxBytes} are ever held.
+     *
+     * @param store
+     *            the store to read from
+     * @param maxBytes
+     *            the caller's own limit
+     * @throws AttachmentTooLargeForMemoryException
+     *             if the blob is larger than {@code maxBytes}
+     * @throws AttachmentStoreException
+     *             as {@link #load}
+     */
+    static byte[] loadUpTo(IAttachmentStore store, String storageRef, String requestingConversationId, long maxBytes)
+            throws AttachmentStoreException {
+        // The authorized size first, so a blob above the caller's limit is never
+        // allocated whole just because it is within the store's own guard.
+        Attachment known = store.getMetadata(storageRef, requestingConversationId);
+        if (known != null && known.sizeBytes() > maxBytes) {
+            throw new AttachmentTooLargeForMemoryException(known.sizeBytes(), maxBytes);
+        }
+        byte[] loaded;
+        try {
+            loaded = store.load(storageRef, requestingConversationId);
+        } catch (AttachmentTooLargeForMemoryException refused) {
+            if (refused.getSizeBytes() > maxBytes) {
+                throw new AttachmentTooLargeForMemoryException(refused.getSizeBytes(), maxBytes);
+            }
+            if (refused.getSizeBytes() > MAX_ARRAY_BYTES) {
+                // No array holds it: reading a prefix would hand back a truncated blob
+                // as if it were whole.
+                throw new AttachmentTooLargeForMemoryException(refused.getSizeBytes(), MAX_ARRAY_BYTES);
+            }
+            try (InputStream in = store.open(storageRef, requestingConversationId)) {
+                byte[] bytes = in.readNBytes((int) Math.min(MAX_ARRAY_BYTES, maxBytes) + 1);
+                if (bytes.length > maxBytes) {
+                    throw new AttachmentTooLargeForMemoryException(bytes.length, maxBytes);
+                }
+                return bytes;
+            } catch (IOException e) {
+                throw new AttachmentStoreException("Failed to read the attachment's bytes", e);
+            }
+        }
+        if (loaded.length > maxBytes) {
+            throw new AttachmentTooLargeForMemoryException(loaded.length, maxBytes);
+        }
+        return loaded;
+    }
 
     /**
      * Resolve an attachment's server-validated metadata (MIME, filename, size,
@@ -138,7 +213,9 @@ public interface IAttachmentStore {
      * Delete a single attachment. Restricted to the owning conversation — a grantee
      * cannot delete another conversation's blob. Deleting a root deletes its whole
      * lineage and its grants, then fires one {@link AttachmentRootDeleted};
-     * deleting a derived blob deletes that blob only and fires nothing.
+     * deleting a derived blob deletes that blob only and fires nothing. Asked for
+     * by anyone but the owner, a derived blob is "not found" ({@code false}), as it
+     * is on the read path: a view's reference is no oracle for whether it exists.
      *
      * @param storageRef
      *            the storage reference
@@ -146,7 +223,10 @@ public interface IAttachmentStore {
      *            the conversation requesting deletion (must be the owner)
      * @return {@code true} if a blob was deleted, {@code false} if none matched
      * @throws AttachmentStoreException
-     *             if the blob exists but is owned by another conversation
+     *             if the blob exists but is owned by another conversation, or
+     *             belongs to a library ({@link AttachmentAccessDeniedException},
+     *             whichever conversation asks: library documents are removed
+     *             through the library)
      */
     boolean delete(String storageRef, String requestingConversationId) throws AttachmentStoreException;
 
@@ -157,7 +237,20 @@ public interface IAttachmentStore {
      * lineage of every root it owned goes with it (derived blobs are stored under
      * their root owner's conversation), and one {@link AttachmentRootDeleted} is
      * fired per root, after the delete. Views this conversation produced of a root
-     * it was only granted belong to that root's owner and stay.
+     * it was only granted belong to that root's owner and stay. The
+     * {@linkplain #reserve quota reservations} held for the conversation go too, so
+     * an erasure during an upload leaves no quota held. A library document that
+     * came from this conversation is not deleted: only this conversation's grant on
+     * it goes.
+     * <p>
+     * The reservation delete and the scan for the conversation's files run as one
+     * step relative to {@link #reserve} and {@link #convert}: all three take the
+     * conversation's bucket lock (even with the quotas off). A reservation taken
+     * before the erasure is therefore deleted by it, and its write can no longer be
+     * converted (the writer deletes its blob); one taken after it belongs to a
+     * write that began after the erasure, like any upload after it. A blob a
+     * convert already accepted was stored before that convert, and so is found by
+     * the scan.
      *
      * @param conversationId
      *            the conversation ID
@@ -167,7 +260,8 @@ public interface IAttachmentStore {
     long deleteByConversation(String conversationId);
 
     /**
-     * List the uploaded attachments (roots) <em>owned</em> by a conversation.
+     * List the uploaded attachments (roots) <em>owned</em> by a conversation — not
+     * the library documents that came from it.
      *
      * @param conversationId
      *            the conversation ID
@@ -180,7 +274,8 @@ public interface IAttachmentStore {
      * those it has been {@linkplain #grantAccess granted}. Used by the
      * {@code readAttachment} tool so group members can enumerate blobs shared with
      * them (owned by the group conversation, granted to the member). Roots only:
-     * derived blobs are listed by {@link #listDerived}.
+     * derived blobs are listed by {@link #listDerived}. A library document is
+     * listed only through a grant, and not while it is soft-removed.
      *
      * @param conversationId
      *            the requesting conversation ID
@@ -252,9 +347,11 @@ public interface IAttachmentStore {
 
     /**
      * Exact lookup by the {@code (kind, unitId)} key a producer chose — the cache
-     * primitive for manifests, slices and summaries. When the key was written more
-     * than once (bytes that changed between writes), the most recent match wins. A
-     * blob deduplicated under another key is not found here.
+     * primitive for manifests, slices and summaries. A write to a key with a
+     * {@code unitId} that already holds a view (bytes that changed between writes)
+     * replaces it: the older version is deleted and counts toward no cap or quota.
+     * Without a {@code unitId} several views may share the key, and the most recent
+     * match wins. A blob deduplicated under another key is not found here.
      *
      * @throws AttachmentNotFoundException
      *             if the root does not exist or the caller cannot read it
@@ -293,6 +390,413 @@ public interface IAttachmentStore {
      * opened the file); a derived ref or a missing root is ignored.
      */
     void setPageCount(String rootRef, int pages);
+
+    // ------------------------------------------------------- quota reservations
+
+    /**
+     * Holds quota for a write that runs too long to hold the quota lock — a
+     * streaming upload, a job producing a file. The reservation is written under
+     * the bucket locks after the same check an upload makes, and from then on
+     * <b>counts as usage</b> of its buckets — for uploads, derived media and other
+     * reservations alike — until it is {@linkplain #convert converted},
+     * {@linkplain #release released} or expires. Expired reservations count for
+     * nothing and are swept from the buckets being reserved in.
+     * <p>
+     * <b>Lock order.</b> Every store takes its locks in one fixed order,
+     * conversation → user → team → source ({@link AttachmentLockOrder}); the stores
+     * have always locked conversation before user, so the scopes added since come
+     * after them and an old and a new node can never wait on each other in a cycle.
+     * <p>
+     * Expiry is decided by the database's clock, never a node's, so clock skew
+     * between nodes cannot stretch or cut a reservation.
+     * <p>
+     * Only {@link OwnerScope#CONVERSATION} owners can reserve: nothing streams into
+     * a library — a file enters one through {@link #promote}, which checks the
+     * library's bucket under its own lock.
+     *
+     * @param owner
+     *            the bucket's owner; for a conversation owner its key is the
+     *            conversation id
+     * @param conversationId
+     *            the conversation the write is for; must be the owner's key
+     * @param userId
+     *            the user the write counts against; {@code null} when unknown,
+     *            which exempts it from the per-user quota, as for an upload
+     * @param bytes
+     *            the bytes to hold (may be zero when {@code count} is not)
+     * @param count
+     *            the files to hold: one for a file, zero for bytes only (e.g. a
+     *            job's output; a hold of no file cannot be {@linkplain #convert
+     *            converted} into a root). At most
+     *            {@link QuotaReservation#MAX_COUNT}: one reservation converts into
+     *            one root
+     * @param ttl
+     *            how long it counts at most; at most
+     *            {@link QuotaReservation#MAX_TTL}
+     * @return the reservation, with its expiry by the database's clock
+     * @throws AttachmentQuotaExceededException
+     *             if the reservation would exceed a quota; nothing is held then
+     * @throws AttachmentStoreException
+     *             if the store fails or the locks cannot be taken in time
+     * @throws IllegalArgumentException
+     *             for an owner other than a conversation, a conversation that is
+     *             not the owner's, or amounts and a lifetime
+     *             {@link QuotaReservation#validateRequest} refuses
+     */
+    default QuotaReservation reserve(OwnerRef owner, String conversationId, String userId, long bytes, int count, Duration ttl)
+            throws AttachmentStoreException {
+        return reserve(owner, conversationId, userId, bytes, count, ttl, QuotaMode.STANDARD);
+    }
+
+    /**
+     * {@link #reserve(OwnerRef, String, String, long, int, Duration)} for a write
+     * of the given {@link QuotaMode}. A {@link QuotaMode#LARGE_PER_USER}
+     * reservation's bytes count against the user's byte quota only, never the
+     * conversation's (its files still count toward the conversation's file count),
+     * and it needs a known user.
+     *
+     * @throws IllegalArgumentException
+     *             as the shorter form does, or for {@link QuotaMode#LARGE_PER_USER}
+     *             without a user
+     */
+    QuotaReservation reserve(OwnerRef owner, String conversationId, String userId, long bytes, int count, Duration ttl, QuotaMode mode)
+            throws AttachmentStoreException;
+
+    /**
+     * Gives a reservation's quota back. Idempotent: an unknown, expired, released
+     * or converted reservation is ignored.
+     */
+    void release(String reservationId);
+
+    /**
+     * Completes a reservation with the blob it was taken for: the reservation stops
+     * counting and the blob counts in its place, under the same bucket locks the
+     * reservation was taken under.
+     * <p>
+     * The blob must be stored first, without being charged again: a write against a
+     * reservation stores its blob uncharged and then converts — on PostgreSQL in
+     * the same transaction. Converting only once the blob is visible is what keeps
+     * usage from ever reading "neither": in between it reads "both", which can
+     * refuse a concurrent upload but never admits one over the quota. The streaming
+     * {@link #store(InputStream, long, String, String, String, String, String, String, QuotaMode)
+     * store} writes this way.
+     * <p>
+     * One reservation converts into one root, and the whole hold is given back by
+     * it. The reservation must therefore hold at least one file: a bytes-only hold
+     * never had a file admitted against the file limit, so it cannot become a root.
+     *
+     * @param reservationId
+     *            the reservation
+     * @param storageRef
+     *            the uploaded blob (a root) the reservation was taken for
+     * @throws AttachmentNotFoundException
+     *             if the blob does not exist, is not a root, or is not in the
+     *             reservation's conversation and user buckets
+     * @throws AttachmentQuotaExceededException
+     *             if the reservation expired or was released before the write
+     *             completed (the blob was then never covered by quota, and the
+     *             writer must delete it), holds no file, or the blob is larger than
+     *             the bytes reserved
+     */
+    void convert(String reservationId, String storageRef) throws AttachmentStoreException;
+
+    // ---------------------------------------------------------------- streaming
+
+    /**
+     * Stores an upload from a stream, without ever holding it in memory whole.
+     * <p>
+     * <b>Where the bytes go.</b> A file up to
+     * {@code eddi.attachments.max-size-bytes} is stored where every file has always
+     * been (inline: the GridFS bucket, the {@code BYTEA} column), so {@link #load}
+     * keeps working for it. A larger one goes to the configured blob backend
+     * ({@code eddi.attachments.blob.backend}), streamed chunk by chunk, and only
+     * {@link #open}, {@link #openRange} and {@link #materialize} can read it.
+     * <p>
+     * <b>Quota.</b> The quota is held by a reservation from before the first byte
+     * until the blob is recorded, so the write holds no lock while it streams. With
+     * {@code reservationId} the caller's reservation is used — it must be live, of
+     * this conversation, user and quota mode, and hold at least
+     * {@code declaredLength} bytes and one file, which is checked before the first
+     * byte is read (one that does not qualify is refused and left as it is);
+     * without it the store takes one itself. A reservation that qualified is used
+     * up by this call: converted into the blob on success, released on failure —
+     * whole, even one taken for several files, so take one reservation per file.
+     * <p>
+     * <b>Checks.</b> The declared type is judged by {@link MimeValidator} on the
+     * first bytes, before anything is stored; the SHA-256 is computed while the
+     * bytes stream. A stream longer or shorter than {@code declaredLength} fails.
+     * Any failure leaves no object and no row behind (an object that cannot be
+     * deleted at once is left to the tombstone sweep, and so is one whose row may
+     * have been written although its write failed: the sweep deletes it only when
+     * no row names it).
+     *
+     * @param in
+     *            the bytes; read to its end, not closed
+     * @param declaredLength
+     *            the exact length, at least 1
+     * @param reservationId
+     *            a live reservation of this conversation and user covering the
+     *            upload, or {@code null} to let the store reserve
+     * @param quotaMode
+     *            {@link QuotaMode#STANDARD} for today's rules — at most
+     *            {@code eddi.attachments.max-size-bytes} — or
+     *            {@link QuotaMode#LARGE_PER_USER}, which needs a {@code userId}
+     * @throws AttachmentQuotaExceededException
+     *             if the quota is full, or the reservation is gone or too small
+     * @throws AttachmentStoreException
+     *             if the content does not match its type, the length is wrong or
+     *             too large for the mode, or the store or the backend fails
+     */
+    Attachment store(InputStream in, long declaredLength, String declaredMime, String filename, String conversationId,
+                     String tenantId, String userId, String reservationId, QuotaMode quotaMode)
+            throws AttachmentStoreException;
+
+    /**
+     * Opens a blob's bytes as a stream, whatever its size and wherever it lives;
+     * the caller closes it. Same authorization as {@link #load}.
+     *
+     * @throws AttachmentNotFoundException
+     *             if no such blob exists (as for {@link #load}); a blob whose
+     *             metadata exists but whose bytes the backend cannot deliver is a
+     *             plain {@link AttachmentStoreException}, never "not found"
+     */
+    InputStream open(String storageRef, String requestingConversationId) throws AttachmentStoreException;
+
+    /**
+     * Opens {@code length} bytes from {@code offset}, clipped at the end of the
+     * blob; a range starting at or past the end is empty. Reads only the chunks the
+     * range covers where the backend can; otherwise it skips. Same authorization as
+     * {@link #load}.
+     *
+     * @throws IllegalArgumentException
+     *             if {@code offset} or {@code length} is negative
+     */
+    InputStream openRange(String storageRef, String requestingConversationId, long offset, long length) throws AttachmentStoreException;
+
+    /**
+     * Copies a blob into a new file in {@code workDir} and returns it — for a
+     * reader that needs random access to a file it cannot hold in memory. The file
+     * gets a name the store chooses (never the upload's) and, where the file system
+     * supports it, owner-only permissions; the caller deletes it. On failure no
+     * file is left. Same authorization as {@link #load}.
+     */
+    default Path materialize(String storageRef, String requestingConversationId, Path workDir) throws AttachmentStoreException {
+        if (workDir == null) {
+            throw new IllegalArgumentException("materialize needs a work directory");
+        }
+        Path file = null;
+        try (InputStream in = open(storageRef, requestingConversationId)) {
+            file = StreamedUpload.copyToNewFile(in, workDir);
+        } catch (IOException e) {
+            // The copy may have completed and only the close failed: the caller was never
+            // told the path, so the file is removed here
+            if (file != null) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException deleteFailure) {
+                    e.addSuppressed(deleteFailure);
+                }
+            }
+            throw new AttachmentStoreException("Failed to copy the attachment to a file", e);
+        }
+        return file;
+    }
+
+    /**
+     * How many backend objects are waiting to be removed: of blobs deleted while
+     * their backend could not delete the bytes, and of uploads whose writer did not
+     * finish. A sweep retries them; erasure reports them as pending.
+     *
+     * @param ownerKeyOrNull
+     *            only those of this owner key, or {@code null} for all
+     */
+    long pendingTombstones(String ownerKeyOrNull);
+
+    /**
+     * Retries up to {@code max} due tombstones: an object no blob references any
+     * more is deleted from its backend, and the tombstone with it; one a blob
+     * references (an upload that did complete, a delete that did not) is kept and
+     * only the tombstone goes. The stores also sweep a few after every delete and
+     * streamed upload, so nothing has to schedule this.
+     *
+     * @return the tombstones cleared
+     */
+    int sweepTombstones(int max);
+
+    // ------------------------------------------------------------------ library
+
+    /**
+     * Puts an uploaded file into a library: <b>moves</b> the root and its whole
+     * lineage to {@code newOwner}; nothing is copied. From then on the file belongs
+     * to the library, not to the conversation it was uploaded to:
+     * <ul>
+     * <li>it counts against the library's buckets
+     * ({@code eddi.documents.library.max-per-user},
+     * {@code max-total-bytes-per-user}: the root and its media views) and no longer
+     * against the conversation's or the uploading user's upload quota;</li>
+     * <li>the promoting conversation keeps a {@linkplain #grantAccess grant}, and
+     * reads it through that grant like any other grantee — the conversation id it
+     * keeps is origin information only;</li>
+     * <li>{@link #delete} refuses it, for every conversation (a library document is
+     * removed through the library), {@link #deleteByConversation} skips it and
+     * removes only that conversation's grant, and {@link #listByConversation} no
+     * longer lists it.</li>
+     * </ul>
+     * <p>
+     * <b>Only the owning conversation may promote</b>, and only a root it owns: a
+     * grantee, a stranger, a derived blob or a file already in a library is
+     * refused. Locks are taken in the fixed order (the library's bucket, then the
+     * root's source lock), so a view being stored at the same time is stored either
+     * before the move (and moves with it) or after it (under the new owner).
+     * <p>
+     * <b>Precondition the store cannot check:</b> the caller must refuse a root
+     * that is withheld in the owning conversation
+     * ({@code AttachmentContextExtractor.withheldStorageRefs(memory)}). "Withheld"
+     * is conversation-memory state; the store never sees it.
+     * <p>
+     * Fires {@link AttachmentOwnerChanged} once, after the change committed.
+     *
+     * @param owningConversationId
+     *            the conversation the file was uploaded to
+     * @param newOwner
+     *            the library: a {@link OwnerScope#USER} owner whose key is
+     *            {@code SpaceTenants.tenantFor(Subjects.personalSpace(principal))}
+     *            and whose user is the one who saves it
+     * @param meta
+     *            title, wanted slug, agent scope and retention; the store keeps
+     *            slugs unique per owner
+     * @return the library entry
+     * @throws AttachmentNotFoundException
+     *             if no such file exists
+     * @throws AttachmentAccessDeniedException
+     *             if the conversation does not own the file, or it is already in a
+     *             library
+     * @throws AttachmentQuotaExceededException
+     *             with scope {@code library} if the library is full; nothing is
+     *             moved then
+     * @throws IllegalArgumentException
+     *             for a conversation or team owner (team libraries are not
+     *             available in this version)
+     */
+    LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta) throws AttachmentStoreException;
+
+    /**
+     * Moves a library document — the root and its lineage — from one library to
+     * another, re-keyed like {@link #promote}: the new library's quota applies, the
+     * slug is kept unless the new library has it already (then it is suffixed),
+     * grants are kept. Fires {@link AttachmentOwnerChanged}. <b>Trusted callers
+     * only</b>; meant for the team library, which is not available in this version,
+     * so the only target accepted today is a {@link OwnerScope#USER} library.
+     *
+     * @throws AttachmentNotFoundException
+     *             if {@code oldOwnerKey} has no such document
+     * @throws AttachmentQuotaExceededException
+     *             with scope {@code library} if the new library is full
+     * @throws IllegalArgumentException
+     *             for a conversation or team target, or the same owner key
+     */
+    LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) throws AttachmentStoreException;
+
+    /**
+     * A page of a library, most recently accessed first.
+     *
+     * @param agentScopeOrNull
+     *            an agent id: only the documents that agent sees (those scoped to
+     *            it and those scoped to all agents); {@code null}: all of them
+     * @param includeRemoved
+     *            whether soft-removed documents are listed
+     * @param limit
+     *            at most {@code eddi.rest.listing.max-limit}; zero or less reads as
+     *            that ceiling
+     */
+    List<LibraryEntry> listByOwner(String ownerKey, String agentScopeOrNull, boolean includeRemoved, int offset, int limit);
+
+    /**
+     * One document of a library, soft-removed or not; empty when {@code ownerKey}
+     * has no such document (whoever else may own it).
+     */
+    Optional<LibraryEntry> getLibraryEntry(String ownerKey, String storageRef);
+
+    /**
+     * Records that a library document was opened: its retention counts from now.
+     * Anything that is not a library document is ignored.
+     */
+    void touchAccess(String storageRef);
+
+    /**
+     * Hides a library document: no longer listed by {@link #listByOwner} (unless
+     * asked for) nor by its grantees' {@link #listAccessible}. It keeps counting
+     * toward the library's quota until it is deleted.
+     *
+     * @return whether it was visible and is hidden now
+     */
+    boolean softRemove(String ownerKey, String storageRef, Instant when);
+
+    /**
+     * Undoes {@link #softRemove}.
+     *
+     * @return whether it was hidden and is visible now
+     */
+    boolean restore(String ownerKey, String storageRef);
+
+    /**
+     * Deletes everything a library owns — every document, its lineage, the grants
+     * on them and the library's quota reservations — and fires one
+     * {@link AttachmentRootDeleted} per document. For erasure: works by owner key
+     * alone, without any conversation. A conversation id given as owner key deletes
+     * nothing.
+     *
+     * @return the number of documents (roots) deleted
+     */
+    long deleteByOwner(String ownerKey);
+
+    /**
+     * Deletes one library document for good, as {@link #deleteByOwner} does for all
+     * of them. For the retention reaper and administrators; a tool never
+     * hard-deletes.
+     *
+     * @return whether {@code ownerKey} had it
+     */
+    boolean deleteLibraryDocument(String ownerKey, String storageRef);
+
+    /**
+     * Library documents whose retention has run out by {@code now}: their own
+     * {@code retentionDays} (or the deployment default when they have none) after
+     * their last access. A retention of zero never runs out. Oldest access first.
+     */
+    List<LibraryEntry> expired(Instant now, int limit);
+
+    /**
+     * Soft-removed library documents removed before {@code cutoff}, longest removed
+     * first.
+     */
+    List<LibraryEntry> removedBefore(Instant cutoff, int limit);
+
+    /**
+     * Opens {@code length} bytes from {@code offset} of a library document <b>for
+     * its owner</b>, with no conversation involved — what the library's REST
+     * download serves (WP-5a.5). Range semantics as {@link #openRange}: clipped at
+     * the end, empty from the end on. The caller closes the stream.
+     * <p>
+     * Authorized in the lookup itself: only a <b>root</b> whose owner key is
+     * {@code ownerKey} and whose owner is a library (not a conversation) is read,
+     * soft-removed or not (the caller decides whether to serve a removed one). A
+     * conversation id given as owner key reads nothing, not even that
+     * conversation's own files; a derived view is never read this way. Nothing is
+     * touched: a download is not an opening.
+     * <p>
+     * <b>Trusted callers only</b>: {@code ownerKey} must be computed from the
+     * authenticated principal ({@code LibraryIdentity.ownerKeyOf}), never taken
+     * from a client.
+     *
+     * @throws AttachmentNotFoundException
+     *             for anything else — a missing document, another owner's, a
+     *             conversation's file, a derived view; never "access denied", so
+     *             the answer is no oracle
+     * @throws IllegalArgumentException
+     *             if {@code offset} or {@code length} is negative
+     */
+    InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException;
 
     /**
      * The owner of a lineage.
@@ -338,11 +842,16 @@ public interface IAttachmentStore {
 
     /**
      * Thrown when storing a blob would exceed a quota. {@link #getScope()} says
-     * which: {@code "conversation"} or {@code "user"}.
+     * which: {@code "conversation"} or {@code "user"}, {@code "library"} for a
+     * library's own bucket ({@link #promote}, and media views of a library
+     * document) — or {@code "reservation"} when a write outgrew, or outlived, the
+     * {@linkplain #convert reservation} that covered it.
      */
     class AttachmentQuotaExceededException extends AttachmentStoreException {
         public static final String SCOPE_CONVERSATION = "conversation";
         public static final String SCOPE_USER = "user";
+        public static final String SCOPE_LIBRARY = "library";
+        public static final String SCOPE_RESERVATION = "reservation";
 
         private final String scope;
 
@@ -353,6 +862,32 @@ public interface IAttachmentStore {
 
         public String getScope() {
             return scope;
+        }
+    }
+
+    /**
+     * Thrown by {@link #load} for a blob larger than
+     * {@code eddi.attachments.max-size-bytes}: it is never read into one array, so
+     * no code path can pull a large file onto the heap by accident. Read it with
+     * {@link #open}, {@link #openRange} or {@link #materialize}.
+     */
+    class AttachmentTooLargeForMemoryException extends AttachmentStoreException {
+        private final long sizeBytes;
+        private final long limitBytes;
+
+        public AttachmentTooLargeForMemoryException(long sizeBytes, long limitBytes) {
+            super("Attachment is too large to load into memory: %d bytes (limit: %d); read it as a stream".formatted(sizeBytes,
+                    limitBytes));
+            this.sizeBytes = sizeBytes;
+            this.limitBytes = limitBytes;
+        }
+
+        public long getSizeBytes() {
+            return sizeBytes;
+        }
+
+        public long getLimitBytes() {
+            return limitBytes;
         }
     }
 

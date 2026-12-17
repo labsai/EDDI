@@ -11,7 +11,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -143,5 +145,42 @@ class ConnectionGrantTest {
         assertTrue(printed.contains("ACTIVE"), printed);
         assertTrue(printed.contains("2026-08-22T10:15:30Z"), printed);
         assertTrue(printed.contains("version=7"), printed);
+    }
+
+    @Test
+    @DisplayName("a binding reads back while the access token it was written with is on the row")
+    void bindingReadsBackWithItsToken() {
+        ConnectionGrant grant = grant(ConnectionGrant.Status.ACTIVE, Instant.now().plus(Duration.ofHours(1)));
+
+        grant.bindTo("v1:fingerprint");
+
+        assertEquals("v1:fingerprint", grant.boundFingerprint());
+    }
+
+    @Test
+    @DisplayName("tokens replaced under a binding that was not rewritten read as unbound — an earlier version's refresh")
+    void bindingOfOtherTokensReadsAsUnbound() {
+        ConnectionGrant grant = grant(ConnectionGrant.Status.ACTIVE, Instant.now().plus(Duration.ofHours(1)));
+        grant.bindTo("v1:fingerprint");
+
+        grant.setEncryptedAccessToken("sealed:other");
+        grant.setAccessTokenIv("iv-other");
+
+        assertNull(grant.boundFingerprint(), "the binding names the credential of the tokens it was written with, not of these");
+    }
+
+    @Test
+    @DisplayName("a binding written without its tie, or no binding, reads as unbound")
+    void untiedBindingReadsAsUnbound() {
+        ConnectionGrant grant = grant(ConnectionGrant.Status.ACTIVE, Instant.now().plus(Duration.ofHours(1)));
+
+        grant.setCredentialBinding("v1:fingerprint");
+        assertNull(grant.boundFingerprint());
+
+        grant.setCredentialBinding(null);
+        assertNull(grant.boundFingerprint());
+
+        grant.bindTo(null);
+        assertNull(grant.getCredentialBinding());
     }
 }

@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
@@ -54,10 +55,21 @@ class EffectiveDocumentsConfigTest {
      * — written out, not read from the code under test.
      */
     private static void assertDesignDefaults(EffectiveDocumentsConfig e) {
+        assertDesignDefaults(e, null);
+    }
+
+    /**
+     * @param imageMode
+     *            {@code images.mode}: absent by default (WP-2b.2b) — the design
+     *            JSON writes {@code EMBEDDED}, which turns image extraction on
+     */
+    private static void assertDesignDefaults(EffectiveDocumentsConfig e, ImageMode imageMode) {
         assertAll(() -> assertEquals(Structure.OFF, e.structure()),
                 () -> assertEquals(new Split(Split.Strategy.AUTO, 10, 12000, 500, 60), e.split()),
                 () -> assertEquals(UnitForm.AUTO, e.unitForm()),
-                () -> assertEquals(new EffectiveDocumentsConfig.Images(ImageMode.EMBEDDED, PageRender.NEVER, 20, 1568, 48, 110), e.images()),
+                // images.mode has no "off" value: its default is absent (null), which takes no
+                // image
+                () -> assertEquals(new EffectiveDocumentsConfig.Images(imageMode, PageRender.NEVER, 20, 1568, 48, 110), e.images()),
                 () -> assertEquals(new EffectiveDocumentsConfig.Tables(TableImage.NEVER, TableFormat.MARKDOWN, 60), e.tables()),
                 () -> assertEquals(new EffectiveDocumentsConfig.Audio(false, 10, 2, 600), e.audio()),
                 () -> assertEquals(new EffectiveDocumentsConfig.EmbeddedFiles(EmbeddedExtract.NONE, List.of()), e.embeddedFiles()),
@@ -97,8 +109,24 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("the design JSON itself resolves to the same values when every key is live")
         void designJsonWhenLive() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse(DocumentsDesignJson.FULL), DocumentSettings.none(), allKeysLive());
-            assertDesignDefaults(e);
+            assertDesignDefaults(e, ImageMode.EMBEDDED);
             assertTrue(e.clampWarnings().isEmpty(), e.clampWarnings().toString());
+        }
+
+        @Test
+        @DisplayName("WP-2b.2b: images.mode resolves from the designer or the operator default; absent, it is null")
+        void imageMode() throws Exception {
+            assertNull(EffectiveDocumentsConfig.resolve(parse("{\"images\":{\"maxPerUnit\":5}}"), DocumentSettings.none()).images().mode());
+            var designer = EffectiveDocumentsConfig.resolve(parse("{\"images\":{\"mode\":\"EMBEDDED\",\"maxPerUnit\":5,\"minEdgePx\":0}}"),
+                    DocumentSettings.none());
+            assertEquals(ImageMode.EMBEDDED, designer.images().mode());
+            assertEquals(5, designer.images().maxPerUnit());
+            assertEquals(0, designer.images().minEdgePx());
+            assertTrue(designer.clampWarnings().isEmpty(), designer.clampWarnings().toString());
+            var operator = EffectiveDocumentsConfig.resolve(null,
+                    DocumentSettings.of(Map.of("images.mode", "EMBEDDED", "images.maxEdgePx", "1024"), DocumentBounds.none()));
+            assertEquals(ImageMode.EMBEDDED, operator.images().mode());
+            assertEquals(1024, operator.images().maxEdgePx());
         }
 
         @Test
@@ -140,11 +168,12 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"structure":"AUTO_EXPAND","split":{"maxUnitTokens":1,"strategy":"PAGES"},"library":{"enabled":true,"scopes":["team"]},
+                    {"tables":{"maxInlineRows":1},"library":{"memoryCard":false,"scopes":["team"]},
                      "index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
-            assertEquals(9, e.clampWarnings().size(), e.clampWarnings().toString());
+            // structure=AUTO_EXPAND and unitForm are live since WP-2b.3.
+            assertEquals(7, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
         @Test
@@ -158,6 +187,26 @@ class EffectiveDocumentsConfigTest {
         }
 
         @Test
+        @DisplayName("WP-5a.2: library.enabled, promote and the scopes self and global resolve; team and the card keys do not")
+        void libraryKeys() throws Exception {
+            var e = EffectiveDocumentsConfig.resolve(parse("""
+                    {"library":{"enabled":true,"promote":"NEVER","scopes":["self","global"]}}
+                    """), DocumentSettings.none());
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.NEVER, List.of("self", "global"), List.of(), true, 5, null),
+                    e.library());
+            assertEquals(List.of(), e.clampWarnings());
+
+            var withTeam = EffectiveDocumentsConfig.resolve(parse("""
+                    {"library":{"enabled":true,"scopes":["self","team"],"memoryCard":false,"maxCardsRecalled":2,"retentionDays":30}}
+                    """), DocumentSettings.none());
+            // A list with one element that is not live is ignored whole: the built-in
+            // ["self"].
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self"), List.of(), true, 5, null),
+                    withTeam.library());
+            assertEquals(4, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
+        }
+
+        @Test
         @DisplayName("a value-level live entry admits only that value")
         void valueLevel() throws Exception {
             Set<String> live = Set.of("structure=ON_DEMAND");
@@ -166,6 +215,37 @@ class EffectiveDocumentsConfigTest {
             var e = EffectiveDocumentsConfig.resolve(parse("{\"structure\":\"AUTO_EXPAND\"}"), DocumentSettings.none(), live);
             assertEquals(Structure.OFF, e.structure());
             assertEquals(1, e.clampWarnings().size());
+        }
+    }
+
+    @Nested
+    @DisplayName("withContextLimit (WP-2b.3): maxUnitTokens never above the task's maxContextTokens")
+    class ContextLimit {
+
+        @Test
+        @DisplayName("no cap, -1 or 0 leaves the split as configured")
+        void noCap() {
+            var e = EffectiveDocumentsConfig.defaults();
+            assertSame(e, e.withContextLimit(null));
+            assertSame(e, e.withContextLimit(-1));
+            assertSame(e, e.withContextLimit(0));
+        }
+
+        @Test
+        @DisplayName("a cap below maxUnitTokens clamps it, and minUnitTokens with it")
+        void clamps() {
+            var e = EffectiveDocumentsConfig.defaults().withContextLimit(4_000);
+            assertEquals(new Split(Split.Strategy.AUTO, 10, 4_000, 500, 60), e.split());
+            assertEquals(Structure.OFF, e.structure());
+            assertEquals(new Split(Split.Strategy.AUTO, 10, 300, 300, 60), EffectiveDocumentsConfig.defaults().withContextLimit(300).split());
+        }
+
+        @Test
+        @DisplayName("a cap at or above maxUnitTokens changes nothing")
+        void capAbove() {
+            var e = EffectiveDocumentsConfig.defaults();
+            assertSame(e, e.withContextLimit(12_000));
+            assertSame(e, e.withContextLimit(100_000));
         }
     }
 

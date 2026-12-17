@@ -131,11 +131,17 @@ curl -s -X POST "$EDDI/agents/<CONVERSATION_ID>" \
 The JSON body (`InputData`) has two fields: `input` (the message) and `context`
 (a map of name → `{ "type": …, "value": … }`, where `type` is `string`,
 `expressions`, `object` or `array`). Context keys the engine reserves for itself
-are removed from client-supplied context. Input longer than
+are removed from client-supplied context, and so is an `output*` entry of type
+`object` (that is how the engine hands itself a reply; a client cannot write
+the agent's). The legacy key `inputFiles` is refused with `400`; send files as
+`attachment_<n>` entries ([Attachments](attachments-guide.md)). Input longer than
 `eddi.conversations.max-input-chars` (default 200,000 characters) is refused
 with `413`, and so is a context entry of type `expressions` that is longer
 than `eddi.expressions.max-length` (32,768 characters) or nests deeper than
-`eddi.expressions.max-depth` (32 levels).
+`eddi.expressions.max-depth` (32 levels), and context longer than
+`eddi.conversation.client-context.max-entry-chars` per value (200,000) or
+`eddi.conversation.client-context.max-total-chars` in all (500,000), or with more
+than `eddi.conversation.client-context.max-entries` entries (100).
 
 **Response** (`200`, abridged — `conversationSteps` is cut short):
 
@@ -431,6 +437,15 @@ new message discards the redo stack. The snapshot's `undoAvailable` and
 `POST /agents/{conversationId}/rerun` executes the last turn again with its
 original input (for example after fixing the agent's configuration) and returns
 the new snapshot. It accepts the snapshot query parameters plus `language`.
+While the conversation is `EXECUTION_INTERRUPTED` it answers `409`: a cancelled,
+disconnected or timed-out turn usually stores nothing, so the last stored turn is
+the one before it, and re-running that would repeat an answer nobody asked to retry.
+Send the message again instead.
+
+After a turn that ended in `ERROR`, the rerun starts at the task that failed: each
+`taskErrors` entry records the failed task's `workflowId` and `taskIndex`, the rerun
+starts there (or at the model, if that comes first) and removes the failure record,
+and the tasks before it — an earlier HTTP call, for example — do not run again.
 
 ## Ending and cancelling
 

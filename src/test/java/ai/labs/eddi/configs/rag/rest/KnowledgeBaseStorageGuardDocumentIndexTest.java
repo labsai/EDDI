@@ -282,6 +282,51 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
         }
 
         @Test
+        @DisplayName("turned on while an earlier 6.5.0 name-layout version reads the same table unfiltered: refused")
+        void cannotBeTurnedOnOverAnUnfilteredPredecessor() throws Exception {
+            var legacy = kb(null, Map.of("table", "user_docs"));
+            legacy.setStoreNamespace("name");
+            when(ragStore.read(SELF, 1)).thenReturn(legacy);
+            when(ragStore.read(SELF, 4)).thenReturn(kb(null, Map.of("table", "user_docs")));
+
+            var refused = assertThrows(BadRequestException.class,
+                    () -> guard.prepareUpdate(SELF, kb(null, Map.of("table", "user_docs")), kb(true, Map.of("table", "user_docs"))));
+            assertTrue(refused.getMessage().contains("version 1"), refused.getMessage());
+
+            // Elsewhere, or filtered, an earlier version is no window onto the index.
+            assertDoesNotThrow(
+                    () -> guard.prepareUpdate(SELF, kb(null, Map.of("table", "doc_chunks")), kb(true, Map.of("table", "doc_chunks"))));
+        }
+
+        @Test
+        @DisplayName("turned on while an earlier name-layout version reads the same table under another spelling: refused")
+        void cannotBeTurnedOnOverAnUnfilteredPredecessorSpelledDifferently() throws Exception {
+            // An earlier version names the table bare, the index with its schema.
+            var legacy = kb(null, Map.of("table", "user_docs"));
+            legacy.setStoreNamespace("name");
+            when(ragStore.read(SELF, 1)).thenReturn(legacy);
+            when(ragStore.read(SELF, 4)).thenReturn(kb(null, Map.of("table", "public.user_docs")));
+            var refused = assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, kb(null, Map.of("table", "public.user_docs")),
+                    kb(true, Map.of("table", "public.user_docs"))));
+            assertTrue(refused.getMessage().contains("version 1"), refused.getMessage());
+
+            // And the other way round, in another case.
+            var qualified = kb(null, Map.of("table", "Public.User_Docs"));
+            qualified.setStoreNamespace("name");
+            when(ragStore.read(SELF, 1)).thenReturn(qualified);
+            when(ragStore.read(SELF, 4)).thenReturn(kb(null, Map.of("table", "user_docs")));
+            assertThrows(BadRequestException.class,
+                    () -> guard.prepareUpdate(SELF, kb(null, Map.of("table", "user_docs")), kb(true, Map.of("table", "user_docs"))));
+
+            // Another schema is another table.
+            var elsewhere = kb(null, Map.of("table", "archive.user_docs"));
+            elsewhere.setStoreNamespace("name");
+            when(ragStore.read(SELF, 1)).thenReturn(elsewhere);
+            assertDoesNotThrow(
+                    () -> guard.prepareUpdate(SELF, kb(null, Map.of("table", "user_docs")), kb(true, Map.of("table", "user_docs"))));
+        }
+
+        @Test
         void canBeTurnedOnWhenNoWorkflowUsesIt() {
             assertDoesNotThrow(() -> guard.prepareUpdate(SELF, kb(null, null), kb(true, null)));
         }

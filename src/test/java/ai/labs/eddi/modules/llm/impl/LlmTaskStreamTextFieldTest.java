@@ -152,7 +152,7 @@ class LlmTaskStreamTextFieldTest {
         var output = new ConversationOutput();
         output.put("input", "question");
         lenient().when(memory.getConversationOutputs()).thenReturn(List.of(output));
-        lenient().when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(chatModel);
+        lenient().when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(chatModel);
 
         llmTask = new LlmTask(resourceClientLibrary, dataFactory, memoryItemConverter, templatingEngine, new JsonSerialization(new ObjectMapper()),
                 prePostUtils, chatModelRegistry, mock(IApiCallExecutor.class), mock(IAgentStore.class), mock(IWorkflowStore.class),
@@ -229,7 +229,7 @@ class LlmTaskStreamTextFieldTest {
         void streamsOnlyTheField() throws Exception {
             var model = new ScriptedStreamingModel(
                     List.of("{\"answer\": \"Hel", "lo!\", \"analysis\": {\"mood\": \"ok\"}, \"quickReplies\": [\"a\"]}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "false");
             task.setStreamTextField("answer");
 
@@ -244,7 +244,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("the field later in the object streams once it is reached")
         void fieldLater() throws Exception {
             var model = new ScriptedStreamingModel(List.of("{\"analysis\": {\"answer\": \"nested\"}, ", "\"answer\": \"top\"}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "true");
             task.setStreamTextField("answer");
 
@@ -257,7 +257,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a field that only exists after a rename is shown once from the parsed object, never as raw JSON")
         void aliasedFieldSingleChunk() throws Exception {
             var model = new ScriptedStreamingModel(List.of("{\"reply\": \"renamed\"}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "false");
             task.setStreamTextField("answer");
             task.setFieldAliases(Map.of("reply", "answer"));
@@ -272,7 +272,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a re-ask retracts the streamed text and streams the re-ask's field")
         void reaskRetracts() throws Exception {
             var model = new ScriptedStreamingModel(List.of("{\"answer\": \"bro", "ken"), List.of("{\"answer\": \"fixed\"}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "false");
             task.setStreamTextField("answer");
             var validation = new ResponseValidation();
@@ -295,7 +295,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a client that cannot take text back gets a re-asking task buffered: the field once, at the end")
         void reaskBufferedForNonRetractingClient() throws Exception {
             when(sink.canRetractStreamedText()).thenReturn(false);
-            when(chatModelRegistry.getOrCreate(anyString(), any()))
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any()))
                     .thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"buffered\"}")));
             var task = task(true, "false");
             task.setStreamTextField("answer");
@@ -306,7 +306,7 @@ class LlmTaskStreamTextFieldTest {
 
             run(task);
 
-            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any(), any());
             assertEquals(List.of("buffered"), tokens());
             verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
         }
@@ -314,11 +314,12 @@ class LlmTaskStreamTextFieldTest {
         @Test
         @DisplayName("without streamTextField, addToOutput false still streams nothing (unchanged)")
         void unchangedWithoutField() throws Exception {
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"x\"}")));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any()))
+                    .thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"x\"}")));
 
             run(task(true, "false"));
 
-            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any(), any());
             verify(sink, never()).onToken(anyString());
         }
     }
@@ -331,7 +332,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a plain answer streams; a redaction retracts it and sends the redacted text")
         void redactRetracts() throws Exception {
             var model = new ScriptedStreamingModel(List.of("The code is ", "SECRET42."));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(false, "true");
             task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", "retract")));
 
@@ -350,7 +351,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("an answer the guardrail passes streams and is not retracted")
         void passes() throws Exception {
             var model = new ScriptedStreamingModel(List.of("All ", "fine."));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(false, "true");
             task.setOutputGuardrails(List.of(regexGuardrail("block", "SECRET\\d+", "retract")));
 
@@ -364,7 +365,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a block retracts the streamed answer and sends the block message")
         void blockRetracts() throws Exception {
             var model = new ScriptedStreamingModel(List.of("SECRET1 leaked"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(false, "true");
             var guardrail = regexGuardrail("block", "SECRET\\d+", "retract");
             guardrail.setBlockMessage("Sorry, I can't share that.");
@@ -381,13 +382,14 @@ class LlmTaskStreamTextFieldTest {
         @Test
         @DisplayName("buffer (the default) still holds the answer back: never streamed, never retracted")
         void bufferUnchanged() throws Exception {
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("The code is SECRET42.")));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any()))
+                    .thenReturn(FaultInjectingChatModel.script(Step.text("The code is SECRET42.")));
             var task = task(false, "true");
             task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", null)));
 
             run(task);
 
-            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any(), any());
             assertEquals(List.of("The code is [REDACTED]."), tokens());
             verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
         }
@@ -396,13 +398,14 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a client that cannot take text back gets the retracting guardrail's answer buffered")
         void nonRetractingClientBuffers() throws Exception {
             when(sink.canRetractStreamedText()).thenReturn(false);
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("The code is SECRET42.")));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any()))
+                    .thenReturn(FaultInjectingChatModel.script(Step.text("The code is SECRET42.")));
             var task = task(false, "true");
             task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", "retract")));
 
             run(task);
 
-            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any(), any());
             assertEquals(List.of("The code is [REDACTED]."), tokens());
         }
 
@@ -410,7 +413,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("with streamTextField: a redaction retracts the field and streams the redacted field once")
         void fieldRedactRetracts() throws Exception {
             var model = new ScriptedStreamingModel(List.of("{\"answer\": \"code SECRET9\", \"x\": 1}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "false");
             task.setStreamTextField("answer");
             task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", "retract")));
@@ -444,12 +447,12 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a client that cannot retract gets a field task buffered: a fallback replaces nothing it was shown")
         void fieldBufferedOnNonRetractingClient() throws Exception {
             when(sink.canRetractStreamedText()).thenReturn(false);
-            when(chatModelRegistry.getOrCreate(anyString(), any()))
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any()))
                     .thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\"}")));
 
             run(fallbackTask());
 
-            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any(), any());
             assertEquals(List.of("Sorry, try again."), tokens());
             verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
         }
@@ -458,14 +461,14 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a client that cannot retract gets the field of a plain field task once, after the parse")
         void plainFieldTaskBufferedOnNonRetractingClient() throws Exception {
             when(sink.canRetractStreamedText()).thenReturn(false);
-            when(chatModelRegistry.getOrCreate(anyString(), any()))
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any()))
                     .thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\", \"quickReplies\": []}")));
             var task = task(true, "false");
             task.setStreamTextField("answer");
 
             run(task);
 
-            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any(), any());
             assertEquals(List.of("Hello"), tokens());
         }
 
@@ -473,7 +476,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a client that can retract gets the streamed text retracted, then the fallback")
         void fallbackAfterRetraction() throws Exception {
             var model = new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
 
             run(fallbackTask());
 
@@ -496,7 +499,7 @@ class LlmTaskStreamTextFieldTest {
                 return null;
             }).when(memory).setEventSink(any());
             var model = new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = fallbackTask();
             task.getResponseValidation().setOnSchemaMismatch("error");
             var onError = new LlmConfiguration.OnError();
@@ -515,7 +518,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("field mode: a guardrail that changes only JSON the user never saw does not retract")
         void invisibleChangeNotRetracted() throws Exception {
             var model = new ScriptedStreamingModel(List.of("{\"answer\": \"All good\", \"analysis\": {\"note\": \"SECRET7\"}}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "false");
             task.setStreamTextField("answer");
             task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", "retract")));
@@ -535,7 +538,7 @@ class LlmTaskStreamTextFieldTest {
         @Test
         @DisplayName("a plain answer with a retracting guardrail stays buffered while validation can replace it with the fallback")
         void plainRetractKeepsValidationBuffer() throws Exception {
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("All fine.")));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("All fine.")));
             var task = task(false, "true");
             task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", "retract")));
             var validation = new ResponseValidation();
@@ -546,7 +549,7 @@ class LlmTaskStreamTextFieldTest {
 
             run(task);
 
-            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any(), any());
             assertEquals(List.of("All fine."), tokens());
         }
 
@@ -554,7 +557,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("guardrail_triggered comes before the stream_retracted that withdraws the preview, then the replacement")
         void guardrailEventPrecedesRetraction() throws Exception {
             var model = new ScriptedStreamingModel(List.of("The code is ", "SECRET42."));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(false, "true");
             task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", "retract")));
 
@@ -571,7 +574,7 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a field streamed from an object the parser did not keep is retracted")
         void fieldOfDiscardedObjectRetracted() throws Exception {
             var model = new ScriptedStreamingModel(List.of("{\"analysis\": \"first\"}\n", "{\"answer\": \"discarded\"}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "false");
             task.setStreamTextField("answer");
 
@@ -601,7 +604,7 @@ class LlmTaskStreamTextFieldTest {
                             .finishReason(FinishReason.STOP).build());
                 }
             };
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "false");
             task.setStreamTextField("answer");
             var retry = new RetryConfiguration();
@@ -645,7 +648,7 @@ class LlmTaskStreamTextFieldTest {
                     handler.onError(new RuntimeException("400 bad request"));
                 }
             };
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "true");
             task.setStreamTextField("answer");
             var onError = new LlmConfiguration.OnError();
@@ -665,7 +668,7 @@ class LlmTaskStreamTextFieldTest {
         void rejectedPreviewWithdrawnBeforeFailure() throws Exception {
             holdSink();
             var model = new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "true");
             task.setStreamTextField("answer");
             task.setNonBlankFields(List.of("summary"));
@@ -703,7 +706,7 @@ class LlmTaskStreamTextFieldTest {
                     handler.onError(new RuntimeException("400 bad request"));
                 }
             };
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(model);
             var task = task(true, "true");
             task.setStreamTextField("answer");
 
@@ -724,7 +727,7 @@ class LlmTaskStreamTextFieldTest {
                 current.set(inv.getArgument(0));
                 return null;
             }).when(memory).setEventSink(any());
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any()))
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any()))
                     .thenReturn(new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}")));
             llmTask.toolLoopStreamingEnabled = true;
             when(agentOrchestrator.offersTools(any(), any())).thenReturn(true);
@@ -754,7 +757,7 @@ class LlmTaskStreamTextFieldTest {
                 current.set(inv.getArgument(0));
                 return null;
             }).when(memory).setEventSink(any());
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any()))
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any()))
                     .thenReturn(new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}")));
             doThrow(new IOException("postResponse failed")).when(prePostUtils).runPostResponse(any(), any(), any(), anyInt(), anyBoolean());
             var task = task(true, "false");
@@ -777,7 +780,8 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("a client that cannot take text back gets the field only after postResponse accepted the turn")
         void singleChunkWaitsForPostResponse() throws Exception {
             when(sink.canRetractStreamedText()).thenReturn(false);
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\"}")));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any()))
+                    .thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\"}")));
             doThrow(new IOException("postResponse failed")).when(prePostUtils).runPostResponse(any(), any(), any(), anyInt(), anyBoolean());
             var task = task(true, "false");
             task.setStreamTextField("answer");
@@ -792,7 +796,8 @@ class LlmTaskStreamTextFieldTest {
         @DisplayName("once postResponse ran, the field follows it as one chunk")
         void singleChunkAfterPostResponse() throws Exception {
             when(sink.canRetractStreamedText()).thenReturn(false);
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\"}")));
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any()))
+                    .thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\"}")));
             var task = task(true, "false");
             task.setStreamTextField("answer");
 

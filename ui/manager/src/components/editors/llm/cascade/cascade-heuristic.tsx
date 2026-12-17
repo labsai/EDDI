@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SlidersHorizontal, Plus, X } from "lucide-react";
 import { EditorSection } from "@eddi/app-kit/components/editors/editor-section";
+import { NumberInput } from "@eddi/app-kit/components/editors/number-input";
 import type { CascadeHeuristic } from "@eddi/app-kit/components/editors/llm/types";
 
 /** Compact editor for a list of phrases (chips + add input). */
@@ -103,15 +104,16 @@ function ScoreInput({
   return (
     <div>
       <label className="mb-0.5 block text-[10px] text-muted-foreground">{label}</label>
-      <input
-        type="text"
+      {/* NumberInput keeps the text being typed: controlled by the parsed
+          number, the field dropped the dot and "0.7" became 7. */}
+      <NumberInput
         inputMode="decimal"
-        pattern="[0-9]*(\.[0-9]+)?"
-        value={value ?? ""}
-        onChange={(e) => {
-          const v = e.target.value;
-          onChange(v === "" ? undefined : isNaN(parseFloat(v)) ? undefined : parseFloat(v));
-        }}
+        step="any"
+        min={0}
+        max={1}
+        value={value}
+        onChange={onChange}
+        aria-label={label}
         readOnly={readOnly}
         placeholder={defaultHint}
         className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"

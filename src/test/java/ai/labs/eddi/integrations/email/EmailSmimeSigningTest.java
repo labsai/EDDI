@@ -69,7 +69,7 @@ class EmailSmimeSigningTest {
 
     void certificate(SmimeTestCertificates.Leaf leaf) throws Exception {
         String pem = SmimeTestCertificates.pem(SmimeTestCertificates.issue(leaf));
-        when(resolver.resolveSmimeSigning(eq(REFERENCE), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
+        when(resolver.resolveSmimeSigning(eq(REFERENCE), any(), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
     }
 
     @Nested
@@ -95,6 +95,28 @@ class EmailSmimeSigningTest {
         }
 
         @Test
+        @DisplayName("minimumKey 'strong': an RSA-2048 certificate holds the mail, a P-384 one signs with SHA-384")
+        void strongMinimum() throws Exception {
+            Map<String, String> pc = new HashMap<>();
+            pc.put("smtpHost", "smtp.contoso.com");
+            var configuration = EmailInboundProcessorTest.integration(pc);
+            configuration.setEmailControl(
+                    new EmailControl(new EmailControl.Smime(EmailControl.SignMode.REQUIRED, "cert", EmailControl.MinimumKey.STRONG)));
+            EmailChannelSettings strong = EmailChannelSettings.from(configuration);
+
+            certificate(SmimeTestCertificates.Leaf.valid(ADDRESS));
+            var e = assertThrows(MailSendException.class, () -> signing.prepare("i", strong, mime));
+            assertTrue(e.getMessage().contains("minimumKey"), e.getMessage());
+
+            String pem = SmimeTestCertificates
+                    .pem(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(ADDRESS).ec(), SmimeTestCertificates.ecKey("secp384r1")));
+            when(resolver.resolveSmimeSigning(eq(REFERENCE), any(), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
+            var prepared = signing.prepare("i", strong, mime);
+            assertTrue(prepared.signed());
+            assertEquals(SmimeSigner.Verification.VERIFIED, SmimeSigner.verify(prepared.mime()).verification());
+        }
+
+        @Test
         @DisplayName("an expired certificate holds the mail")
         void expired() throws Exception {
             certificate(SmimeTestCertificates.Leaf.valid(ADDRESS).expired());
@@ -104,7 +126,7 @@ class EmailSmimeSigningTest {
         @Test
         @DisplayName("a connection that cannot be resolved holds the mail")
         void unresolvable() {
-            when(resolver.resolveSmimeSigning(eq(REFERENCE), any()))
+            when(resolver.resolveSmimeSigning(eq(REFERENCE), any(), any()))
                     .thenThrow(new ConnectionException(ConnectionException.Reason.NOT_FOUND, "Connection 'cert' does not exist."));
             assertThrows(MailSendException.class, () -> signing.prepare("i", settings(EmailControl.SignMode.REQUIRED, "cert"), mime));
         }
@@ -112,7 +134,7 @@ class EmailSmimeSigningTest {
         @Test
         @DisplayName("material that is not a certificate holds the mail")
         void unreadable() {
-            when(resolver.resolveSmimeSigning(eq(REFERENCE), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", "garbage", null));
+            when(resolver.resolveSmimeSigning(eq(REFERENCE), any(), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", "garbage", null));
             assertThrows(MailSendException.class, () -> signing.prepare("i", settings(EmailControl.SignMode.REQUIRED, "cert"), mime));
         }
     }

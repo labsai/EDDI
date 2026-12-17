@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.triggermanagement.IRestAgentTriggerStore;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
@@ -74,6 +75,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.*;
  */
 @ApplicationScoped
 @McpErrorResults
+@OrgBound
 public class McpConversationTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpConversationTools.class);
@@ -320,6 +322,12 @@ public class McpConversationTools {
         var files = McpAttachmentArguments.parse(attachments, true, maxAttachmentBytes);
         if (files.isRefused())
             return errorJson(files.error(), "BAD_REQUEST", null);
+        // A conversation about to be created owns no file and holds no grant: a
+        // storageRef could never be read there, and would be dropped silently.
+        if ((conversationId == null || conversationId.isBlank()) && McpAttachmentArguments.hasStorageRef(files))
+            return errorJson("A storageRef names a file of an existing conversation; a new conversation can read none. "
+                    + "Pass that conversation's conversationId, or send the file inline (data + mimeType) or by url.", "BAD_REQUEST",
+                    null);
         // O4: hoist convId out of the try so a freshly-created conversation id is
         // still in scope for the catch — otherwise a skip/pause after auto-creation
         // would report the (nullable) method arg and lose the real id.
@@ -608,7 +616,7 @@ public class McpConversationTools {
             requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
         }
         try {
-            int limitInt = limit != null ? limit : 50;
+            int limitInt = clampLimit(limit, 50, MAX_PAGE_SIZE);
             String agentFilter = (agentId != null && !agentId.isBlank()) ? agentId : null;
             String levelFilter = (level != null && !level.isBlank()) ? level.toUpperCase() : null;
 
@@ -656,7 +664,7 @@ public class McpConversationTools {
             // costs — at least as sensitive as the transcript itself.
             conversationAccessGuard.requireConversationOwner(conversationId);
 
-            int limitInt = limit != null ? limit : 20;
+            int limitInt = clampLimit(limit, 20, MAX_PAGE_SIZE);
             List<AuditEntry> entries = auditStore.getAuditTrail(conversationId, 0, limitInt);
 
             var result = new LinkedHashMap<String, Object>();
@@ -1002,7 +1010,8 @@ public class McpConversationTools {
                     // The trigger still exists but now routes to an agent this caller may
                     // not use. Refuse, but keep the mapping: it is not stale, and deleting
                     // it would destroy the user's standing conversation over a sharing change.
-                    throw new RuntimeException("Agent trigger for intent '" + intent + "' is not available to you");
+                    // Caller-facing: a sharing refusal, not an internal error to log as one.
+                    throw new CallerFacingException("Agent trigger for intent '" + intent + "' is not available to you");
                 }
                 if (triggerEx instanceof IResourceStore.ResourceNotFoundException) {
                     userConversationStore.deleteUserConversation(intent, userId);
@@ -1063,15 +1072,41 @@ public class McpConversationTools {
         try {
             claimed = userConversationStore.createOrAdopt(new UserConversation(intent, userId, usedEnv, agentId, conversationId));
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
-            // Not claimed, so nothing reaches this conversation. Unchecked too: the
-            // MongoDB store lets driver failures through as they are.
-            endUnclaimedConversation(conversationId);
+            // Unchecked too: the MongoDB store lets driver failures through as they
+            // are. A failed claim does not prove the mapping was not stored, so the
+            // conversation is ended only once the mapping is known not to name it.
+            endConversationUnlessMapped(intent, userId, conversationId);
             throw e;
         }
         if (!conversationId.equals(claimed.getConversationId())) {
             endUnclaimedConversation(conversationId);
         }
         return claimed;
+    }
+
+    /**
+     * After a failed claim: ends {@code conversationId} only when the (intent,
+     * userId) mapping is absent or names another conversation. A store can commit
+     * the insert and still fail afterwards, and a concurrent call may already be
+     * talking to the committed mapping, so the conversation is left running when
+     * the mapping names it or cannot be read. See
+     * {@link IUserConversationStore#createOrAdopt}.
+     */
+    private void endConversationUnlessMapped(String intent, String userId, String conversationId) {
+        UserConversation mapped;
+        try {
+            mapped = userConversationStore.readUserConversationFromPrimary(intent, userId);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException readFailure) {
+            LOGGER.warnf(readFailure, "Claim for managed conversation %s failed and the mapping could not be re-read; leaving it running",
+                    LogSanitizer.sanitize(conversationId));
+            return;
+        }
+        if (mapped != null && conversationId.equals(mapped.getConversationId())) {
+            LOGGER.warnf("Claim for managed conversation %s failed, but the mapping names it; leaving it running",
+                    LogSanitizer.sanitize(conversationId));
+            return;
+        }
+        endUnclaimedConversation(conversationId);
     }
 
     /**

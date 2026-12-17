@@ -1,0 +1,111 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.datastore;
+
+import ai.labs.eddi.datastore.mongo.MongoResourceStorage;
+import ai.labs.eddi.datastore.mongo.MongoTestBase;
+import ai.labs.eddi.datastore.postgres.PostgresResourceStorage;
+import ai.labs.eddi.datastore.postgres.PostgresTestBase;
+import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.engine.agenttests.AgentTestRunStore;
+import ai.labs.eddi.engine.agenttests.IAgentTestRunStore;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun.ApprovalRecord;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun.AttemptResult;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun.CaseResult;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun.GatedCall;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun.ToolCallDetail;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun.TurnResult;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+/**
+ * The run record's HITL fields through the real stores: what a run recorded
+ * about its pauses, the gated arguments and the captured values must load back
+ * from MongoDB and PostgreSQL alike — arguments as the JSON text they were
+ * recorded as (keys with {@code $} and {@code .} included, which a stored map
+ * could not carry), and an old record without the fields must load with them
+ * absent.
+ */
+@DisplayName("Agent test run — HITL fields survive the store (MongoDB and PostgreSQL)")
+class AgentTestRunHitlPersistenceTest extends MongoTestBase {
+
+    private static final AtomicInteger SEQ = new AtomicInteger();
+
+    static Stream<Arguments> stores() {
+        Supplier<IAgentTestRunStore> mongo = () -> new AgentTestRunStore(new IResourceStorageFactory() {
+            @Override
+            public <T> IResourceStorage<T> create(String name, IDocumentBuilder builder, Class<T> type, String... indexes) {
+                return new MongoResourceStorage<>(getDatabase(), "agenttestruns" + SEQ.incrementAndGet(), documentBuilder, type, indexes);
+            }
+        }, documentBuilder);
+        Supplier<IAgentTestRunStore> postgres = () -> new AgentTestRunStore(new IResourceStorageFactory() {
+            @Override
+            public <T> IResourceStorage<T> create(String name, IDocumentBuilder builder, Class<T> type, String... indexes) {
+                return new PostgresResourceStorage<>(PostgresTestBase.createDataSourceInstance().get(), "agenttestruns" + SEQ.incrementAndGet(),
+                        jsonSerialization, type, indexes);
+            }
+        }, documentBuilder);
+        return Stream.of(Arguments.of("mongo", mongo), Arguments.of("postgres", postgres));
+    }
+
+    private static AgentTestRun run(List<TurnResult> turns) {
+        var attempt = new AttemptResult(1, null, true, 0.01, 10, "READY", List.of(), turns, null);
+        var testCase = new CaseResult("hitl", 1, 1.0, 1, true, List.of(attempt));
+        return new AgentTestRun(null, "bbbbbbbbbbbbbbbbbbbbbbbb", 1, "s", "abcdefabcdefabcdefabcdef", 2, AgentTestRun.Status.PASSED, "alice", 1000L,
+                2000L, 1000L, 0.01, 1.0, false, List.of("m"), 1, 1, 0, List.of(testCase), false, null, "node/boot", 2000L);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("tool call details, approvals and captures load back unchanged")
+    void hitlFieldsRoundTrip(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
+        var store = factory.get();
+        String awkwardArgs = "{\"$where\":\"x\",\"a.b\":1.50,\"title\":\"Café\"}";
+        var gated = new GatedCall("call-1", "post_courses", awkwardArgs, null, "APPROVED");
+        var approval = new ApprovalRecord("TOOL_CALL", "1700000000001", List.of(gated, new GatedCall("call-2", "post_mail", null, true, "REJECTED")),
+                "APPROVED", null, "READY", null);
+        var timeout = new ApprovalRecord("TOOL_CALL", "1700000000002", null, "TIMEOUT", "AUTO_REJECT", "READY", null);
+        var turn = new TurnResult(1, "create", true, 0.01, 10, List.of("created"), "Created.", List.of("post_courses"), "READY", null,
+                List.of(new ToolCallDetail("post_courses", awkwardArgs, null, "MOCKED"), new ToolCallDetail("post_x", null, true, "LIVE")),
+                List.of(approval, timeout), Map.of("createdId", "c-42"));
+        var original = run(List.of(turn));
+
+        String id = store.create(original);
+        AgentTestRun loaded = store.read(id);
+
+        assertEquals(original.withId(id), loaded, backend);
+        var loadedTurn = loaded.cases().getFirst().attempts().getFirst().turns().getFirst();
+        assertEquals(awkwardArgs, loadedTurn.toolCallDetails().getFirst().arguments(), backend + ": arguments are kept as their text");
+        assertEquals("AUTO_REJECT", loadedTurn.approvals().get(1).timeoutPolicy(), backend);
+        assertEquals(Map.of("createdId", "c-42"), loadedTurn.captured(), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("a turn without the new fields loads with them absent")
+    void oldTurnLoads(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
+        var store = factory.get();
+        var turn = new TurnResult(1, "hi", true, 0.0, 5, List.of("greet"), "Hi.", List.of(), "READY", null);
+        String id = store.create(run(List.of(turn)));
+
+        var loadedTurn = store.read(id).cases().getFirst().attempts().getFirst().turns().getFirst();
+        assertEquals(turn, loadedTurn, backend);
+        assertNull(loadedTurn.toolCallDetails(), backend);
+        assertNull(loadedTurn.approvals(), backend);
+        assertNull(loadedTurn.captured(), backend);
+    }
+}
