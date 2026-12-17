@@ -25,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -169,43 +170,69 @@ class SecretRedactionFilterFastPathTest {
     void embeddedExamplesAreEquivalent() {
         Random random = new Random(20261216L);
         List<String> examples = new ArrayList<>(anchorExamples().values());
+        List<String> texts = new ArrayList<>();
         for (int round = 0; round < 400; round++) {
             for (String example : examples) {
                 String body = round % 2 == 0 ? example : randomCase(example, random);
                 int cut = random.nextInt(FILLER.length());
                 String text = FILLER.substring(0, cut) + body + FILLER.substring(cut);
                 for (int depth = 0; depth <= 3; depth++) {
-                    assertEquivalent(text);
-                    assertEquivalent("{\"note\":\"" + text + "\"}");
+                    texts.add(text);
+                    texts.add("{\"note\":\"" + text + "\"}");
                     text = escapeJson(text);
                 }
             }
         }
+        // Built in order from the seed above, checked in parallel: the strings are
+        // the same on every run, only the checking is spread across cores.
+        texts.parallelStream().forEach(SecretRedactionFilterFastPathTest::assertEquivalent);
+    }
+
+    /** Size of the generated corpus both corpus tests share. */
+    private static final int CORPUS_SIZE = 200_000;
+
+    private static List<String> corpus;
+
+    /**
+     * The 200,000 generated strings, built once from seed 42 and shared by
+     * {@link #generatedStringsAreEquivalent} and
+     * {@link #closedGateMeansNoPatternMatches}.
+     */
+    private static synchronized List<String> corpus() {
+        if (corpus == null) {
+            Random random = new Random(42L);
+            List<String> fragments = fragments();
+            List<String> built = new ArrayList<>(CORPUS_SIZE);
+            for (int n = 0; n < CORPUS_SIZE; n++) {
+                built.add(generated(random, fragments));
+            }
+            corpus = List.copyOf(built);
+        }
+        return corpus;
     }
 
     @Test
     @DisplayName("200 000 generated strings from anchor, near-anchor and Unicode fragments are equivalent")
     void generatedStringsAreEquivalent() {
-        Random random = new Random(42L);
-        List<String> fragments = fragments();
-        int fastPath = 0;
-        int redacted = 0;
-        for (int n = 0; n < 200_000; n++) {
-            String s = generated(random, fragments);
+        List<String> strings = corpus();
+        assertEquals(CORPUS_SIZE, strings.size());
+        LongAdder fastPath = new LongAdder();
+        LongAdder redacted = new LongAdder();
+        strings.parallelStream().forEach(s -> {
             if (!SecretRedactionFilter.containsAnchor(s)) {
-                fastPath++;
+                fastPath.increment();
             }
             String full = SecretRedactionFilter.redactFull(s);
             if (!full.equals(s)) {
-                redacted++;
+                redacted.increment();
             }
             assertEquals(full, SecretRedactionFilter.redact(s), () -> "differs for: " + s);
             assertEquals(SecretRedactionFilter.redactCredentialShapesFull(s), SecretRedactionFilter.redactCredentialShapes(s),
                     () -> "redactCredentialShapes differs for: " + s);
-        }
+        });
         // Neither direction may be vacuous.
-        assertTrue(fastPath > 20_000, "fast path taken only " + fastPath + " times");
-        assertTrue(redacted > 20_000, "full pipeline redacted only " + redacted + " strings");
+        assertTrue(fastPath.sum() > 20_000, "fast path taken only " + fastPath.sum() + " times");
+        assertTrue(redacted.sum() > 20_000, "full pipeline redacted only " + redacted.sum() + " strings");
     }
 
     /**
@@ -219,23 +246,16 @@ class SecretRedactionFilterFastPathTest {
     void closedGateMeansNoPatternMatches() {
         List<Pattern> patterns = SecretRedactionFilter.PATTERNS;
         assertEquals(20, patterns.size(), "13 shape rules, 2 unquoted rules and 5 pass patterns");
-        Random random = new Random(7L);
-        List<String> fragments = fragments();
         List<String> inputs = new ArrayList<>(existingTestInputs());
-        for (int n = 0; n < 200_000; n++) {
-            inputs.add(generated(random, fragments));
-        }
-        int closed = 0;
-        for (String s : inputs) {
-            if (SecretRedactionFilter.containsAnchor(s)) {
-                continue;
-            }
-            closed++;
+        inputs.addAll(corpus());
+        LongAdder closed = new LongAdder();
+        inputs.parallelStream().filter(s -> !SecretRedactionFilter.containsAnchor(s)).forEach(s -> {
+            closed.increment();
             for (Pattern pattern : patterns) {
                 assertFalse(pattern.matcher(s).find(), () -> "gate closed but " + pattern + " matches: " + s);
             }
-        }
-        assertTrue(closed > 50_000, "the gate was closed for only " + closed + " inputs");
+        });
+        assertTrue(closed.sum() > 50_000, "the gate was closed for only " + closed.sum() + " inputs");
     }
 
     @Test

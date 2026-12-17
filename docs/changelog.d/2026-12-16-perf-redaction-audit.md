@@ -94,6 +94,10 @@
 
   Every other negative value answers `UNSEQUENCED`, so the count fallback runs. A PostgreSQL result with no row at all
   is `UNSEQUENCED` too. `maxSequence` keeps returning the raw value.
+- **`PostgresAuditStore.maxSequence` and negative maxima:** a stored negative maximum such as -2 is returned as it is.
+  That is what `main` already did, and what MongoDB's `maxSequence` does. Earlier on this branch, -2 had briefly been
+  mapped to `UNSEQUENCED` (-1). The batched `maxSequences` behind `detectForeignSequenceAllocation` is a separate query
+  and was never affected; that check treats any negative maximum as below the counter.
 - **Redaction gate tests:**
   - `SecretRedactionFilter.PATTERNS` lists every pattern a pass searches free text with, and a comment above the
     patterns says a new one must be added there and to the anchors. A new test asserts that no listed pattern matches
