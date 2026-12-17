@@ -79,9 +79,15 @@ public class ChapterSummaryCache {
     /**
      * The key {@code task}'s result is cached under when {@code member} produces
      * it, or empty when it cannot be cached.
+     * <p>
+     * {@code memberInput} is the text the member is given for the turn: it carries
+     * the discussion question and any dependency results, so it is part of the key
+     * — an entry made for one question is never found by a discussion that asks
+     * another. Without it the turn's input is unknown and nothing is cached.
      */
-    public Optional<SummaryCacheKey> keyFor(GroupMember member, ChapterTask chapter, TaskItem task) {
-        if (member == null || member.agentId() == null || member.memberType() == MemberType.GROUP || member.memberType() == MemberType.HUMAN
+    public Optional<SummaryCacheKey> keyFor(GroupMember member, ChapterTask chapter, TaskItem task, String memberInput) {
+        if (memberInput == null || member == null || member.agentId() == null || member.memberType() == MemberType.GROUP
+                || member.memberType() == MemberType.HUMAN
                 || chapter == null || chapter.splitHash() == null || chapter.pages() == null || task == null || task.description() == null
                 || rootRefOf(task) == null || producers == null) {
             return Optional.empty();
@@ -95,8 +101,9 @@ public class ChapterSummaryCache {
         if (producer == null || producer.isEmpty() || producer.get().model() == null || producer.get().model().isBlank()) {
             return Optional.empty();
         }
-        return Optional.of(SummaryCacheKey.forMember(chapter.splitHash(), chapter.pages(), task.description(), member.agentId(),
-                producer.get().agentVersion(), producer.get().model()));
+        return Optional
+                .of(SummaryCacheKey.forMember(chapter.splitHash(), chapter.pages(), task.description() + "\n\u0000\n" + memberInput, member.agentId(),
+                        producer.get().agentVersion(), producer.get().model()));
     }
 
     /** The root the chapter task's file part names, or {@code null}. */

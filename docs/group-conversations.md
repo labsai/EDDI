@@ -1474,7 +1474,7 @@ A completed chapter result is stored on the document as a `SUMMARY` derived file
 sum:<splitHash>:<pages>:<instrHash>:member:<agentId>@<agentVersion>:<model>
 ```
 
-— the split, the chapter's pages, the first 16 hex characters of the SHA-256 of the rendered instruction,
+— the split, the chapter's pages, the first 16 hex characters of the SHA-256 of the rendered instruction and the member's task input (so\nthe discussion question is part of it),
 the member agent and version that produced it, and its model (`<type>/<model>` of its first LLM task; a
 `:` in any part is percent-encoded). Before a chapter task runs, the engine looks the key up on the
 document; a hit completes the task with the stored result as that member's entry, a `PLAN` note says

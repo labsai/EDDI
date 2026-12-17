@@ -62,10 +62,11 @@ class ChapterSummaryCacheTest {
     }
 
     private static final ChapterTask CHAPTER = ChapterTask.filed(1, 0, "u1", "Intro", "1-4", SPLIT);
+    private static final String INPUT = "Question: summarise the risks";
     private static final GroupMember MEMBER = new GroupMember("a", "A", 1, null);
 
     private SummaryCacheKey key(GroupMember member, TaskItem task) {
-        return cache.keyFor(member, CHAPTER, task).orElseThrow();
+        return cache.keyFor(member, CHAPTER, task, INPUT).orElseThrow();
     }
 
     @Test
@@ -101,19 +102,19 @@ class ChapterSummaryCacheTest {
         TaskItem otherInstruction = task(ROOT_ALICE, "Summarize briefly");
         assertEquals(Optional.empty(), cache.find(gc("conv-alice"), otherInstruction, key(MEMBER, otherInstruction)));
         var otherModel = new ChapterSummaryCache(() -> store, id -> Optional.of(new ChapterSummaryCache.Producer(2, "openai/gpt-5")));
-        assertEquals(Optional.empty(), otherModel.find(gc("conv-alice"), task, otherModel.keyFor(MEMBER, CHAPTER, task).orElseThrow()));
+        assertEquals(Optional.empty(), otherModel.find(gc("conv-alice"), task, otherModel.keyFor(MEMBER, CHAPTER, task, INPUT).orElseThrow()));
         var otherSplit = ChapterTask.filed(1, 0, "u1", "Intro", "1-4", "fedcba9876543210");
-        assertEquals(Optional.empty(), cache.find(gc("conv-alice"), task, cache.keyFor(MEMBER, otherSplit, task).orElseThrow()));
+        assertEquals(Optional.empty(), cache.find(gc("conv-alice"), task, cache.keyFor(MEMBER, otherSplit, task, INPUT).orElseThrow()));
     }
 
     @Test
     @DisplayName("a GROUP or HUMAN member, an unknown producer or a chapter without a split hash has no key")
     void noKey() {
         TaskItem task = task(ROOT_ALICE, "Summarize");
-        assertTrue(cache.keyFor(new GroupMember("g", "G", 1, null, MemberType.GROUP), CHAPTER, task).isEmpty());
-        assertTrue(cache.keyFor(new GroupMember("h", "H", 1, null, MemberType.HUMAN), CHAPTER, task).isEmpty());
-        assertTrue(new ChapterSummaryCache(() -> store, id -> Optional.empty()).keyFor(MEMBER, CHAPTER, task).isEmpty());
-        assertTrue(cache.keyFor(MEMBER, ChapterTask.filed(1, 0, "u1", "Intro", "1-4", null), task).isEmpty());
+        assertTrue(cache.keyFor(new GroupMember("g", "G", 1, null, MemberType.GROUP), CHAPTER, task, INPUT).isEmpty());
+        assertTrue(cache.keyFor(new GroupMember("h", "H", 1, null, MemberType.HUMAN), CHAPTER, task, INPUT).isEmpty());
+        assertTrue(new ChapterSummaryCache(() -> store, id -> Optional.empty()).keyFor(MEMBER, CHAPTER, task, INPUT).isEmpty());
+        assertTrue(cache.keyFor(MEMBER, ChapterTask.filed(1, 0, "u1", "Intro", "1-4", null), task, INPUT).isEmpty());
     }
 
     @Test
@@ -124,7 +125,7 @@ class ChapterSummaryCacheTest {
         when(broken.storeDerived(any(), any(), any(), any(), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("cap"));
         var failing = new ChapterSummaryCache(() -> broken, id -> Optional.of(new ChapterSummaryCache.Producer(2, "openai/gpt-4o")));
         TaskItem task = task(ROOT_ALICE, "Summarize");
-        SummaryCacheKey key = failing.keyFor(MEMBER, CHAPTER, task).orElseThrow();
+        SummaryCacheKey key = failing.keyFor(MEMBER, CHAPTER, task, INPUT).orElseThrow();
 
         assertEquals(Optional.empty(), failing.find(gc("conv-alice"), task, key));
         assertDoesNotThrow(() -> failing.store(gc("conv-alice"), task, key, "text"));

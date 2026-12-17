@@ -803,6 +803,11 @@ class PhaseExecutionEngineTest {
         int u1 = input.indexOf("[u1 'Intro', p.1–4]");
         int u2 = input.indexOf("[u2 'Risks', p.5–8]");
         assertTrue(u1 >= 0 && u2 > u1, "the chapters in document order:\n" + input);
+        // Each chapter's summary sits under its own heading, before the next one.
+        int intro = input.indexOf("Intro summary", u1);
+        int risks = input.indexOf("Risks summary", u2);
+        assertTrue(intro > u1 && intro < u2, "the Intro summary between its heading and the next:\n" + input);
+        assertTrue(risks > u2, "the Risks summary after its heading:\n" + input);
         assertFalse(input.contains("rendered-input"), "the ordered merge replaces the default synthesis prompt:\n" + input);
     }
 

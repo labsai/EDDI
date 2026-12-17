@@ -46,16 +46,18 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -200,17 +202,29 @@ class TaskForceEngineOrderedMergeTest {
             var gc = discussion(GC_ID);
             var config = group(split(null, null, null, null));
 
-            // Later chapters finish first: the turn of the chapter starting on page p
-            // sleeps longer the earlier p is.
+            // The first chapter is held until the last one has returned, so the
+            // completion order is forced, not left to timing. The first and the last
+            // chapter go to different takers (round-robin over more than one), so the
+            // hold cannot block the chapter it waits for.
+            var lastDone = new CountDownLatch(1);
+            List<String> completed = Collections.synchronizedList(new ArrayList<>());
             run(engine, gc, config, MemberFailurePolicy.SKIP, (member, g, parts) -> {
-                int firstPage = Integer.parseInt(parts.getFirst().pages().split("-")[0]);
-                Thread.sleep((30L - firstPage) * 8);
+                String pages = parts.getFirst().pages();
+                if (pages.equals("1-4")) {
+                    assertTrue(lastDone.await(30, TimeUnit.SECONDS), "the last chapter never finished");
+                }
+                completed.add(summaryOf(parts));
+                if (pages.equals("21-24")) {
+                    lastDone.countDown();
+                }
                 return result(member, summaryOf(parts));
             });
 
             List<String> documentOrder = List.of("Summary of pages 1-4", "Summary of pages 5-8", "Summary of pages 9-12", "Summary of pages 13-16",
                     "Summary of pages 17-20", "Summary of pages 21-24");
-            assertNotEquals(documentOrder, resultOrder(gc), "the members must finish out of document order for this test to mean anything");
+            assertEquals(documentOrder.size(), completed.size());
+            assertTrue(completed.indexOf(documentOrder.getFirst()) > completed.indexOf(documentOrder.getLast()),
+                    "the first chapter must finish after the last for this test to mean anything: " + completed);
 
             String prompt = ChapterResults.synthesisInput("default prompt", synthesisPhase(null), "Summarize the report", gc, config, null,
                     MODERATOR);

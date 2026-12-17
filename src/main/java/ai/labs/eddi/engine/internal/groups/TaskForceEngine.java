@@ -610,6 +610,10 @@ public class TaskForceEngine {
                         // WP 3.3: the task's chapter when the documentSplit filed it; null
                         // for any other task, which runs exactly as before.
                         final ChapterTask chapter = taskList.chapterOf(task.id());
+                        // The member's spend before a chapter's turn; NaN when not yet taken
+                        // or already charged. Read by the failure path below, so spend a
+                        // turn recorded before it threw still counts against the chapter.
+                        double spentBefore = Double.NaN;
                         try {
                             // A member that verifies is not asked to do a task whose own
                             // text does not verify for it. That is no failure of the member:
@@ -638,11 +642,16 @@ public class TaskForceEngine {
                             // on a first attempt: a rework (or a rejected approval) would get
                             // back the very result that was not accepted. Store I/O stays
                             // outside the task-list monitor.
+                            // The key covers the member's whole task input (the question,
+                            // dependency results and the task text), not the chapter text
+                            // alone: another discussion's question must not hit this entry.
+                            String taskInput = buildTaskExecutionInput(task, question, phase, gc, records);
                             SummaryCacheKey cacheKey = chapter != null && summaryCache != null
-                                    ? summaryCache.keyFor(member, chapter, task).orElse(null)
+                                    ? summaryCache.keyFor(member, chapter, task, taskInput).orElse(null)
                                     : null;
                             if (cacheKey != null && mayUseCachedResult(taskList, task)) {
                                 var cached = summaryCache.find(gc, task, cacheKey);
+                                Metrics.counter(cached.isPresent() ? METER_CHAPTER_CACHE_HIT : METER_CHAPTER_CACHE_MISS).increment();
                                 if (cached.isPresent()) {
                                     if (!completeFromCache(gc, task, chapter, member, cached.get(), cancellation,
                                             taskLevelHitl && phase.requiresApproval(), phaseIdx, phase)) {
@@ -675,10 +684,9 @@ public class TaskForceEngine {
                             // A task with file parts sends exactly those parts on its turn
                             // (and not the discussion-wide set); one without keeps today's
                             // call.
-                            String taskInput = buildTaskExecutionInput(task, question, phase, gc, records);
                             // WP 3.3: one member runs its tasks one after another, so what its
                             // ledger entries grew by during the turn is this chapter's cost.
-                            double spentBefore = chapter != null ? memberSpend(gc, member.agentId()) : 0.0;
+                            spentBefore = chapter != null ? memberSpend(gc, member.agentId()) : Double.NaN;
                             TranscriptEntry entry = task.attachments().isEmpty()
                                     ? memberTurnExecutor.executeAgentTurn(member, gc, taskInput, protocol, phaseIdx, phase, null, listener,
                                             cancellation)
@@ -702,6 +710,7 @@ public class TaskForceEngine {
                                 }
                                 if (chapter != null) {
                                     chargeChapter(gc, task, memberSpend(gc, member.agentId()) - spentBefore, unitPolicy, phaseIdx, phase);
+                                    spentBefore = Double.NaN;
                                 }
 
                                 // A member that was skipped (timed out, unavailable, paused
@@ -792,6 +801,13 @@ public class TaskForceEngine {
                                     recordTaskFailure(gc, config, task, member, e.getMessage(), phaseIdx, phase,
                                             chapter != null ? new ArrayList<>() : errors, e);
                                     if (chapter != null) {
+                                        // A turn that recorded its cost and then threw (ABORT) still
+                                        // spent it: charge the chapter before the retry is decided,
+                                        // or a capped chapter would get a second paid attempt.
+                                        if (!Double.isNaN(spentBefore)) {
+                                            chargeChapter(gc, task, memberSpend(gc, member.agentId()) - spentBefore, unitPolicy, phaseIdx, phase);
+                                            spentBefore = Double.NaN;
+                                        }
                                         decision = applyUnitFailure(gc, config, task, member, GAP_TURN_FAILED, unitPolicy, unitFailures, phaseIdx,
                                                 phase);
                                     }
@@ -1146,6 +1162,7 @@ public class TaskForceEngine {
         boolean reached = cap > 0 && spent >= cap;
         taskList.updateChapter(task.id(), c -> c.withSpent(spent, reached));
         if (reached && !before.capped()) {
+            Metrics.counter(METER_CHAPTER_CAPPED).increment();
             synchronized (gc.getTranscript()) {
                 gc.getTranscript().add(new TranscriptEntry("system", "System",
                         NOTE_CAPPED.formatted(before.label(), DocumentSplitEstimator.formatUsd(cap), DocumentSplitEstimator.formatUsd(spent)),
@@ -1179,6 +1196,7 @@ public class TaskForceEngine {
             if (other != null) {
                 taskList.reassignFailed(task.id(), other.agentId(), other.displayName() != null ? other.displayName() : other.agentId(), null);
                 taskList.updateChapter(task.id(), ChapterTask::withRetried);
+                Metrics.counter(METER_CHAPTER_RETRIED).increment();
                 synchronized (gc.getTranscript()) {
                     gc.getTranscript().add(new TranscriptEntry("system", "System",
                             NOTE_RETRIED.formatted(chapter.label(), PeerContentGuard.speaker(other.displayName()), why), phaseIdx, phase.name(),
@@ -1191,6 +1209,7 @@ public class TaskForceEngine {
                 ? "its cost reached documentSplit.maxCostPerUnit (" + DocumentSplitEstimator.formatUsd(policy.maxCostPerUnit()) + ")"
                 : why;
         taskList.updateChapter(task.id(), c -> c.withGap(reason));
+        Metrics.counter(METER_CHAPTER_GAP).increment();
         if (policy.onUnitFailure() == EffectiveDocumentSplit.UnitFailure.FAIL) {
             unitFailures.add(new GroupDiscussionException("Document split: chapter %s (pages %s) was not summarized — %s — and "
                     .formatted(chapter.label(), chapter.pages(), reason) + "documentSplit.onUnitFailure is FAIL"));
@@ -1511,6 +1530,11 @@ public class TaskForceEngine {
 
     /** Micrometer name of the counter of tasks VERIFY sent back for rework (E2). */
     static final String METER_TASK_REWORKS = "eddi.group.task.reworks";
+    static final String METER_CHAPTER_CACHE_HIT = "eddi.group.chapter.cache.hit";
+    static final String METER_CHAPTER_CACHE_MISS = "eddi.group.chapter.cache.miss";
+    static final String METER_CHAPTER_RETRIED = "eddi.group.chapter.retried";
+    static final String METER_CHAPTER_CAPPED = "eddi.group.chapter.capped";
+    static final String METER_CHAPTER_GAP = "eddi.group.chapter.gap";
 
     /**
      * Micrometer name of the counter of VERIFY verdicts that could not be parsed,
