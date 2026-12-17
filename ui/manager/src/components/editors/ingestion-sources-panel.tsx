@@ -88,6 +88,11 @@ const DEFAULT_SOURCE: IngestionSource = {
  * of the document. Only running, previewing, purging and reading history talk to
  * the backend directly, and only once the knowledge base has an id.
  */
+/** Website and sitemap sources are one kind: both crawl, keyed by URL (`IngestionSource.sameTypeAs`). */
+function typeFamily(type: string): string {
+  return type === "sitemap" ? "web" : type;
+}
+
 export function IngestionSourcesPanel({
   sources,
   onChange,
@@ -235,7 +240,7 @@ function SourceCard({
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmResetCursor, setConfirmResetCursor] = useState(false);
-  /** The type an upload source is about to become, while the operator confirms. */
+  /** The type a saved source is about to become, while the operator confirms. */
   const [pendingType, setPendingType] = useState<string | null>(null);
   const [preview, setPreview] = useState<IngestionReport | null>(null);
   // A preview describes the configuration it ran against. Once that changes, it is
@@ -262,7 +267,7 @@ function SourceCard({
   /** What a type starts with when a source is switched to it. */
   const switchTo = (next: string) => {
     if (next === "microsoft365Files" && !source.microsoft365Files) {
-      onChange({ type: next, microsoft365Files: { connection: "", site: "", driveName: "Documents" } });
+      onChange({ type: next, microsoft365Files: { driveName: "Documents" } });
       return;
     }
     onChange(
@@ -282,14 +287,16 @@ function SourceCard({
   };
 
   /**
-   * A saved upload source that stops being one loses its files: on save the
-   * backend deletes them and every vector they produced
-   * (`RagSourceIngestionService.discardRemovedSources`). Removing the source
-   * already asked first; switching its type did the same damage silently.
+   * A saved source whose type changes to another kind loses what it learned: on
+   * save the backend deletes every vector it produced, and an upload source's
+   * files with them (`RagSourceIngestionService.discardRemovedSources`,
+   * `IngestionSource.sameTypeAs`). Removing the source already asked first;
+   * switching its type did the same damage silently. Website and sitemap are one
+   * kind, so that switch keeps the pages and asks nothing.
    */
   const requestType = (next: string) => {
     if (next === currentType) return;
-    if (isUpload && source.id) {
+    if (source.id && typeFamily(next) !== typeFamily(currentType)) {
       setPendingType(next);
       return;
     }
@@ -1058,10 +1065,17 @@ function SourceCard({
             ? t("ragEditor.sources.switchTypeTitle", "Turn this into a website source?")
             : t("ragEditor.sources.switchTypeTitleOther", "Change this source's type?")
         }
-        description={t(
-          "ragEditor.sources.switchTypeDescription",
-          "When you save, this source's uploaded files and everything the knowledge base learned from them are deleted. This cannot be undone.",
-        )}
+        description={
+          isUpload
+            ? t(
+                "ragEditor.sources.switchTypeDescription",
+                "When you save, this source's uploaded files and everything the knowledge base learned from them are deleted. This cannot be undone.",
+              )
+            : t(
+                "ragEditor.sources.switchTypeDescriptionContent",
+                "When you save, everything the knowledge base learned from this source is deleted, and the new type starts from nothing. This cannot be undone.",
+              )
+        }
         confirmLabel={
           pendingType === "web"
             ? t("ragEditor.sources.switchTypeConfirm", "Switch to website")

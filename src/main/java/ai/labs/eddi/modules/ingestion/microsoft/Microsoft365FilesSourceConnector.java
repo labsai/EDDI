@@ -55,8 +55,17 @@ import java.util.regex.Pattern;
  * one run is read over several, and the framework stores a link only when
  * everything before it was recorded. A first run with {@code startFromLatest}
  * asks for {@code token=latest} and ingests only later changes. A link Graph no
- * longer accepts ({@code 410}, {@code resyncRequired}) is
- * {@link SourceError.CursorInvalid}: the framework lists the library again.
+ * longer accepts ({@code 410 Gone}, with {@code resyncChangesApplyDifferences}
+ * or {@code resyncChangesUploadDifferences}) is
+ * {@link SourceError.CursorInvalid}: the framework lists the library again,
+ * which is the comparison with local state Microsoft asks for.
+ *
+ * <p>
+ * {@code maxFiles} is checked at the end of a page, never in the middle of one:
+ * the run stops on the page where it reaches the limit, with that page
+ * checkpointed. Every run therefore gets at least one page further, whatever
+ * the page holds — files without a usable version, files that cannot be read
+ * and are downloaded again on every replay.
  *
  * <p>
  * The cursor is {@code {"v":1,"link":"https://graph.microsoft.com/..."}}. The
@@ -66,7 +75,8 @@ import java.util.regex.Pattern;
  * <ul>
  * <li>a file with a {@code file} facet and a readable extension is a document,
  * keyed by its item id (stable across renames and moves), versioned by its
- * {@code cTag}, which changes with the content only;</li>
+ * content: {@code file.hashes.quickXorHash}, else {@code cTag}, else
+ * {@code eTag} (see {@link #versionOf});</li>
  * <li>a {@code deleted} item the knowledge base holds is a {@code DELETE};</li>
  * <li>folders, files of other types and files over {@code maxFileBytes} are
  * skipped.</li>
@@ -74,9 +84,12 @@ import java.util.regex.Pattern;
  *
  * <h2>Content</h2>
  * <p>
- * {@code /content}, through {@link GraphClient#downloadContent}: Graph answers
- * with a redirect to a pre-authenticated download URL on another host, which is
- * fetched without the Graph token.
+ * {@code /content}, through {@link GraphClient#downloadContent}. Until
+ * 2027-04-01 Graph answers with a redirect to a pre-authenticated
+ * ({@code tempauth}) download URL, which is fetched without the Graph token.
+ * From then on Graph returns the content on the same request, as it already
+ * does for an app a tenant opted in with
+ * {@code Set-SPOTenantPreAuthSettings -UseGraphUrlIsEnabled}.
  *
  * <h2>Permissions</h2>
  * <p>
@@ -200,9 +213,8 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         // absence must mean nothing.
         boolean listsEverything = fromNothing && !fromLatest;
 
-        // Files to download, not files seen: a replayed page whose files are all
-        // unchanged costs nothing and must not count, or a limit smaller than a page
-        // would stop on the same page for ever.
+        // Files to download, not files seen: a page whose files are all unchanged costs
+        // nothing and must not count.
         int toRead = 0;
         while (true) {
             if (context.isCancelled()) {
@@ -214,17 +226,13 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
             JsonNode page = get(source, driveId, "sharepoint.delta", link);
             for (JsonNode item : page.path("value")) {
                 // Each stop below is mid-page: the page gets no checkpoint and is replayed
-                // next run, where what was recorded comes back unchanged by cTag.
+                // next run, where what was recorded comes back unchanged by its version.
                 if (context.isCancelled()) {
                     return new DiscoveryResult(StopReason.CANCELLED, Coverage.PARTIAL, null, null);
                 }
                 if (Instant.now().isAfter(context.deadline())) {
                     // Per item, because each one is downloaded and embedded before the next.
                     return new DiscoveryResult(StopReason.TIME_LIMIT, Coverage.PARTIAL, null, null);
-                }
-                if (toRead >= config.maxFilesOrDefault()) {
-                    return new DiscoveryResult(StopReason.PAGE_LIMIT, Coverage.PARTIAL,
-                            "maxFiles (" + config.maxFilesOrDefault() + ") reached", null);
                 }
                 if (handle(context, item, config)) {
                     toRead++;
@@ -234,6 +242,13 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
             String delta = page.path("@odata.deltaLink").asText(null);
             if (next != null && !next.isBlank()) {
                 context.checkpoint(cursorOf(next));
+                if (toRead >= config.maxFilesOrDefault()) {
+                    // At a page boundary only. Stopping mid-page replays that page next run,
+                    // and a page whose files all count again (no usable version, unreadable
+                    // formats downloaded every time) would stop at the same place for ever.
+                    return new DiscoveryResult(StopReason.PAGE_LIMIT, Coverage.PARTIAL,
+                            "maxFiles (" + config.maxFilesOrDefault() + ") reached", null);
+                }
                 link = next;
                 continue;
             }
@@ -292,12 +307,40 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         putIfText(hints, HINT_AUTHOR, item.path("lastModifiedBy").path("user").path("displayName"));
         String parent = parentPath(item.path("parentReference").path("path").asText(null));
         hints.put(HINT_PATH, parent == null ? name : parent + "/" + name);
-        // cTag moves with the content only; eTag also with a rename, which needs no
-        // re-embedding. Null when Graph sends none: then the content hash decides.
-        String cTag = item.path("cTag").asText(null);
-        boolean unchanged = cTag != null && context.knownVersion(id).map(known -> cTag.equals(known.versionToken())).orElse(false);
-        context.accept(WorkItem.upsert(id, cTag, context.partition(), hints));
+        String version = versionOf(item);
+        boolean unchanged = version != null && context.knownVersion(id).map(known -> version.equals(known.versionToken())).orElse(false);
+        context.accept(WorkItem.upsert(id, version, context.partition(), hints));
         return !unchanged;
+    }
+
+    /**
+     * What decides whether a file changed, known before it is downloaded.
+     *
+     * <p>
+     * Microsoft's pages disagree on whether {@code delta} returns {@code cTag} for
+     * a SharePoint library: the delta reference says it is omitted on OneDrive for
+     * Business, the scan guidance says to use it. Without a version every file of
+     * every listing would be downloaded again. So the content hash comes first —
+     * {@code quickXorHash}, the one hash Microsoft guarantees on business drives —
+     * then {@code cTag}, which moves with the content only, then {@code eTag},
+     * which also moves with a rename: a renamed file is downloaded once more, and
+     * the hash of its text then finds nothing to re-embed. The prefixes keep the
+     * three apart, so a file whose answer changes kind is read once, never mistaken
+     * for unchanged.
+     *
+     * @return null when the item carries none of them
+     */
+    static String versionOf(JsonNode item) {
+        String hash = item.path("file").path("hashes").path("quickXorHash").asText(null);
+        if (hash != null && !hash.isBlank()) {
+            return "qxh:" + hash;
+        }
+        String cTag = item.path("cTag").asText(null);
+        if (cTag != null && !cTag.isBlank()) {
+            return cTag;
+        }
+        String eTag = item.path("eTag").asText(null);
+        return eTag == null || eTag.isBlank() ? null : "etag:" + eTag;
     }
 
     private static void putIfText(Map<String, String> hints, String key, JsonNode value) {

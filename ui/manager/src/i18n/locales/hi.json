@@ -2528,6 +2528,8 @@
       "sitemapUrlsSitemapHint": "आवश्यक, अल्पविराम से अलग। साइट पहले साइटमैप का ओरिजिन है; robots.txt के साइटमैप और साइटमैप इंडेक्स भी पढ़े जाते हैं",
       "switchTypeTitleOther": "इस स्रोत का प्रकार बदलें?",
       "switchTypeConfirmOther": "प्रकार बदलें",
+
+      "switchTypeDescriptionContent": "सहेजने पर, नॉलेज बेस ने इस स्रोत से जो कुछ सीखा है वह सब हटा दिया जाता है, और नया प्रकार शुरू से शुरू होता है। इसे पूर्ववत नहीं किया जा सकता।",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Microsoft Graph के ज़रिए SharePoint दस्तावेज़ लाइब्रेरी पढ़ें, फिर केवल बदलाव",
       "sharePointConnection": "कनेक्शन",

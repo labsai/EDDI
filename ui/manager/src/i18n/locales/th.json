@@ -2528,6 +2528,8 @@
       "sitemapUrlsSitemapHint": "จำเป็น คั่นด้วยจุลภาค เว็บไซต์คือต้นทางของแผนผังแรก และจะอ่านแผนผังใน robots.txt และดัชนีแผนผังด้วย",
       "switchTypeTitleOther": "เปลี่ยนประเภทของแหล่งนี้หรือไม่",
       "switchTypeConfirmOther": "เปลี่ยนประเภท",
+
+      "switchTypeDescriptionContent": "เมื่อบันทึก ทุกอย่างที่ฐานความรู้เรียนรู้จากแหล่งนี้จะถูกลบ และประเภทใหม่จะเริ่มต้นใหม่ทั้งหมด การดำเนินการนี้ไม่สามารถย้อนกลับได้",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "อ่านไลบรารีเอกสาร SharePoint ผ่าน Microsoft Graph จากนั้นอ่านเฉพาะส่วนที่เปลี่ยน",
       "sharePointConnection": "การเชื่อมต่อ",

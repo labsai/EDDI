@@ -166,9 +166,18 @@ public class IngestionSource {
      * what the first ingested still belongs to the second. A change of type — a
      * website replaced by a Drive folder under the same id — is a different source,
      * and what the old one put into the knowledge base has to go.
+     *
+     * <p>
+     * {@code web} and {@code sitemap} are one kind: both are the crawler, keyed by
+     * the page's URL, so a website source narrowed to its sitemaps keeps every page
+     * it already holds instead of paying to crawl and embed them all again.
      */
     public boolean sameTypeAs(IngestionSource other) {
-        return other != null && Objects.equals(typeOrDefault(), other.typeOrDefault());
+        return other != null && Objects.equals(family(typeOrDefault()), family(other.typeOrDefault()));
+    }
+
+    private static String family(String type) {
+        return TYPE_SITEMAP.equals(type) ? TYPE_WEB : type;
     }
 
     public String typeOrDefault() {
@@ -869,7 +878,7 @@ public class IngestionSource {
         }
 
         public String driveNameOrDefault() {
-            return driveName == null ? "Documents" : driveName;
+            return driveName == null || driveName.isBlank() ? "Documents" : driveName.strip();
         }
 
         public int maxFilesOrDefault() {

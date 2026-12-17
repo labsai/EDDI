@@ -2556,6 +2556,8 @@
       "sitemapUrlsSitemapHint": "Obrigatório, separados por vírgulas. O site é a origem do primeiro mapa; os mapas do robots.txt e os índices também são lidos",
       "switchTypeTitleOther": "Alterar o tipo desta fonte?",
       "switchTypeConfirmOther": "Alterar tipo",
+
+      "switchTypeDescriptionContent": "Ao salvar, tudo o que a base de conhecimento aprendeu com esta fonte é excluído, e o novo tipo começa do zero. Isso não pode ser desfeito.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Ler uma biblioteca de documentos do SharePoint pelo Microsoft Graph e depois apenas o que mudar",
       "sharePointConnection": "Conexão",

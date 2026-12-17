@@ -160,6 +160,8 @@ describe("RAG SharePoint source", () => {
     expect(screen.queryByTestId("ingestion-source-0-reset-cursor")).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId("ingestion-source-0-type-sharepoint"));
+    expect(screen.queryByTestId("ingestion-source-0-sharepoint-connection")).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Change type" }));
     await user.type(await screen.findByTestId("ingestion-source-0-sharepoint-connection"), "graph-app");
     await user.click(screen.getByTestId("save-btn"));
 
@@ -168,5 +170,17 @@ describe("RAG SharePoint source", () => {
     expect(source?.type).toBe("microsoft365Files");
     expect(source?.microsoft365Files?.driveName).toBe("Documents");
     expect(source?.microsoft365Files?.connection).toBe("graph-app");
+  });
+
+  it("switches a website source to a sitemap without asking, because the pages it holds are kept", async () => {
+    const user = userEvent.setup();
+    renderRagPage();
+    await openTheSource(user);
+    await waitFor(() => expect(screen.getByTestId("ingestion-source-0-start-url")).toBeInTheDocument());
+
+    await user.click(screen.getByTestId("ingestion-source-0-type-sitemap"));
+
+    expect(await screen.findByTestId("ingestion-source-0-sitemap-urls")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change type" })).not.toBeInTheDocument();
   });
 });

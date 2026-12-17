@@ -2528,6 +2528,8 @@
       "sitemapUrlsSitemapHint": "必填，用逗号分隔。站点为第一个站点地图的源；robots.txt 中的站点地图和站点地图索引也会读取",
       "switchTypeTitleOther": "要更改此来源的类型吗？",
       "switchTypeConfirmOther": "更改类型",
+
+      "switchTypeDescriptionContent": "保存后，知识库从此来源学到的所有内容都会被删除，新类型将从头开始。此操作无法撤销。",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "通过 Microsoft Graph 读取 SharePoint 文档库，之后只读取变化的内容",
       "sharePointConnection": "连接",

@@ -119,4 +119,25 @@ class Microsoft365FilesSourceValidationTest {
         assertTrue(sharepoint.sameTypeAs(source(block -> block.setSite("x.sharepoint.com"))));
         assertFalse(sharepoint.sameTypeAs(null));
     }
+
+    @Test
+    void webAndSitemapAreOneKindOfSource() {
+        var web = new IngestionSource();
+        var sitemap = new IngestionSource();
+        sitemap.setType(IngestionSource.TYPE_SITEMAP);
+        var upload = new IngestionSource();
+        upload.setType(IngestionSource.TYPE_UPLOAD);
+        assertTrue(web.sameTypeAs(sitemap), "a website narrowed to its sitemaps keeps the pages it holds");
+        assertTrue(sitemap.sameTypeAs(web));
+        assertFalse(sitemap.sameTypeAs(upload));
+    }
+
+    @Test
+    void theLibraryNameIsTrimmed() {
+        var block = new IngestionSource.Microsoft365FilesSource();
+        block.setDriveName(" Policies ");
+        assertEquals("Policies", block.driveNameOrDefault());
+        block.setDriveName("  ");
+        assertEquals("Documents", block.driveNameOrDefault());
+    }
 }

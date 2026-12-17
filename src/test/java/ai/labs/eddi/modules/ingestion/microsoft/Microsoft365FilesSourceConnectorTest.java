@@ -265,8 +265,8 @@ class Microsoft365FilesSourceConnectorTest {
         }
 
         @Test
-        @DisplayName("maxFiles stops mid-page, partial, with no checkpoint past what was not handed over")
-        void maxFilesStopsPartial() throws Exception {
+        @DisplayName("maxFiles stops at the end of the page that reaches it, checkpointed, so every run gets further")
+        void maxFilesStopsAtAPageBoundary() throws Exception {
             var block = byDrive();
             block.setMaxFiles(1);
             when(graph.getJson(any(), eq(DELTA))).thenReturn(json(page(NEXT, false,
@@ -278,8 +278,62 @@ class Microsoft365FilesSourceConnectorTest {
             assertEquals(StopReason.PAGE_LIMIT, result.stopReason());
             assertEquals(Coverage.PARTIAL, result.coverage());
             assertNull(result.nextCursor());
-            assertTrue(context.checkpoints.isEmpty());
-            assertEquals(1, context.accepted.size());
+            assertEquals(List.of("i1", "i2"), context.accepted.stream().map(WorkItem::documentId).toList(),
+                    "the page is finished, not replayed");
+            assertEquals(1, context.checkpoints.size());
+            assertEquals(NEXT, JSON.readTree(context.checkpoints.getFirst()).path("link").asText());
+            verify(graph, never()).getJson(any(), eq(NEXT));
+        }
+
+        @Test
+        @DisplayName("a page of files that all count again cannot stall the run: the next run starts past it")
+        void aPageOfFilesThatAlwaysCountDoesNotStall() throws Exception {
+            var block = byDrive();
+            block.setMaxFiles(1);
+            String noVersion = "{'id':'i1','name':'a.txt','size':1,'file':{'mimeType':'text/plain'}}";
+            String noVersion2 = "{'id':'i2','name':'b.txt','size':1,'file':{'mimeType':'text/plain'}}";
+            when(graph.getJson(any(), eq(DELTA))).thenReturn(json(page(NEXT, false, noVersion, noVersion2)));
+            var first = new Recording(source(block), null);
+            connector.discover(first);
+            assertNull(first.accepted.getFirst().versionToken());
+
+            when(graph.getJson(any(), eq(NEXT))).thenReturn(json(page(DELTA_LINK, true, file("i3", "c.txt", "c3", 1))));
+            var second = new Recording(source(block), first.checkpoints.getLast());
+            DiscoveryResult result = connector.discover(second);
+
+            assertEquals(List.of("i3"), second.accepted.stream().map(WorkItem::documentId).toList());
+            assertEquals(StopReason.COMPLETED, result.stopReason());
+        }
+
+        @Test
+        @DisplayName("without a cTag the content hash versions a file, so a re-listing of an ingested library downloads nothing")
+        void quickXorHashVersionsWhenDeltaOmitsTheCTag() throws Exception {
+            var block = byDrive();
+            block.setMaxFiles(1);
+            String a = "{'id':'i1','name':'a.txt','size':1,'file':{'mimeType':'text/plain','hashes':{'quickXorHash':'h1'}}}";
+            String b = "{'id':'i2','name':'b.txt','size':1,'file':{'mimeType':'text/plain','hashes':{'quickXorHash':'h1'}}}";
+            String c = "{'id':'i3','name':'c.txt','size':1,'file':{'mimeType':'text/plain','hashes':{'quickXorHash':'h1'}}}";
+            when(graph.getJson(any(), eq(DELTA))).thenReturn(json(page(NEXT, false, a, b)));
+            when(graph.getJson(any(), eq(NEXT))).thenReturn(json(page(DELTA_LINK, true, c)));
+            var context = new Recording(source(block), null);
+            context.known.addAll(List.of("i1", "i2", "i3"));
+            context.knownToken = "qxh:h1";
+
+            DiscoveryResult result = connector.discover(context);
+
+            assertEquals(StopReason.COMPLETED, result.stopReason(), "no file changed, so maxFiles is never reached");
+            assertEquals(Coverage.FULL_LISTING, result.coverage(), "one run lists the whole library, so absence is reconciled");
+            assertEquals("qxh:h1", context.accepted.getFirst().versionToken());
+        }
+
+        @Test
+        @DisplayName("the version is the content hash, else the cTag, else the eTag, each kept apart by its prefix")
+        void versionPrefersTheContentHash() {
+            assertEquals("qxh:h", Microsoft365FilesSourceConnector.versionOf(
+                    json("{'cTag':'c','eTag':'e','file':{'hashes':{'quickXorHash':'h'}}}")));
+            assertEquals("c", Microsoft365FilesSourceConnector.versionOf(json("{'cTag':'c','eTag':'e','file':{}}")));
+            assertEquals("etag:e", Microsoft365FilesSourceConnector.versionOf(json("{'eTag':'e','file':{}}")));
+            assertNull(Microsoft365FilesSourceConnector.versionOf(json("{'file':{}}")));
         }
 
         @Test
@@ -386,7 +440,7 @@ class Microsoft365FilesSourceConnectorTest {
             var block = new IngestionSource.Microsoft365FilesSource();
             block.setConnection("graph-app");
             block.setSite("contoso.sharepoint.com:/sites/HR Team");
-            block.setDriveName("Policies");
+            block.setDriveName(" Policies ");
             when(graph.getJson(any(), eq("/sites/contoso.sharepoint.com:/sites/HR%20Team?$select=id"))).thenReturn(json("{'id':'site,1,2'}"));
             when(graph.getJson(any(), eq("/sites/site,1,2/drives?$select=id,name")))
                     .thenReturn(json("{'value':[{'id':'b!x','name':'Documents'},{'id':'b!y','name':'policies'}]}"));

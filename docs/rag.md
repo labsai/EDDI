@@ -914,7 +914,7 @@ resume from Graph's change feed and read only what changed.
 | `driveName` | `Documents` | The library on `site`, matched case-insensitively. Looked up on every run, so a renamed library is found again and a deleted one fails the run. The default library's name is localized (`Dokumente`, `Documentos`, …), so name it in a tenant that is not in English |
 | `driveId` | — | The library's drive id (`b!…`) instead of `site`. Needed when the grant does not reach the site (below) |
 | `startFromLatest` | `false` | A source that has never ingested anything starts from Graph's `token=latest`, so only files changed from then on are ingested. Once it holds documents, a missing cursor (a reset, an expired link, a resync) always lists the library in full, so no change is skipped |
-| `maxFiles` | `2000` | Files one run downloads at most; files unchanged since the last run do not count. A larger library is read over several runs, each resuming where the last stopped |
+| `maxFiles` | `2000` | Files one run downloads; files unchanged since the last run do not count. Checked at the end of each delta page, so a run finishes the page on which it reaches the limit and may read up to one page more. A larger library is read over several runs, each resuming where the last stopped |
 | `maxFileBytes` | `25 MB` | A larger file is skipped without being downloaded. At most 50 MB |
 | `captureAcl` | — | Refused when `true`: per-document access control is not built yet (below) |
 
@@ -923,10 +923,13 @@ permission, then grant it `read` on exactly what the knowledge base should hold.
 grants nothing.
 
 - **`Sites.Selected`, per site.** An administrator posts a `read` permission for the app to
-  `/sites/{site-id}/permissions`. Use `site` plus `driveName`.
+  `/sites/{site-id}/permissions` (the body names the app in `grantedToIdentities`). The caller of
+  that request needs `Sites.FullControl.All`; EDDI's app never does. Use `site` plus `driveName`.
 - **`Lists.SelectedOperations.Selected`, per library.** This is narrower, and it fits one knowledge base
   per library. An administrator posts a `read` permission for the app to
-  `/sites/{site-id}/lists/{list-id}/permissions`. The app cannot read the site itself under this grant,
+  `/sites/{site-id}/lists/{list-id}/permissions` (the body names the app in `grantedToV2`). Microsoft's
+  pages differ on what the caller of that request needs: the selected-permissions overview says
+  `Sites.FullControl.All`, the list permission reference `Sites.ReadWrite.All`. The app cannot read the site itself under this grant,
   so give the library's `driveId` (`GET /sites/{site-id}/lists/{list-id}/drive` returns it) rather
   than `site`. A grant below site level breaks permission inheritance on that library.
 
@@ -941,37 +944,55 @@ names both grants.
   each page's `@odata.nextLink` is stored as a checkpoint once its files are recorded, and the final
   `@odata.deltaLink` is where the next run resumes. See
   [how the framework treats a cursor](#source-connectors-for-contributors).
-  - An expired link (`410`, `resyncRequired`) lists the library again in the same run.
+  - An expired link (`410 Gone`, `resyncChangesApplyDifferences` or
+    `resyncChangesUploadDifferences`) lists the library again in the same run. Graph's answer carries a
+    fresh starting link; starting from the library's root again is the same thing.
   - Every `fullResyncEveryDays` a run lists the library in full, which is the run that removes files
     the change feed failed to report.
 - **What is ingested.**
   - Files whose extension is one of the [readable formats](#what-can-be-read), keyed by Graph's item
     id, which survives renames and moves.
-  - A file is re-read only when its `cTag` changes, which happens with the content. A rename changes
-    the `eTag` only, so it costs nothing.
+  - A file is downloaded again only when its version changes: its `quickXorHash` (the one content
+    hash Microsoft guarantees on business drives), else its `cTag`, which moves with the content only,
+    else its `eTag`, which also moves with a rename. Microsoft's pages disagree on whether `delta`
+    returns `cTag` for a SharePoint library (the delta reference says it is omitted, the scan
+    guidance says to use it), which is why the hash comes first. A file downloaded again whose text
+    did not change is not re-embedded: the hash of its text decides.
   - A `deleted` item removes the document's chunks at once.
   - Folders, other formats and files over `maxFileBytes` are skipped. A file the knowledge base holds
     that turns into one of those (renamed to another format, or grown past the limit) has its chunks
     removed.
-- **Content.** `/content` answers with a redirect to a pre-authenticated download URL on another
-  host. EDDI follows that one hop without the Graph token, over https only, under the same outbound
-  SSRF policy and size cap.
-- **Citations** link to the file's `webUrl`. Each chunk also carries the library path, when Graph
-  reports it, the last editor, and the modification time.
+- **Content.** Until 2027-04-01, `/content` answers with a redirect to a pre-authenticated
+  (`tempauth`) download URL on another host. EDDI follows that one hop without the Graph token, over
+  https only, under the same outbound SSRF policy and size cap. Microsoft retires these URLs from
+  2027-04-01: `/content` then returns the file itself, which EDDI already accepts, with the same
+  download deadline. A tenant can switch an app to the new behaviour now with
+  `Set-SPOTenantPreAuthSettings -UseGraphUrlIsEnabled $true -UseGraphUrlAppsList "<app id>"`, which
+  is the way to test it before the date. The Graph token is never sent to the download host: a host
+  that asks for a credential fails the document with a message that names the retirement.
+  - A download URL that answers `404` or `410` after Graph has just listed the file is retried by
+    the next run, with the cursor held. A `404` from Graph itself means the file is gone.
+- **Citations** link to the file's `webUrl`. Each chunk also carries the last editor and the
+  modification time. `delta` never reports an item's folder path, so the stored path is the file
+  name.
 - **Every call** carries the decorated `User-Agent` (`ISV|<company>|EDDI/<version>`), because
   SharePoint deprioritises undecorated traffic.
 - **Throttling.**
   - On Graph's own calls, `429` and `503` are retried after `Retry-After` within a capped budget.
     Throttling that outlasts the budget during listing ends the run, with the cursor at its last
     checkpoint.
-  - A throttled download is not retried. That document fails for this run and the cursor holds
-    before it, so the next run tries it again.
+  - A throttled download stops the run: Microsoft asks that a client pause every request after a
+    `429` or `503`. The cursor holds before that document, so the next run tries it again.
   - A download may take 30 seconds plus one second per 256 KB of `maxFileBytes`.
 
 **Not in this version.**
 
-- **Folder scope.** The whole library is read. On SharePoint, `delta` is offered on a library's root
-  only and does not report item paths, so scoping needs a folder index.
+- **Folder scope.** The whole library is read. Graph documents `delta` on a drive's root only, and
+  it does not report item paths, so scoping needs a folder index.
+- **Absence across runs.** A full listing reconciles deletions by absence only when it finishes
+  within one run. A library whose first listing spans several runs relies on the change feed's own
+  deletions until a full resync fits one run; with a version on every file, a re-listing of an
+  ingested library downloads nothing, so it usually does.
 - **Per-user OneDrive.** This needs per-user grants, which phase A adds.
 - **`captureAcl`.** Retrieval does not yet respect each file's sharing. Seeing sharing changes in the
   change feed needs a far broader permission than the Selected scopes (Microsoft's `delta` page lists
@@ -981,7 +1002,11 @@ names both grants.
   documented opt-in.
 
 **Not verified against a live tenant.** These are tested against recorded Graph responses only:
-- delta and `/content` under `Sites.Selected` and `Lists.SelectedOperations.Selected`;
+- delta and `/content` under `Sites.Selected` and `Lists.SelectedOperations.Selected` (Microsoft's
+  permission tables for both list only the tenant-wide scopes);
+- which version fields `delta` returns for a library (`quickXorHash`, `cTag`, `eTag`);
+- `/content` answering 200 directly for an app opted in with `UseGraphUrlIsEnabled`;
+- whether deleting a folder reports each file in it as deleted (a full resync removes them if not);
 - the CDN host of the download redirect passing the outbound policy;
 - site and drive ids sent unencoded in paths;
 - the size of a real library's delta pages;

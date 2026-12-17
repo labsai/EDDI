@@ -2528,6 +2528,8 @@
       "sitemapUrlsSitemapHint": "Erforderlich, durch Kommas getrennt. Die Website ist der Ursprung der ersten Sitemap; Sitemaps aus robots.txt und Sitemap-Indizes werden ebenfalls gelesen",
       "switchTypeTitleOther": "Typ dieser Quelle ändern?",
       "switchTypeConfirmOther": "Typ ändern",
+
+      "switchTypeDescriptionContent": "Beim Speichern wird alles gelöscht, was die Wissensbasis aus dieser Quelle gelernt hat, und der neue Typ beginnt von vorn. Das kann nicht rückgängig gemacht werden.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Eine SharePoint-Dokumentbibliothek über Microsoft Graph lesen, danach nur noch Änderungen",
       "sharePointConnection": "Verbindung",

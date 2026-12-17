@@ -2556,6 +2556,8 @@
       "sitemapUrlsSitemapHint": "Obligatoire, séparés par des virgules. Le site est l'origine du premier plan ; les plans de robots.txt et les index de plans sont aussi lus",
       "switchTypeTitleOther": "Changer le type de cette source ?",
       "switchTypeConfirmOther": "Changer le type",
+
+      "switchTypeDescriptionContent": "À l'enregistrement, tout ce que la base de connaissances a appris de cette source est supprimé, et le nouveau type repart de zéro. Cette action est irréversible.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Lire une bibliothèque de documents SharePoint via Microsoft Graph, puis seulement ce qui change",
       "sharePointConnection": "Connexion",

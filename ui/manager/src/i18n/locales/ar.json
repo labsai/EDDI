@@ -2640,6 +2640,8 @@
       "sitemapUrlsSitemapHint": "مطلوب، مفصولة بفواصل. الموقع هو أصل أول خريطة؛ تُقرأ أيضًا خرائط robots.txt وفهارس الخرائط",
       "switchTypeTitleOther": "تغيير نوع هذا المصدر؟",
       "switchTypeConfirmOther": "تغيير النوع",
+
+      "switchTypeDescriptionContent": "عند الحفظ، يُحذف كل ما تعلّمته قاعدة المعرفة من هذا المصدر، ويبدأ النوع الجديد من الصفر. لا يمكن التراجع عن ذلك.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "قراءة مكتبة مستندات SharePoint عبر Microsoft Graph، ثم ما يتغيّر فقط",
       "sharePointConnection": "الاتصال",

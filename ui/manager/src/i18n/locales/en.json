@@ -2610,6 +2610,8 @@
       "sitemapUrlsSitemapHint": "Required, comma separated. The site is the first sitemap's origin; robots.txt sitemaps and sitemap indexes are read too",
       "switchTypeTitleOther": "Change this source's type?",
       "switchTypeConfirmOther": "Change type",
+
+      "switchTypeDescriptionContent": "When you save, everything the knowledge base learned from this source is deleted, and the new type starts from nothing. This cannot be undone.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Read a SharePoint document library through Microsoft Graph, then only what changes",
       "sharePointConnection": "Connection",

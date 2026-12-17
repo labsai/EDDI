@@ -316,6 +316,8 @@ class GraphClientTest {
         @Test
         void goneIsAnInvalidCursor() throws Exception {
             assertEquals(GraphException.Kind.CURSOR_INVALID, failWith(410, "").kind());
+            assertTrue(GraphClient.isResyncCode("resyncChangesApplyDifferences"));
+            assertTrue(GraphClient.isResyncCode("resyncChangesUploadDifferences"));
         }
 
         @Test
@@ -441,21 +443,52 @@ class GraphClientTest {
         }
 
         @Test
-        void aGoneDownloadIsNotFoundAndAThrottledOneIsThrottled() throws Exception {
+        void aMissingDownloadUrlIsRetriedNextRunAndAThrottledOneIsThrottled() throws Exception {
             answer(redirect(CDN), bytes(404, null), redirect(CDN), bytes(429, null));
 
-            assertEquals(GraphException.Kind.NOT_FOUND, assertThrows(GraphException.class,
-                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024)).kind());
+            assertEquals(GraphException.Kind.SERVER, assertThrows(GraphException.class,
+                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024)).kind(),
+                    "Graph just said the file exists; a 404 of its download URL must not let the cursor pass it");
             assertEquals(GraphException.Kind.THROTTLED, assertThrows(GraphException.class,
                     () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024)).kind());
         }
 
         @Test
-        void aGoneDownloadUrlIsNotFoundNotAnInvalidCursor() throws Exception {
+        void aGoneDownloadUrlIsRetriedNotAnInvalidCursor() throws Exception {
             answer(redirect(CDN), bytes(410, null));
+
+            assertEquals(GraphException.Kind.SERVER, assertThrows(GraphException.class,
+                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024)).kind());
+        }
+
+        @Test
+        void aGoneFileIsNotFoundNotAnInvalidCursor() throws Exception {
+            answer(response(410, "{\"error\":{\"code\":\"itemNotFound\"}}", Map.of()));
 
             assertEquals(GraphException.Kind.NOT_FOUND, assertThrows(GraphException.class,
                     () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024)).kind());
+        }
+
+        @Test
+        void aDownloadHostThatWantsCredentialsNamesTheTempauthRetirement() throws Exception {
+            answer(redirect(CDN), bytes(401, null));
+
+            GraphException e = assertThrows(GraphException.class,
+                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024));
+            assertEquals(GraphException.Kind.POLICY, e.kind(), "not the connection's credential, which Graph just accepted");
+            assertTrue(e.getMessage().contains("2027-04-01"), e.getMessage());
+            assertNull(sent(2).get(1).headers().get("Authorization"));
+        }
+
+        @Test
+        void contentStraightFromGraphHasTheDownloadDeadline() throws Exception {
+            long cap = 25L * 1024 * 1024;
+            answer(bytes(200, new byte[]{1}));
+
+            client.downloadContent(call(), "/drives/d1/items/i1/content", cap);
+
+            assertEquals(Duration.ofSeconds(130), sent(1).get(0).timeoutOverride(),
+                    "from 2027-04-01 the bytes come on this request, not on a redirect");
         }
 
         @Test

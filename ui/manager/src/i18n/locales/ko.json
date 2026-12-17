@@ -2528,6 +2528,8 @@
       "sitemapUrlsSitemapHint": "필수, 쉼표로 구분. 사이트는 첫 번째 사이트맵의 오리진입니다. robots.txt의 사이트맵과 사이트맵 인덱스도 읽습니다",
       "switchTypeTitleOther": "이 소스의 유형을 변경할까요?",
       "switchTypeConfirmOther": "유형 변경",
+
+      "switchTypeDescriptionContent": "저장하면 지식 베이스가 이 소스에서 학습한 모든 내용이 삭제되고 새 유형은 처음부터 시작합니다. 이 작업은 되돌릴 수 없습니다.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Microsoft Graph로 SharePoint 문서 라이브러리를 읽고, 이후에는 변경된 내용만 읽습니다",
       "sharePointConnection": "연결",
