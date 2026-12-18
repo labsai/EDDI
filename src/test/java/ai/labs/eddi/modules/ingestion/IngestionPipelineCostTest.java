@@ -38,6 +38,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -123,7 +124,35 @@ class IngestionPipelineCostTest {
         }
     }
 
-    private IngestionPipeline pipeline(Texts connector) {
+    /**
+     * Lists its documents without content, so they are queued and the drain
+     * fetches, embeds and charges them — the path Drive and SharePoint take.
+     */
+    private static class Listed implements SourceConnector {
+        List<String> ids = List.of("a", "b");
+
+        @Override
+        public String type() {
+            return IngestionSource.TYPE_WEB;
+        }
+
+        @Override
+        public DiscoveryResult discover(DiscoveryContext context) {
+            for (String id : ids) {
+                context.accept(WorkItem.upsert(id, "v1", context.partition(), null));
+            }
+            return DiscoveryResult.of(StopReason.COMPLETED, Coverage.FULL_LISTING);
+        }
+
+        @Override
+        public SourceDocument fetch(WorkItem item, SourceContext context) {
+            String id = item.documentId();
+            return new SourceDocument(id, new Content.Text(BODY + " " + id), null, null, false,
+                    Map.of(SourceMetadataKeys.TITLE, id, SourceMetadataKeys.CITATION_URL, "doc:" + id));
+        }
+    }
+
+    private IngestionPipeline pipeline(SourceConnector connector) {
         return new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
                 new DocumentExtractors(List.of(new PlainTextExtractor())), modelFactory, storeFactory, meters);
     }
@@ -203,6 +232,21 @@ class IngestionPipelineCostTest {
         assertEquals(perDocument, stateStore.monthlySpend(key(), thisMonth()), 1e-6);
         assertTrue(report.tombstoningSkipped(), "a budget stop concludes nothing about deletions");
         assertEquals(1.0, meters.find("eddi.ingestion.budget.exhausted").tag("scope", "sourceMonthly").counter().count());
+    }
+
+    @Test
+    @DisplayName("a ceiling met in the drain, where queued documents are charged, is reported as BUDGET_EXHAUSTED")
+    void ceilingMetInTheDrainIsReported() {
+        double perDocument = costOfOneDocument();
+
+        IngestionReport report = pipeline(new Listed()).run(KB, knowledgeBase(), source(PRICE, perDocument * 1.5),
+                Mode.INGEST);
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), "a budget stop is not a failure");
+        assertEquals(1, report.documentsIngested());
+        assertTrue(embeddingStore.segmentsOf("b").isEmpty(), "b was not embedded, so not paid for");
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "b waits in the work table");
     }
 
     @Test
