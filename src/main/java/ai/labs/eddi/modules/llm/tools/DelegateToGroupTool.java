@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.attachments.AttachmentShareService.Refusal;
 import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -210,8 +211,10 @@ public class DelegateToGroupTool {
         };
         String result;
         try {
-            Callable<GroupConversation> work = launcher.prepare(target, instruction, userId, nextDepth, listener, handed,
-                    sourceConversationId);
+            // the discussion runs on its own thread: carry this turn's org binding across
+            // the hand-off
+            Callable<GroupConversation> work = OrgPropagation.wrap(
+                    launcher.prepare(target, instruction, userId, nextDepth, listener, handed, sourceConversationId));
             CompletableFuture<GroupConversation> future = new CompletableFuture<>();
             Thread.ofVirtual().name("delegate-to-group").start(() -> {
                 try {
@@ -232,9 +235,9 @@ public class DelegateToGroupTool {
                     "⚠️ Stopped waiting for the group discussion (groupConversationId: %s, status: IN_PROGRESS; wait limit %ds). "
                             + "It may still be running.");
         } catch (ExecutionException e) {
-            result = failedToStart(target, e.getCause(), vetted);
+            result = failedToStart(target, e.getCause(), vetted, startedId.get());
         } catch (RuntimeException e) {
-            result = failedToStart(target, e, vetted);
+            result = failedToStart(target, e, vetted, startedId.get());
         }
         return filesNote.isEmpty() ? result : filesNote + result;
     }
@@ -325,7 +328,17 @@ public class DelegateToGroupTool {
         return template.formatted(startedId, waitSeconds());
     }
 
-    private String failedToStart(String groupId, Throwable cause, List<ShareResult.Shared> vetted) {
+    private String failedToStart(String groupId, Throwable cause, List<ShareResult.Shared> vetted, String startedId) {
+        if (startedId != null) {
+            // The discussion exists (its start event fired after the file intake): give its
+            // id and
+            // status so the caller can find it, and do not claim the files were not handed
+            // on.
+            LOGGER.errorf("[DELEGATE-GROUP] Discussion '%s' of group '%s' failed after it started: %s", sanitize(startedId), sanitize(groupId),
+                    cause != null ? cause.getClass().getSimpleName() : "unknown");
+            return "⚠️ The group discussion %s failed after it started (groupConversationId: %s, status: FAILED). This is not the group's answer.%s"
+                    .formatted(startedId, startedId, vetted.isEmpty() ? "" : " Files may already have been handed to it.");
+        }
         String filesLost = vetted.isEmpty() ? "" : " No file was handed on.";
         if (cause instanceof GroupDepthExceededException) {
             return "⚠️ Maximum group depth reached — the discussion of group '%s' cannot be started from here.%s".formatted(groupId,

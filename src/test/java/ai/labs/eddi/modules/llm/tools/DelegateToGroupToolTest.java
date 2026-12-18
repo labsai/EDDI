@@ -61,6 +61,7 @@ class DelegateToGroupToolTest {
         int maxDepth = 3;
         Callable<GroupConversation> behaviour;
         GroupConversationState state = GroupConversationState.COMPLETED;
+        boolean fireStart = true;
 
         @Override
         public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
@@ -73,8 +74,10 @@ class DelegateToGroupToolTest {
             this.attachments = attachments;
             if (behaviour != null) {
                 return () -> {
-                    listener.onGroupStart(new GroupConversationEventSink.GroupStartEvent(GC_ID, groupId, question, "ROUND_TABLE", 1,
-                            List.of()));
+                    if (fireStart) {
+                        listener.onGroupStart(new GroupConversationEventSink.GroupStartEvent(GC_ID, groupId, question, "ROUND_TABLE", 1,
+                                List.of()));
+                    }
                     return behaviour.call();
                 };
             }
@@ -223,8 +226,16 @@ class DelegateToGroupToolTest {
     @DisplayName("a discussion that outlasts the wait: its id and status, and it keeps running")
     void timeoutReturnsIdAndStatus() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean interrupted = new java.util.concurrent.atomic.AtomicBoolean();
         launcher.behaviour = () -> {
-            release.await();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                interrupted.set(true);
+                throw e;
+            }
+            finished.countDown();
             return new GroupConversation();
         };
         var t = new DelegateToGroupTool(launcher, USER, SOURCE, config, 0, OWN_GROUP, null, TurnCounter.local(), null, 200);
@@ -235,11 +246,27 @@ class DelegateToGroupToolTest {
         } finally {
             release.countDown();
         }
+        assertTrue(finished.await(5, java.util.concurrent.TimeUnit.SECONDS), "the worker keeps running and completes after the wait gave up");
+        assertFalse(interrupted.get(), "the worker was not interrupted by the timeout");
+    }
+
+    @Test
+    @DisplayName("a discussion that fails after it started: its id and FAILED status, and no claim that files were not handed on")
+    void failureAfterStartKeepsId() {
+        launcher.behaviour = () -> {
+            throw new IllegalStateException("phase loop failed");
+        };
+        String result = tool().delegateToGroup(GROUP, "x");
+
+        assertTrue(result.contains("groupConversationId: " + GC_ID), result);
+        assertTrue(result.contains("status: FAILED"), result);
+        assertFalse(result.contains("No file was handed on"), result);
     }
 
     @Test
     @DisplayName("a refusal raised by the start (depth) becomes refusal text")
     void startRefusalBecomesText() {
+        launcher.fireStart = false; // a refusal is raised before the start event
         launcher.behaviour = () -> {
             throw new GroupDepthExceededException("Maximum group discussion depth (3) exceeded");
         };
@@ -257,7 +284,7 @@ class DelegateToGroupToolTest {
 
     // --- Files ---
 
-    private ConversationMemory memoryWithReport(InMemoryAttachmentStore store) {
+    private ConversationMemory memoryWithReport() {
         var memory = new ConversationMemory(SOURCE, "agent-a", 1, USER);
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
                 List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
@@ -300,7 +327,7 @@ class DelegateToGroupToolTest {
     @DisplayName("through the real binder: the vetted file is granted to the discussion, held by it, and recorded as delivered")
     void realBinderTakesTheVettedFile() {
         var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE);
-        var memory = memoryWithReport(store);
+        var memory = memoryWithReport();
         var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy(5, 3, 0));
         var t = new DelegateToGroupTool(binderLauncher(store, SOURCE), USER, SOURCE, config, 0, OWN_GROUP, null, TurnCounter.local(), binding,
                 5_000);
@@ -317,7 +344,7 @@ class DelegateToGroupToolTest {
     @DisplayName("through the real binder: a reference the start's source cannot read is dropped, and the model is told it did not arrive")
     void realBinderDropIsReported() {
         var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE);
-        var memory = memoryWithReport(store);
+        var memory = memoryWithReport();
         var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy(5, 3, 0));
         var t = new DelegateToGroupTool(binderLauncher(store, "dddddddddddddddddddddddd"), USER, SOURCE, config, 0, OWN_GROUP, null,
                 TurnCounter.local(), binding, 5_000);
@@ -342,7 +369,7 @@ class DelegateToGroupToolTest {
     @DisplayName("a named file: handed to the start as the stored reference the listing holds, with the bound source; recorded once delivered")
     void namedFileHandedOn() {
         var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE);
-        var memory = memoryWithReport(store);
+        var memory = memoryWithReport();
         var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy(5, 3, 0));
 
         String result = tool((id, user) -> true, 0, binding).delegate(GROUP, "x", List.of("report.pdf"));
@@ -360,7 +387,7 @@ class DelegateToGroupToolTest {
     void refOrForeignNameNotHandedOn() {
         var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE).put(
                 "9999999999999999aaaaaaaa", "secret.pdf", "application/pdf", 10, "dddddddddddddddddddddddd");
-        var memory = memoryWithReport(store);
+        var memory = memoryWithReport();
         var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy(5, 3, 0));
 
         String result = tool((id, user) -> true, 0, binding).delegate(GROUP, "x", List.of(REPORT, "secret.pdf"));
@@ -374,7 +401,7 @@ class DelegateToGroupToolTest {
     @DisplayName("files at the share depth limit are refused, the discussion still starts")
     void depthLimitRefusesFiles() {
         var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE);
-        var memory = memoryWithReport(store);
+        var memory = memoryWithReport();
         var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy(5, 1, 1));
 
         String result = tool((id, user) -> true, 0, binding).delegate(GROUP, "x", List.of("report.pdf"));

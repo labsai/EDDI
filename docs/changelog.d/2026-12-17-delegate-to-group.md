@@ -50,6 +50,12 @@
   documented, not enforced. Paused, failed, rejected and cancelled discussions are reported as statuses, never as
   answers.
 
+- **Review follow-ups:** the discussion's worker thread is wrapped with `OrgPropagation` so the turn's org binding
+  survives the hand-off (`OrgHandOffGuardTest`). A discussion that fails after its start event now returns its
+  `groupConversationId` with status `FAILED` and no longer says no file was handed on. Known limits, tracked as
+  follow-ups: a delegated discussion is not admitted against or charged to the target team's monthly budget (it runs
+  at depth > 0), and the source's attachment share depth is not carried to the receiving members.
+
 ### What's next
 
 - Platform Operator: no prompt or allow-list change in this PR (the operator text for phase 7 is a later WP).
