@@ -6477,6 +6477,7 @@
         "senders": {
           "open": "Jeder Absender darf schreiben: die Positivliste ist leer.",
           "allowlistHeld": "Nur Absender auf der Positivliste erreichen einen Agenten; Mail von unbekannten Absendern wird zur Prüfung zurückgehalten.",
+          "heldUnlessUnauthenticated": "Mail eines unbekannten Absenders, die zusätzlich die Authentifizierung nicht besteht, wird verworfen statt zurückgehalten: Es gibt nichts freizugeben.",
           "allowlistDropped": "Nur Absender auf der Positivliste erreichen einen Agenten; Mail von unbekannten Absendern wird verworfen.",
           "blocklist": "Mail von Absendern auf der Sperrliste wird immer verworfen.",
           "unauthenticatedHeld": "Mail, deren Absender sich nicht authentifizieren lässt (DKIM mit DMARC-Ausrichtung), wird zur Prüfung zurückgehalten; freigegeben läuft sie anonym, nur mit den Nur-Lese-Werkzeugen des Ziels.",

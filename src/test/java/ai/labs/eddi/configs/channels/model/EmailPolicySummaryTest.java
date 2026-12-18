@@ -113,6 +113,9 @@ class EmailPolicySummaryTest {
         assertEquals("conversation", view.mode());
         assertEquals(EmailPolicySummary.HELD, view.effective().notAllowlisted());
         only(view, "senders.allowlistHeld", null, null);
+        // Unknown senders are held, but a mail that also fails authentication is
+        // dropped: nothing to release.
+        only(view, "senders.heldUnlessUnauthenticated", null, null);
         only(view, "roles.reachAll", "role", "staff");
         only(view, "roles.approvalActions", "role", "staff");
         Statement customerReach = only(view, "roles.reachOnly", "role", "customer");
@@ -205,6 +208,7 @@ class EmailPolicySummaryTest {
                 agent("desk", null)));
         assertTrue(codes(held).containsAll(List.of("senders.allowlistHeld", "senders.blocklist", "senders.unauthenticatedHeld")),
                 codes(held).toString());
+        assertFalse(codes(held).contains("senders.heldUnlessUnauthenticated"), "both held: a mail failing both is held, not dropped");
         assertEquals("review", held.effective().unauthenticated());
 
         var dropped = EmailPolicySummary.of(1, integration(pc, null, agent("desk", null)));

@@ -219,6 +219,12 @@ public final class EmailPolicySummary {
         if (!effective.senderBlocklist().isEmpty()) {
             out.add(statement("senders.blocklist", Map.of(), "Mail from senders on the blocklist is always dropped."));
         }
+        if (HELD.equals(effective.notAllowlisted()) && DROPPED.equals(effective.unauthenticated())) {
+            // Both checks are evaluated and a mail is held only when every check it fails
+            // is set to review.
+            out.add(statement("senders.heldUnlessUnauthenticated", Map.of(),
+                    "Mail from an unknown sender that also fails authentication is dropped, not held: there is nothing to release."));
+        }
         switch (effective.unauthenticated()) {
             case HELD -> out.add(statement("senders.unauthenticatedHeld", Map.of(),
                     "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is held for review; "

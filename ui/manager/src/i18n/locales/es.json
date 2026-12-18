@@ -6532,6 +6532,7 @@
         "senders": {
           "open": "Cualquier remitente puede escribir: la lista de permitidos está vacía.",
           "allowlistHeld": "Solo los remitentes de la lista de permitidos llegan a un agente; el correo de remitentes desconocidos se retiene para revisión.",
+          "heldUnlessUnauthenticated": "El correo de un remitente desconocido que además no supera la autenticación se descarta, no se retiene: no hay nada que liberar.",
           "allowlistDropped": "Solo los remitentes de la lista de permitidos llegan a un agente; el correo de remitentes desconocidos se descarta.",
           "blocklist": "El correo de remitentes de la lista de bloqueo siempre se descarta.",
           "unauthenticatedHeld": "El correo cuyo remitente no puede autenticarse (DKIM con alineación DMARC) se retiene para revisión; una vez liberado, se procesa de forma anónima solo con las herramientas de solo lectura del destino.",

@@ -75,6 +75,31 @@ describe("platformConfigForType", () => {
   });
 });
 
+describe("adoptStoredVersion — the approval gate is applied on its own", () => {
+  const target = (extra: Record<string, unknown> = {}) => ({ name: "support", type: "AGENT", targetId: "a1", triggers: [], ...extra });
+  const config = (targets: unknown[], defaultTargetName = "support") => ({ name: "n", platformConfig: {} as Record<string, string>, targets, defaultTargetName });
+
+  it("keeps the user's routing but takes the stored approval fields of a target the store holds", () => {
+    const base = config([target()]);
+    const draft = config([target({ triggers: ["help"] })]);
+    const stored = config([target({ approvalPolicy: "everyTurn", readOnlyTools: ["kb_search"] })]);
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]).toMatchObject({ triggers: ["help"], approvalPolicy: "everyTurn", readOnlyTools: ["kb_search"] });
+  });
+
+  it("keeps the policy a new target was created with", () => {
+    const base = config([target()]);
+    const draft = config([target(), target({ name: "fresh", targetId: "a2", approvalPolicy: "actions" })]);
+    const stored = config([target({ approvalPolicy: "everyTurn" })]);
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[1]).toMatchObject({ name: "fresh", approvalPolicy: "actions" });
+  });
+});
+
 describe("adoptStoredVersion", () => {
   const cfg = (host: string, lists: string, name = "n") => ({
     name,

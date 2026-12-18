@@ -16,7 +16,9 @@ interface Edit {
   base: ChannelTarget[];
 }
 
-const targetKey = (target: ChannelTarget) => target.name;
+// The agent is part of the identity: an edit made for one agent must never carry over to
+// another that took the same target name meanwhile.
+const targetKey = (target: ChannelTarget) => `${target.name}|${target.type}|${target.targetId}`;
 
 /**
  * The email approval gate of every saved AGENT target (email plan v3 §8.1),

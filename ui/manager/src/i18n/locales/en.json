@@ -6477,6 +6477,7 @@
         "senders": {
           "open": "Any sender may write: the allowlist is empty.",
           "allowlistHeld": "Only senders on the allowlist reach an agent; mail from unknown senders is held for review.",
+          "heldUnlessUnauthenticated": "Mail from an unknown sender that also fails authentication is dropped, not held: there is nothing to release.",
           "allowlistDropped": "Only senders on the allowlist reach an agent; mail from unknown senders is dropped.",
           "blocklist": "Mail from senders on the blocklist is always dropped.",
           "unauthenticatedHeld": "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is held for review; released, it runs anonymously with only the target's read-only tools.",

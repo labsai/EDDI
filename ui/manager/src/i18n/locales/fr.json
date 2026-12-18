@@ -6532,6 +6532,7 @@
         "senders": {
           "open": "Tout expéditeur peut écrire : la liste d'autorisation est vide.",
           "allowlistHeld": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont retenus pour examen.",
+          "heldUnlessUnauthenticated": "Le courrier d'un expéditeur inconnu qui échoue aussi à l'authentification est supprimé, non retenu : il n'y a rien à libérer.",
           "allowlistDropped": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont écartés.",
           "blocklist": "Les e-mails des expéditeurs de la liste de blocage sont toujours écartés.",
           "unauthenticatedHeld": "Un e-mail dont l'expéditeur ne peut être authentifié (DKIM avec alignement DMARC) est retenu pour examen ; une fois libéré, il est traité anonymement avec les seuls outils en lecture seule de la cible.",

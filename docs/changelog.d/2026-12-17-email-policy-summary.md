@@ -46,3 +46,5 @@ built on top of `feat/email-mail-control`.
 
 - The operator prompt lineage was not regenerated: it covers revision 129 already, which is what
   `prompt-lineage.test.ts` requires for 130.
+
+**Review follow-up (2026-12-18).** The summary adds `senders.heldUnlessUnauthenticated` when unknown senders are held but unauthenticated mail is dropped (a mail failing both is dropped, so nothing is held); the approval editor identifies a target by name, type and agent; and an adopted new version keeps the stored approval fields of targets the store already holds.

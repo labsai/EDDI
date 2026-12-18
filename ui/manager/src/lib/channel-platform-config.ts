@@ -87,6 +87,31 @@ export function emptiesSenderAllowlist(
   return hasSenderEntries(stored?.senderAllowlist) && !hasSenderEntries(next?.senderAllowlist);
 }
 
+/** The fields of an email target the Mail control tab's approval section writes. */
+const APPROVAL_FIELDS = ["approvalPolicy", "readOnlyTools", "rejectedReply"] as const;
+
+/**
+ * The user's targets with, for every target the store already holds (same name,
+ * type and agent), the approval fields as stored: they are applied on their own in
+ * the Mail control tab, and the draft's old values would write that change back.
+ */
+function withStoredApproval(draftTargets: unknown, storedTargets: unknown): unknown {
+  if (!Array.isArray(draftTargets) || !Array.isArray(storedTargets)) return draftTargets;
+  type Row = Record<string, unknown>;
+  return (draftTargets as Row[]).map((target) => {
+    const match = (storedTargets as Row[]).find(
+      (row) => row.name === target.name && row.type === target.type && row.targetId === target.targetId,
+    );
+    if (!match) return target;
+    const merged: Row = { ...target };
+    for (const field of APPROVAL_FIELDS) {
+      if (field in match) merged[field] = match[field];
+      else delete merged[field];
+    }
+    return merged;
+  });
+}
+
 /**
  * The draft after the page adopts a newer stored version (the one a targeted
  * sender-list change wrote). Every field takes its stored value — another
@@ -108,7 +133,7 @@ export function adoptStoredVersion<
     if (key === "platformConfig") continue;
     const k = key as keyof T;
     if (ROUTING.includes(key)) {
-      if (routingEdited) next[key] = draft[k];
+      if (routingEdited) next[key] = key === "targets" ? withStoredApproval(draft[k], (stored as Record<string, unknown>).targets) : draft[k];
       continue;
     }
     if (!same(draft[k], base[k])) next[key] = draft[k];
