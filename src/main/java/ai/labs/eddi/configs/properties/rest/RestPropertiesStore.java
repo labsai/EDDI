@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.properties.rest;
 
 import ai.labs.eddi.configs.properties.IRestPropertiesStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
@@ -66,6 +67,12 @@ public class RestPropertiesStore implements IRestPropertiesStore {
         ownershipValidator.validateUserAccess(identity, userId);
         if (properties != null) {
             for (String key : properties.keySet()) {
+                if (UserMemoryWriteRules.isDocumentCardKey(key)) {
+                    // A merge is a global upsert keyed on (userId, key): it would overwrite
+                    // a document's memory card.
+                    return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", UserMemoryWriteRules.documentCardKeyRefusal()))
+                            .build();
+                }
                 if (IUserMemoryStore.isRefusedWriteKey(key)) {
                     // A merge is a global upsert keyed on (userId, key): "false" here
                     // overwrote an admin's Art. 18 restriction in place.

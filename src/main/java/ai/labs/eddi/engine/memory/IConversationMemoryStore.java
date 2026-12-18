@@ -173,13 +173,13 @@ public interface IConversationMemoryStore {
     /**
      * Which of {@code conversationIds} are stored, read from the authoritative
      * copy: on MongoDB the replica-set primary with the default read concern,
-     * whatever the client's read preference (nearest); on PostgreSQL the database
-     * itself. For a caller that deletes what is <em>not</em> stored — the Agent
-     * Health orphan sweep — a lagging secondary that has not seen a new
-     * conversation yet would read as "deleted" and cost it its history. A majority
-     * read concern is deliberately not used: a conversation written a moment ago
-     * may not be majority-committed yet, and here a false "missing" deletes, while
-     * a false "exists" only keeps rows until the next check.
+     * whatever the client's read preference; on PostgreSQL the database itself. For
+     * a caller that deletes what is <em>not</em> stored — the Agent Health orphan
+     * sweep — a lagging secondary that has not seen a new conversation yet would
+     * read as "deleted" and cost it its history. A majority read concern is
+     * deliberately not used: a conversation written a moment ago may not be
+     * majority-committed yet, and here a false "missing" deletes, while a false
+     * "exists" only keeps rows until the next check.
      * <p>
      * The default answers from {@link #loadListingSummaries} and is only there so a
      * test fake keeps working; both stores override it with a single query that
@@ -340,6 +340,38 @@ public interface IConversationMemoryStore {
     void setConversationState(String conversationId, ConversationState conversationState);
 
     /**
+     * {@link #setConversationState}, returning the state the conversation held
+     * right before the write — one atomic operation in the stores EDDI ships, so no
+     * write can land between the read and the set. Narrow like
+     * {@link #setConversationState}: no revision bump, no descriptor change.
+     * <p>
+     * The default reads, then writes (two operations, not atomic), for a store that
+     * cannot do better.
+     *
+     * @return the previous state; {@code null} when there is no such conversation
+     *         (nothing is written then), it records no state, or it records a state
+     *         this build does not know (logged at WARN with the raw value; the
+     *         write has happened, so nothing is thrown)
+     */
+    default ConversationState swapConversationState(String conversationId, ConversationState conversationState) {
+        ConversationState previous;
+        try {
+            previous = getConversationState(conversationId);
+        } catch (IllegalArgumentException failed) {
+            // Only a stored value this build does not know is absorbed (the write still
+            // happens); any other failure propagates as before.
+            String unknown = PreviousConversationState.unknownStateIn(failed);
+            if (unknown == null) {
+                throw failed;
+            }
+            PreviousConversationState.warnUnknown(unknown, conversationId, conversationState);
+            previous = null;
+        }
+        setConversationState(conversationId, conversationState);
+        return previous;
+    }
+
+    /**
      * Record why a conversation ended, as a narrow field update that — like
      * {@link #setConversationState} — does not bump the document revision.
      * Best-effort by contract: a caller ends the conversation first and a failure
@@ -495,10 +527,10 @@ public interface IConversationMemoryStore {
 
     /**
      * The state and the pause bookmark, read together from the authoritative copy:
-     * on MongoDB the replica-set primary, whatever the client's read preference
-     * (nearest). What {@link #endIfStateAndNotPaused} decides against, so a caller
-     * that has to tell a pending approval from a state that moved reads the same
-     * document it writes, never a lagging secondary.
+     * on MongoDB the replica-set primary, whatever the client's read preference.
+     * What {@link #endIfStateAndNotPaused} decides against, so a caller that has to
+     * tell a pending approval from a state that moved reads the same document it
+     * writes, never a lagging secondary.
      *
      * @return null when the conversation does not exist
      */

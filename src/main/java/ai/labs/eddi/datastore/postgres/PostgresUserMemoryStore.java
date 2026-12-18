@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.MemorySearchTerms;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
@@ -142,6 +143,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 OR (visibility = 'global')
             """;
 
+    /** Appended to a recall's visibility query: memory cards are loaded apart. */
+    static final String NOT_A_DOCUMENT_CARD = " AND category <> '" + UserMemoryWriteRules.DOCUMENT_CATEGORY + "'";
+
     private static final String ORDER_BY_ACCESS_COUNT = " ORDER BY access_count DESC";
     private static final String ORDER_BY_RECENCY = " ORDER BY updated_at DESC";
 
@@ -273,8 +277,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     public void deleteProperties(String userId) throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // GDPR bookkeeping keys are kept: only the admin unrestrict path and the
-        // erasure cascade may remove them.
-        String sql = "DELETE FROM usermemories WHERE user_id = ? AND visibility = 'global' AND " + NOT_RESERVED_KEY;
+        // erasure cascade may remove them. So are a document library's memory cards,
+        // which go with their documents.
+        String sql = "DELETE FROM usermemories WHERE user_id = ? AND visibility = 'global' AND " + NOT_RESERVED_KEY + NOT_A_DOCUMENT_CARD;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, userId);
             ps.executeUpdate();
@@ -428,7 +433,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                         source_conversation_id = EXCLUDED.source_conversation_id,
                         conflicted = EXCLUDED.conflicted, assessment = EXCLUDED.assessment,
                         superseded_by = EXCLUDED.superseded_by, source_entry_ids = EXCLUDED.source_entry_ids,
-                        last_writer_agent_id = EXCLUDED.last_writer_agent_id, origin = EXCLUDED.origin,
+                        last_writer_agent_id = EXCLUDED.last_writer_agent_id,
+                        origin = CASE WHEN EXCLUDED.category = 'document'
+                            THEN COALESCE(EXCLUDED.origin, usermemories.origin) ELSE EXCLUDED.origin END,
                         updated_at = CURRENT_TIMESTAMP
                     RETURNING id
                     """;
@@ -443,7 +450,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                         source_conversation_id = EXCLUDED.source_conversation_id,
                         conflicted = EXCLUDED.conflicted, assessment = EXCLUDED.assessment,
                         superseded_by = EXCLUDED.superseded_by, source_entry_ids = EXCLUDED.source_entry_ids,
-                        last_writer_agent_id = EXCLUDED.last_writer_agent_id, origin = EXCLUDED.origin,
+                        last_writer_agent_id = EXCLUDED.last_writer_agent_id,
+                        origin = CASE WHEN EXCLUDED.category = 'document'
+                            THEN COALESCE(EXCLUDED.origin, usermemories.origin) ELSE EXCLUDED.origin END,
                         updated_at = CURRENT_TIMESTAMP
                     RETURNING id
                     """;
@@ -620,7 +629,11 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                                                  boolean verifyingReader, boolean includeTainted)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
-        String visibilityQuery = withOriginClause(buildVisibilityQuery(groupIds, verifyingReader), includeTainted);
+        // A document library's memory cards are not recalled as memories: they would
+        // take places in the recall window, and Conversation loads them on their own,
+        // capped, through getEntriesByCategory (WP-5a.3). Same rule as the MongoDB
+        // store. The origin clause still applies on top.
+        String visibilityQuery = withOriginClause(buildVisibilityQuery(groupIds, verifyingReader) + NOT_A_DOCUMENT_CARD, includeTainted);
 
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             if (!RECALL_ORDER_MOST_ACCESSED.equals(recallOrder)) {

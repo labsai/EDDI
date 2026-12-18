@@ -2239,11 +2239,6 @@ class ConversationStepRunner {
         return false;
     }
 
-    void setConversationState(String conversationId, ConversationState conversationState) {
-        conversationMemoryStore.setConversationState(conversationId, conversationState);
-        cacheConversationState(conversationId, conversationState);
-    }
-
     void cacheConversationState(String conversationId, ConversationState conversationState) {
         if (conversationState == null) {
             // Caffeine rejects a null value with a bare NullPointerException, and

@@ -587,6 +587,7 @@ The attachment subsystem handles binary file storage for multimodal conversation
 - **MongoDB 6.0+** (default): Document store for agent configurations and conversation logs
 - **PostgreSQL** (alternative): JDBC + JSONB storage, selected by starting with the `postgres` Quarkus profile (`QUARKUS_PROFILE=postgres`), which sets `eddi.datastore.type=postgres` and activates the datasource
 - One datastore per deployment — the two are alternatives, not a combination
+- **MongoDB reads go to the replica-set primary**, whatever `readPreference` the connection string names. EDDI reads its own writes all the time — a conversation is loaded right after it is created, the vault reads back its salt, quotas and counters decide on what was just written — and a secondary that has not applied a write yet answers with the world as it was before it. On a set with readable secondaries that once ended live conversations as "soft-deleted" (HTTP 410) and stopped the vault from starting. Secondaries still vote and acknowledge `w:majority` writes, so a three-member set keeps its durability and failover; it does not spread reads. A read that may be stale and is worth moving to a secondary names its read preference explicitly and must be allow-listed, with the reason, in `MongoReadPreferenceGuardTest`. PostgreSQL is not affected: one database answers every read
 - Both backends support:
   - Agent, workflow, and extension configuration storage
   - Conversation history persistence

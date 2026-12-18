@@ -168,6 +168,14 @@ public final class PdfImageCollector {
             this.resources = resources;
         }
 
+        /**
+         * An image a page renderer is about to draw, for the checks the normalizer runs
+         * before anything is decoded ({@code ImageNormalizer.check}); its box is empty.
+         */
+        static Placement drawn(int page, COSDictionary dictionary, COSStream stream, byte[] inlineData, PDResources resources) {
+            return new Placement(page, "drawn", new float[4], dictionary, stream, inlineData, resources);
+        }
+
         /** 1-based page number. */
         public int page() {
             return page;
