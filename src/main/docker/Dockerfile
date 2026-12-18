@@ -79,8 +79,10 @@
 #
 ###
 # Red Hat UBI 10 OpenJDK 25 runtime, pinned by digest for OpenSSF supply-chain
-# compliance. Ships the same JDK build as the UBI 9 image it replaced
-# (Red_Hat-25.0.4.1.1-1), so this is an OS-layer change only.
+# compliance. When it replaced the UBI 9 image it shipped the same JDK build
+# (Red_Hat-25.0.4.1.1-1), so that move was an OS-layer change only. The digest
+# pinned below ships Red_Hat-25.0.5.1.2-1 (25.0.5.1+2, read from the image's
+# $JAVA_HOME/release).
 #
 # Two operational consequences of RHEL 10, both deliberate:
 #
@@ -154,6 +156,18 @@ LABEL name="labsai/eddi" \
 ENV LANG='C.utf8' LANGUAGE='C.utf8' EDDI_BUILD_COMMIT="${EDDI_COMMIT}"
 
 USER root
+
+# Fonts for PDF page rendering (documents.images.pageRender, documents.tables.image).
+# The base image ships a few Noto font files but neither fontconfig nor freetype, so
+# the JDK's font system cannot start and EDDI reports page rendering unavailable
+# (PageRenderAvailability, one WARN at startup). fontconfig brings freetype and makes
+# the Noto files usable. PDFBox draws a non-embedded Helvetica with the Liberation
+# Sans it bundles; Liberation Mono is the metric-compatible family it looks up by name
+# for Courier (Liberation Serif is not in the UBI repositories; Times falls back to
+# sans glyphs at Times widths). About 2.8 MB of packages. Runtime stage only: the
+# docs stage renders nothing.
+RUN microdnf install -y --setopt=install_weak_deps=0 --nodocs fontconfig liberation-mono-fonts && \
+      microdnf clean all
 
 RUN mkdir -p /deployments/tmp/import && \
       chown -R 185:0 /deployments/tmp && \

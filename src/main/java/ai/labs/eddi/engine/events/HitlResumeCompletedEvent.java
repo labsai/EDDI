@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.events;
 
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgPropagation;
 
 /**
  * CDI event fired when a paused (HITL) conversation resume completes and the
@@ -42,17 +43,29 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
  *            cancel). The event is observed asynchronously and the conversation
  *            may be paused again by then, so an observer that shows the outcome
  *            must not attribute it to any other pause
+ * @param org
+ *            the org binding of the thread that fired the event; an async
+ *            observer runs on another thread the engine does not bind, so one
+ *            that reads org-scoped data runs its work through
+ *            {@link OrgPropagation.Captured#call}. Constructors without it
+ *            capture the binding current at construction, the firing site.
  */
 public record HitlResumeCompletedEvent(
         String conversationId,
         HitlVerdict verdict,
         String decidedBy,
         SimpleConversationMemorySnapshot snapshot,
-        String pauseId) {
+        String pauseId,
+        OrgPropagation.Captured org) {
 
     /** An event that does not say which pause it ended. */
     public HitlResumeCompletedEvent(String conversationId, HitlVerdict verdict, String decidedBy,
             SimpleConversationMemorySnapshot snapshot) {
         this(conversationId, verdict, decidedBy, snapshot, null);
+    }
+
+    public HitlResumeCompletedEvent(String conversationId, HitlVerdict verdict, String decidedBy,
+            SimpleConversationMemorySnapshot snapshot, String pauseId) {
+        this(conversationId, verdict, decidedBy, snapshot, pauseId, OrgPropagation.capture());
     }
 }

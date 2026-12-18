@@ -141,6 +141,9 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     static final int MAX_TRACKED_CONVERSATIONS = 50_000;
 
+    /** Re-reads of a pre-warm seed when an eviction pass ran during the read. */
+    private static final int MAX_PREWARM_ATTEMPTS = 3;
+
     /**
      * Cap on how many chain positions are remembered as "consumed but never
      * persisted". Bounded so a permanently broken store cannot turn the attribution
@@ -214,7 +217,9 @@ public class AuditLedgerService implements UserErasureParticipant {
      * as this service always did.
      */
     private AuditKeyring keyring;
-    private final ConcurrentLinkedQueue<AuditEntry> queue = new ConcurrentLinkedQueue<>();
+    // package-private: the eviction ordering test moves an entry the way a flush
+    // does
+    final ConcurrentLinkedQueue<AuditEntry> queue = new ConcurrentLinkedQueue<>();
     /**
      * Tracks {@link #queue}'s length. {@link ConcurrentLinkedQueue#size()} is an
      * O(n) traversal, so it cannot be consulted on every submit to enforce the
@@ -229,6 +234,16 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     private final List<RejectedEntry> pendingDeadLetters = new ArrayList<>();
     private final ConcurrentHashMap<String, AtomicLong> conversationSequences = new ConcurrentHashMap<>();
+
+    /**
+     * Bumped (under the write lock) before every eviction pass that may drop
+     * counters. {@link #prewarmSequenceCounter} reads the store outside the lock,
+     * so a seed read before an eviction may be stale by the time it is installed:
+     * another submitter can have installed the counter, handed out and flushed
+     * position 0, and had the idle counter evicted in between. A seed is installed
+     * only if this value is unchanged since before the read.
+     */
+    private final AtomicLong evictionEpoch = new AtomicLong();
     /**
      * Chain positions that were handed out but never reached the store, keyed by
      * conversation. See {@link #undeliveredSequences(String)}.
@@ -249,7 +264,15 @@ public class AuditLedgerService implements UserErasureParticipant {
      * Those entries own chain positions that are in neither the queue nor the
      * store, so eviction has to treat their conversations as live.
      */
-    private volatile List<AuditEntry> inFlightBatch = List.of();
+    // package-private: see queue
+    volatile List<AuditEntry> inFlightBatch = List.of();
+
+    /** Test seam: runs once between the first and second eviction scan. */
+    volatile Runnable evictionScanHook;
+
+    boolean tracksSequenceFor(String conversationId) {
+        return conversationSequences.containsKey(conversationId);
+    }
     /**
      * Bumped once per completed {@link #flush()}. The only event that can change
      * whether a counter is evictable, so it is what
@@ -803,10 +826,25 @@ public class AuditLedgerService implements UserErasureParticipant {
             }
             long generation = flushGeneration.get();
 
-            Set<String> retain = new HashSet<>(undelivered.keySet());
-            collectConversationIds(queue, retain);
+            // ORDER MATTERS. A failed flush moves its entries in this order: re-queue (or
+            // record in `undelivered`), THEN clear `inFlightBatch`; it does not take this
+            // lock. So read the in-flight batch FIRST: if it is still set, its
+            // conversations are retained; if it is already clear, the re-queue before the
+            // clear is visible to the scans that follow (volatile read), and the queue is
+            // read next, `undelivered` last. Scanning the queue first let an entry be
+            // re-queued after that scan and the batch cleared before this read, so a
+            // counter whose retry still owned its position was evicted and re-seeded from
+            // an empty store, duplicating the position.
+            Set<String> retain = new HashSet<>();
             collectConversationIds(inFlightBatch, retain);
+            Runnable hook = evictionScanHook;
+            if (hook != null) {
+                hook.run();
+            }
+            collectConversationIds(queue, retain);
+            retain.addAll(undelivered.keySet());
 
+            evictionEpoch.incrementAndGet();
             int before = conversationSequences.size();
             conversationSequences.keySet().removeIf(id -> !retain.contains(id));
             int evicted = before - conversationSequences.size();
@@ -921,9 +959,10 @@ public class AuditLedgerService implements UserErasureParticipant {
      * {@code ConcurrentHashMap} mapping function.
      * <p>
      * Two submitters racing here both compute the same seed and one insert wins, so
-     * the duplicate work is harmless. An eviction that drops the counter
-     * immediately afterwards is harmless too: nothing has been handed out yet, so
-     * the re-seed produces the same number.
+     * the duplicate work is harmless. An eviction that runs <em>between the read
+     * and the install</em> is not: the seed may predate a position another
+     * submitter handed out and flushed, so the install checks
+     * {@link #evictionEpoch} and re-reads when it moved.
      */
     private void prewarmSequenceCounter(String conversationId) {
         if (conversationId == null || conversationId.isBlank() || !auditStore.supportsSequence()) {
@@ -936,13 +975,45 @@ public class AuditLedgerService implements UserErasureParticipant {
             return;
         }
         try {
-            long seed = seedSequence(conversationId);
-            conversationSequences.computeIfAbsent(conversationId, id -> new AtomicLong(seed));
+            // The store read runs on no lock; the install runs under the read lock, which
+            // eviction's write lock excludes. If an eviction pass ran since before the
+            // read, the seed may predate a position another submitter handed out and had
+            // evicted, so it is read again. An absent counter with an unchanged epoch
+            // means nobody has allocated for this conversation since the read.
+            for (int attempt = 0; attempt < MAX_PREWARM_ATTEMPTS; attempt++) {
+                long epoch = evictionEpoch.get();
+                long seed = seedSequence(conversationId);
+                if (installSeedIfNoEviction(conversationId, epoch, seed)) {
+                    return;
+                }
+            }
+            // Left unseeded: nextSequence re-seeds under the read lock, where no eviction
+            // can interleave.
         } catch (Exception e) {
             // Left unseeded on purpose: nextSequence retries and, if that fails too,
             // records the entry as UNSEQUENCED rather than guessing a position.
             LOGGER.warnv("Could not pre-seed audit sequence for conversation {0}: {1}", sanitize(conversationId), e.getMessage());
         }
+    }
+
+    /**
+     * Installs {@code seed} as the conversation's counter, under the read lock that
+     * eviction's write lock excludes, unless an eviction pass ran since
+     * {@code epoch} was read. Returns whether the epoch was unchanged (the counter
+     * is then present, installed here or by a racing submitter).
+     */
+    private boolean installSeedIfNoEviction(String conversationId, long epoch, long seed) {
+        boolean unchanged;
+        sequenceLock.readLock().lock();
+        try {
+            unchanged = evictionEpoch.get() == epoch;
+            if (unchanged) {
+                conversationSequences.computeIfAbsent(conversationId, id -> new AtomicLong(seed));
+            }
+        } finally {
+            sequenceLock.readLock().unlock();
+        }
+        return unchanged;
     }
 
     /**
@@ -970,8 +1041,13 @@ public class AuditLedgerService implements UserErasureParticipant {
         // recorded unsequenced. The flag is cleared for this one read and restored.
         boolean interrupted = Thread.interrupted();
         try {
-            long max = auditStore.maxSequence(conversationId);
-            return max >= 0 ? max + 1 : auditStore.countByConversation(conversationId);
+            long max = auditStore.maxSequenceOrNoEntries(conversationId);
+            if (max >= 0) {
+                return max + 1;
+            }
+            // No row at all (a new conversation): the count could only say 0, so it
+            // is not read. Rows without a sequence still seed from the count.
+            return max == IAuditStore.NO_ENTRIES ? 0 : auditStore.countByConversation(conversationId);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
