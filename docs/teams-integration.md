@@ -118,7 +118,8 @@ most three digits each, without leading zeros.
 1. **Authentication.** Every request carries a Bot Connector JWT, and it is validated as the Bot Connector
    authentication documentation requires: `RS256` only (`none` and `HS256` are refused before any key is looked up),
    a signature by a key from `https://login.botframework.com/v1/.well-known/openidconfiguration` (refreshed every
-   24 hours and once, rate-limited, for an unknown key id), `iss` `https://api.botframework.com`, `aud` the app id of a
+   24 hours, retried after five minutes when that refresh fails, and fetched once more, rate-limited, for an unknown key
+   id; requests go on with the keys already held meanwhile), `iss` `https://api.botframework.com`, `aud` the app id of a
    configured integration, `exp` / `nbf` with five minutes of skew, a `serviceurl` claim equal to the activity's
    `serviceUrl`, and the signing key endorsed for the activity's channel (`msteams`). There is no setting to switch
    any check off. A refused request gets 401 (403 for a missing endorsement).
@@ -156,16 +157,35 @@ most three digits each, without leading zeros.
    whose text renders empty is replaced by a short "finished without a text reply" notice, so the user is not left
    waiting.
    Text longer than 20,000 characters is split, so each message stays under the 80 KB Teams guarantees to deliver. Sends are paced to Teams' per-conversation limits (7 a second, 8 in 2 seconds, 60 in
-   30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff. The token comes from the connection
-   on every send, with the activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where
-   it may go.
+   30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff; a `Retry-After` is waited out in
+   full, never cut short. A network failure is retried only when the request cannot have reached Teams (the connection
+   was refused, the host did not resolve, the connect or TLS handshake failed). After a read timeout or a connection
+   dropped mid-request the message may already be posted, and a retry would post it twice, so the send fails instead.
+   Delivering one message — pacing, attempts and waits together — takes at most 60 seconds; a wait that would end
+   later is not started and that message is not posted (logged as a delivery failure). A long answer split into
+   several messages gets 60 seconds per message. The token comes from the connection on every send, with the
+   activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where it may go.
 
 A paused conversation (HITL) answers with a notice; approval cards in Teams are not available yet, so a reviewer
 decides in the Manager, over REST or MCP. Group-discussion targets are not supported in Teams yet. Being added to a
 conversation posts a short welcome.
 
 The last verified `serviceUrl` and ids of each conversation are stored (`teams_conversation_references`), for messages
-sent later. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.
+sent later: one row per chat, and in a channel one row per thread. A row is written when something in it changes, and
+otherwise at most once a day, not on every message. When the bot is removed from a conversation, all of its rows go,
+the channel's thread rows included. There is no expiry by age: a row stays until the bot is removed, so a channel with
+many threads keeps a row for each. A personal chat's record names its user and is removed with that user's data on a
+GDPR erasure.
+
+### Known limits
+
+- **An accepted activity can still be lost.** Once an activity has been answered 200, Teams does not send it again.
+  If the sender's identity proof then cannot be obtained (`identity_unverified`, Entra unreachable) or the node shuts
+  down while the activity is processed, nothing answers, and the user has to send the message again. Its
+  de-duplication key also stays until it expires (10 minutes), so a manual redelivery within that time is dropped.
+- **Some state is per node.** The pacing windows and the remembered proof of possession are kept on each node. In
+  cluster mode two nodes answering the same conversation pace independently, so Teams may answer 429 now and then;
+  that is retried as above. Each node also obtains its own proof from Entra after a restart.
 
 ## Settings
 

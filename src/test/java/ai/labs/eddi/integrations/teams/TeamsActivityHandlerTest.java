@@ -23,6 +23,7 @@ import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChatThreadConversations;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
+import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore.TeamsConversationReference;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,13 +32,16 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
@@ -60,6 +64,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -172,6 +177,39 @@ class TeamsActivityHandlerTest {
         verify(threads).open(eq("agent-dm"), eq("teams:" + TENANT + ":" + USER), anyString());
         verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"));
         verify(references).upsert(any());
+    }
+
+    @Test
+    @DisplayName("the reference is written only when it changed, or once a day to keep updatedAt current")
+    void referenceWrittenOnlyOnChange() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        long nowMs = Instant.parse("2026-12-17T12:00:00Z").toEpochMilli();
+        handler.clock = () -> nowMs;
+        Instant recent = Instant.ofEpochMilli(nowMs).minusSeconds(3_600);
+        String user = "teams:" + TENANT + ":" + USER;
+        var same = new TeamsConversationReference(APP, "a:personal-1", "personal", SERVICE_URL, TENANT, "28:" + APP, user, recent);
+
+        when(references.find(APP, "a:personal-1")).thenReturn(Optional.of(same));
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        verify(references, never()).upsert(any());
+
+        for (var stored : List.of(
+                new TeamsConversationReference(APP, "a:personal-1", "personal", "https://smba.trafficmanager.net/amer/", TENANT, "28:" + APP, user,
+                        recent),
+                new TeamsConversationReference(APP, "a:personal-1", "groupChat", SERVICE_URL, TENANT, "28:" + APP, user, recent),
+                new TeamsConversationReference(APP, "a:personal-1", "personal", SERVICE_URL, TENANT, "28:other", user, recent),
+                new TeamsConversationReference(APP, "a:personal-1", "personal", SERVICE_URL, TENANT, "28:" + APP, null, recent),
+                new TeamsConversationReference(APP, "a:personal-1", "personal", SERVICE_URL, TENANT, "28:" + APP, user,
+                        Instant.ofEpochMilli(nowMs).minus(TeamsActivityHandler.REFERENCE_REFRESH).minusSeconds(1)),
+                new TeamsConversationReference(APP, "a:personal-1", "personal", SERVICE_URL, TENANT, "28:" + APP, user, null))) {
+            reset(references);
+            when(references.find(APP, "a:personal-1")).thenReturn(Optional.of(stored));
+            handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+            ArgumentCaptor<TeamsConversationReference> written = ArgumentCaptor.forClass(TeamsConversationReference.class);
+            verify(references).upsert(written.capture());
+            assertEquals(SERVICE_URL, written.getValue().serviceUrl(), "rewritten for " + stored);
+            assertEquals(Instant.ofEpochMilli(nowMs), written.getValue().updatedAt());
+        }
     }
 
     @Test
@@ -507,18 +545,19 @@ class TeamsActivityHandlerTest {
     }
 
     @Test
-    @DisplayName("the bot being removed deletes the conversation reference and sends nothing")
+    @DisplayName("the bot being removed deletes the references of the whole conversation, its threads included, and sends nothing")
     void botRemoved() throws Exception {
         integration("dm", APP, null, "agent-dm");
         Map<String, Object> activity = new HashMap<>();
         activity.put("type", "conversationUpdate");
         activity.put("serviceUrl", SERVICE_URL);
         activity.put("recipient", Map.of("id", "28:" + APP));
-        activity.put("conversation", Map.of("id", CHANNEL, "conversationType", "channel"));
+        activity.put("conversation", Map.of("id", CHANNEL + ";messageid=1700000000000", "conversationType", "channel"));
         activity.put("channelData", Map.of("tenant", Map.of("id", TENANT)));
         activity.put("membersRemoved", List.of(Map.of("id", "28:" + APP)));
         handler.handle(APP, MAPPER.valueToTree(activity));
-        verify(references).delete(APP, CHANNEL);
+        verify(references).deleteConversation(APP, CHANNEL);
+        verify(references, never()).delete(any(), any());
         verify(references, never()).upsert(any());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
     }

@@ -59,6 +59,17 @@ public interface ITeamsConversationReferenceStore {
      */
     void delete(String appId, String conversationId);
 
+    /**
+     * Deletes every reference of a conversation: the row of
+     * {@code baseConversationId} itself and the rows of its threads
+     * ({@code baseConversationId;messageid=…}). Used when the bot is removed from
+     * the conversation, so no thread's row outlives it. {@code baseConversationId}
+     * is compared literally, never as a pattern.
+     *
+     * @return how many rows were deleted
+     */
+    long deleteConversation(String appId, String baseConversationId);
+
     /** The references naming {@code userId}, for export. */
     List<TeamsConversationReference> findByUser(String userId);
 

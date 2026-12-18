@@ -133,6 +133,32 @@ public class PostgresTeamsConversationReferenceStore implements ITeamsConversati
         }
     }
 
+    /**
+     * The prefix is compared with {@code left(…)}, not {@code LIKE}: Teams ids
+     * contain {@code _}, which {@code LIKE} would read as a wildcard.
+     */
+    static final String DELETE_CONVERSATION = "DELETE FROM teams_conversation_references WHERE app_id = ? AND (conversation_id = ?"
+            + " OR left(conversation_id, char_length(?)) = ?)";
+
+    @Override
+    public long deleteConversation(String appId, String baseConversationId) {
+        if (appId == null || baseConversationId == null || baseConversationId.isEmpty()) {
+            return 0;
+        }
+        createSchema();
+        String prefix = baseConversationId + ";";
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(DELETE_CONVERSATION)) {
+            statement.setString(1, appId);
+            statement.setString(2, baseConversationId);
+            statement.setString(3, prefix);
+            statement.setString(4, prefix);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Could not delete the Teams conversation references", e);
+        }
+    }
+
     @Override
     public List<TeamsConversationReference> findByUser(String userId) {
         List<TeamsConversationReference> result = new ArrayList<>();

@@ -87,6 +87,33 @@ public class MongoTeamsConversationReferenceStore implements ITeamsConversationR
     }
 
     @Override
+    public long deleteConversation(String appId, String baseConversationId) {
+        if (appId == null || baseConversationId == null || baseConversationId.isEmpty()) {
+            return 0;
+        }
+        return references.deleteMany(Filters.and(Filters.eq(APP_ID, appId),
+                Filters.or(Filters.eq(CONVERSATION_ID, baseConversationId),
+                        Filters.regex(CONVERSATION_ID, "^" + literal(baseConversationId + ";")))))
+                .getDeletedCount();
+    }
+
+    /**
+     * {@code text} as a regular expression that matches only itself: every
+     * character that is not a letter or digit is escaped.
+     */
+    static String literal(String text) {
+        StringBuilder escaped = new StringBuilder(text.length() * 2);
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')) {
+                escaped.append('\\');
+            }
+            escaped.append(c);
+        }
+        return escaped.toString();
+    }
+
+    @Override
     public List<TeamsConversationReference> findByUser(String userId) {
         List<TeamsConversationReference> result = new ArrayList<>();
         if (userId == null) {

@@ -24,9 +24,14 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import javax.net.ssl.SSLHandshakeException;
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
+import java.net.http.HttpConnectTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -37,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -52,8 +58,19 @@ import java.util.function.LongSupplier;
  * when the wait is at most {@link #MAX_PACING_WAIT}; beyond that (the hourly
  * cap) it is refused.</li>
  * <li><b>Retries.</b> 429, 412, 502 and 504 are retried with exponential
- * backoff and jitter (2 s to 20 s, at most three retries), honouring a
- * {@code Retry-After} up to 20 s.</li>
+ * backoff and jitter (2 s to 20 s, at most three retries). A
+ * {@code Retry-After} is a floor: the retry waits at least that long, and when
+ * the wait would end past the delivery deadline the send gives up instead of
+ * retrying early. A network failure is retried only when the request cannot
+ * have reached Teams — the connection was refused, the host did not resolve,
+ * the connect or the TLS handshake failed ({@link #failedBeforeSending}). A
+ * read timeout or a dropped connection after the request went out is not
+ * retried: Teams may have posted the message, and a POST to the Bot Connector
+ * is not idempotent, so a retry would post it twice.</li>
+ * <li><b>Deadline.</b> Delivering one activity — pacing waits, attempts and
+ * backoffs together — takes at most {@link #DELIVERY_BUDGET}. A wait that would
+ * end past it is not started; the send fails instead. Each chunk of a long text
+ * is one activity with its own budget.</li>
  * <li><b>Size.</b> Text longer than {@link #MAX_CHUNK_CHARS} UTF-16 units (at
  * most 80 KB whether Teams counts UTF-8 or UTF-16 bytes; 80 KB is what it
  * guarantees to deliver) is split into several messages, at a line break where
@@ -74,14 +91,20 @@ public class TeamsConnectorClient {
     static final long MIN_BACKOFF_MS = 2_000;
     static final long MAX_BACKOFF_MS = 20_000;
     /**
-     * The longest Retry-After honoured, so one reply cannot hold a thread for long.
+     * The longest Retry-After waited for; a longer one gives up. It equals
+     * {@link #DELIVERY_BUDGET}, which bounds the wait in any case.
      */
     static final long MAX_RETRY_AFTER_SECONDS = 60;
+    /** The most time one activity's delivery may take, waits included. */
+    static final Duration DELIVERY_BUDGET = Duration.ofSeconds(60);
     static final Set<Integer> RETRYABLE = Set.of(429, 412, 502, 504);
     static final long MAX_RESPONSE_BYTES = 64L * 1024;
 
     /** Per-conversation windows: {window length ms, max sends}. */
     static final long[][] WINDOWS = {{1_000, 7}, {2_000, 8}, {30_000, 60}, {3_600_000, 1_800}};
+
+    /** Where the backoff jitter comes from, in [0, 1); a seam for tests. */
+    DoubleSupplier jitter = () -> ThreadLocalRandom.current().nextDouble();
 
     /** Waits; a seam for tests. */
     @FunctionalInterface
@@ -150,10 +173,15 @@ public class TeamsConnectorClient {
         }
         String integrationName = integration == null ? null : integration.getName();
         String paceKey = paceKey(integration, conversationId);
+        long givesUpAt = clockMillis.getAsLong() + DELIVERY_BUDGET.toMillis();
         for (int attempt = 0;; attempt++) {
             // Every attempt is a request Teams counts against the conversation, a retry
             // as much as the first send.
-            pace(paceKey);
+            pace(paceKey, givesUpAt);
+            long remaining = givesUpAt - clockMillis.getAsLong();
+            if (remaining <= 0) {
+                throw new TeamsDeliveryException("The Teams delivery deadline passed before the message could be sent");
+            }
             ResolvedCredential credential;
             try {
                 credential = credentials.resolve(integration, target);
@@ -166,6 +194,7 @@ public class TeamsConnectorClient {
                 var request = OutboundRequest.builder(Profile.DEFAULT, target)
                         .ssrf(SsrfPolicy.STRICT)
                         .redirects(RedirectPolicy.NEVER)
+                        .timeout(Duration.ofMillis(Math.min(remaining, OutboundHttp.DEFAULT_REQUEST_TIMEOUT.toMillis())))
                         .header("Content-Type", "application/json; charset=utf-8")
                         .header(credential.headerName(), credential.headerValue())
                         .method("POST", new RequestBody.StringBody(body, StandardCharsets.UTF_8))
@@ -175,8 +204,8 @@ public class TeamsConnectorClient {
                 Thread.currentThread().interrupt();
                 throw new TeamsDeliveryException("Interrupted while sending to Teams", e);
             } catch (IOException e) {
-                if (attempt < MAX_RETRIES) {
-                    backoff(attempt, null);
+                if (failedBeforeSending(e) && attempt < MAX_RETRIES) {
+                    backoff(attempt, null, givesUpAt);
                     continue;
                 }
                 throw new TeamsDeliveryException("Network error sending to Teams: " + e.getMessage(), e);
@@ -186,12 +215,29 @@ public class TeamsConnectorClient {
                 return idOf(response.body());
             }
             if (RETRYABLE.contains(status) && attempt < MAX_RETRIES) {
-                backoff(attempt, response.firstHeader("Retry-After").orElse(null));
+                backoff(attempt, response.firstHeader("Retry-After").orElse(null), givesUpAt);
                 continue;
             }
             LOGGER.warnf("Teams integration '%s': the Bot Connector answered HTTP %d", integrationName, status);
             throw new TeamsDeliveryException("The Bot Connector answered HTTP " + status);
         }
+    }
+
+    /**
+     * Whether a network failure happened before any byte of the request reached
+     * Teams, so that sending again cannot post the message twice. The engines
+     * sometimes wrap the cause in a plain {@link IOException}, so the whole cause
+     * chain is checked. A timeout is never such a failure, except a connect
+     * timeout: the deadline type is the same before and after the request went out.
+     */
+    static boolean failedBeforeSending(IOException failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (cause instanceof ConnectException || cause instanceof UnknownHostException || cause instanceof NoRouteToHostException
+                    || cause instanceof HttpConnectTimeoutException || cause instanceof SSLHandshakeException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** {@code {serviceUrl}v3/conversations/{id}/activities[/{replyToId}]}. */
@@ -228,8 +274,17 @@ public class TeamsConnectorClient {
         return appId + "|" + conversationId;
     }
 
-    /** Waits until every window has room for one more send, then records it. */
+    /** {@link #pace(String, long)} with no delivery deadline. */
     void pace(String key) {
+        pace(key, Long.MAX_VALUE);
+    }
+
+    /**
+     * Waits until every window has room for one more send, then records it. A wait
+     * longer than {@link #MAX_PACING_WAIT}, or one that would end after
+     * {@code givesUpAt}, is refused.
+     */
+    void pace(String key, long givesUpAt) {
         Deque<Long> times = sendTimes.get(key, k -> new ArrayDeque<>());
         while (true) {
             long wait;
@@ -249,6 +304,9 @@ public class TeamsConnectorClient {
             }
             if (wait > MAX_PACING_WAIT.toMillis()) {
                 throw new TeamsDeliveryException("The Teams per-conversation rate limit is reached; try again later");
+            }
+            if (clockMillis.getAsLong() + wait > givesUpAt) {
+                throw new TeamsDeliveryException("The Teams per-conversation rate limit would hold the message past its delivery deadline");
             }
             try {
                 sleeper.sleep(wait);
@@ -284,12 +342,14 @@ public class TeamsConnectorClient {
         return oldestInWindow + length - now + 1;
     }
 
-    private void backoff(int attempt, String retryAfter) {
+    private void backoff(int attempt, String retryAfter, long givesUpAt) {
         long delay = Math.min(MAX_BACKOFF_MS, MIN_BACKOFF_MS << attempt);
         boolean told = false;
         if (retryAfter != null) {
             try {
-                delay = Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, Long.parseLong(retryAfter.trim()))) * 1000;
+                // One past the cap, so that an over-long ask fails the deadline check below
+                // rather than being shortened (and a huge value cannot overflow).
+                delay = Math.min(MAX_RETRY_AFTER_SECONDS + 1, Math.max(0, Long.parseLong(retryAfter.trim()))) * 1000;
                 told = true;
             } catch (NumberFormatException ignored) {
                 // An HTTP date: keep the computed backoff.
@@ -297,10 +357,16 @@ public class TeamsConnectorClient {
         }
         // Retry-After is a floor: jitter only ever adds to it. The computed backoff
         // spreads both ways.
-        double spread = ThreadLocalRandom.current().nextDouble();
+        double spread = jitter.getAsDouble();
         long jitter = (long) (delay * 0.2 * (told ? spread : spread * 2 - 1));
+        long wait = Math.max(0, delay + jitter);
+        // Retry-After is a floor, so a retry is never sent early: when the wait would
+        // end past the deadline, the send gives up now.
+        if (clockMillis.getAsLong() + wait > givesUpAt) {
+            throw new TeamsDeliveryException("Teams asked to retry later than the delivery deadline allows");
+        }
         try {
-            sleeper.sleep(Math.max(0, delay + jitter));
+            sleeper.sleep(wait);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new TeamsDeliveryException("Interrupted while waiting to retry a Teams send", e);

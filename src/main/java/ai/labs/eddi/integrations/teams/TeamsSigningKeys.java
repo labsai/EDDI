@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The Bot Connector's token-signing keys, read from its OpenID metadata
@@ -41,7 +42,14 @@ import java.util.Set;
  * added at any time). That second refetch is reachable by anyone who can post
  * to the public endpoint, before any authentication, so it is single-flight and
  * limited globally to one per {@link #UNKNOWN_KID_REFETCH_INTERVAL}. A failed
- * refresh keeps the keys already held.
+ * refresh keeps the keys already held, and a failed scheduled refresh is tried
+ * again after {@link #FAILED_REFRESH_RETRY}, not after another 24 hours.
+ * <p>
+ * While a scheduled refresh is in flight, callers that already hold keys go on
+ * with them instead of waiting for it; only a caller with no keys at all, or
+ * one looking for an unknown key, waits for the fetch. For the others the
+ * interval is checked before the lock is taken, so requests do not queue on it
+ * between attempts.
  * <p>
  * Only RSA keys are kept. The {@code jwks_uri} must be https on
  * {@value #KEYS_HOST}: the metadata document cannot redirect key retrieval
@@ -58,6 +66,7 @@ public class TeamsSigningKeys {
     static final String KEYS_HOST = "login.botframework.com";
     static final Duration REFRESH_INTERVAL = Duration.ofHours(24);
     static final Duration UNKNOWN_KID_REFETCH_INTERVAL = Duration.ofMinutes(1);
+    static final Duration FAILED_REFRESH_RETRY = Duration.ofMinutes(5);
     static final long MAX_DOCUMENT_BYTES = 256L * 1024;
 
     /** A signing key and the channels it is endorsed for. */
@@ -74,10 +83,10 @@ public class TeamsSigningKeys {
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
-    private final Object lock = new Object();
+    private final ReentrantLock lock = new ReentrantLock();
     private volatile Map<String, SigningKey> keys = Map.of();
     private volatile Instant fetchedAt = Instant.EPOCH;
-    private Instant lastAttempt = Instant.EPOCH;
+    private volatile Instant lastAttempt = Instant.EPOCH;
 
     @Inject
     public TeamsSigningKeys(OutboundHttp http, ObjectMapper objectMapper) {
@@ -100,11 +109,13 @@ public class TeamsSigningKeys {
         }
         Instant now = clock.instant();
         if (fetchedAt.plus(REFRESH_INTERVAL).isBefore(now)) {
-            refresh(REFRESH_INTERVAL);
+            // A scheduled refresh that fails is tried again after a few minutes. Callers
+            // holding keys do not wait for one already in flight.
+            refresh(FAILED_REFRESH_RETRY, keys.isEmpty());
         }
         SigningKey key = keys.get(kid);
         if (key == null) {
-            refresh(UNKNOWN_KID_REFETCH_INTERVAL);
+            refresh(UNKNOWN_KID_REFETCH_INTERVAL, true);
             key = keys.get(kid);
         }
         return key;
@@ -112,14 +123,21 @@ public class TeamsSigningKeys {
 
     /**
      * Refetches unless another attempt happened less than {@code minInterval} ago.
-     * Single-flight: concurrent callers wait for the one fetch and then see its
-     * result.
+     * Single-flight: a caller that {@code waits} blocks for a fetch in flight and
+     * then sees its result; one that does not returns at once and keeps using the
+     * keys it has.
      */
-    private void refresh(Duration minInterval) {
-        synchronized (lock) {
+    private void refresh(Duration minInterval, boolean waits) {
+        if (waits) {
+            // Takes the lock even when an attempt is recent: a fetch still in flight may
+            // bring the key this caller needs (at startup, any key at all).
+            lock.lock();
+        } else if (lastAttempt.plus(minInterval).isAfter(clock.instant()) || !lock.tryLock()) {
+            return;
+        }
+        try {
             Instant now = clock.instant();
-            // A failed scheduled refresh is retried by the next unknown-kid lookup, at
-            // most once a minute; the keys already held stay in use meanwhile.
+            // Checked again under the lock: the attempt that held it may just have run.
             if (lastAttempt.plus(minInterval).isAfter(now)) {
                 return;
             }
@@ -138,6 +156,8 @@ public class TeamsSigningKeys {
             } catch (Exception e) {
                 LOGGER.warnf("Could not fetch the Bot Connector signing keys (%s); keeping the keys already held.", e.getMessage());
             }
+        } finally {
+            lock.unlock();
         }
     }
 

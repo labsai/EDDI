@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
+import ai.labs.eddi.engine.httpclient.outbound.OutboundTimeoutException;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,7 +18,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import javax.net.ssl.SSLHandshakeException;
+import java.io.IOException;
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.UnknownHostException;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -169,15 +177,95 @@ class TeamsConnectorClientTest {
             client.sendText(integration, SERVICE_URL, "a:" + i, null, "hi");
             assertTrue(sleeps.get(0) >= 10_000 && sleeps.get(0) <= 12_000, "waited " + sleeps);
         }
-        for (String asked : List.of("45", "9223372036854776")) {
+        // past the general backoff cap, but inside the delivery budget
+        sleeps.clear();
+        reset(http);
+        respondWithRetryAfter("45");
+        client.sendText(integration, SERVICE_URL, "a:x", null, "hi");
+        assertTrue(sleeps.get(0) >= 45_000 && sleeps.get(0) <= 54_000, "waited " + sleeps);
+    }
+
+    @Test
+    @DisplayName("a Retry-After past the delivery deadline gives up rather than retrying early; a huge value does not wrap")
+    void retryAfterPastTheDeadline() throws Exception {
+        // no jitter: a Retry-After past the budget must give up on its own, not because
+        // jitter adds to it
+        client.jitter = () -> 0;
+        for (String asked : List.of("61", "9223372036854776")) {
             sleeps.clear();
             reset(http);
             respondWithRetryAfter(asked);
-            client.sendText(integration, SERVICE_URL, "a:x", null, "hi");
-            // past the general backoff cap, and a huge value is capped at a minute, not
-            // wrapped to zero
-            long expected = "45".equals(asked) ? 45_000 : TeamsConnectorClient.MAX_RETRY_AFTER_SECONDS * 1000;
-            assertTrue(sleeps.get(0) >= expected && sleeps.get(0) <= expected * 6 / 5, asked + " waited " + sleeps);
+            assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:" + asked, null, "hi"));
+            assertTrue(sleeps.isEmpty(), asked + " slept " + sleeps);
+            verify(http, times(1)).send(any(), any());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("waits and attempts together stay inside one delivery budget")
+    void oneBudgetPerActivity() throws Exception {
+        var limited = new OutboundResponse<>(429, "", Map.of("Retry-After", List.of("40")), URI.create(SERVICE_URL), List.of(), "", false);
+        when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenReturn(limited, limited,
+                new OutboundResponse<>(200, "", Map.of(), URI.create(SERVICE_URL), List.of(), "{\"id\":\"m\"}", false));
+        // 40 s fits the 60 s budget once; a second 40 s wait would end past it
+        assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));
+        assertEquals(1, sleeps.size(), "slept " + sleeps);
+        verify(http, times(2)).send(any(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("each attempt's timeout is the shorter of the default and the budget left")
+    void attemptTimeoutShrinks() throws Exception {
+        when(http.send(any(OutboundRequest.class), any(BodyMode.class)))
+                .thenReturn(new OutboundResponse<>(429, "", Map.of("Retry-After", List.of("46")), URI.create(SERVICE_URL), List.of(), "", false))
+                .thenReturn(new OutboundResponse<>(200, "", Map.of(), URI.create(SERVICE_URL), List.of(), "{\"id\":\"m\"}", false));
+        client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
+        ArgumentCaptor<OutboundRequest> request = ArgumentCaptor.forClass(OutboundRequest.class);
+        verify(http, times(2)).send(request.capture(), any());
+        assertEquals(OutboundHttp.DEFAULT_REQUEST_TIMEOUT, request.getAllValues().get(0).timeoutOverride());
+        long left = 60_000 - sleeps.get(0);
+        assertEquals(Duration.ofMillis(left), request.getAllValues().get(1).timeoutOverride());
+    }
+
+    @Test
+    @DisplayName("a pacing wait that would end past the deadline is refused, not started")
+    void pacingRespectsTheDeadline() {
+        for (int i = 0; i < 7; i++) {
+            client.pace("k");
+        }
+        assertThrows(TeamsDeliveryException.class, () -> client.pace("k", now.get() + 500));
+        assertTrue(sleeps.isEmpty());
+        client.pace("k", now.get() + 5_000);
+        assertEquals(1, sleeps.size());
+    }
+
+    @Test
+    @DisplayName("a read timeout or a reset after sending is not retried: Teams may already have posted the message")
+    void noRetryAfterSending() throws Exception {
+        for (IOException failure : List.of(new OutboundTimeoutException("Body read timeout exceeded"), new IOException("Connection reset"),
+                new HttpTimeoutException("request timed out"))) {
+            reset(http);
+            when(http.send(any(OutboundRequest.class), any())).thenThrow(failure);
+            assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));
+            verify(http, times(1)).send(any(), any());
+        }
+        assertTrue(sleeps.isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("a failure before sending is retried, also when an engine wraps it")
+    void retryBeforeSending() throws Exception {
+        for (IOException failure : List.of(new IOException("connect failed", new ConnectException("Connection refused")),
+                new UnknownHostException("smba.trafficmanager.net"), new HttpConnectTimeoutException("connect timed out"),
+                new IOException("tls", new SSLHandshakeException("handshake")))) {
+            reset(http);
+            when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenThrow(failure)
+                    .thenReturn(new OutboundResponse<>(200, "", Map.of(), URI.create(SERVICE_URL), List.of(), "{\"id\":\"m\"}", false));
+            assertEquals("m", client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));
+            verify(http, times(2)).send(any(), any());
         }
     }
 
