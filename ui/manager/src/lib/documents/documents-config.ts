@@ -14,9 +14,28 @@ export const DOCUMENTS_BUILT_IN_DEFAULTS = {
   "sharing.maxFilesPerShare": 5,
   "sharing.maxSharesPerTurn": 10,
   "sharing.maxDepth": 3,
+  "images.maxPerUnit": 20,
+  "images.maxEdgePx": 1568,
+  "images.minEdgePx": 48,
 } as const;
 
-export type DocumentsNumberPath = keyof typeof DOCUMENTS_BUILT_IN_DEFAULTS;
+/**
+ * Built-in defaults of number keys whose control the section already holds but
+ * hides until the key is live (WP-2b.4 appends it to `live-keys.ts`). The
+ * placeholder reads both maps, so the entry may stay here once it is live.
+ */
+export const DOCUMENTS_PENDING_DEFAULTS = {
+  "images.renderDpi": 110,
+} as const;
+
+export type DocumentsNumberPath = keyof typeof DOCUMENTS_BUILT_IN_DEFAULTS | keyof typeof DOCUMENTS_PENDING_DEFAULTS;
+
+/** The built-in default shown as a number field's placeholder. */
+export function documentsBuiltInDefault(path: DocumentsNumberPath): number {
+  return path in DOCUMENTS_BUILT_IN_DEFAULTS
+    ? DOCUMENTS_BUILT_IN_DEFAULTS[path as keyof typeof DOCUMENTS_BUILT_IN_DEFAULTS]
+    : DOCUMENTS_PENDING_DEFAULTS[path as keyof typeof DOCUMENTS_PENDING_DEFAULTS];
+}
 
 /** The value stored at a dotted path of the block, or undefined. */
 export function documentsValue(documents: DocumentsConfig | undefined, path: string): unknown {

@@ -652,7 +652,7 @@ class ConversationServiceTest {
         void setsStateToEnded() {
             conversationService.endConversation(CONVERSATION_ID);
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(conversationStateCache).put(CONVERSATION_ID, ConversationState.ENDED);
         }
 
@@ -678,7 +678,7 @@ class ConversationServiceTest {
         void endingPaused_auditsAndFiresEvent() throws Exception {
             doReturn(true).when(auditLedgerService).isEnabled();
             // previousState is AWAITING_HUMAN → the pause-terminating branch runs.
-            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             doReturn(createMinimalSnapshot(AGENT_ID, USER_ID)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
             conversationService.endConversation(CONVERSATION_ID, "alice");
@@ -709,7 +709,7 @@ class ConversationServiceTest {
         @DisplayName("G4: the no-arg overload attributes to system:end")
         void noArgOverload_attributesSystemEnd() throws Exception {
             doReturn(true).when(auditLedgerService).isEnabled();
-            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             doReturn(createMinimalSnapshot(AGENT_ID, USER_ID)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
             conversationService.endConversation(CONVERSATION_ID);
@@ -1238,7 +1238,7 @@ class ConversationServiceTest {
                     () -> conversationService.say(CONVERSATION_ID, false, false, null, inputData, false, (s) -> {
                     }));
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(agentFactory, never()).getAgent(any(), anyString(), anyInt());
         }
 
@@ -1252,7 +1252,7 @@ class ConversationServiceTest {
                     () -> conversationService.sayStreaming(CONVERSATION_ID, false, false, null, inputData,
                             mock(IConversationService.StreamingResponseHandler.class)));
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
         }
 
         @Test

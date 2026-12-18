@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
@@ -414,5 +415,20 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     @Override
     public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
         throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException {
+        if (offset < 0 || length < 0) {
+            throw new IllegalArgumentException("offset and length must not be negative");
+        }
+        LibraryEntry entry = storageRef != null ? library.get(storageRef) : null;
+        if (entry == null || ownerKey == null || !entry.ownerKey().equals(ownerKey)) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        byte[] content = bytes.getOrDefault(storageRef, new byte[0]);
+        int from = (int) Math.min(offset, content.length);
+        int count = (int) Math.min(length, content.length - from);
+        return new ByteArrayInputStream(content, from, count);
     }
 }

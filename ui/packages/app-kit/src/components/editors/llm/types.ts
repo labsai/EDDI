@@ -342,7 +342,7 @@ export interface LlmTask {
  * in the Manager; the rest of the shape is here so a stored value round-trips.
  */
 export interface DocumentsConfig {
-  /** `OFF` | `ON_DEMAND` | `AUTO_EXPAND` (the last reserved for a later version). */
+  /** `OFF` | `ON_DEMAND` | `AUTO_EXPAND` */
   structure?: string;
   split?: {
     /** `AUTO` | `OUTLINE` | `HEADINGS` | `PAGES` */
@@ -352,9 +352,12 @@ export interface DocumentsConfig {
     minUnitTokens?: number;
     maxUnits?: number;
   };
+  /** `AUTO` | `BLOCKS` */
   unitForm?: string;
   images?: {
+    /** `EMBEDDED`; absent means no image is taken (there is no `OFF`). */
     mode?: string;
+    /** `NEVER` | `SCANNED` | `VECTOR` | `ALWAYS` */
     pageRender?: string;
     maxPerUnit?: number;
     maxEdgePx?: number;

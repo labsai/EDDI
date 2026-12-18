@@ -231,6 +231,8 @@ client forged before reserved keys were filtered does not keep working.
 
 Base path: `/usermemorystore/memories`. Roles: `eddi-admin` or `eddi-user`; with authorization on, a non-admin may only address their own `userId` (`403` otherwise).
 
+**Your own memories, without an id.** `GET` and `DELETE /usermemorystore/self/memories` list and forget the *caller's* memories; the user is the authenticated principal, never a parameter, so they cannot reach anyone else's. They exist for a principal that cannot be put in a URL path: since Quarkus 4.0.2.1 a path holding a backslash (an AD-style `DOMAIN\user`), a NUL or a dot segment gets `400` before EDDI sees it, with no switch to turn that off. Workforce's "What I remember about you" uses them for such a principal and the `{userId}` routes otherwise. An administrator who needs another user's memories under such an id has the MCP `list_user_memories` tool and the GDPR export (`POST /admin/gdpr-subject/export`).
+
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/{userId}` | Get all memories for a user |

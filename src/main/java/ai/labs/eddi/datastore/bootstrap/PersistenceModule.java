@@ -7,9 +7,11 @@ package ai.labs.eddi.datastore.bootstrap;
 import ai.labs.eddi.datastore.mongo.MongoDriverInfoFactory;
 import ai.labs.eddi.datastore.mongo.PoolWaitListener;
 import ai.labs.eddi.datastore.mongo.codec.JacksonProvider;
+import ai.labs.eddi.datastore.mongo.codec.StoredDateDeserializer;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
@@ -36,6 +38,7 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Date;
 import java.util.concurrent.TimeUnit;
 import io.quarkus.arc.DefaultBean;
 
@@ -87,10 +90,7 @@ public class PersistenceModule {
     public MongoDatabase provideMongoDB(@ConfigProperty(name = "mongodb.connectionString") String connectionString,
                                         @ConfigProperty(name = "mongodb.database") String database,
                                         MeterRegistry meterRegistry) {
-        BsonFactory bsonFactory = new BsonFactory();
-        bsonFactory.enable(BsonParser.Feature.HONOR_DOCUMENT_LENGTH);
-
-        MongoClient client = MongoClients.create(buildMongoClientOptions(ReadPreference.primary(), connectionString, bsonFactory, meterRegistry),
+        MongoClient client = MongoClients.create(buildMongoClientOptions(ReadPreference.primary(), connectionString, meterRegistry),
                 DRIVER_INFO);
         this.mongoClient = client;
 
@@ -122,16 +122,41 @@ public class PersistenceModule {
         }
     }
 
-    private MongoClientSettings buildMongoClientOptions(ReadPreference readPreference, String connectionString, BsonFactory bsonFactory,
-                                                        MeterRegistry meterRegistry) {
-
+    /**
+     * The mapper behind every Jackson-encoded MongoDB document: BSON via
+     * bson4jackson, dates written as ISO-8601 strings. Public so tests and
+     * benchmarks run against exactly this configuration instead of a copy of it.
+     */
+    public static ObjectMapper createBsonObjectMapper() {
+        BsonFactory bsonFactory = new BsonFactory();
+        bsonFactory.enable(BsonParser.Feature.HONOR_DOCUMENT_LENGTH);
         var objectMapper = new ObjectMapper(bsonFactory);
         objectMapper.registerModule(new JavaTimeModule());
         objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         new SerializationCustomizer(false).customize(objectMapper);
-        CodecRegistry codecRegistry = fromRegistries(MongoClientSettings.getDefaultCodecRegistry(),
+        objectMapper.registerModule(storedDateModule());
+        return objectMapper;
+    }
+
+    /**
+     * Reads the dates this mapper writes with a fixed-format fast path
+     * ({@link StoredDateDeserializer}); every other date form falls back to
+     * Jackson's own deserializer. Writing is unchanged.
+     */
+    public static SimpleModule storedDateModule() {
+        return new SimpleModule("eddi-stored-dates").addDeserializer(Date.class, new StoredDateDeserializer());
+    }
+
+    /** The client's codec registry around {@code bsonObjectMapper}. */
+    public static CodecRegistry createCodecRegistry(ObjectMapper bsonObjectMapper) {
+        return fromRegistries(MongoClientSettings.getDefaultCodecRegistry(),
                 fromCodecs(new URIStringCodec(), new RawBsonDocumentCodec()), fromProviders(new ValueCodecProvider(), new BsonValueCodecProvider(),
-                        new DocumentCodecProvider(), new IterableCodecProvider(), new MapCodecProvider(), new JacksonProvider(objectMapper)));
+                        new DocumentCodecProvider(), new IterableCodecProvider(), new MapCodecProvider(), new JacksonProvider(bsonObjectMapper)));
+    }
+
+    private MongoClientSettings buildMongoClientOptions(ReadPreference readPreference, String connectionString, MeterRegistry meterRegistry) {
+
+        CodecRegistry codecRegistry = createCodecRegistry(createBsonObjectMapper());
 
         ConnectionString parsedConnectionString = new ConnectionString(connectionString);
         return MongoClientSettings.builder().applyConnectionString(parsedConnectionString).codecRegistry(codecRegistry)
