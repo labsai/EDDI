@@ -49,10 +49,10 @@ import org.eclipse.microprofile.openapi.annotations.tags.Tag;
  * <p>
  * <b>Not yours and not there look the same:</b> a document of another user, an
  * unknown reference, a conversation that is not the caller's and a caller
- * without a library all answer 404 with one body; the resource never answers`n
- * * 403. The checks before it still apply: a request without credentials is`n *
- * answered 401 when authorization is on, and a caller with none of the roles`n
- * * below gets 403 from the role check.
+ * without a library all answer 404 with one body; the resource never answers
+ * 403. The checks before it still apply: a request without credentials is
+ * answered 401 when authorization is on, and a caller with none of the roles
+ * below gets 403 from the role check.
  * <p>
  * <b>Downloads</b> are served as attachments: every content response — 200, 206
  * and 416 — carries {@code Content-Disposition: attachment} and

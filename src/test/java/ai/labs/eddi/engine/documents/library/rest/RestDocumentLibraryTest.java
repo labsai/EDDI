@@ -454,11 +454,11 @@ class RestDocumentLibraryTest {
             var bigRest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
                     DocumentSettings.of(Map.of(), null), jobs);
 
-            var page = bigRest.listDocuments(null, "no-such-title", null, null, null);
+            var page = bigRest.listDocuments(null, "no-such-title", null, null, null, null);
 
             assertEquals(0, page.total());
             assertTrue(page.truncated(), "the search covered only what was scanned");
-            assertFalse(rest.listDocuments(null, null, null, null, null).truncated());
+            assertFalse(rest.listDocuments(null, null, null, null, null, null).truncated());
         }
 
         @Test
@@ -649,7 +649,7 @@ class RestDocumentLibraryTest {
             var goneRest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
                     DocumentSettings.of(Map.of(), null), jobs);
 
-            assertEquals(404, status(() -> goneRest.downloadDocument(PDF, null)));
+            assertEquals(404, status(() -> goneRest.downloadDocument(PDF, null, null)));
         }
 
         @Test

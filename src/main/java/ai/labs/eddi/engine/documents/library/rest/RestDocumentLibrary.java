@@ -606,12 +606,13 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             throw error(Response.Status.BAD_REQUEST, "UNKNOWN_SCOPE", "A team library's documents have the scope 'team'.");
         }
         int from = offset == null || offset < 0 ? 0 : offset;
-        int size = limit == null || limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, PageBounds.maxLimit());
+        int size = Math.min(limit == null || limit <= 0 ? DEFAULT_LIMIT : limit, PageBounds.maxLimit());
         String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
         IAttachmentStore store = requireStore();
 
+        Scan scanned = scan(store, space.ownerKey(), Boolean.TRUE.equals(includeRemoved));
         List<LibraryEntry> matched = new ArrayList<>();
-        for (LibraryEntry entry : scan(store, space.ownerKey(), Boolean.TRUE.equals(includeRemoved))) {
+        for (LibraryEntry entry : scanned.entries()) {
             if (entry.scope() != OwnerScope.TEAM) {
                 continue;
             }
@@ -630,7 +631,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         for (int i = from; i < matched.size() && items.size() < size; i++) {
             items.add(teamView(caller, space, matched.get(i), retention));
         }
-        return new LibraryDocumentPage(items, from, size, matched.size());
+        return new LibraryDocumentPage(items, from, size, matched.size(), scanned.truncated());
     }
 
     /**
