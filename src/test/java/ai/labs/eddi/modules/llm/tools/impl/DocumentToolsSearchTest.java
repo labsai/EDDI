@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -243,6 +244,101 @@ class DocumentToolsSearchTest {
             verify(jobs).request(any());
             verify(store, never()).load(eq(BOOK), any());
             verify(store, never()).open(eq(BOOK), any());
+        }
+
+        @Test
+        @DisplayName("a document over the task's page threshold but small enough to load is not read in the turn either")
+        void overThreshold() throws Exception {
+            store.setPageCount(BOOK, 100);
+
+            String answer = ordinary().searchDocument("book.pdf", "torque", null);
+
+            assertTrue(answer.contains("its text has not been read yet"), answer);
+            verify(jobs).request(any());
+            verify(store, never()).load(eq(BOOK), any());
+        }
+
+        @Test
+        @DisplayName("a unit of a large document whose structure is not stored: refused, nothing extracted")
+        void unitOfALargeDocument() throws Exception {
+            String answer = large().searchDocument("book.pdf#u2", "torque", null);
+
+            assertTrue(answer.startsWith("Could not search u2 of 'book.pdf': the units of this document are not known yet."), answer);
+            verify(store, never()).load(eq(BOOK), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("parts and coverage")
+    class Coverage {
+
+        private int count() {
+            IData<Object> data = memory.getCurrentStep().getData(DocumentTools.KEY_SEARCHES_PREFIX + "t");
+            return data == null ? 0 : ((Number) data.getResult()).intValue();
+        }
+
+        @Test
+        @DisplayName("a page range that is not one is refused before it is counted")
+        void badRange() {
+            for (String file : List.of("book.pdf#p9-4", "book.pdf#p0-3")) {
+                String answer = ordinary().searchDocument(file, "page", null);
+                assertTrue(answer.startsWith("Not searched: '"), answer);
+                assertTrue(answer.contains("is not a part of 'book.pdf'"), answer);
+            }
+            assertEquals(0, count());
+        }
+
+        @Test
+        @DisplayName("pages past the end of a processed document: says how many pages it has")
+        void pastTheEnd() throws Exception {
+            stored();
+
+            assertEquals("Not searched: 'book.pdf' has 12 pages.", large().searchDocument("book.pdf#p500-600", "torque", null));
+        }
+
+        @Test
+        @DisplayName("a finished job with unread windows (PARTIAL): every page was searched that has text, and the state says the rest is missing")
+        void partialJob() throws Exception {
+            store.setPageCount(BOOK, 12);
+            window(1, "torque", "x", "y", "z", "a", "b");
+            var unread = PdfStructureExtractor.WindowPart.unreadable(7, 12);
+            store.storeDerived(DocumentParts.encodeText(unread), DocumentParts.MIME, DocumentParts.textFileName(7, 12),
+                    Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(7, 12)), CONV);
+            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.PARTIAL)));
+
+            String answer = large().searchDocument("book.pdf", "torque", null);
+
+            assertTrue(answer.contains("\nProcessing: "), answer);
+        }
+
+        @Test
+        @DisplayName("a small document cut short by the scan cap: the pages read whole, and where to go on")
+        void inlineCut() {
+            String answer = tools(DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES, 3_000).searchDocument("book.pdf", "page", null);
+
+            var matcher = Pattern.compile("Partial search: searched pages 1–(\\d+) of 20, because one search reads only so much of a document "
+                    + "that has not been processed\\. Search the rest by naming pages, for example \"book\\.pdf#p(\\d+)-20\"\\.").matcher(answer);
+            assertTrue(matcher.find(), answer);
+            int searchedTo = Integer.parseInt(matcher.group(1));
+            assertTrue(searchedTo >= 1 && searchedTo < 20, answer);
+            assertEquals(searchedTo + 1, Integer.parseInt(matcher.group(2)), answer);
+            verify(jobs, never()).request(any());
+        }
+
+        @Test
+        @DisplayName("a unit of a small outlined document is searched as its pages; notes inside it do not make it partial")
+        void unitOfASmallDocument() throws Exception {
+            String chapters = "6560a1b2c3d4e5f6a7b8c9aa";
+            store.put(chapters, "chapters.pdf", "application/pdf", PdfFixtures.outlined(4, 3), CONV);
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "book.pdf", 1, BOOK), new Attachment("application/pdf", "chapters.pdf", 1, chapters))));
+            String pages = structure.resolve(chapters, CONV, "u2", null, null, SplitConfig.defaults()).pages();
+            var span = DocumentTools.pageSpan(pages);
+
+            String answer = ordinary().searchDocument("chapters.pdf#u2", "page", 20);
+
+            assertTrue(answer.contains("Searched " + span.text() + " of 12."), answer);
+            assertFalse(answer.contains("Partial search"), answer);
         }
     }
 

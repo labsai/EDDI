@@ -396,6 +396,14 @@ public class DocumentTools {
         if (terms.isEmpty()) {
             return "Not searched: the query has no words to search for (letters or digits).";
         }
+        Part part = null;
+        if (lookup.partText() != null) {
+            part = parsePart(lookup.partText());
+            if (part == null || part.pages() != null && pageSpan(part.pages()) == null) {
+                return "Not searched: '" + echo(lookup.partText()) + "' is not a part of '" + root.displayName() + "'. Name pages such as \""
+                        + root.displayName() + "#p4-9\" (from a page to a later one, counting from 1).";
+            }
+        }
         if (searches.get() >= maxSearchesPerTurn) {
             return "Not searched: at most " + maxSearchesPerTurn + " document searches can be made per turn. Answer with what you have, "
                     + "or search again on the next turn.";
@@ -406,15 +414,12 @@ public class DocumentTools {
         String conversationId = memory.getConversationId();
 
         PageSpan within = null;
-        if (lookup.partText() != null) {
-            Part part = parsePart(lookup.partText());
-            if (part == null) {
-                return "'" + echo(lookup.partText()) + "' is not a part of '" + root.displayName() + "'. Name pages such as \""
-                        + root.displayName() + "#p4-9\".";
-            }
+        if (part != null) {
             String pages = part.pages();
             if (part.unit() != null) {
-                if (tooLargeToLoad(root) && !structureStored(root)) {
+                if ((tooLargeToLoad(root) || largeDocument(root)) && !structureStored(root)) {
+                    // Units are known from the structure, which only the background job
+                    // produces for a large document: never extract it in the turn.
                     return "Could not search " + part.unit() + " of '" + root.displayName() + "': the units of this document are not known "
                             + "yet. Search the whole file, or pages such as \"" + root.displayName() + "#p1-50\".";
                 }
@@ -429,8 +434,10 @@ public class DocumentTools {
                     return "Could not search " + part.unit() + " of '" + root.displayName() + "': the document could not be read.";
                 }
             }
-            SelectorResolver.PageRange range = SelectorResolver.parsePages(pages);
-            within = new PageSpan(range.from(), range.to());
+            within = pageSpan(pages);
+            if (within == null) {
+                return "Could not search " + echo(lookup.partText()) + " of '" + root.displayName() + "'.";
+            }
         }
 
         List<DocumentParts.TextPartRef> parts;
@@ -448,17 +455,27 @@ public class DocumentTools {
         try {
             if (!parts.isEmpty()) {
                 // A background job read it: search its stored text, never the PDF.
-                result = search.searchStored(store, root.rootRef(), conversationId, query, within, maxScanBytes, limit, labels);
                 if (pageCount == null) {
                     pageCount = DocumentParts.outline(store, root.rootRef(), conversationId).map(PdfStructureExtractor.OutlinePart::pageCount)
                             .orElse(null);
                 }
-                if (processing != null && !coversAll(result, within, pageCount)) {
-                    Status status = processing.status(root.rootRef());
-                    recordStatus(root, status);
-                    processingNote = status.sentence();
+                if (within != null && pageCount != null && within.from() > pageCount) {
+                    return beyondTheEnd(root, pageCount);
                 }
-            } else if (tooLargeToLoad(root)) {
+                result = search.searchStored(store, root.rootRef(), conversationId, query, within, maxScanBytes, limit, labels);
+                if (processing != null) {
+                    // A window the job could not read is stored as a part without text, so
+                    // its pages count as searched: only the job's state says they are
+                    // missing (PARTIAL). Any state but READY is worth a line.
+                    Status status = processing.status(root.rootRef());
+                    if (!coversAll(result, within, pageCount) || shownAfterASearch(status.phase())) {
+                        recordStatus(root, status);
+                        processingNote = status.sentence();
+                    }
+                }
+            } else if (tooLargeToLoad(root) || largeDocument(root)) {
+                // A large document is read by a background job, never in the turn: its
+                // text is searched once the job has stored it.
                 if (processing == null) {
                     return "'" + root.displayName() + "' is too large to be searched in this conversation.";
                 }
@@ -470,13 +487,6 @@ public class DocumentTools {
                 }
                 result = inline.result();
                 pageCount = inline.pageCount();
-                if (result.cut() != Cut.NONE && largeDocument(root)) {
-                    // Only a background job reads all of it; ask for one so that a later
-                    // search covers every page.
-                    Status status = processing.request(root.rootRef(), conversationId, memory.getUserId());
-                    recordStatus(root, status);
-                    processingNote = status.sentence();
-                }
             }
         } catch (IAttachmentStore.AttachmentStoreException e) {
             LOGGER.debugf("searchDocument could not read a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
@@ -518,8 +528,7 @@ public class DocumentTools {
         int first = within != null ? within.from() : 1;
         int last = within != null ? Math.min(within.to(), pageCount) : pageCount;
         if (first > last) {
-            return new Inline(null, pageCount, "Not searched: '" + root.displayName() + "' has " + pageCount
-                    + (pageCount == 1 ? " page." : " pages."));
+            return new Inline(null, pageCount, beyondTheEnd(root, pageCount));
         }
         int readTo = (int) Math.min(last, (long) first + limits.maxParts() - 1);
         UnitBlocks blocks;
@@ -532,16 +541,51 @@ public class DocumentTools {
             LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
             return new Inline(null, pageCount, "Could not search '" + root.displayName() + "': the document could not be read.");
         }
-        boolean stopped = blocks.blocks().stream().anyMatch(NoteBlock.class::isInstance);
+        // Only the read's closing note says it stopped early; other notes (a heading in
+        // mid-page, text in columns) describe a page that was read.
+        Block closing = blocks.blocks().isEmpty() ? null : blocks.blocks().getLast();
         int coveredTo = readTo;
-        if (stopped) {
-            // The read stopped at its character or time limit: the last page with text
-            // is the last one known to be read whole enough to count.
-            coveredTo = blocks.blocks().stream().filter(TextBlock.class::isInstance).mapToInt(Block::page).max().orElse(first - 1);
+        boolean stopped = false;
+        if (closing instanceof NoteBlock note && note.text() != null) {
+            if (note.text().startsWith(PdfStructureExtractor.NOTE_TEXT_CUT)) {
+                // Cut inside this page: it counts as not searched.
+                coveredTo = Math.min(readTo, note.page() - 1);
+                stopped = true;
+            } else if (note.text().startsWith(PdfStructureExtractor.NOTE_PAGES_CUT)) {
+                coveredTo = Math.min(readTo, note.page());
+                stopped = true;
+            }
         }
         Cut cut = stopped || readTo < last ? Cut.EXTRACTION_LIMIT : Cut.NONE;
         PageSpan searched = coveredTo >= first ? new PageSpan(first, coveredTo) : null;
         return new Inline(search.searchBlocks(blocks.blocks(), query, searched, cut, limit, labels), pageCount, null);
+    }
+
+    /**
+     * {@code 4-9} as pages, or {@code null} when it is not a range that starts at
+     * page 1 or later and does not end before it starts.
+     */
+    static PageSpan pageSpan(String pages) {
+        try {
+            SelectorResolver.PageRange range = SelectorResolver.parsePages(pages);
+            return range.from() >= 1 && range.to() >= range.from() ? new PageSpan(range.from(), range.to()) : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String beyondTheEnd(ConversationListing.Entry root, int pageCount) {
+        return "Not searched: '" + root.displayName() + "' has " + pageCount + (pageCount == 1 ? " page." : " pages.");
+    }
+
+    /**
+     * Whether a search of stored text shows where the background job stands even
+     * when every asked-for page was searched: anything but a finished, complete job
+     * ({@code PARTIAL} stores unread windows as parts without text).
+     */
+    private static boolean shownAfterASearch(DocumentProcessing.Phase phase) {
+        return phase != DocumentProcessing.Phase.READY && phase != DocumentProcessing.Phase.NOT_STARTED
+                && phase != DocumentProcessing.Phase.UNAVAILABLE;
     }
 
     /** Whether a document is read as a large one by this task. */
