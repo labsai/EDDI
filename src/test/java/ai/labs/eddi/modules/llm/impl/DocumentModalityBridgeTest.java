@@ -39,6 +39,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalDouble;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -172,7 +173,8 @@ class DocumentModalityBridgeTest {
                 LOADER);
 
         assertNull(result.text());
-        assertTrue(result.refusal().contains("today's ceiling"), result.refusal());
+        assertEquals("the daily document spend ceiling of the file's owner was reached", result.refusal(),
+                "a fixed phrase: the gate's message, with the owner's spend in it, never reaches the prompt");
         assertEquals(0, describeCalls.get());
         verify(refusing).admit(any(SpendOwner.class), anyDouble());
         assertTrue(store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).isEmpty());
@@ -226,6 +228,53 @@ class DocumentModalityBridgeTest {
         assertEquals(0.0, spend.spent(SubjectKind.USER, GRANTEE_USER, TODAY), 1e-12);
         String ref = store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).getFirst();
         assertEquals(OWNER_CONV, store.getMetadata(ref, OWNER_CONV).conversationId(), "the DESCRIPTION blob is the root owner's");
+    }
+
+    @Test
+    @DisplayName("a grantee's reading of a file whose owner names no user is refused while a daily ceiling is set")
+    void ownerWithoutUserUnderACeiling() throws Exception {
+        store.grantAccess(ROOT, GRANTEE_CONV); // owned by OWNER_CONV, no user recorded
+        var ceiling = new DocumentSpendLimits(OptionalDouble.of(1.0), OptionalDouble.empty(), 35);
+        var capped = new DocumentSpendGate(null, spend, () -> ceiling, Clock.fixed(Instant.parse("2026-12-17T08:00:00Z"), ZoneOffset.UTC));
+
+        Bridged result = part(bridge(capped), memory(GRANTEE_CONV, GRANTEE_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-1"),
+                LOADER);
+
+        assertNull(result.text());
+        assertEquals("a daily document spend ceiling is set and the file has no owner to count it against", result.refusal());
+        assertEquals(0, describeCalls.get());
+        assertEquals(0.0, spend.spent(SubjectKind.USER, GRANTEE_USER, TODAY), 1e-12, "never the grantee's bucket");
+    }
+
+    @Test
+    @DisplayName("a failed modality stays stopped for the rest of the turn, also in a rebuilt prompt's pass")
+    void stopOutlivesThePass() {
+        failure.set(new IllegalStateException("boom"));
+        var memory = memory(OWNER_CONV, OWNER_USER);
+        part(bridge(gate), memory, new Bridge(VISION, null, 0.25), true).describe(figure("i-1"), LOADER);
+        failure.set(null);
+
+        Bridged rebuilt = part(bridge(gate), memory, new Bridge(VISION, null, 0.25), true).describe(figure("i-2"), LOADER);
+
+        assertNull(rebuilt.text());
+        assertEquals(1, describeCalls.get());
+        // The next turn (a new step) tries again
+        assertNotNull(part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-2"), LOADER)
+                .text());
+    }
+
+    @Test
+    @DisplayName("one pass puts at most its text budget of descriptions into the prompt")
+    void textBudgetPerPass() {
+        answer.set("x".repeat(DocumentModalityBridge.MAX_BRIDGED_CHARS_PER_PASS / 2));
+        MediaBridge part = part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true);
+
+        assertNotNull(part.describe(figure("i-1"), LOADER).text());
+        assertNotNull(part.describe(figure("i-2"), LOADER).text());
+        Bridged third = part.describe(figure("i-3"), LOADER);
+
+        assertEquals("the bridge's text budget of this request was used up", third.refusal());
+        assertEquals(2, describeCalls.get(), "no call is made for a text that could not be used");
     }
 
     @Test

@@ -128,6 +128,30 @@ public class DocumentModalityBridge {
     /** One bridge call's bound: a single attempt. */
     static final Duration CALL_TIMEOUT = Duration.ofSeconds(60);
 
+    /**
+     * What one forwarding pass may spend waiting on bridge models, all calls
+     * together: the turn is synchronous, so the bridge must not hold it for 20
+     * calls of a minute each.
+     */
+    static final Duration PASS_DEADLINE = Duration.ofSeconds(120);
+
+    /**
+     * The largest audio file sent for transcription (OpenAI's own upload limit).
+     */
+    static final long MAX_TRANSCRIPTION_BYTES = 25L * 1024 * 1024;
+
+    /**
+     * Characters of descriptions and transcripts one forwarding pass puts into the
+     * prompt, cached texts included; the rest get a placeholder.
+     */
+    static final int MAX_BRIDGED_CHARS_PER_PASS = 60_000;
+
+    /**
+     * Step key prefix: a modality whose model failed or timed out this turn
+     * ({@code images}, {@code audio}); a rebuilt prompt does not try it again.
+     */
+    static final String STOPPED_KEY_PREFIX = "documents:bridge:stopped:";
+
     /** The longest description a designer may ask for, in output tokens. */
     static final int MAX_OUTPUT_TOKENS_CEILING = 4_000;
 
@@ -233,12 +257,27 @@ public class DocumentModalityBridge {
         private boolean imagesStopped;
         private boolean audioStopped;
         private String budgetSpent;
+        private final long deadlineNanos;
+        private int charsLeft = MAX_BRIDGED_CHARS_PER_PASS;
 
         private Session(IConversationMemory memory, EffectiveDocumentsConfig.Bridge bridge, boolean mayCall) {
             this.memory = memory;
             this.bridge = bridge;
             this.mayCall = mayCall;
             this.access = SecretAccess.agent(memory.getAgentId());
+            this.deadlineNanos = System.nanoTime() + PASS_DEADLINE.toNanos();
+        }
+
+        /**
+         * {@code text} for the prompt, charged to this pass's character budget; a
+         * refusal once the budget is used up.
+         */
+        private Bridged deliver(String text) {
+            if (charsLeft <= 0) {
+                return Bridged.refused("the bridge's text budget of this request was used up");
+            }
+            charsLeft -= text.length();
+            return Bridged.of(text);
         }
 
         /**
@@ -288,7 +327,7 @@ public class DocumentModalityBridge {
                         if (mayCall) { // a cache-only pass (a cascade step) counted nothing the first time
                             count(image ? "IMAGE_DESCRIPTION_CACHED" : "AUDIO_TRANSCRIPT_CACHED");
                         }
-                        return Bridged.of(cached.get());
+                        return deliver(cached.get());
                     }
                     if (!mayCall) {
                         return Bridged.refused("not " + (image ? "described" : "transcribed") + " in this pass");
@@ -296,8 +335,20 @@ public class DocumentModalityBridge {
                     if (budgetSpent != null) {
                         return Bridged.refused(budgetSpent);
                     }
-                    if (image ? imagesStopped : audioStopped) {
-                        return Bridged.refused("the bridge model failed earlier in this request");
+                    if (stopped(image)) {
+                        return Bridged.refused("the bridge model failed earlier in this turn");
+                    }
+                    if (charsLeft <= 0) {
+                        return Bridged.refused("the bridge's text budget of this request was used up");
+                    }
+                    if (audio != null && audio.bytes() > MAX_TRANSCRIPTION_BYTES) {
+                        return Bridged.refused("it is larger than the " + MAX_TRANSCRIPTION_BYTES + " bytes a transcription takes");
+                    }
+                    long remainingNanos = deadlineNanos - System.nanoTime();
+                    if (remainingNanos <= 0) {
+                        budgetSpent = "the bridge's time for this request was used up";
+                        refused("BRIDGE_PASS_DEADLINE");
+                        return Bridged.refused(budgetSpent);
                     }
                     double seconds = audio != null && audio.seconds() != null && audio.seconds() > 0 ? audio.seconds() : UNKNOWN_AUDIO_SECONDS;
                     double estimate = image ? imageEstimate(model) : audioCost(model, seconds);
@@ -320,10 +371,12 @@ public class DocumentModalityBridge {
                     DocumentSpendGate.Admission admission = spendGate.admit(owner, estimate);
                     if (!admission.admitted()) {
                         refused("BRIDGE_SPEND_" + admission.refusal().name());
-                        return Bridged.refused(admission.message() != null ? admission.message() : "the document spend ceiling refused it");
+                        // A fixed phrase: the gate's message carries the owner's spend, which a
+                        // grantee's prompt must not show
+                        return Bridged.refused(admissionRefusal(admission.refusal()));
                     }
                     LoadedImage loaded = load(loader, mediaId);
-                    if (loaded == null) {
+                    if (loaded == null || (!image && loaded.bytes().length > MAX_TRANSCRIPTION_BYTES)) {
                         return Bridged.refused("it could not be loaded");
                     }
                     String mime = image ? imageMime(loaded) : audio.mimeType();
@@ -332,7 +385,8 @@ public class DocumentModalityBridge {
                     try {
                         answer = call(image
                                 ? () -> describer.describe(model, loaded.bytes(), mime, access)
-                                : () -> new ModelAnswer(transcriber.transcribe(model, loaded.bytes(), mime, access), null));
+                                : () -> new ModelAnswer(transcriber.transcribe(model, loaded.bytes(), mime, access), null),
+                                Math.min(CALL_TIMEOUT.toNanos(), remainingNanos));
                     } catch (TimeoutException e) {
                         stop(image);
                         refused("BRIDGE_TIMEOUT");
@@ -351,7 +405,7 @@ public class DocumentModalityBridge {
                         return Bridged.refused("the bridge model returned nothing");
                     }
                     storeText(root, key, text, page, conversationId);
-                    return Bridged.of(text);
+                    return deliver(text);
                 }
 
                 private double charge(boolean image, EffectiveDocumentsConfig.Bridge.Model model, String key, ModelAnswer answer,
@@ -370,12 +424,24 @@ public class DocumentModalityBridge {
             };
         }
 
+        /** Stops a modality for the rest of the turn: here, and on the step. */
         private void stop(boolean image) {
             if (image) {
                 imagesStopped = true;
             } else {
                 audioStopped = true;
             }
+            if (step() != null) {
+                step().storeData(new Data<>(STOPPED_KEY_PREFIX + (image ? "images" : "audio"), Boolean.TRUE));
+            }
+        }
+
+        private boolean stopped(boolean image) {
+            if (image ? imagesStopped : audioStopped) {
+                return true;
+            }
+            IData<Object> data = step() == null ? null : step().getData(STOPPED_KEY_PREFIX + (image ? "images" : "audio"));
+            return data != null && Boolean.TRUE.equals(data.getResult());
         }
 
         /**
@@ -502,10 +568,23 @@ public class DocumentModalityBridge {
         }
     }
 
-    private static <T> T call(Callable<T> call) throws Exception {
+    /** Why the spend gate refused, without the figures its message carries. */
+    static String admissionRefusal(DocumentSpendGate.Refusal refusal) {
+        if (refusal == null) {
+            return "the document spend gate refused it";
+        }
+        return switch (refusal) {
+            case TENANT_BUDGET -> "the cost budget of this deployment's tenant is used up";
+            case USER_DAILY_CEILING, TEAM_DAILY_CEILING -> "the daily document spend ceiling of the file's owner was reached";
+            case NO_ACCOUNTABLE_SUBJECT -> "a daily document spend ceiling is set and the file has no owner to count it against";
+            case ACCOUNTING_UNAVAILABLE -> "document spend could not be checked";
+        };
+    }
+
+    private static <T> T call(Callable<T> call, long timeoutNanos) throws Exception {
         Future<T> future = CALLS.submit(call);
         try {
-            return future.get(CALL_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            return future.get(timeoutNanos, TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             future.cancel(true);
             throw e;
