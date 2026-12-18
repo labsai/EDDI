@@ -1626,6 +1626,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `images.pageRender`, `images.renderDpi`, `tables.image` | 6.8.0 |
 | `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
 | `audio.extract`, `audio.maxFiles`, `audio.maxPerUnit`, `audio.maxDurationSeconds` | 6.8.0 |
+| `bridge` (`images`, `audio`, `maxCostPerTurn`) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
@@ -1633,7 +1634,7 @@ With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds
 
 ### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
 
-A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, or `audio.extract` on, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. With `audio.extract: true`, the audio files a PDF embeds join that form too: an audio part after its announcement (`[Audio 'x.mp3', 0:05]`) for a model that hears audio, the announcement alone (`…, not transcribed`) otherwise; only files that are audio by their own bytes are ever stored ([Embedded audio files](document-handover.md#embedded-audio-files)). A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, or `audio.extract` on, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. With `audio.extract: true`, the audio files a PDF embeds join that form too: an audio part after its announcement (`[Audio 'x.mp3', 0:05]`) for a model that hears audio, the announcement alone (`…, not transcribed`) otherwise; only files that are audio by their own bytes are ever stored ([Embedded audio files](document-handover.md#embedded-audio-files)). With `bridge` naming a vision or transcription model, a model that cannot take the medium reads a description or a transcript in its place instead, cached on the file and charged to its owner ([The modality bridge](document-handover.md#the-modality-bridge)). A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
 
 ### The personal library (`library.enabled`)
 
@@ -2810,9 +2811,10 @@ reset what a conversation has spent.
 
 #### Daily document spend ceilings
 
-Document work that runs **outside a conversation turn** — the background summary of a large
-document, and later the modality bridge — is not covered by the per-conversation ceiling above,
-because no turn pays for it. It is charged to the document's owner instead, and two operator
+Document work charged to a document's owner rather than to a conversation — the background
+summary of a large document, and the [modality bridge](document-handover.md#the-modality-bridge)
+(figure descriptions and audio transcripts for a model that cannot take the medium) — is not
+covered by the per-conversation ceiling above, because no conversation pays for it. It is charged to the document's owner instead, and two operator
 properties bound it per UTC day:
 
 | Property | Bounds |
@@ -2835,9 +2837,8 @@ the hold back once the work is charged. Every charge also reaches the tenant's m
 budget and the spend sinks as a `DOCUMENT` event ([model-pricing.md](model-pricing.md)).
 
 The day buckets are kept for `eddi.documents.spend.retention-days` (35) and erased with the user
-([GDPR](gdpr-compliance.md)); team buckets hold no user id. **Nothing charges these counters
-yet**: the summary job that does lands with large-document summaries, so in this version the
-properties can be set but have no effect.
+([GDPR](gdpr-compliance.md)); team buckets hold no user id. In this version the modality bridge
+is what charges these counters; the summary job lands with large-document summaries.
 
 #### Tool cache scoping
 

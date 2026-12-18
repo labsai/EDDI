@@ -330,7 +330,8 @@ public class DocumentSpendGate {
         return LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC).toEpochDay();
     }
 
-    static String usd(double value) {
+    /** {@code $0.25}; below a cent, four decimals ({@code $0.0030}). */
+    public static String usd(double value) {
         return String.format(Locale.ROOT, value != 0.0 && Math.abs(value) < 0.01 ? "$%.4f" : "$%.2f", value);
     }
 }

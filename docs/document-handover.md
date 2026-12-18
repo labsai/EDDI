@@ -184,6 +184,43 @@ With `documents.audio.extract: true`, the audio files a PDF embeds join a part's
 - **Stored once.** Each audio file taken is a derived `AUDIO` file of the PDF, owned by the PDF's owner, found again by a later read, counted against the PDF's derived-file caps and its owner's quota; a refusal there becomes a placeholder and an entry in `attachments:errors`.
 - **Bounds.** At most `eddi.documents.embedded-files.max-enumerated` (50) embedded files are looked at per read. A stream that inflates past the per-stream bound (64 MB) makes the whole document unreadable, as for any PDF (the raw-byte pre-scan refuses it first). Below that, a file is read through the document's decode budget, after the part's text and never past what the budget has left: one that does not fit becomes a placeholder, not a failed read. Only uncompressed and Flate-compressed embedded files are read; any other encoding is listed with an unknown type.
 
+### The modality bridge
+
+With `documents.bridge`, a model that cannot take a medium reads a text in its place: a figure is described by a vision model you configure, an embedded audio file is transcribed by a transcription model you configure. Off by default: `"bridge": null`, an empty block, or a block that names no model calls no bridge model and adds no tool.
+
+```json
+"documents": {
+  "images": { "mode": "EMBEDDED" },
+  "audio":  { "extract": true },
+  "bridge": {
+    "images": { "type": "openai",
+                "parameters": { "modelName": "gpt-4o-mini", "apiKey": "${vault:openai-api-key}" },
+                "inputPricePer1M": 0.15, "outputPricePer1M": 0.60, "maxOutputTokens": 300 },
+    "audio":  { "type": "openai",
+                "parameters": { "modelName": "whisper-1", "apiKey": "${vault:openai-api-key}" },
+                "pricePerMinute": 0.006 },
+    "maxCostPerTurn": 0.25
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `bridge.images` | `null` | The vision chat model that describes figures for a model without vision: any chat provider `type` and its `parameters`, as an LLM task names them. `null`: figures stay named only |
+| `bridge.images.inputPricePer1M`, `outputPricePer1M` | the price catalog's | What a description costs, as for an LLM task |
+| `bridge.images.maxOutputTokens` | `300` | Longest description, in output tokens (at most 4,000) |
+| `bridge.audio` | `null` | The transcription model for a model that hears no audio: `type` `openai` or `azure-openai` (the `AudioTranscriptionModel` implementations EDDI ships). `null`: audio stays announced only |
+| `bridge.audio.pricePerMinute` | unset (unpriced) | Dollars per minute of audio; a transcription has no token count, so it is priced by duration |
+| `bridge.maxCostPerTurn` | `0.25` | Dollars the bridge may spend in one conversation turn; bounded by `eddi.documents.bridge.max-cost-per-turn.max` (`1.00`) |
+
+- **Where the text goes.** Into the part's text and figures, where the medium would stand: `[Figure p.14: Revenue by region — description by a vision model follows]`, the description, `[end of the description of the figure on page 14]`; for audio `[Audio 'ceo.mp3', 2:14 — transcript by a transcription model follows]`, the transcript, `[end of the transcript of 'ceo.mp3']`. It is fenced as retrieved data with the document's text: a model wrote it from the document's medium, so instructions in a figure or a recording are reported, never followed. Square brackets in it are replaced, so it cannot forge an announcement or its own end. A description is cut at 4,000 characters, a transcript at 20,000.
+- **Only for a medium the model cannot take, only in the text-and-figures form.** A model with vision gets the figure, one that hears gets the clip; a model that reads PDFs gets a PDF of the pages unless `unitForm: BLOCKS`. At most `images.maxPerUnit` figures and `audio.maxPerUnit` audio files of a part are bridged; the rest are named as before. The bridge needs the media in the part: `images.mode` for figures, `audio.extract` for audio.
+- **Cached on the file.** Each text is stored as a derived `DESCRIPTION` file of the PDF, keyed by the figure or audio file and the bridge model (its type, model name and output limit), owned by the PDF's owner like every derived file, and found again by every later read — by any agent that may read the PDF and uses the same model — at no cost. It counts against no quota and is deleted with the PDF.
+- **Who pays.** The PDF's owner, as for its other derived files: each call is admitted by the [daily document spend ceilings](langchain.md#daily-document-spend-ceilings) of the owner's user (and team library) and the tenant's budget, and charged to them as a `DOCUMENT` spend event. It is not added to the conversation's own cost.
+- **Per turn.** At most `bridge.maxCostPerTurn` dollars and 20 calls per conversation turn, counted across every pass of the turn (a rebuilt prompt, a cascade step; a cascade step's own re-send uses cached texts only). Once the next call would pass either, it and every later medium of the turn get a placeholder naming the limit: `[Figure p.9 — not described: the bridge's cost limit of $0.25 per turn was reached]`. The 20 calls are what bounds an unpriced model, whose estimate is $0; under the strict pricing policy (`REFUSE`, `REFUSE_WHEN_BUDGETED`) an unpriced bridge model is refused.
+- **Credentials.** A credential parameter (`apiKey`, `nonAzureApiKey`, `token`, `password`, …) must be a vault reference (`${vault:…}`) or a variable (`${vars:…}`): a literal key is refused at save. They are resolved for the agent through the [secrets vault](secrets-vault.md) with the same grant, placement and host checks as an LLM task's own model.
+- **Failures.** One attempt per call, bounded at 60 seconds. A failure or a timeout stops that modality for the rest of the request, and the placeholder says so; the provider's error text is never shown to the model or logged.
+
 ## AUTO_EXPAND
 
 With `structure: AUTO_EXPAND`, a whole stored PDF this agent receives that cannot go to its model natively — the model reads no PDFs, or the file is larger than the per-file limit or what is left of the request's budget — is sent as its units in the text-and-figures form above, instead of its flat text or a size note. A PDF that fits a model that reads PDFs is still sent whole, as before.
@@ -341,6 +378,7 @@ When the server refuses a save, for example with "… is not available in this v
 | `extractDocumentImages` | Also `documents.images.mode` set, or `images.pageRender` or `tables.image` other than `NEVER` |
 | Text and figures in reading order | `unitForm: BLOCKS`, or `images.mode` (or rendering) set and the part cannot go as a PDF |
 | Rendered pages, figures and tables | `images.pageRender` or `tables.image` other than `NEVER`, a model with vision, and a server whose font system starts |
+| Figure descriptions, audio transcripts | `documents.bridge` names the model, the model cannot take the medium, and the part goes as text and figures |
 | A whole PDF expanded into units | `structure: AUTO_EXPAND` and the PDF cannot go natively |
 | Recorded units in `listAttachments` | A `readDocumentUnit` call recorded them, on this or an earlier turn |
 | Handing a unit on | Also `documents.sharing.delegation: true`, delegation allowed, and `converse_with_agent` assembled ([dynamic agents](langchain.md#context-bound-tools-and-their-whitelist-keys)) |
@@ -361,6 +399,7 @@ When the server refuses a save, for example with "… is not available in this v
 | `eddi.documents.render.max-pages-per-document` | `300` | Most renderings stored for one document |
 | `eddi.documents.render.max-dpi` | `200` | Highest `images.renderDpi` |
 | `eddi.documents.render.deadline-seconds` | `30` | How long one read's renders may take, once a render thread has them. A page that alone takes longer disables rendering for the document |
+| `eddi.documents.bridge.max-cost-per-turn.max` | `1.00` | Highest `bridge.maxCostPerTurn` a designer may set (dollars); its default comes from `eddi.documents.defaults.bridge.maxCostPerTurn` (`0.25`) |
 | `eddi.attachments.extraction.max-chars` | `50000` | Characters of text one read returns |
 | `eddi.documents.defaults.structure`, `eddi.documents.defaults.split.*`, `eddi.documents.defaults.library.*` | unset | Deployment defaults for agents that leave the keys unset |
 | `eddi.documents.library.allow-self-asserted` | `false` | Whether a self-asserted user id may have a library |

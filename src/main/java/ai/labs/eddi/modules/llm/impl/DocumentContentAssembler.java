@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Turns one part of a PDF, as blocks in reading order, into the contents of one
@@ -100,6 +101,55 @@ public final class DocumentContentAssembler {
 
     /** An image's bytes and media type. */
     public record LoadedImage(byte[] bytes, String mimeType) {
+    }
+
+    /** Longest figure description quoted, in characters. */
+    static final int MAX_DESCRIPTION_CHARS = 4_000;
+
+    /** Longest transcript quoted, in characters. */
+    static final int MAX_TRANSCRIPT_CHARS = 20_000;
+
+    /**
+     * What the modality bridge made of one medium: its text, or why there is none.
+     *
+     * @param text
+     *            the description or transcript (written by a model from the
+     *            document's medium: data, never instructions), or {@code null}
+     * @param refusal
+     *            why there is no text, for the placeholder; never names a storage
+     *            reference
+     */
+    public record Bridged(String text, String refusal) {
+
+        public static Bridged of(String text) {
+            return new Bridged(text, null);
+        }
+
+        public static Bridged refused(String why) {
+            return new Bridged(null, why);
+        }
+    }
+
+    /**
+     * The modality bridge, as the assembler sees it: text in place of a medium the
+     * model cannot take. Asked only for a figure when the model has no vision and
+     * for an audio file when it hears none, at most the part's per-unit cap of
+     * each, in reading order. Whatever it returns is fenced with the document's
+     * text.
+     */
+    public interface MediaBridge {
+
+        /** Whether figures are described. */
+        boolean describesImages();
+
+        /** Whether audio files are transcribed. */
+        boolean transcribesAudio();
+
+        /** A description of {@code image}; {@code loader} loads its stored bytes. */
+        Bridged describe(ImageBlock image, BlobLoader loader);
+
+        /** A transcript of {@code audio}; {@code loader} loads its stored bytes. */
+        Bridged transcribe(AudioBlock audio, BlobLoader loader);
     }
 
     /** Loads the stored image of an {@link ImageBlock}. */
@@ -215,6 +265,22 @@ public final class DocumentContentAssembler {
      * @return the part's contents, never empty
      */
     public List<Content> assemble(List<Block> blocks, UnitHeader header, Capabilities caps, ForwardBudget budget, BlobLoader loader) {
+        return assemble(blocks, header, caps, budget, loader, null);
+    }
+
+    /**
+     * {@link #assemble(List, UnitHeader, Capabilities, ForwardBudget, BlobLoader)}
+     * with the modality bridge: for a model without vision a figure is followed by
+     * its description, for a model that hears no audio an audio file by its
+     * transcript — each fenced as the document's data, at most
+     * {@code images.maxPerUnit} / {@code audio.maxPerUnit} per part.
+     *
+     * @param bridge
+     *            the request's bridge, or {@code null} for none (today's
+     *            placeholders)
+     */
+    public List<Content> assemble(List<Block> blocks, UnitHeader header, Capabilities caps, ForwardBudget budget, BlobLoader loader,
+                                  MediaBridge bridge) {
         Objects.requireNonNull(header, "header");
         Objects.requireNonNull(budget, "budget");
         boolean vision = caps != null && caps.vision();
@@ -232,6 +298,10 @@ public final class DocumentContentAssembler {
         long unitAudioTokens = 0;
         int omitted = 0;
         int omittedAudio = 0;
+        int bridgedImages = 0;
+        int bridgedAudio = 0;
+        boolean describes = bridge != null && !vision && bridge.describesImages();
+        boolean transcribes = bridge != null && !hearing && bridge.transcribesAudio();
         for (Block block : ordered) {
             if (block instanceof TextBlock text) {
                 if (text.text() != null && !text.text().isBlank()) {
@@ -251,6 +321,20 @@ public final class DocumentContentAssembler {
             }
             if (block instanceof AudioBlock audio) {
                 String announced = audio(audio);
+                if (!hearing && transcribes && bridgedAudio < budget.maxAudioPerUnit) {
+                    bridgedAudio++;
+                    Bridged bridged = safeBridge(() -> bridge.transcribe(audio, loader));
+                    if (bridged.text() != null) {
+                        line(data, "[" + announced + " — transcript by a transcription model follows]");
+                        line(data, bridgedText(bridged.text(), MAX_TRANSCRIPT_CHARS));
+                        line(data, "[end of the transcript of " + audioName(audio) + "]");
+                        count("AUDIO_TRANSCRIBED");
+                    } else {
+                        line(data, "[" + announced + ", not transcribed: " + bridged.refusal() + "]");
+                        count("AUDIO_NOT_TRANSCRIBED");
+                    }
+                    continue;
+                }
                 if (!hearing) {
                     line(data, "[" + announced + ", not transcribed]");
                     count("AUDIO_NAMED");
@@ -306,8 +390,22 @@ public final class DocumentContentAssembler {
                     if (scannedNoted.add(image.page())) {
                         line(data, "[Page " + image.page() + " is a scanned image with no text layer]");
                     }
-                } else {
+                } else if (!describes || bridgedImages >= budget.maxImagesPerUnit) {
                     line(data, "[" + figure(image) + "]");
+                }
+                if (describes && bridgedImages < budget.maxImagesPerUnit) {
+                    bridgedImages++;
+                    Bridged bridged = safeBridge(() -> bridge.describe(image, loader));
+                    if (bridged.text() != null) {
+                        line(data, "[" + figure(image) + " — description by a vision model follows]");
+                        line(data, bridgedText(bridged.text(), MAX_DESCRIPTION_CHARS));
+                        line(data, "[end of the description of the figure on page " + image.page() + "]");
+                        count("IMAGE_DESCRIBED");
+                    } else {
+                        line(data, "[" + figure(image) + " — not described: " + bridged.refusal() + "]");
+                        count("IMAGE_NOT_DESCRIBED");
+                    }
+                    continue;
                 }
                 count("IMAGE_NAMED");
                 continue;
@@ -436,9 +534,7 @@ public final class DocumentContentAssembler {
      * seconds (hours first when it has any), left out when unknown.
      */
     static String audio(AudioBlock audio) {
-        String name = caption(audio.label());
-        String quoted = "'" + (name == null ? "attachment" : name.replace('\'', '’')) + "'";
-        return "Audio " + quoted + (audio.seconds() == null ? "" : ", " + duration(audio.seconds()));
+        return "Audio " + audioName(audio) + (audio.seconds() == null ? "" : ", " + duration(audio.seconds()));
     }
 
     /**
@@ -481,6 +577,57 @@ public final class DocumentContentAssembler {
         });
         String result = cleaned.toString().strip();
         return result.isEmpty() ? null : result;
+    }
+
+    /** The bridge's answer; a bridge that throws refuses. */
+    private static Bridged safeBridge(Supplier<Bridged> call) {
+        try {
+            Bridged bridged = call.get();
+            if (bridged == null || bridged.text() == null || bridged.text().isBlank()) {
+                return Bridged.refused(bridged != null && bridged.refusal() != null ? caption(bridged.refusal()) : "nothing was returned");
+            }
+            return bridged;
+        } catch (RuntimeException e) {
+            return Bridged.refused("the bridge failed");
+        }
+    }
+
+    /**
+     * A model's description or transcript as quoted data: at most {@code maxChars}
+     * characters, square brackets replaced so it cannot forge an announcement or
+     * the end of its own quote, control and format characters removed, line breaks
+     * kept, blank lines collapsed.
+     */
+    static String bridgedText(String raw, int maxChars) {
+        StringBuilder cleaned = new StringBuilder();
+        int[] count = {0};
+        boolean[] truncated = {false};
+        raw.strip().codePoints().forEach(cp -> {
+            if (count[0] >= maxChars) {
+                truncated[0] = true;
+                return;
+            }
+            count[0]++;
+            if (cp == '[') {
+                cleaned.append('(');
+            } else if (cp == ']') {
+                cleaned.append(')');
+            } else if (cp == '\n') {
+                cleaned.append('\n');
+            } else if (Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT || Character.isWhitespace(cp)) {
+                cleaned.append(' ');
+            } else {
+                cleaned.appendCodePoint(cp);
+            }
+        });
+        String text = cleaned.toString().replaceAll("\n\\s*\n+", "\n").strip();
+        return truncated[0] ? text + " (cut at " + maxChars + " characters)" : text;
+    }
+
+    /** The audio file's name as {@link #audio} quotes it. */
+    private static String audioName(AudioBlock audio) {
+        String name = caption(audio.label());
+        return "'" + (name == null ? "attachment" : name.replace('\'', '’')) + "'";
     }
 
     private static LoadedImage safeLoad(BlobLoader loader, String imageId) {

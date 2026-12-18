@@ -72,6 +72,8 @@ class ReservedPrincipalsTest {
                     "derived-blob unit id of a stored document image (DocumentStructureService.IMAGE_UNIT_PREFIX + image id + edge), never a principal"),
             Map.entry("audio:",
                     "derived-blob unit id of a stored embedded audio clip (DocumentStructureService.AUDIO_UNIT_PREFIX + clip id), never a principal"),
+            Map.entry("description:", "derived-blob unit id of a cached figure description or audio transcript "
+                    + "(DocumentModalityBridge.DESCRIPTION_PREFIX + medium + id + model hash), never a principal"),
             Map.entry("key:", "embedding-provider cooldown key component, a hash of the credential (ProviderThrottleKey), never a principal"),
             Map.entry("project:", "embedding-provider cooldown key component naming a cloud project (ProviderThrottleKey), never a principal"),
             Map.entry("rag-ingestion-cont:", "schedule-name prefix of a RAG ingestion continuation (RagIngestionSchedules), never a principal"),

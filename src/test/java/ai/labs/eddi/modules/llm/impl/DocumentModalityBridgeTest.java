@@ -1,0 +1,298 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.impl;
+
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig.Bridge;
+import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
+import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
+import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
+import ai.labs.eddi.engine.documents.spend.InMemoryDocumentSpendStore;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.pricing.SpendOwner;
+import ai.labs.eddi.engine.pricing.SpendSinks;
+import ai.labs.eddi.engine.pricing.SystemSpendMeter;
+import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.modules.ingestion.extract.document.AudioBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.BlobLoader;
+import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.Bridged;
+import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.LoadedImage;
+import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.MediaBridge;
+import ai.labs.eddi.modules.llm.impl.DocumentModalityBridge.ModelAnswer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@link DocumentModalityBridge}: the cache, the turn budget, the owner's spend
+ * gate and charge, and where the text is stored.
+ */
+@DisplayName("DocumentModalityBridge")
+class DocumentModalityBridgeTest {
+
+    private static final String OWNER_CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
+    private static final String GRANTEE_CONV = "64b7f0c2a1d3e4f5a6b7c8da";
+    private static final String AGENT = "64b7f0c2a1d3e4f5a6b7c8e0";
+    private static final String ROOT = "65a1b2c3d4e5f60718293a4b";
+    private static final String OWNER_USER = "5f9a1c2b3d4e5f6a7b8c9d0e";
+    private static final String GRANTEE_USER = "5f9a1c2b3d4e5f6a7b8c9d0f";
+    private static final long TODAY = LocalDate.of(2026, 12, 17).toEpochDay();
+    private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 1, 2, 3};
+    private static final byte[] CLIP = {(byte) 0xFF, (byte) 0xFB, 1, 2, 3};
+
+    /** $1 per million tokens each way: a figure is estimated at $0.002. */
+    private static final Bridge.Model VISION = new Bridge.Model("openai", Map.of("modelName", "gpt-4o-mini"), 1.0, 1.0, 300, null);
+    private static final Bridge.Model WHISPER = new Bridge.Model("openai", Map.of("modelName", "whisper-1"), null, null, 0, 0.006);
+
+    private InMemoryAttachmentStore store;
+    private InMemoryDocumentSpendStore spend;
+    private DocumentSpendGate gate;
+    private final AtomicInteger describeCalls = new AtomicInteger();
+    private final AtomicInteger transcribeCalls = new AtomicInteger();
+    private final AtomicReference<String> answer = new AtomicReference<>("A bar chart of revenue by region.");
+    private final AtomicReference<RuntimeException> failure = new AtomicReference<>();
+
+    @BeforeEach
+    void setUp() {
+        store = new InMemoryAttachmentStore().put(ROOT, "report.pdf", "application/pdf", new byte[]{'%', 'P', 'D', 'F'}, OWNER_CONV);
+        spend = new InMemoryDocumentSpendStore();
+        TenantQuotaService quota = mock(TenantQuotaService.class);
+        when(quota.getDefaultTenantId()).thenReturn("default");
+        when(quota.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        when(quota.checkCostBudget(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        gate = spy(new DocumentSpendGate(quota, spend, DocumentSpendLimits::defaults,
+                Clock.fixed(Instant.parse("2026-12-17T08:00:00Z"), ZoneOffset.UTC)));
+        SystemSpendMeter.install(new SystemSpendMeter(quota, new SpendSinks(List.of()), gate));
+    }
+
+    @AfterEach
+    void tearDown() {
+        SystemSpendMeter.install(null);
+    }
+
+    private DocumentModalityBridge bridge(DocumentSpendGate spendGate) {
+        return new DocumentModalityBridge(store, spendGate, DocumentSettings.none(), new SimpleMeterRegistry(), (model, image, mime, access) -> {
+            describeCalls.incrementAndGet();
+            if (failure.get() != null) {
+                throw failure.get();
+            }
+            return new ModelAnswer(answer.get(), Map.of("inputTokens", 1_000, "outputTokens", 100));
+        }, (model, audio, mime, access) -> {
+            transcribeCalls.incrementAndGet();
+            return "Welcome to the annual meeting.";
+        });
+    }
+
+    private static ConversationMemory memory(String conversationId, String userId) {
+        return new ConversationMemory(conversationId, AGENT, 1, userId);
+    }
+
+    private static ImageBlock figure(String id) {
+        return new ImageBlock(3, 100f, 1, id, 200, 100, "Revenue by region", ImageBlock.Origin.EMBEDDED);
+    }
+
+    private static final BlobLoader LOADER = id -> id.startsWith("a-") ? new LoadedImage(CLIP, null) : new LoadedImage(PNG, "image/png");
+
+    private MediaBridge part(DocumentModalityBridge bridge, ConversationMemory memory, Bridge config, boolean mayCall) {
+        var session = bridge.open(memory, config, mayCall);
+        assertNotNull(session);
+        return session.forPart(ROOT, memory.getConversationId());
+    }
+
+    @Test
+    @DisplayName("bridge null, or a block naming no model: no session, so no model can be called")
+    void offOpensNothing() {
+        var bridge = bridge(gate);
+        assertNull(bridge.open(memory(OWNER_CONV, OWNER_USER), null, true));
+        assertNull(bridge.open(memory(OWNER_CONV, OWNER_USER), new Bridge(null, null, 0.25), true));
+    }
+
+    @Test
+    @DisplayName("a description is charged to the owner's bucket, stored as DESCRIPTION, and a cache hit later is free")
+    void chargedThenCached() {
+        var bridge = bridge(gate);
+        Bridged first = part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-1"), LOADER);
+
+        assertEquals("A bar chart of revenue by region.", first.text());
+        assertEquals(1, describeCalls.get());
+        // 1,000 in + 100 out at $1/M each
+        assertEquals(0.0011, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12);
+        assertEquals(1, store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).size());
+
+        // A later turn (a new memory, so a fresh turn budget) and a new pass
+        Bridged again = part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-1"), LOADER);
+
+        assertEquals(first.text(), again.text());
+        assertEquals(1, describeCalls.get(), "a cache hit calls no model");
+        verify(gate, times(1)).admit(any(SpendOwner.class), anyDouble());
+        assertEquals(0.0011, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12, "and charges nothing");
+    }
+
+    @Test
+    @DisplayName("a refused admission means the model is never called and nothing is charged")
+    void refusedAdmission() {
+        DocumentSpendGate refusing = mock(DocumentSpendGate.class);
+        when(refusing.admit(any(SpendOwner.class), anyDouble())).thenReturn(new DocumentSpendGate.Admission(false,
+                DocumentSpendGate.Refusal.USER_DAILY_CEILING, 1.0, 1.0, 0.002, "Document work was not started: today's ceiling."));
+
+        Bridged result = part(bridge(refusing), memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-1"),
+                LOADER);
+
+        assertNull(result.text());
+        assertTrue(result.refusal().contains("today's ceiling"), result.refusal());
+        assertEquals(0, describeCalls.get());
+        verify(refusing).admit(any(SpendOwner.class), anyDouble());
+        assertTrue(store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).isEmpty());
+    }
+
+    @Test
+    @DisplayName("the per-turn cost cap stops the bridge mid-way, for every later figure of the turn")
+    void turnCapStopsMidway() {
+        var bridge = bridge(gate);
+        var memory = memory(OWNER_CONV, OWNER_USER);
+        // estimate $0.002, actual $0.0011: one call fits under $0.003, a second does
+        // not
+        MediaBridge part = part(bridge, memory, new Bridge(VISION, null, 0.003), true);
+
+        assertNotNull(part.describe(figure("i-1"), LOADER).text());
+        Bridged second = part.describe(figure("i-2"), LOADER);
+        Bridged third = part.describe(figure("i-3"), LOADER);
+
+        assertNull(second.text());
+        assertTrue(second.refusal().contains("cost limit of $0.0030 per turn"), second.refusal());
+        assertNull(third.text());
+        assertEquals(1, describeCalls.get());
+
+        // A second pass of the same turn reads the same budget from the step
+        Bridged laterPass = part(bridge, memory, new Bridge(VISION, null, 0.003), true).describe(figure("i-4"), LOADER);
+        assertNull(laterPass.text());
+        assertEquals(1, describeCalls.get());
+    }
+
+    @Test
+    @DisplayName("a pass that may not call uses cached texts only")
+    void cacheOnlyPass() {
+        Bridged result = part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), false).describe(figure("i-1"),
+                LOADER);
+        assertNull(result.text());
+        assertEquals(0, describeCalls.get());
+        verify(gate, never()).admit(any(SpendOwner.class), anyDouble());
+    }
+
+    @Test
+    @DisplayName("a grantee's reading is charged to, and stored for, the root's owner")
+    void ownerPays() throws Exception {
+        store.owner(ROOT, new OwnerRef(OwnerScope.CONVERSATION, OWNER_CONV, OWNER_USER));
+        store.grantAccess(ROOT, GRANTEE_CONV);
+
+        Bridged result = part(bridge(gate), memory(GRANTEE_CONV, GRANTEE_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-1"),
+                LOADER);
+
+        assertNotNull(result.text());
+        assertEquals(0.0011, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12);
+        assertEquals(0.0, spend.spent(SubjectKind.USER, GRANTEE_USER, TODAY), 1e-12);
+        String ref = store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).getFirst();
+        assertEquals(OWNER_CONV, store.getMetadata(ref, OWNER_CONV).conversationId(), "the DESCRIPTION blob is the root owner's");
+    }
+
+    @Test
+    @DisplayName("two figures described alike are two cached texts, each found under its own key")
+    void identicalTextsStayApart() {
+        var bridge = bridge(gate);
+        var memory = memory(OWNER_CONV, OWNER_USER);
+        answer.set("A logo.");
+        MediaBridge part = part(bridge, memory, new Bridge(VISION, null, 0.25), true);
+        part.describe(figure("i-1"), LOADER);
+        part.describe(figure("i-2"), LOADER);
+        assertEquals(2, describeCalls.get());
+        assertEquals(2, store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).size());
+
+        MediaBridge next = part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true);
+        assertEquals("A logo.", next.describe(figure("i-1"), LOADER).text());
+        assertEquals("A logo.", next.describe(figure("i-2"), LOADER).text());
+        assertEquals(2, describeCalls.get(), "both were cache hits");
+    }
+
+    @Test
+    @DisplayName("another model is another cache entry")
+    void modelIsPartOfTheKey() {
+        var bridge = bridge(gate);
+        part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-1"), LOADER);
+        var other = new Bridge.Model("openai", Map.of("modelName", "gpt-4o"), 1.0, 1.0, 300, null);
+        part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(other, null, 0.25), true).describe(figure("i-1"), LOADER);
+        assertEquals(2, describeCalls.get());
+    }
+
+    @Test
+    @DisplayName("a failed call stops that modality for the rest of the request, and is not charged")
+    void failureStopsTheModality() {
+        failure.set(new IllegalStateException("provider said: sk-secret is invalid"));
+        MediaBridge part = part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true);
+
+        Bridged first = part.describe(figure("i-1"), LOADER);
+        Bridged second = part.describe(figure("i-2"), LOADER);
+
+        assertEquals("the bridge model failed", first.refusal(), "the provider's text never reaches the model");
+        assertNull(second.text());
+        assertEquals(1, describeCalls.get());
+        assertEquals(0.0, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12);
+    }
+
+    @Test
+    @DisplayName("a transcript is charged per minute of audio")
+    void transcriptPerMinute() {
+        AudioBlock audio = new AudioBlock(2, 50f, 1, "a-1", "audio/mpeg", CLIP.length, 30.0, "ceo.mp3");
+
+        Bridged result = part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(null, WHISPER, 0.25), true).transcribe(audio, LOADER);
+
+        assertEquals("Welcome to the annual meeting.", result.text());
+        assertEquals(1, transcribeCalls.get());
+        // 30 s at $0.006/min
+        assertEquals(0.003, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12);
+        assertEquals(1, store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).size());
+    }
+
+    @Test
+    @DisplayName("the call budget bounds an unpriced model, whose estimate is $0")
+    void unpricedIsBoundedByCalls() {
+        var unpriced = new Bridge.Model("openai", Map.of("modelName", "some-unlisted-model"), null, null, 300, null);
+        MediaBridge part = part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(unpriced, null, 0.25), true);
+        for (int i = 0; i < DocumentModalityBridge.MAX_CALLS_PER_TURN + 3; i++) {
+            part.describe(figure("i-" + i), LOADER);
+        }
+        assertEquals(DocumentModalityBridge.MAX_CALLS_PER_TURN, describeCalls.get());
+    }
+}
