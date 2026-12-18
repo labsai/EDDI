@@ -23,6 +23,20 @@ public final class PdfRenderHeapProbe {
     private PdfRenderHeapProbe() {
     }
 
+    /**
+     * 0 for a finished render or a finished non-OOM failure, 5 for an
+     * OutOfMemoryError, 6 for a render that did not finish (timed out or refused).
+     */
+    static int exitCode(RenderExecutor.Outcome<PdfPageRenderer.Result> outcome) {
+        if (outcome instanceof RenderExecutor.Failed<PdfPageRenderer.Result> failed && failed.cause() instanceof OutOfMemoryError) {
+            return 5;
+        }
+        if (outcome instanceof RenderExecutor.TimedOut<PdfPageRenderer.Result> || outcome instanceof RenderExecutor.Busy<PdfPageRenderer.Result>) {
+            return 6;
+        }
+        return 0;
+    }
+
     public static void main(String[] args) {
         float width = Float.parseFloat(args[0]);
         float height = Float.parseFloat(args[1]);
@@ -31,14 +45,10 @@ public final class PdfRenderHeapProbe {
         var size = PdfPageRenderer.size(width, height, 200, 4096, 40_000_000);
         var outcome = new PdfPageRenderer().render(pdf, List.of(new PdfPageRenderer.Request(1, null, "p-1", ImageBlock.Origin.PAGE_RENDER, size)),
                 Duration.ofSeconds(120), ExtractionLimits.defaults(), 40_000_000);
-        if (outcome instanceof RenderExecutor.Failed<PdfPageRenderer.Result> failed && failed.cause() instanceof OutOfMemoryError) {
-            System.out.println("OOM");
-            System.exit(5);
-        }
-        if (outcome instanceof RenderExecutor.TimedOut<PdfPageRenderer.Result> || outcome instanceof RenderExecutor.Busy<PdfPageRenderer.Result>) {
-            // unfinished work is not a passed heap check
-            System.out.println("UNFINISHED " + outcome);
-            System.exit(6);
+        int code = exitCode(outcome);
+        if (code != 0) {
+            System.out.println(code == 5 ? "OOM" : "UNFINISHED " + outcome);
+            System.exit(code);
         }
         String what = outcome instanceof RenderExecutor.Done<PdfPageRenderer.Result> done && done.value() != null
                 ? "rendered " + done.value().images().getFirst()
