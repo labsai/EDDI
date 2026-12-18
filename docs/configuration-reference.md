@@ -711,6 +711,17 @@ Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-b
 | `eddi.documents.images.max-pixels` | `40000000` (40 MP) | Most pixels one embedded image may declare, and also each of its masks, the masked image PDFBox builds from them, and a CCITT image's decode buffer. A larger one is refused before PDFBox builds a raster or decode buffer for it. So is one whose decoding would take more than the document's decode budget has left. Not a positive number means the default |
 | `eddi.documents.images.max-per-document` | `300` | Most images stored from one PDF, across all its parts and all the agents that read it. Past it, a further image becomes a placeholder and an `attachments:errors` note. Also caps an agent's `documents.images.maxPerUnit`. Not a positive number means the default |
 
+#### Documents: page and region rendering
+
+Bounds on rendering pages, vector figures and ruled tables as images ([document-handover.md → Rendered pages, figures and tables](document-handover.md#rendered-pages-figures-and-tables), [security.md](security.md#pdf-page-rendering)). Rendering happens only for an agent with `documents.images.pageRender` or `documents.tables.image` other than `NEVER`. For each property, a value that is not a positive number means the default.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.render.max-pages-per-window` | `30` | Most renderings one read (one part) produces; past it, placeholders |
+| `eddi.documents.render.max-pages-per-document` | `300` | Most renderings stored for one PDF, across all its reads and agents |
+| `eddi.documents.render.max-dpi` | `200` | Highest `documents.images.renderDpi`: a higher value is refused at save and clamped at deploy |
+| `eddi.documents.render.deadline-seconds` | `30` | How long one read's renders may take, counted from when a render thread takes them (a read waits at most as long again for a thread). A page that takes longer than that on its own disables rendering for that document (and split); a read that runs out of time between pages keeps what it rendered, and the rest are placeholders until a later read. |
+
 #### Documents: background jobs
 
 Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). **Nothing requests a job yet** in this release. The limits are read at every sweep, so a change applies without a restart. They are capacities: a value below `1` reads as `1`.
