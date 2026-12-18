@@ -1877,7 +1877,7 @@ public class McpAdminTools {
         try {
             EmailControl.SendOut parsed = sendOut == null || sendOut.isBlank()
                     ? null
-                    : readCallerJson("sendOut", () -> jsonSerialization.deserialize(sendOut, EmailControl.SendOut.class));
+                    : readCallerJson("sendOut", () -> configParser.parse(sendOut, EmailControl.SendOut.class));
             // Omitted keeps the stored domains; "[]" clears them.
             List<String> domains = internalDomains == null || internalDomains.isBlank()
                     ? null

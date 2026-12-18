@@ -6437,6 +6437,7 @@
     "otherSenders": "outros remetentes autenticados"
   },
   "emailSendOut": {
+    "unappliedBlocksSave": "Aplique ou descarte primeiro as suas alterações às definições de envio externo: guardar o canal perdê-las-ia.",
     "loading": "A carregar as definições de envio…",
     "saved": "Definições de envio guardadas como versão {{version}}.",
     "nothingChanged": "Nada mudou.",

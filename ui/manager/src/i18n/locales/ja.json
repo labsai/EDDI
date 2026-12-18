@@ -6382,6 +6382,7 @@
     "otherSenders": "その他の認証済み送信者"
   },
   "emailSendOut": {
+    "unappliedBlocksSave": "先に送信設定の変更を適用するか破棄してください。チャネルを保存すると失われます。",
     "loading": "送信設定を読み込んでいます…",
     "saved": "送信設定をバージョン {{version}} として保存しました。",
     "nothingChanged": "変更はありません。",

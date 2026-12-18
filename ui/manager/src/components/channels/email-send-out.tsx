@@ -1,10 +1,11 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ShieldAlert } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
+import { useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { useEmailSendOut, useUpdateEmailSendOut } from "@/hooks/use-channels";
 import { toastChannelWarnings } from "@/lib/email-channel-messages";
 import { draftOf, invalidMaxPerDay, settingsOf, splitEntries, type SendOutDraft as Draft } from "@/lib/email-send-out";
@@ -20,18 +21,31 @@ export function EmailSendOutEditor({
   canEdit = true,
   disabled = false,
   onChanged,
+  onUnappliedChange,
 }: {
   integrationId: string;
   canEdit?: boolean;
   disabled?: boolean;
   onChanged: (version: number) => void;
+  /** Whether the form holds an edit not applied yet (the page refuses its own Save meanwhile). */
+  onUnappliedChange?: (unapplied: boolean) => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();
   const { data, isLoading, isError, error, refetch } = useEmailSendOut(integrationId);
   const mutation = useUpdateEmailSendOut();
   const [draft, setDraft] = useState<Draft | null>(null);
+  // The version the draft was started against: Apply sends it, never a newer one a refetch
+  // brought, so another administrator's change meanwhile is answered with a 409 instead of
+  // being overwritten by this draft.
+  const [baseVersion, setBaseVersion] = useState<number | null>(null);
   const [reason, setReason] = useState("");
+  const unapplied = canEdit && draft !== null && data !== undefined && JSON.stringify(draft) !== JSON.stringify(draftOf(data.sendOut, data.internalDomains ?? []));
+  useUnsavedChangesGuard(unapplied);
+  useEffect(() => {
+    onUnappliedChange?.(unapplied);
+    return () => onUnappliedChange?.(false);
+  }, [unapplied, onUnappliedChange]);
 
   if (isError && !data) {
     return (
@@ -52,21 +66,27 @@ export function EmailSendOutEditor({
   const editing = draft !== null && JSON.stringify(draft) !== JSON.stringify(stored);
   const recipients = data.sendOut?.outboundRecipients ?? [];
   const on = (data.sendOut?.enabled ?? false) && recipients.length > 0;
-  const update = (patch: Partial<Draft>) => setDraft({ ...current, ...patch });
+  const update = (patch: Partial<Draft>) => {
+    if (draft === null) setBaseVersion(data.version);
+    setDraft({ ...current, ...patch });
+  };
   const maxInvalid = invalidMaxPerDay(current.maxPerDay);
 
   const apply = async () => {
+    const submitted = JSON.stringify(current);
     try {
       const result = await mutation.mutateAsync({
         id: integrationId,
         change: {
-          expectedVersion: data.version,
+          expectedVersion: baseVersion ?? data.version,
           sendOut: settingsOf(current),
           internalDomains: splitEntries(current.domains),
           reason: reason.trim() || undefined,
         },
       });
-      setDraft(null);
+      // Only what was applied is cleared: a field typed while the request ran stays.
+      setDraft((now) => (now !== null && JSON.stringify(now) === submitted ? null : now));
+      setBaseVersion(null);
       setReason("");
       if (result.changed) {
         toast.success(t("emailSendOut.saved", { version: result.version, defaultValue: "Send-out settings saved as version {{version}}." }));
@@ -79,6 +99,7 @@ export function EmailSendOutEditor({
       if (isApiError(err) && err.status === 409) {
         toast.error(t("emailSendOut.conflict", "Someone changed this integration meanwhile. The settings were reloaded; check them and apply again."));
         setDraft(null);
+        setBaseVersion(null);
         await refetch();
         return;
       }
@@ -222,7 +243,7 @@ export function EmailSendOutEditor({
                 <Button type="button" size="sm" data-testid="email-send-out-apply" disabled={disabled || mutation.isPending || maxInvalid} onClick={() => void apply()}>
                   {t("emailSendOut.apply", "Apply send-out changes")}
                 </Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => { setDraft(null); setReason(""); }}>
+                <Button type="button" size="sm" variant="ghost" disabled={mutation.isPending} onClick={() => { setDraft(null); setBaseVersion(null); setReason(""); }}>
                   {t("emailSendOut.discard", "Discard")}
                 </Button>
               </div>

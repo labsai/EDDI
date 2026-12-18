@@ -10,9 +10,7 @@ merge-tree` counts 39 conflicts, and send-out does not need it once the recipien
 
 ### What changed and why
 
-**C5 restrictions lifted.** A role policy's `approvalPolicy` now takes any gate value and the stricter of the role's
-and the target's applies (`EmailSenderRoleResolver.Resolved#effectivePolicy`); a non-`none` role cannot reach a GROUP
-target. `sendOut: true` is accepted, never for `anonymous` (refused at save, ignored at runtime).
+**C5 restrictions kept.** A role policy's `approvalPolicy` stays `none`-only (the replay onto main keeps main's rule; the loosened C6 rule was dropped); `sendOut: true` is accepted, never for `anonymous` (refused at save, ignored at runtime).
 
 **Settings (§10.2).** `emailControl.sendOut` (`enabled`, `outboundRecipients` ≤ 500, `approveExternal` fixed at
 `every`, `approveInternal` `every|new|never`, `maxPerDay`, `copyRequester`, `allowReplies`, `replyWindow`) and

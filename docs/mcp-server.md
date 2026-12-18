@@ -367,7 +367,7 @@ See [GDPR / CCPA Compliance](gdpr-compliance.md) for data erasure, export, and r
 | `list_email_roles`              | Read an email integration's sender roles and role policies, with the version to edit |
 | `update_email_roles`            | Replace the sender roles and policies of an email integration with `expectedVersion`; roles only narrow; a new version, audited best effort — [Sender roles](email-integration.md#sender-roles) |
 | `list_email_send_out`           | Read an email integration's send-out settings (`outboundRecipients`, approvals, caps) and internal domains, with the version to edit |
-| `update_email_send_out`         | Replace the send-out settings and internal domains of an email integration with `expectedVersion`; roles kept; a new version, audited — [Send-out](email-integration.md#send-out-to-third-parties) |
+| `update_email_send_out`         | Merge-patch the send-out settings of an email integration with `expectedVersion` (omitted fields keep their stored value; `[]` clears a list); internal domains replace the list; a new version, audited — [Send-out](email-integration.md#send-out-to-third-parties) |
 | `run_email_self_test`           | Start an email integration's sending-health self-test (no `token`), or read its result (`token`): DKIM, alignment, S/MIME, DMARC |
 | `list_held_email`               | The mail an email integration held for review instead of dropping it; with `rowId`, a live preview re-read from the mailbox — [Held mail](email-integration.md#held-mail-review-instead-of-drop) |
 | `decide_held_email`             | `discard`, `runOnce` or `runAndAllow` (EDIT and an aligned pass; adds the sender to the allowlist) one held mail; audited, never from an email-started conversation |

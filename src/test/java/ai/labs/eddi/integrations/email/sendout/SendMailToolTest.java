@@ -7,6 +7,8 @@ package ai.labs.eddi.integrations.email.sendout;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
+import ai.labs.eddi.engine.hitl.tools.ApproverRule;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
@@ -307,6 +309,19 @@ class SendMailToolTest {
             assertEquals(List.of(needs), overlaid.gated());
             assertEquals(SendOutGrant.GATE_REASON, overlaid.gateReasonByCallId().get("c1"));
             assertEquals(List.of(refused), overlaid.allowed(), "left to run and refuse");
+        }
+
+        @Test
+        @DisplayName("overlaying keeps the mandatory approvals the gate already attached to other calls")
+        void overlayKeepsMandatoryApprovals() {
+            var needs = call("c1", args(JANE, "Offer", "Body"));
+            var other = call("c3", "{}");
+            var mandatory = new MandatoryApproval("rule", ApproverRule.CONVERSATION_USER, "summary");
+            var result = new ToolApprovalGate.GateResult(List.of(other), List.of(needs), Map.of("c3", "rule"), Map.of("c3", mandatory));
+
+            var overlaid = ApprovalBoundToolExecutor.overlay(result, Map.of("sendMail", tool));
+
+            assertEquals(mandatory, overlaid.mandatoryByCallId().get("c3"));
         }
 
         @Test

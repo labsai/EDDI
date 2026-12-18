@@ -6437,6 +6437,7 @@
     "otherSenders": "otros remitentes autenticados"
   },
   "emailSendOut": {
+    "unappliedBlocksSave": "Aplique o descarte primero sus cambios en los ajustes de envío saliente: guardar el canal los perdería.",
     "loading": "Cargando la configuración de envío…",
     "saved": "Configuración de envío guardada como versión {{version}}.",
     "nothingChanged": "Nada ha cambiado.",

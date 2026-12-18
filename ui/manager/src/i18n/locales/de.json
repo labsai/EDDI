@@ -6382,6 +6382,7 @@
     "otherSenders": "andere authentifizierte Absender"
   },
   "emailSendOut": {
+    "unappliedBlocksSave": "Wenden Sie Ihre Änderungen an den Versand-Einstellungen zuerst an oder verwerfen Sie sie: Das Speichern des Kanals würde sie verlieren.",
     "loading": "Versand-Einstellungen werden geladen…",
     "saved": "Versand-Einstellungen als Version {{version}} gespeichert.",
     "nothingChanged": "Nichts geändert.",
