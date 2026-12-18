@@ -73,6 +73,16 @@ class DocumentSettingsDefaultsTest {
         assertTrue(bounds.boundFor("split.maxUnitTokens").isEmpty());
     }
 
+    // --- WP-5a.3 ---
+
+    @Test
+    @DisplayName("WP-5a.3: library.maxCardsRecalled is bounded by eddi.documents.library.max-cards-recalled, built-in 5")
+    void maxCardsRecalledBound() {
+        assertEquals("eddi.documents.library.max-cards-recalled", DocumentBounds.BOUND_PROPERTIES.get("library.maxCardsRecalled"));
+        assertEquals("5", DocumentBounds.BOUND_DEFAULTS.get("library.maxCardsRecalled"));
+        assertEquals(0, new BigDecimal("5").compareTo(DocumentBounds.current().boundFor("library.maxCardsRecalled").orElseThrow()));
+    }
+
     // --- WP-2a.2 ---
 
     @Test

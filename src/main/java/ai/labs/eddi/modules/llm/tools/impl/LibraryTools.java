@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
@@ -81,6 +82,8 @@ public class LibraryTools {
     private final int maxChangesPerTurn;
     private final TurnCounter opens;
     private final int maxOpensPerTurn;
+    private final boolean memoryCard;
+    private final String origin;
 
     /**
      * @param memory
@@ -101,6 +104,24 @@ public class LibraryTools {
      */
     public LibraryTools(IConversationMemory memory, DocumentLibraryService library, Caller caller, TurnCounter changes,
             int maxChangesPerTurn, TurnCounter opens, int maxOpensPerTurn) {
+        this(memory, library, caller, changes, maxChangesPerTurn, opens, maxOpensPerTurn, true,
+                memory != null ? TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()) : null);
+    }
+
+    /**
+     * @param memoryCard
+     *            the agent's {@code library.memoryCard}: whether opening a document
+     *            rewrites its memory card
+     * @param origin
+     *            the origin taint of the conversation
+     *            ({@code TurnOrigin#ofConversation}, computed on the turn's thread
+     *            when the tools are assembled), which a rewritten memory card
+     *            carries; {@code null} when no mail started it
+     */
+    public LibraryTools(IConversationMemory memory, DocumentLibraryService library, Caller caller, TurnCounter changes,
+            int maxChangesPerTurn, TurnCounter opens, int maxOpensPerTurn, boolean memoryCard, String origin) {
+        this.memoryCard = memoryCard;
+        this.origin = origin == null || origin.isBlank() ? null : origin;
         this.memory = Objects.requireNonNull(memory, "memory");
         this.library = Objects.requireNonNull(library, "library");
         this.caller = Objects.requireNonNull(caller, "caller");
@@ -163,7 +184,8 @@ public class LibraryTools {
         opens.increment();
         LibraryEntry entry;
         try {
-            entry = library.open(caller, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory));
+            entry = library.open(caller, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), memoryCard,
+                    origin);
         } catch (LibraryRefusal e) {
             return e.getMessage();
         }

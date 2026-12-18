@@ -45,6 +45,10 @@ public final class DocumentBounds {
     /** Bound on {@code images.renderDpi}; built-in 200. */
     public static final String MAX_RENDER_DPI_PROPERTY = "eddi.documents.render.max-dpi";
     // --- end WP-2b.4 ---
+    // --- WP-5a.3: memory cards ---
+    /** Bound on {@code library.maxCardsRecalled}; built-in 5. */
+    public static final String MAX_CARDS_RECALLED_PROPERTY = "eddi.documents.library.max-cards-recalled";
+    // --- end WP-5a.3 ---
 
     /**
      * Designer path → the operator property that bounds it. <b>Append-only</b>:
@@ -57,8 +61,11 @@ public final class DocumentBounds {
             Map.entry("sharing.maxSharesPerTurn", MAX_SHARES_PER_TURN_PROPERTY), Map.entry("sharing.maxDepth", MAX_DEPTH_PROPERTY),
             // --- end WP-1.2 ---
             // --- WP-2b.4: page and region rendering ---
-            Map.entry("images.renderDpi", MAX_RENDER_DPI_PROPERTY)
-    // --- end WP-2b.4 ---
+            Map.entry("images.renderDpi", MAX_RENDER_DPI_PROPERTY),
+            // --- end WP-2b.4 ---
+            // --- WP-5a.3: memory cards ---
+            Map.entry("library.maxCardsRecalled", MAX_CARDS_RECALLED_PROPERTY)
+    // --- end WP-5a.3 ---
     );
 
     /**
@@ -71,8 +78,11 @@ public final class DocumentBounds {
             Map.entry("sharing.maxFilesPerShare", "5"), Map.entry("sharing.maxSharesPerTurn", "10"), Map.entry("sharing.maxDepth", "3"),
             // --- end WP-1.2 ---
             // --- WP-2b.4: page and region rendering ---
-            Map.entry("images.renderDpi", "200")
-    // --- end WP-2b.4 ---
+            Map.entry("images.renderDpi", "200"),
+            // --- end WP-2b.4 ---
+            // --- WP-5a.3: memory cards ---
+            Map.entry("library.maxCardsRecalled", "5")
+    // --- end WP-5a.3 ---
     );
 
     private static final Logger LOGGER = Logger.getLogger(DocumentBounds.class);
@@ -161,6 +171,9 @@ public final class DocumentBounds {
             // --- WP-2b.4 ---
             case MAX_RENDER_DPI_PROPERTY -> config.getOptionalValue(MAX_RENDER_DPI_PROPERTY, String.class);
             // --- end WP-2b.4 ---
+            // --- WP-5a.3 ---
+            case MAX_CARDS_RECALLED_PROPERTY -> config.getOptionalValue(MAX_CARDS_RECALLED_PROPERTY, String.class);
+            // --- end WP-5a.3 ---
             default -> Optional.empty();
         };
     }

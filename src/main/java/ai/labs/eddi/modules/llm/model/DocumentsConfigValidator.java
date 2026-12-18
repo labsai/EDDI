@@ -65,8 +65,11 @@ public final class DocumentsConfigValidator {
             // --- end WP-2b.4 ---
             // --- WP-5a.2: the personal library and its four tools (scopes self and global)
             // ---
-            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global"
-    // --- end WP-5a.2 ---
+            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
+            // --- end WP-5a.2 ---
+            // --- WP-5a.3: memory cards and their recall ---
+            "library.memoryCard", "library.maxCardsRecalled"
+    // --- end WP-5a.3 ---
     );
 
     /**
