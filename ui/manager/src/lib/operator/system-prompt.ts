@@ -636,26 +636,7 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   its \`name\`, the embedding provider and model, the vector store type and its
   connection parameters, the chunking settings, the default retrieval
   parameters, and any ingestion \`sources\` (website, files, Google
-  Drive, scoped by \`folders\`/\`excludeFolders\`: docs/rag.md; each has an \`id\`, optional \`cron\`; a Drive source reads the change feed and re-lists in full when its token expires, the scope changed, or every \`fullRelistEveryDays\` (30); \`changeFeed: false\` always lists in full).
-- Images (PNG, JPEG; GIF, BMP and TIFF converted) are indexed only when BOTH
-  the knowledge base's \`multimodal.enabled\` and the source's
-  \`settings.media.enabled\` are on, with \`acknowledgeProviderProcessing: true\`
-  (every image goes to the embedding provider and the companion model; Gemini's
-  free tier may use it to improve Google's products). A deployment with
-  \`eddi.rag.multimodal.require-paid-tier-ack=true\` also requires
-  \`acknowledgePaidTier: true\`. The server records \`acknowledgedBy\` and
-  \`acknowledgedAt\` itself. Only \`upload\` and
-  \`googleDrive\` sources read media; with media off a Drive image stays an
-  unsupported type and an uploaded image is refused. \`multimodal.vectors\`
-  defaults to \`BOTH\`: each image is stored twice, as a native image vector and
-  as its caption (written by \`multimodal.companionText\`, a chat model) embedded
-  as text, sharing one \`mediaSegmentId\`; retrieval returns the image once.
-  \`MEDIA\` stores the native vector only, \`CAPTION\` the caption only. Only an
-  embedding model that embeds images itself gets the image — today
-  \`gemini-embedding-2\` on \`gemini\`; with any other model images take the
-  caption path, and without a companion model they are skipped. Native entries
-  are judged by \`multimodal.mediaMinScore\` (absent: \`minScore\`). PDF pages,
-  audio and video are not supported yet and are refused on save.
+  Drive, scoped by \`folders\`/\`excludeFolders\`: docs/rag.md; each has an \`id\`, optional \`cron\`; a Drive source reads the change feed and re-lists in full when its token expires, the scope changed, or every \`fullRelistEveryDays\` (30)). Images: \`multimodal\` and \`settings.media\`, docs/rag.md.
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
@@ -706,15 +687,7 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   that source's run history: the knowledge base id, the source's \`id\` (or its
   \`name\` when it has no id) and the knowledge base VERSION are all required.
   Each run reports documents seen, ingested, unchanged, failed and removed,
-  segments stored, cost and any error. No runs means it was never run. A Drive run reports \`changeFeed\` and \`changesSeen\`. A run that met images has
-  \`media\`: \`segments\` (images indexed), \`companionFailed\` (native vector
-  alone; the model refused that image's caption, not retried), \`captionsPending\`
-  (native vector stored, caption owed after a companion quota refusal, 5xx or
-  timeout — the next run writes it), \`skipped\` (over \`settings.media.maxMediaBytes\`,
-  or unreadable by any configured model), and \`nativeEmbeds\` and \`captionCalls\`,
-  paid calls that \`costUsd\` does not include. A companion quota refusal never
-  stops the run: under \`CAPTION\` it defers only that image. A 401/403 or unknown
-  companion model fails the run with "The companion model cannot be used: …".
+  segments stored, cost and any error. No runs means it was never run. A Drive run reports \`changeFeed\` and \`changesSeen\`.
 - A run with \`stopReason: THROTTLED\` was paused by the embedding provider's
   rate limit: not a failure, its \`documentsThrottled\` documents wait for a
   later run, and \`resumeAfter\` is when the provider takes calls again (say
