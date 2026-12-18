@@ -1064,11 +1064,12 @@ public class RagSourceIngestionService {
             return "Source reads something else in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
-        if (scheduled.getGoogleDrive() != null && now.getGoogleDrive() != null
-                && scheduled.getGoogleDrive().maxFileBytesOrDefault() != now.getGoogleDrive().maxFileBytesOrDefault()) {
+        Long scheduledCap = scheduled.maxFileBytesOrNull();
+        if (scheduledCap != null && !scheduledCap.equals(now.maxFileBytesOrNull())) {
             // The size cap is not scope, but a scheduled run under the old cap skips files
             // the newer cap indexes without marking them seen, and a whole-source run would
-            // then count them as missing and tombstone their chunks.
+            // then count them as missing and tombstone their chunks. A SharePoint run goes
+            // further: it sends an explicit delete for a known file over its cap.
             return "Source has a different maxFileBytes in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }

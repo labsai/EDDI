@@ -202,20 +202,42 @@ public class IngestionSource {
     /**
      * Whether two configurations of one source of the same type read the same
      * documents, so that what a run of the first wrote still belongs to the second.
-     * Only a Google Drive source compares its scope (connection, drive, folders,
-     * formats, excluded names); the other types answer {@link #sameTypeAs}.
+     * A Google Drive source compares its scope (connection, drive, folders,
+     * formats, excluded names), a SharePoint source its library (connection, site,
+     * library name, drive id); the other types answer {@link #sameTypeAs}.
      */
     public boolean sameScopeAs(IngestionSource other) {
         if (!sameTypeAs(other)) {
             return false;
         }
-        if (!TYPE_GOOGLE_DRIVE.equals(typeOrDefault())) {
-            return true;
+        if (TYPE_GOOGLE_DRIVE.equals(typeOrDefault())) {
+            if (googleDrive == null || other.googleDrive == null) {
+                return googleDrive == other.googleDrive;
+            }
+            return googleDrive.listsSameFilesAs(other.googleDrive);
         }
-        if (googleDrive == null || other.googleDrive == null) {
-            return googleDrive == other.googleDrive;
+        if (TYPE_MICROSOFT_365_FILES.equals(typeOrDefault())) {
+            if (microsoft365Files == null || other.microsoft365Files == null) {
+                return microsoft365Files == other.microsoft365Files;
+            }
+            return microsoft365Files.readsSameLibraryAs(other.microsoft365Files);
         }
-        return googleDrive.listsSameFilesAs(other.googleDrive);
+        return true;
+    }
+
+    /**
+     * The per-file size cap of a source type that has one, or null. Not scope, but
+     * a run under a smaller cap skips (Drive) or removes (SharePoint) files a
+     * larger cap indexes.
+     */
+    public Long maxFileBytesOrNull() {
+        if (TYPE_GOOGLE_DRIVE.equals(typeOrDefault()) && googleDrive != null) {
+            return googleDrive.maxFileBytesOrDefault();
+        }
+        if (TYPE_MICROSOFT_365_FILES.equals(typeOrDefault()) && microsoft365Files != null) {
+            return microsoft365Files.maxFileBytesOrDefault();
+        }
+        return null;
     }
 
     /**
@@ -1448,6 +1470,22 @@ public class IngestionSource {
 
         public String driveNameOrDefault() {
             return driveName == null || driveName.isBlank() ? "Documents" : driveName.strip();
+        }
+
+        /**
+         * Whether two configurations read the same library: same connection, site,
+         * library name (matched case-insensitively, as the connector looks it up) and
+         * drive id. Blank and absent are the same.
+         */
+        public boolean readsSameLibraryAs(Microsoft365FilesSource other) {
+            return other != null && Objects.equals(stripped(connection), stripped(other.connection))
+                    && Objects.equals(stripped(site), stripped(other.site))
+                    && Objects.equals(stripped(driveId), stripped(other.driveId))
+                    && driveNameOrDefault().equalsIgnoreCase(other.driveNameOrDefault());
+        }
+
+        private static String stripped(String value) {
+            return value == null || value.isBlank() ? null : value.strip();
         }
 
         public int maxFilesOrDefault() {

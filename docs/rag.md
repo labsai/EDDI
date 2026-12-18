@@ -1516,7 +1516,8 @@ run goes on), when it is duplicated (`400`), and again when a caller runs or pre
 re-embeds the knowledge base, or fires its schedule by hand (`403`), for the version that run would use. A merge that updates an existing
 knowledge base also needs USE on the connections its current version names, since rolling a failed
 import back writes that version again. A connection that does not exist gets the same answer as one the
-caller may not use. Administrators, and every caller where workspaces are not enforced, pass.
+caller may not use. Administrators, and every caller where workspaces are not enforced, pass. The same
+rule, with the same checks, applies to a SharePoint source's `microsoft365Files.connection`.
 
 A **scheduled** run has no caller: it runs on the authority of the save that scheduled it, as a
 channel's sends run on its save. So taking USE away from someone does not stop a schedule they already
@@ -1854,7 +1855,7 @@ resume from Graph's change feed and read only what changed.
 
 | Field | Default | What it does |
 | --- | --- | --- |
-| `connection` | — | Required. A `SERVICE`-bound `OAUTH2_CLIENT_CREDENTIALS` connection to Entra: token URL `https://login.microsoftonline.com/{tenant-id}/oauth2/v2.0/token`, scope `https://graph.microsoft.com/.default`, `baseUrlAllowlist` `["https://graph.microsoft.com"]`. A certificate (`private_key_jwt`, see [connections](connections.md)) is preferred over a client secret |
+| `connection` | — | Required. A `SERVICE`-bound `OAUTH2_CLIENT_CREDENTIALS` connection to Entra: token URL `https://login.microsoftonline.com/{tenant-id}/oauth2/v2.0/token`, scope `https://graph.microsoft.com/.default`, `baseUrlAllowlist` `["https://graph.microsoft.com"]`. A certificate (`private_key_jwt`, see [connections](connections.md)) is preferred over a client secret. Naming it needs USE on the connection, as for a Drive source ([who may name a connection](#google-shared-drive-type-googledrive)) |
 | `site` | — | `host:/server/relative/path` (`contoso.sharepoint.com:/sites/HR`), or a bare host for the root site. Give `site` or `driveId`, not both |
 | `driveName` | `Documents` | The library on `site`, matched case-insensitively. Looked up on every run, so a renamed library is found again and a deleted one fails the run. The default library's name is localized (`Dokumente`, `Documentos`, …), so name it in a tenant that is not in English |
 | `driveId` | — | The library's drive id (`b!…`) instead of `site`. Needed when the grant does not reach the site (below) |
