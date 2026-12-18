@@ -124,6 +124,8 @@ public final class DocumentContentAssembler {
         private final int maxImagesPerUnit;
         private final int maxAudioPerUnit;
         private boolean bytesSpent;
+        private long audioTokenCap;
+        private int tokensPerAudioSecond;
 
         /**
          * @param maxForwardBytes
@@ -157,6 +159,24 @@ public final class DocumentContentAssembler {
             this.imagesRemaining = maxImagesPerRequest > 0 ? maxImagesPerRequest : Integer.MAX_VALUE;
             this.maxImagesPerUnit = Math.max(0, maxImagesPerUnit);
         }
+
+        /**
+         * Holds the audio of one part to a token cap: a clip is not sent when its
+         * estimate ({@code seconds x tokensPerAudioSecond}, a clip of unknown length
+         * counting as {@code unknownSeconds}), added to those already sent in the part,
+         * would pass {@code cap}. The cap is the task's {@code split.maxUnitTokens}.
+         * Not set, audio is held only by count and bytes.
+         *
+         * @return this budget
+         */
+        public ForwardBudget withAudioTokenCap(long cap, int perSecond, double unknownSeconds) {
+            this.audioTokenCap = Math.max(0, cap);
+            this.tokensPerAudioSecond = Math.max(0, perSecond);
+            this.unknownAudioSeconds = Math.max(0, unknownSeconds);
+            return this;
+        }
+
+        private double unknownAudioSeconds;
 
         /** What is left of the request's byte budget. */
         public long aggregateRemaining() {
@@ -209,6 +229,7 @@ public final class DocumentContentAssembler {
         StringBuilder data = new StringBuilder();
         int unitImages = 0;
         int unitAudio = 0;
+        long unitAudioTokens = 0;
         int omitted = 0;
         int omittedAudio = 0;
         for (Block block : ordered) {
@@ -240,6 +261,10 @@ public final class DocumentContentAssembler {
                 if (budget.bytesSpent) {
                     omittedAudio++;
                     refusal = "BUDGET";
+                } else if (budget.audioTokenCap > 0 && budget.tokensPerAudioSecond > 0
+                        && unitAudioTokens + audioTokens(audio, budget) > budget.audioTokenCap) {
+                    refusal = "its estimated " + audioTokens(audio, budget) + " tokens would take this part past the "
+                            + budget.audioTokenCap + " tokens one part may use (" + sizeOf(audio) + ")";
                 } else if (unitAudio >= budget.maxAudioPerUnit) {
                     refusal = "this part's limit of " + budget.maxAudioPerUnit + (budget.maxAudioPerUnit == 1 ? " audio file" : " audio files")
                             + " was reached";
@@ -266,6 +291,7 @@ public final class DocumentContentAssembler {
                 }
                 budget.aggregateUsed[0] += loaded.bytes().length;
                 unitAudio++;
+                unitAudioTokens += budget.tokensPerAudioSecond > 0 ? audioTokens(audio, budget) : 0;
                 line(data, "[" + announced + "]");
                 flush(contents, lead, data, source, null);
                 contents.add(AudioContent.from(Base64.getEncoder().encodeToString(loaded.bytes()), audio.mimeType()));
@@ -413,6 +439,19 @@ public final class DocumentContentAssembler {
         String name = caption(audio.label());
         String quoted = "'" + (name == null ? "attachment" : name.replace('\'', '’')) + "'";
         return "Audio " + quoted + (audio.seconds() == null ? "" : ", " + duration(audio.seconds()));
+    }
+
+    /**
+     * What a clip is estimated to cost: its length, or the task's longest allowed
+     * when unknown.
+     */
+    static long audioTokens(AudioBlock audio, ForwardBudget budget) {
+        double seconds = audio.seconds() == null ? budget.unknownAudioSeconds : audio.seconds();
+        return Math.round(Math.max(0, seconds) * budget.tokensPerAudioSecond);
+    }
+
+    private static String sizeOf(AudioBlock audio) {
+        return audio.bytes() > 0 ? audio.bytes() + " bytes" : "size unknown";
     }
 
     /** {@code 0:05}, {@code 2:14}, {@code 1:02:03}: whole seconds, rounded. */

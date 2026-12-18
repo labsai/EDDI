@@ -32,6 +32,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -240,6 +241,76 @@ class PdfEmbeddedFilesTest {
                 assertFalse(budget.exceeded(), "a read never asks for more than the budget has left");
                 assertTrue(blocks.stream().anyMatch(b -> b instanceof TextBlock t
                         && t.text().contains("reading it would take more than this document may use")), blocks.toString());
+            }
+        }
+
+        @Test
+        @DisplayName("a first read over the per-file bound is TOO_LARGE, not stored whole")
+        void firstReadOverFileBound() throws Exception {
+            var sink = new RecordingSink();
+            List<Block> blocks = takeSmall(sink, 10_000, 10_000_000);
+            assertTrue(sink.accepted.isEmpty());
+            assertEquals(List.of("TOO_LARGE"), sink.refused);
+            assertTrue(blocks.stream().anyMatch(b -> b instanceof TextBlock t && t.text().contains("larger than the 10000 bytes")),
+                    blocks.toString());
+        }
+
+        @Test
+        @DisplayName("a first read over the unit's remaining allowance is OVER_BUDGET, not stored whole")
+        void firstReadOverAllowance() throws Exception {
+            var sink = new RecordingSink();
+            takeSmall(sink, 10_000_000, 10_000);
+            assertTrue(sink.accepted.isEmpty());
+            assertEquals(List.of("OVER_BUDGET"), sink.refused);
+        }
+
+        @Test
+        @DisplayName("a 16,000-byte file within both bounds is still stored")
+        void withinBothBounds() throws Exception {
+            var sink = new RecordingSink();
+            takeSmall(sink, 10_000_000, 10_000_000);
+            assertEquals(1, sink.accepted.size());
+        }
+
+        private List<Block> takeSmall(RecordingSink sink, long maxFileBytes, long allowance) throws Exception {
+            byte[] pdf = EmbeddedFileFixtures.pdf(1, List.of(new Attached(1, 300, File.of("song.mp3", EmbeddedFileFixtures.mp3(1)))),
+                    List.of());
+            Instant deadline = Instant.now().plusSeconds(60);
+            try (PDDocument document = Loader.loadPDF(pdf)) {
+                var listing = PdfEmbeddedFileCollector.collect(document, 1, 1, false, 1, 50, deadline);
+                return PdfEmbeddedFileCollector.takeAudio(listing.files(), new BlockOptions.Audio(50, 600, sink),
+                        new PdfEmbeddedFileCollector.Allowance(allowance), maxFileBytes, 1, deadline);
+            }
+        }
+
+        @Test
+        @DisplayName("a Flate stream cut short or damaged is DAMAGED, never stored; page text and the other file are kept")
+        void damagedFlate() {
+            var limits = new ExtractionLimits(200_000, 500, 5_000, 64, 1024 * 1024, Duration.ofSeconds(60));
+            for (boolean corrupt : new boolean[]{false, true}) {
+                var sink = new RecordingSink();
+                List<Block> blocks = extractor.blocks(EmbeddedFileFixtures.audioFlateDamaged(corrupt), unit(1, 1), audio(sink, 600), limits,
+                        false);
+                assertEquals(List.of("DAMAGED"), sink.refused, "corrupt=" + corrupt);
+                assertEquals(1, sink.accepted.size(), "the intact file is kept");
+                assertEquals("good.mp3", sink.accepted.getFirst().name());
+                assertTrue(blocks.stream().anyMatch(b -> b instanceof TextBlock t && t.text().contains("Audio 'bad.mp3'")
+                        && t.text().contains("its data is damaged")), blocks.toString());
+                assertTrue(blocks.stream().anyMatch(b -> b instanceof TextBlock t && t.text().contains("Text before the files")),
+                        "page text is kept");
+            }
+        }
+
+        @Test
+        @DisplayName("the deadline is checked inside the Flate loop")
+        void deadlineInFlateLoop() throws Exception {
+            byte[] pdf = EmbeddedFileFixtures.pdf(1, List.of(new Attached(1, 300, File.of("song.mp3", EmbeddedFileFixtures.mp3(5)))),
+                    List.of());
+            try (PDDocument document = Loader.loadPDF(pdf)) {
+                var listing = PdfEmbeddedFileCollector.collect(document, 1, 1, false, 1, 50, Instant.now().plusSeconds(60));
+                var stream = listing.files().getFirst().stream();
+                Instant past = Instant.now().minusSeconds(1);
+                assertThrows(UnreadableDocumentException.class, () -> PdfEmbeddedFileCollector.read(stream, 1_000_000, past));
             }
         }
 

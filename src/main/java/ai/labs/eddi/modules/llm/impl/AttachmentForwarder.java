@@ -316,7 +316,9 @@ public class AttachmentForwarder {
                 : new AttachmentContextExtractor.WithheldFiles(Set.of(), false));
         BlocksRequest blocks = new BlocksRequest(documents, new ForwardBudget(maxForwardBytes, maxAggregateBytes, aggregate,
                 documentSettings != null ? documentSettings.maxImagesPerRequest(provider).orElse(0) : 0, maxImagesPerUnit(documents),
-                maxAudioPerUnit(documents)), capabilityService.supportsVision(provider, model, visionOverride),
+                maxAudioPerUnit(documents)).withAudioTokenCap(audioTokenCap(documents), audioTokensPerSecond(),
+                        documents != null && documents.audio() != null ? documents.audio().maxDurationSeconds() : 0),
+                capabilityService.supportsVision(provider, model, visionOverride),
                 capabilityService.supportsAudio(provider, model, audioOverride), record);
 
         for (Attachment att : attachments) {
@@ -716,6 +718,17 @@ public class AttachmentForwarder {
      */
     private static boolean hearsAudio(DocumentForwardPlanner.Capabilities capabilities, EffectiveDocumentsConfig documents) {
         return capabilities != null && capabilities.audio() && DocumentForwardPlanner.withAudio(documents);
+    }
+
+    /** {@code split.maxUnitTokens} when the task takes audio, else 0 (no cap). */
+    private static long audioTokenCap(EffectiveDocumentsConfig documents) {
+        return DocumentForwardPlanner.withAudio(documents) && documents.split() != null ? Math.max(0, documents.split().maxUnitTokens()) : 0;
+    }
+
+    private int audioTokensPerSecond() {
+        return documentSettings != null
+                ? documentSettings.estimateTokensPerAudioSecond()
+                : DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND;
     }
 
     /** The task's {@code audio.maxPerUnit} when it takes audio, else 0. */

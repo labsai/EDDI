@@ -120,6 +120,34 @@ class DocumentContentAssemblerAudioTest {
     }
 
     @Test
+    @DisplayName("audio whose estimate passes the unit token cap is held back with its duration and size, and nothing is loaded")
+    void oversizedAudioHeldBack() {
+        var calls = new AtomicInteger();
+        // 5 s at 32 tokens per second is 160 tokens: over a cap of 100.
+        List<Content> held = new DocumentContentAssembler(null).assemble(textThenAudio("x.mp3"), HEADER, HEARING,
+                budget(10 * MB, 20 * MB, 2).withAudioTokenCap(100, 32, 600), loader(calls));
+        assertEquals(1, held.size());
+        String text = text(held.getFirst());
+        assertTrue(text.contains("[Audio 'x.mp3', 0:05 — not sent: its estimated 160 tokens"), text);
+        assertTrue(text.contains(CLIP.length + " bytes"), text);
+        assertEquals(0, calls.get());
+
+        // Within the cap it is sent as before.
+        List<Content> sent = new DocumentContentAssembler(null).assemble(textThenAudio("x.mp3"), HEADER, HEARING,
+                budget(10 * MB, 20 * MB, 2).withAudioTokenCap(160, 32, 600), loader(new AtomicInteger()));
+        assertTrue(sent.stream().anyMatch(AudioContent.class::isInstance));
+    }
+
+    @Test
+    @DisplayName("a clip of unknown length counts as the longest the task allows")
+    void unknownLengthCountsAsMaximum() {
+        List<Block> blocks = List.of(new AudioBlock(1, 50, 1, "a-1-1", "audio/mpeg", CLIP.length, null, "x.mp3"));
+        List<Content> held = new DocumentContentAssembler(null).assemble(blocks, HEADER, HEARING,
+                budget(10 * MB, 20 * MB, 2).withAudioTokenCap(1000, 32, 600), loader(new AtomicInteger()));
+        assertTrue(text(held.getFirst()).contains("not sent: its estimated 19200 tokens"), text(held.getFirst()));
+    }
+
+    @Test
     @DisplayName("durations read as minutes and seconds, hours first when there are any")
     void durations() {
         assertEquals("0:05", DocumentContentAssembler.duration(4.6));

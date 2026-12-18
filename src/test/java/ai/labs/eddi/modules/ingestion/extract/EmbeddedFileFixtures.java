@@ -172,6 +172,64 @@ public final class EmbeddedFileFixtures {
         }
     }
 
+    /**
+     * A one-page PDF attaching {@code bad.mp3}, whose Flate stream is cut short
+     * (or, with {@code corrupt}, damaged in the middle), and then {@code good.mp3}
+     * (2 s), both on page 1.
+     */
+    public static byte[] audioFlateDamaged(boolean corrupt) {
+        try (PDDocument document = new PDDocument()) {
+            var resources = new PDResources();
+            resources.put(COSName.getPDFName("F1"), new PDType1Font(Standard14Fonts.FontName.HELVETICA));
+            var page = new PDPage(PDRectangle.LETTER);
+            page.setResources(resources);
+            page.setContents(new PDStream(document,
+                    new ByteArrayInputStream("BT /F1 12 Tf 72 700 Td (Text before the files) Tj ET\n".getBytes(StandardCharsets.US_ASCII)),
+                    COSName.FLATE_DECODE));
+            document.addPage(page);
+            var packed = new ByteArrayOutputStream();
+            try (var zip = new DeflaterOutputStream(packed)) {
+                // Not constant: a stream that compresses to something worth cutting.
+                byte[] clip = mp3(5);
+                for (int i = 100; i < clip.length; i++) {
+                    clip[i] = (byte) (i * 31 + (i >> 7));
+                }
+                zip.write(clip);
+            }
+            byte[] raw = packed.toByteArray();
+            if (corrupt) {
+                for (int i = raw.length / 3; i < raw.length / 3 + 40; i++) {
+                    raw[i] = (byte) 0xFF;
+                }
+            } else {
+                raw = java.util.Arrays.copyOf(raw, raw.length / 2);
+            }
+            COSStream stream = document.getDocument().createCOSStream();
+            stream.setItem(COSName.FILTER, COSName.FLATE_DECODE);
+            stream.setItem(COSName.TYPE, COSName.EMBEDDED_FILE);
+            try (OutputStream out = stream.createRawOutputStream()) {
+                out.write(raw);
+            }
+            var bad = new PDComplexFileSpecification();
+            bad.setFile("bad.mp3");
+            bad.setFileUnicode("bad.mp3");
+            bad.setEmbeddedFile(new PDEmbeddedFile(stream));
+            var first = new PDAnnotationFileAttachment();
+            first.setFile(bad);
+            first.setRectangle(new PDRectangle(72, 600, 20, 20));
+            page.getAnnotations().add(first);
+            var second = new PDAnnotationFileAttachment();
+            second.setFile(spec(document, File.of("good.mp3", mp3(2))));
+            second.setRectangle(new PDRectangle(72, 400, 20, 20));
+            page.getAnnotations().add(second);
+            var out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     private static PDComplexFileSpecification spec(PDDocument document, File file) throws IOException {
         var embedded = new PDEmbeddedFile(document, new ByteArrayInputStream(file.bytes()), file.flate() ? COSName.FLATE_DECODE : null);
         embedded.setSize(file.bytes().length);

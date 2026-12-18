@@ -7,3 +7,4 @@ Repo: EDDI, branch `feat/doc-embedded-audio`.
 - The Flate loop checks the deadline at the top of every iteration.
 - `ReservedPrincipalsTest`: the `audio:` prefix is the derived-blob unit id of a stored clip (like `image:`), classified as not a principal.
 - Docs: `audio.*` defaults listed in the configuration reference; the 64 KB claim is qualified to the collector.
+- Forwarding: audio whose estimated tokens (seconds x tokens-per-audio-second, unknown length counting as audio.maxDurationSeconds) would take a part past split.maxUnitTokens is not sent; it appears as a note with its duration and size. No new config. Tests added for each fix.
