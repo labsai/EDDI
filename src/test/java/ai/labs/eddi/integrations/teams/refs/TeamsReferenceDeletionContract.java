@@ -36,7 +36,9 @@ final class TeamsReferenceDeletionContract {
                 // what '_' as a LIKE wildcard or '.' as a regex dot would match
                 "19:aXb.c@thread.tacv2;messageid=2", "19:a_bXc@thread.tacv2;messageid=3",
                 // the base id inside another id
-                "x" + base + ";messageid=4");
+                "x" + base + ";messageid=4",
+                // what a blank base id would reach
+                " ;messageid=5");
         for (String id : gone) {
             store.upsert(reference(app, id));
         }
@@ -56,7 +58,8 @@ final class TeamsReferenceDeletionContract {
         }
         assertTrue(store.find(otherApp, base).isPresent(), "another app's row is kept");
         assertTrue(store.find(otherApp, base + ";messageid=1700000000000").isPresent(), "another app's thread row is kept");
-        assertEquals(0, store.deleteConversation(app, ""), "a blank id deletes nothing");
+        assertEquals(0, store.deleteConversation(app, ""), "an empty id deletes nothing");
+        assertEquals(0, store.deleteConversation(app, " "), "a blank id deletes nothing");
     }
 
     private static TeamsConversationReference reference(String app, String conversationId) {

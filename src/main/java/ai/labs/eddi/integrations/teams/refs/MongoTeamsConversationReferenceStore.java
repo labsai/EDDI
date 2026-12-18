@@ -88,7 +88,7 @@ public class MongoTeamsConversationReferenceStore implements ITeamsConversationR
 
     @Override
     public long deleteConversation(String appId, String baseConversationId) {
-        if (appId == null || baseConversationId == null || baseConversationId.isEmpty()) {
+        if (appId == null || baseConversationId == null || baseConversationId.isBlank()) {
             return 0;
         }
         return references.deleteMany(Filters.and(Filters.eq(APP_ID, appId),

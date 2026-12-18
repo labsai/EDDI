@@ -26,12 +26,16 @@ import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -191,7 +195,8 @@ class TeamsConnectorClientTest {
         // no jitter: a Retry-After past the budget must give up on its own, not because
         // jitter adds to it
         client.jitter = () -> 0;
-        for (String asked : List.of("61", "9223372036854776")) {
+        for (String asked : List.of("61", "9223372036854776", "99999999999999999999",
+                DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.ofEpochMilli(now.get() + 61_000).atZone(ZoneOffset.UTC)))) {
             sleeps.clear();
             reset(http);
             respondWithRetryAfter(asked);
@@ -227,6 +232,41 @@ class TeamsConnectorClientTest {
         assertEquals(OutboundHttp.DEFAULT_REQUEST_TIMEOUT, request.getAllValues().get(0).timeoutOverride());
         long left = 60_000 - sleeps.get(0);
         assertEquals(Duration.ofMillis(left), request.getAllValues().get(1).timeoutOverride());
+    }
+
+    @Test
+    @DisplayName("an HTTP-date Retry-After is a floor too; an unreadable one falls back to the computed backoff")
+    void retryAfterAsADate() throws Exception {
+        String inThirty = DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.ofEpochMilli(now.get() + 30_000).atZone(ZoneOffset.UTC));
+        respondWithRetryAfter(inThirty);
+        client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
+        assertTrue(sleeps.get(0) >= 30_000 && sleeps.get(0) <= 36_000, "waited " + sleeps);
+        assertEquals(-1, TeamsConnectorClient.retryAfterMillis("soon", now.get()));
+        assertEquals(0, TeamsConnectorClient.retryAfterMillis("Thu, 01 Jan 1970 00:00:00 GMT", now.get()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("the token fetch spends the same delivery budget as the attempt")
+    void tokenFetchSpendsTheBudget() throws Exception {
+        when(credentials.resolve(any(), any())).thenAnswer(inv -> {
+            now.addAndGet(50_000);
+            return new ResolvedCredential("Authorization", "Bearer t");
+        });
+        respond(200);
+        client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
+        ArgumentCaptor<OutboundRequest> request = ArgumentCaptor.forClass(OutboundRequest.class);
+        verify(http).send(request.capture(), any());
+        assertEquals(Duration.ofSeconds(10), request.getValue().timeoutOverride());
+    }
+
+    @Test
+    @DisplayName("a cyclic cause chain ends the search rather than looping")
+    void cyclicCauseChain() {
+        var a = new IOException("a");
+        var b = new IOException("b", a);
+        a.initCause(b);
+        assertFalse(TeamsConnectorClient.failedBeforeSending(a));
     }
 
     @Test

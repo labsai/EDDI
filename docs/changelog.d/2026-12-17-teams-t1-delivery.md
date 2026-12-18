@@ -16,7 +16,8 @@ The findings of the local review of the Teams integration (#1588) that the merge
   longer started, and each attempt's timeout is the shorter of `OutboundHttp.DEFAULT_REQUEST_TIMEOUT` and the time
   left. A `Retry-After` stays a floor: one that does not fit gives up instead of retrying early. The Javadoc said a
   `Retry-After` was honoured "up to 20 s" while the constant was 60 and a test waited 45 s; the constant stays 60 and
-  the Javadoc now describes it.
+  the Javadoc now describes it. An HTTP-date `Retry-After` (RFC 9110) is a floor too; it used to be ignored in
+  favour of the 2 s backoff, as was a number too long for a `long`. The token fetch counts against the same budget.
 - **Conversation references** (`TeamsActivityHandler.rememberConversation`, `ITeamsConversationReferenceStore`).
   - A row is written only when a field changed, or when it is a day old (`REFERENCE_REFRESH`), instead of on every
     activity. A missing user id never counts as a change, because the store keeps the one it has.

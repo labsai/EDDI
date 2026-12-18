@@ -34,6 +34,9 @@ import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -178,16 +181,17 @@ public class TeamsConnectorClient {
             // Every attempt is a request Teams counts against the conversation, a retry
             // as much as the first send.
             pace(paceKey, givesUpAt);
-            long remaining = givesUpAt - clockMillis.getAsLong();
-            if (remaining <= 0) {
-                throw new TeamsDeliveryException("The Teams delivery deadline passed before the message could be sent");
-            }
             ResolvedCredential credential;
             try {
                 credential = credentials.resolve(integration, target);
             } catch (ConnectionException e) {
                 throw new TeamsDeliveryException("The connection of Teams integration '" + integrationName + "' could not be resolved: "
                         + e.getMessage(), e);
+            }
+            // Measured after the credential, whose token fetch spends the same budget.
+            long remaining = givesUpAt - clockMillis.getAsLong();
+            if (remaining <= 0) {
+                throw new TeamsDeliveryException("The Teams delivery deadline passed before the message could be sent");
             }
             OutboundResponse<String> response;
             try {
@@ -231,7 +235,9 @@ public class TeamsConnectorClient {
      * timeout: the deadline type is the same before and after the request went out.
      */
     static boolean failedBeforeSending(IOException failure) {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+        // Bounded, so a cyclic cause chain cannot loop.
+        Throwable cause = failure;
+        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
             if (cause instanceof ConnectException || cause instanceof UnknownHostException || cause instanceof NoRouteToHostException
                     || cause instanceof HttpConnectTimeoutException || cause instanceof SSLHandshakeException) {
                 return true;
@@ -342,18 +348,36 @@ public class TeamsConnectorClient {
         return oldestInWindow + length - now + 1;
     }
 
+    /**
+     * A Retry-After header in milliseconds from {@code nowMillis}: delay-seconds or
+     * an HTTP date (RFC 9110). An ask past {@link #MAX_RETRY_AFTER_SECONDS},
+     * however large, comes back as one second past it, so it fails the deadline
+     * check rather than being shortened or overflowing. -1 when the value is
+     * neither.
+     */
+    static long retryAfterMillis(String retryAfter, long nowMillis) {
+        long cap = (MAX_RETRY_AFTER_SECONDS + 1) * 1000;
+        String value = retryAfter.trim();
+        if (!value.isEmpty() && value.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            // Digits too many for a long are still an ask past the cap; the cap applies
+            // in seconds, before the multiplication could overflow.
+            return value.length() > 18 ? cap : Math.min(MAX_RETRY_AFTER_SECONDS + 1, Long.parseLong(value)) * 1000;
+        }
+        try {
+            long at = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+            return Math.min(cap, Math.max(0, at - nowMillis));
+        } catch (DateTimeParseException e) {
+            return -1;
+        }
+    }
+
     private void backoff(int attempt, String retryAfter, long givesUpAt) {
         long delay = Math.min(MAX_BACKOFF_MS, MIN_BACKOFF_MS << attempt);
         boolean told = false;
-        if (retryAfter != null) {
-            try {
-                // One past the cap, so that an over-long ask fails the deadline check below
-                // rather than being shortened (and a huge value cannot overflow).
-                delay = Math.min(MAX_RETRY_AFTER_SECONDS + 1, Math.max(0, Long.parseLong(retryAfter.trim()))) * 1000;
-                told = true;
-            } catch (NumberFormatException ignored) {
-                // An HTTP date: keep the computed backoff.
-            }
+        long asked = retryAfter == null ? -1 : retryAfterMillis(retryAfter, clockMillis.getAsLong());
+        if (asked >= 0) {
+            delay = asked;
+            told = true;
         }
         // Retry-After is a floor: jitter only ever adds to it. The computed backoff
         // spreads both ways.

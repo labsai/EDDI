@@ -142,7 +142,7 @@ public class PostgresTeamsConversationReferenceStore implements ITeamsConversati
 
     @Override
     public long deleteConversation(String appId, String baseConversationId) {
-        if (appId == null || baseConversationId == null || baseConversationId.isEmpty()) {
+        if (appId == null || baseConversationId == null || baseConversationId.isBlank()) {
             return 0;
         }
         createSchema();
