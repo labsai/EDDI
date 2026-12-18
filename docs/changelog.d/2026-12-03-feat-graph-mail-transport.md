@@ -108,7 +108,7 @@ whose turn it is (`GraphCall.agentId`) and resolves its connection for that agen
 secret's `allowedAgents` must name it; app-only calls stay on `resolveService`, which resolves as the channel
 integration (outside agent grants). Operator revision 130
 (129 is claimed by another branch). The prompt lineage keeps every line of `main`'s list and adds this branch's,
-plus the lines of the commits this shallow clone can render; dashboard panels 501 and 502.
+and is marked through revision 130 (the generator, run in this shallow clone, found no line the union lacked); dashboard panels 501 and 502.
 
 ### Not verified (no Exchange Online tenant was available)
 
