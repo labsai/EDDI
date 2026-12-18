@@ -71,12 +71,17 @@ narrowing only ever removes teams, and a creator who has not signed in since kee
 snapshot — EDDI has no live view of anybody's groups outside their own request. The same holds for
 an administrator: `creatorAdmin` is the role the creator's token carried at create time, and the
 directory records teams, not roles, so a creator who loses `eddi-admin` keeps an admin-created
-schedule firing until it is disabled or re-created. A fire whose creator
+schedule firing until it is disabled or re-created. An edit of an admin-created schedule by someone who
+is not an administrator that changes the agent or the message drops `creatorAdmin`: it is no longer the
+administrator's approval of what runs, so the schedule is then checked as any other. A fire whose creator
 lost access (grant revoked, agent unshared or unpublished) is recorded `FAILED` with the reason and
 the schedule is disabled (`disabledReason: "access-revoked"`); it does not come back on a redeploy —
-re-enable it once access is restored, and the next fire checks again. Schedules with no recorded
-creator or no access snapshot (rows created before this check existed), team cadences, ingestion and
-HITL timeouts are not re-checked this way.
+re-enable it once access is restored, and the next fire checks again. A team cadence is checked the
+same way against its group: a creator who can no longer use the group (removed from the team, or
+the group unshared) has the cadence disabled instead of keeping on running, owning and reading its
+discussions. Schedules with no recorded creator or no access snapshot (rows created before this
+check existed, including cadences created before it), ingestion and HITL timeouts are not re-checked
+this way.
 
 **Upgrading:** a schedule that a release before this one disabled on undeploy carries no
 `disabledReason`, so it is indistinguishable from one you switched off yourself and is **not**
@@ -263,6 +268,26 @@ Two consequences worth knowing:
 
 - Editing a one-shot that has already fired (and so disabled itself) does not
   re-arm it. Save the new `oneTimeAt`, then `POST /{id}/enable`.
+- While a run is unresolved (the schedule is firing, retrying a failed attempt, or
+  dead-lettered), a `PUT` keeps its due time (`nextFire`): that time names the run
+  (see [Fire timeouts](#fire-timeouts) for its idempotency key), and moving it would give the run's
+  retries, the takeover of its claim and a `reset-conversation` check a key no turn was
+  sent with. The rest of the edit, the edited timing included, is saved at once, in
+  the same write; the store decides about `nextFire` against the row's status at the
+  moment of that write. The run's resolution then re-arms the schedule from the timing
+  stored at that moment, not from the one the run started with: an edited cron or
+  interval applies when the run completes, or once it is resolved with `/enable` or
+  `/dismiss` (a one-shot edited into a cron schedule is re-armed at its first
+  occurrence, not disabled). Two exceptions: `/retry` starts an immediate occurrence,
+  so the edited timing applies from the occurrence after it; and an edited
+  `oneTimeAt` is armed only by `/enable`. A schedule that is a one-shot by the time
+  its run completes or is dismissed is disabled, like any used-up one-shot: save the
+  new `oneTimeAt`, then `POST /{id}/enable`. `/enable` and `/dismiss` write only
+  while the timing they read is still stored; if an edit changes it between each of
+  their few reads and writes, they answer `409` and write nothing — repeat the
+  request. And `/enable` releases a claim: a fire still running when it lands (a
+  manual "fire now", say) records its fire log, but its outcome no longer changes
+  the schedule — a finished one-shot does not disable the schedule `/enable` re-armed.
 - An agent import with `strategy=merge` that updates an existing schedule keeps
   that schedule's `enabled` state on the target, as it keeps its owner.
 
@@ -326,6 +351,43 @@ approval, for one), the end leaves it in that state, and later turns meet it as 
 resolved. In a cluster the
 end runs under the conversation's lease, with its write fenced like a turn's; against turns
 queued on other nodes the order is the order in which the nodes obtain that lease.
+
+An agent check-back booked into its own conversation (`schedule_followup` with the default
+target `conversation`, metadata `followupType: agent_followup`) points at the user's chat,
+which it continues but did not create. While the check-back still points at that booked
+conversation, deleting it never ends the conversation, and `reset-conversation` refuses it with
+`409` — except after a run failed without reaching that chat (it outgrew the document limit,
+say) and has stopped, whether it is still retrying (`FAILED`) or out of retries
+(`DEAD_LETTERED`): then the reset detaches the check-back, under the same conditions as any
+other reset, and leaves the user's chat as it is; the retry, a requeue and later fires go to a
+conversation of the check-back's own. A dead-lettered check-back gets the same check as a
+retrying one: while a turn of that run is still running in the chat, or already stored there,
+the reset answers `409` and says to delete the check-back instead. A fire can move it off that conversation: when the booked chat has ended, or when a
+rollover (`eddi.schedule.persistent-conversation-max-steps` above `0`) finds the chat idle at
+the step limit — the rollover **ends the user's chat**, as it ends any persistent conversation,
+and continues in a new one. From then on the check-back points at a conversation its own fire
+created, which a delete ends and `reset-conversation` resets like any other schedule's.
+A conversation counts as the user's only on proof the server wrote itself: the check-back
+marker and a booked `conversationId` equal to the conversation the schedule points at.
+That proof holds for rows written since these protections exist. A row saved by an older
+build may not carry it either way: a create could then keep a forged marker, so a
+`conversationId` matching the conversation the schedule's own fire created reads as a
+booking, and an edit could drop a genuine booking's `conversationId` while the pointer
+stayed, so that chat lost its protection. Matching ids on such a row do not prove who
+created the conversation; check the conversation's history before deleting or resetting one. A
+check-back booked with target `agent` (metadata `followupTarget: agent`) records no booked
+`conversationId`, so it never points at the user's chat: should an edit switch it to
+`persistent`, the conversation its fire creates is its own, under the same rules.
+
+Only `schedule_followup` writes check-back markers. A `POST /schedulestore/schedules` (and so
+an MCP `create_schedule` or a ZIP import) drops `followupType`, `followupTarget` and
+`bookedByAgentId` from the body and creates the plain schedule that is left, and a `PUT` cannot
+add them to a schedule that is not already a check-back: otherwise a schedule writer could make
+the conversation the scheduler created for that schedule pass for a borrowed one, and a delete
+or reset would leave it open. A `PUT` to a check-back keeps the stored markers —
+`followupType`, `followupTarget`, `bookedByAgentId`, `conversationId` and the email origin taint
+`turnOrigin` — whatever the body says about them: an edit can neither drop the taint of a
+check-back a mail-started turn booked, and a body cannot add one; the only way an edit adds it is being made from a mail-started turn, which taints the schedule by its own origin.
 
 ### Who Can See and Manage a Schedule
 
@@ -693,7 +755,11 @@ stored step of the conversation when the turn is built, without the TTL):
   not; completing or skipping an occurrence clears the record). A failed manual fire of a
   schedule that is not due yet is retried only once it is due: if the manual turn committed
   after all, that retry completes without sending, so the due fire's message is the manual
-  one. The same run id scopes `window: "RUN"` tool quotas.
+  one. The same run id scopes `window: "RUN"` tool quotas. An edit does not change the key of
+  a run in flight, retrying or dead-lettered: a `PUT` keeps that run's due time (see
+  [Enabling and disabling](#enabling-and-disabling)). A `reset-conversation` looks for the
+  run's turn under its plain key and under the manual key recorded for that due time, since
+  both can hold one.
 - Every attempt of an occurrence sends its turn to the **same conversation**. For
   `persistent` that is the schedule's conversation. For `new`, the conversation the first
   attempt started is recorded on the schedule before its turn is sent, and each retry of
@@ -751,13 +817,64 @@ A continuation fire also checks that the schedule's `userId` owns the conversati
 otherwise (`owner_mismatch`); under enforced workspaces it re-checks that the owner may still `USE` the
 agent and stops the chain when not (`access_revoked`). That re-check skips three kinds of chain, so
 revoking the owner's access does not stop them: one an administrator booked in their own conversation
-(`bookedByAdmin`), one booked before that marker existed, and one no person started in a conversation
-an inbound Slack, email or webhook channel owns — see [Long Jobs](long-jobs.md). A continuation is disabled by an
+or a schedule an administrator created started (`bookedByAdmin`), one booked before that marker existed, and one no person started in a conversation
+an inbound Slack, email or webhook channel owns — see [Long Jobs](long-jobs.md). A continuation the
+crash-recovery sweep arms carries the booking its deciding turn recorded; a recovered record without
+one, and a recovered link of a chain booked before the marker, are re-checked. A continuation is disabled by an
 undeploy and re-enabled by the next deploy like the agent's own schedules; a failed continuation fire
 is retried with the normal backoff and dead-lettered after `eddi.schedule.max-retries`. A fired
 continuation is disabled like any one-shot, and the engine deletes those used-up rows, fire logs
 included, as the job goes on, so a conversation keeps at most its latest used-up continuation and the
 pending one; dead-lettered, undeploy-disabled and hand-disabled rows are never pruned.
+
+## Document job sweeper
+
+Background processing of a large document (its outline, then its structure window by window, later
+its index and summary) runs as a **document job**: one record per piece of work in the
+`document_jobs` collection or table. The record is both the queue and the authority for the job's
+state — `QUEUED`, `RUNNING`, `READY`, `PARTIAL` (some windows failed twice), `FAILED` or
+`CANCELLED`. **Nothing requests a job in this release**: the machinery ships ahead of the stages that
+use it.
+
+The engine mints one recurring system schedule for it, `document-job-sweeper` (a heartbeat every
+60 seconds, marked `documentJobType: sweeper`), and ensures it at startup and whenever a job is
+requested, so a deleted one comes back. Like `alerts-maintenance` it cannot be created, changed,
+disabled or deleted over REST (`400` for a body that claims the name or the marker, `409
+SYSTEM_SCHEDULE` for the stored row); it can be fired by hand, and an idle pass writes no fire log.
+A pass that fails (the database unreachable) is retried with the normal backoff; like any schedule
+it dead-letters after `eddi.schedule.max-retries` failed fires, and then the queue and the recovery of
+stale jobs wait until an administrator re-arms it with `POST /schedulestore/schedules/{id}/retry`
+(the startup check counts a dead-lettered sweeper as present and does not replace it).
+
+Each fire, on whichever node holds the schedule's claim:
+
+1. **Recovers.** A running job whose heartbeat is older than
+   `eddi.documents.processing.heartbeat-stale-seconds` (300) is put back in the queue — the node
+   running it crashed or stalled — unless it has already been claimed
+   `eddi.documents.processing.max-attempts` (3) times; then it is `FAILED`. This does not rely on the
+   fire: unlike a RAG ingestion fire, which starts its run and returns `COMPLETED` with no lease
+   covering the run, a job is covered by its own heartbeat.
+2. **Claims.** Queued jobs are read round-robin across owners (each owner's oldest first) and claimed
+   by compare-and-set on the record (`QUEUED → RUNNING`, attempts + 1), so two nodes can never run one
+   job. A job stays queued while this node runs `.max-concurrent` (2) jobs, while its user runs
+   `.max-concurrent-per-user` (1) anywhere, or while its team library runs `.max-concurrent-per-team`
+   (2). A job whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
+   cancelled instead.
+3. **Hands over** each claimed job to the runner. Every write a runner makes — heartbeat, finish — is
+   conditional on it still holding that claim (state, claiming node and claim number — a counter that is
+   never reset, so not even a job cancelled, re-opened and claimed again on the same node lets an old
+   runner write), and first
+   re-checks that the document exists and the user is not restricted; otherwise the job is cancelled
+   and the runner stops.
+
+A request is idempotent on `(owner, document, stages, configuration hash)`: asking twice returns the
+same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share
+a job. A request is refused, with the limit named, beyond `.max-queued-per-user` (3) or `.max-queued`
+(50) waiting jobs; the document stays readable page by page. When a document moves to a library, its
+jobs move with it; when it is deleted, its jobs are deleted. A user's jobs are cancelled and deleted
+when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)). Settings:
+[configuration-reference.md](configuration-reference.md#documents-background-jobs); meters:
+[metrics.md](metrics.md#document-job-metrics).
 
 ## Best Practices
 

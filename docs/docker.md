@@ -238,7 +238,7 @@ docker run --name eddi \
 | `EDDI_BIND`                | `127.0.0.1`                                   | Host interface EDDI is published on. Anything but loopback is refused while `EDDI_SECURITY_ALLOW_UNAUTHENTICATED` is `true` — see [Publishing EDDI on the network](#publishing-eddi-on-the-network) |
 | `EDDI_I_UNDERSTAND_PUBLIC` | `false`                                       | Acknowledges a deliberately unauthenticated, non-loopback `EDDI_BIND`; lifts the refusal above |
 
-Set configuration through environment variables like these rather than by overriding `JAVA_OPTS_APPEND`: the image sets `JAVA_OPTS_APPEND` itself, and a runtime value replaces it instead of adding to it.
+Set configuration through environment variables like these rather than by overriding `JAVA_OPTS_APPEND`: the image sets `JAVA_OPTS_APPEND` itself, and a runtime value replaces it instead of adding to it. The garbage collector is chosen with `GC_CONTAINER_OPTIONS`, not with a `-XX:+Use…GC` flag in `JAVA_OPTS_APPEND` (two collectors stop the JVM at startup); see [Garbage collector](kubernetes.md#garbage-collector).
 
 ### Update check
 

@@ -11,11 +11,15 @@ import ai.labs.eddi.engine.memory.model.ConversationLog.ConversationPart.Content
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.engine.memory.model.ConversationLog.ConversationPart.ContentType.*;
 import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
@@ -25,7 +29,14 @@ public class ConversationLogGenerator {
     private static final String KEY_ROLE_ASSISTANT = "assistant";
     private static final String OUTPUT_KEY_CONTEXT = "context";
     private static final String OUTPUT_KEY_INPUT = "input";
-    private static final String KEY_INPUT_FILES = "inputFiles";
+    /**
+     * The legacy context key for files sent with a turn. Clients can no longer send
+     * it (the REST layer answers {@code 400}; {@code attachment_<n>} entries are
+     * the supported way), but conversations stored before that may still carry it
+     * in their outputs, so it is still read — leniently, see
+     * {@link #legacyInputFiles(ConversationOutput)}.
+     */
+    public static final String KEY_INPUT_FILES = "inputFiles";
     private static final String KEY_TYPE = "type";
     private static final String KEY_URL = "url";
 
@@ -86,6 +97,19 @@ public class ConversationLogGenerator {
      */
     public ConversationLog generate(int logSize, boolean includeFirstAgentMessage, boolean stitchAttachmentExtracts,
                                     boolean skipFallbackOutputs) {
+        return generate(logSize, includeFirstAgentMessage, stitchAttachmentExtracts, skipFallbackOutputs, true);
+    }
+
+    /**
+     * @param includeInputFiles
+     *            whether a turn's legacy {@link #KEY_INPUT_FILES} become contents
+     *            of its user message, ahead of the text. {@code false} for anything
+     *            a model receives: those URLs came from a client and were never
+     *            checked, and some model clients fetch a content URL from inside
+     *            the EDDI JVM.
+     */
+    public ConversationLog generate(int logSize, boolean includeFirstAgentMessage, boolean stitchAttachmentExtracts,
+                                    boolean skipFallbackOutputs, boolean includeInputFiles) {
         if (conversationMemory == null && memorySnapshot == null) {
             throw new IllegalStateException(
                     "ConversationMemory was null. " + "You need to either set IConversationMemory or ConversationMemorySnapshot");
@@ -110,21 +134,10 @@ public class ConversationLogGenerator {
 
             for (var index = startIndex; index < conversationOutputs.size(); index++) {
                 var conversationOutput = conversationOutputs.get(index);
-                var input = conversationOutput.get(OUTPUT_KEY_INPUT, String.class);
-                var context = conversationOutput.get(OUTPUT_KEY_CONTEXT, Map.class);
+                var input = conversationOutput.get(OUTPUT_KEY_INPUT) instanceof String text ? text : null;
                 var contentList = new LinkedList<Content>();
-                if (!isNullOrEmpty(context) && context.get(KEY_INPUT_FILES) instanceof List
-                        && ((List<?>) context.get(KEY_INPUT_FILES)).getFirst() instanceof Map) {
-
-                    @SuppressWarnings("unchecked")
-                    var inputFiles = (List<Map<String, String>>) context.get(KEY_INPUT_FILES);
-                    if (inputFiles != null) {
-                        inputFiles.forEach(file -> {
-                            var contentType = getContentType(file.get(KEY_TYPE));
-                            var fileUrl = file.get(KEY_URL);
-                            contentList.add(new Content(contentType, fileUrl));
-                        });
-                    }
+                if (includeInputFiles) {
+                    contentList.addAll(legacyInputFiles(conversationOutput));
                 }
 
                 if (input != null) {
@@ -272,6 +285,19 @@ public class ConversationLogGenerator {
         if (flags != null && flags.stream().anyMatch(flag -> Boolean.TRUE.equals(flag.getResult()))) {
             return true;
         }
+        return isInputBlocked(step);
+    }
+
+    /**
+     * Whether an input guardrail <b>blocked</b> this step's input (an input
+     * guardrail audit record with action {@code block}) — narrower than
+     * {@link #isInputWithheld}, which is also true for a turn whose input was only
+     * rewritten and is then withheld from later turns' history.
+     */
+    public static boolean isInputBlocked(IConversationMemory.IConversationStep step) {
+        if (step == null) {
+            return false;
+        }
         List<IData<Object>> records = step.getAllData(AUDIT_GUARDRAIL_INPUT_PREFIX);
         return records != null && records.stream().anyMatch(ConversationLogGenerator::recordsInputBlock);
     }
@@ -281,6 +307,68 @@ public class ConversationLogGenerator {
             return false;
         }
         return records.stream().anyMatch(record -> record instanceof Map<?, ?> map && "block".equals(map.get("action")));
+    }
+
+    /** The task id a flag or an audit record carries when its task has none. */
+    private static final String NO_TASK_ID = "default";
+
+    /**
+     * Whether this step's input, and so its files, is withheld from whatever runs
+     * later in the same turn: an input guardrail blocked it
+     * ({@link #isInputBlocked}), or the step carries an
+     * {@code llm:input_withheld:<taskId>} flag that no redaction by that task
+     * accounts for — an input that was never screened because the task's spend was
+     * refused, a turn the email approval gate rejected. Only a flag set by a
+     * redaction leaves the files usable within the turn, since that task's model
+     * was given them: such a flag has an input guardrail audit record with action
+     * {@code redact} and the same task id beside it. A flag that cannot be matched
+     * to one withholds.
+     */
+    public static boolean isInputWithheldWithinTurn(IConversationMemory.IConversationStep step) {
+        if (step == null) {
+            return false;
+        }
+        if (isInputBlocked(step)) {
+            return true;
+        }
+        List<IData<Object>> flags = step.getAllData(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX);
+        if (flags == null || flags.isEmpty()) {
+            return false;
+        }
+        Set<String> redactingTasks = redactingTasks(step);
+        for (IData<Object> flag : flags) {
+            if (flag == null || !Boolean.TRUE.equals(flag.getResult())) {
+                continue;
+            }
+            String key = flag.getKey();
+            String taskId = key != null && key.startsWith(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX)
+                    ? key.substring(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX.length())
+                    : null;
+            if (taskId == null || !redactingTasks.contains(taskId.isEmpty() ? NO_TASK_ID : taskId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The ids of the tasks whose input guardrails redacted this step's input. */
+    private static Set<String> redactingTasks(IConversationMemory.IConversationStep step) {
+        Set<String> tasks = new HashSet<>();
+        List<IData<Object>> entries = step.getAllData(AUDIT_GUARDRAIL_INPUT_PREFIX);
+        if (entries == null) {
+            return tasks;
+        }
+        for (IData<Object> entry : entries) {
+            if (entry == null || !(entry.getResult() instanceof List<?> records)) {
+                continue;
+            }
+            for (Object record : records) {
+                if (record instanceof Map<?, ?> map && "redact".equals(map.get("action")) && map.get("taskId") instanceof String taskId) {
+                    tasks.add(taskId.isEmpty() ? NO_TASK_ID : taskId);
+                }
+            }
+        }
+        return tasks;
     }
 
     /**
@@ -319,16 +407,39 @@ public class ConversationLogGenerator {
     }
 
     /**
-     * How many input files a turn's output carries (each becomes one content of its
-     * user message, ahead of the text).
+     * The legacy {@link #KEY_INPUT_FILES} of one turn's output, as contents. Stored
+     * data, so read without trusting its shape: anything that is not a list of maps
+     * with a known {@code type} and a {@code url} of the form
+     * {@code http(s)://host/…} is left out — an empty list, a {@code null} or
+     * unknown type, a non-string value, a {@code file:} URL — and nothing here
+     * throws. Every content is built from these, so the transcript and any count of
+     * them agree.
      */
-    public static int inputFileCount(ConversationOutput conversationOutput) {
-        var context = conversationOutput != null ? conversationOutput.get(OUTPUT_KEY_CONTEXT, Map.class) : null;
-        if (!isNullOrEmpty(context) && context.get(KEY_INPUT_FILES) instanceof List<?> files && !files.isEmpty()
-                && files.getFirst() instanceof Map) {
-            return files.size();
+    public static List<Content> legacyInputFiles(ConversationOutput conversationOutput) {
+        if (conversationOutput == null || !(conversationOutput.get(OUTPUT_KEY_CONTEXT) instanceof Map<?, ?> context)
+                || !(context.get(KEY_INPUT_FILES) instanceof List<?> files) || files.isEmpty()) {
+            return List.of();
         }
-        return 0;
+        var contents = new ArrayList<Content>(files.size());
+        for (Object file : files) {
+            if (file instanceof Map<?, ?> entry && entry.get(KEY_URL) instanceof String url && isHttpUrl(url)) {
+                ContentType contentType = contentTypeOf(entry.get(KEY_TYPE));
+                if (contentType != null) {
+                    contents.add(new Content(contentType, url));
+                }
+            }
+        }
+        return contents;
+    }
+
+    private static boolean isHttpUrl(String url) {
+        try {
+            URI uri = new URI(url);
+            String scheme = uri.getScheme();
+            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) && !isNullOrEmpty(uri.getHost());
+        } catch (URISyntaxException e) {
+            return false;
+        }
     }
 
     private static List<Content> joined(List<Content> first, List<Content> second) {
@@ -337,14 +448,18 @@ public class ConversationLogGenerator {
         return merged;
     }
 
-    private static ContentType getContentType(String type) {
-        return switch (type) {
+    /** {@code null} for anything but the five known type names. */
+    private static ContentType contentTypeOf(Object type) {
+        if (!(type instanceof String name)) {
+            return null;
+        }
+        return switch (name) {
             case "pdf" -> pdf;
             case "image" -> image;
             case "video" -> video;
             case "audio" -> audio;
             case "text" -> text;
-            default -> throw new IllegalArgumentException("Unknown content type: " + type);
+            default -> null;
         };
     }
 }

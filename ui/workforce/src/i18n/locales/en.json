@@ -17,7 +17,8 @@
       "unparsedJudgment": "Unparsed judgment",
       "minorityReport": "Minority report",
       "finalAnswer": "Final answer",
-      "phase": "Phase"
+      "phase": "Phase",
+      "roundResult": "Round result"
     }
   },
   "Workforce": {
@@ -187,7 +188,8 @@
       "toolsAllBuiltIn": "All built-in tools",
       "toolsMemory": "Memory",
       "toolsShowMore": "Show {{hidden}} more",
-      "toolsShowFewer": "Show fewer"
+      "toolsShowFewer": "Show fewer",
+      "noPromptStep": "This agent has no LLM step in its first workflow, so there is no system prompt to edit here."
     },
     "settings": {
       "hitlApprovalPointsNote": "These settings control how an approval behaves. Which points in a discussion require approval is configured per phase in the Manager.",

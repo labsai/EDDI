@@ -383,9 +383,15 @@ public final class ArtifactValidators {
     private static String checkJsonSchema(String spec, String content) {
         JsonSchema schema;
         try {
-            // Again here, for a schema stored before the save-time check existed: its
-            // evaluation reads no clock, so an unbounded one is not run.
-            if (ArtifactSchemaComplexity.problem(MAPPER.readTree(spec)) != null) {
+            // Again here, for a schema stored before the save-time check existed (or
+            // before it learned to refuse a construct): its evaluation reads no clock, so
+            // a schema whose cost cannot be bounded is not run.
+            ArtifactSchemaComplexity.Finding refused = ArtifactSchemaComplexity.check(MAPPER.readTree(spec));
+            if (refused != null && refused.unsupported()) {
+                return "This discussion's artifact schema uses a construct artifact schemas do not support (" + refused.message()
+                        + "); the write was refused. The group's artifact schema has to be corrected and saved again.";
+            }
+            if (refused != null) {
                 return "This discussion's artifact schema validator could not finish in time; the write was refused.";
             }
             schema = SCHEMA_FACTORY.getSchema(spec, SCHEMA_CONFIG);

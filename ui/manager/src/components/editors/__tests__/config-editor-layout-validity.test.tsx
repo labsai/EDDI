@@ -52,6 +52,8 @@ describe("ConfigEditorLayout — field validity and failed saves", () => {
     expect(screen.getByTestId("save-btn")).toHaveAttribute("title", "Temperature must be a number.");
     expect(screen.getByTestId("save-blocked-reason")).toHaveTextContent("Temperature must be a number.");
     fireEvent.keyDown(screen.getByTestId("config-editor-layout"), { key: "s", ctrlKey: true });
+    // The shortcut saves once the focused field has committed, a tick later.
+    await new Promise((r) => setTimeout(r, 0));
     expect(onSave).not.toHaveBeenCalled();
 
     // Fixing the field releases Save.
@@ -138,6 +140,15 @@ describe("ConfigEditorLayout — field validity and failed saves", () => {
     fireEvent.change(screen.getByTestId("mock-monaco"), { target: { value: doc("3.5") } });
     expect(screen.getByTestId("save-btn")).toBeEnabled();
   });
+
+  it.each(["${vars:default-temperature}", "{vars.temperature}", "{properties.temp}"])(
+    "does not block a temperature the server resolves at run time (%s)",
+    (temperature) => {
+      const t = ((_key: string, fallback?: string) => fallback ?? _key) as unknown as Parameters<typeof validateLlmDocument>[1];
+      expect(validateLlmDocument({ tasks: [{ parameters: { temperature } }] }, t)).toBeNull();
+      expect(validateLlmDocument({ tasks: [{ parameters: { temperature: "hot" } }] }, t)).not.toBeNull();
+    },
+  );
 
   it("blocks a malformed guardrail list instead of letting the check give up", () => {
     const onSave = vi.fn();

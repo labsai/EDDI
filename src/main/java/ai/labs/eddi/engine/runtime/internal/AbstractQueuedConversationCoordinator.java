@@ -162,7 +162,10 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
     }
 
     @Override
-    public void submitInOrder(String conversationId, Callable<Void> callable) {
+    public void submitInOrder(String conversationId, Callable<Void> task) {
+        // the requester's org, captured now: the task is submitted later from another
+        // thread (plan §6.3)
+        final Callable<Void> callable = OrgCapturedTask.capture(task);
         final String safeConversationId = sanitize(conversationId);
         // Max-size check: only reject truly new conversations, not follow-up messages.
         // Note: this check is intentionally non-atomic (soft limit). Two threads
@@ -252,7 +255,8 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
      * A failed turn is dead-lettered once and the queue moves on.
      */
     protected void execute(String conversationId, BlockingQueue<Callable<Void>> queue, Callable<Void> callable) {
-        runtime.submitCallable(callable, new IRuntime.ITurnExecution<>() {
+        // under the requester's binding, captured at enqueue
+        OrgCapturedTask.submitUnder(callable, () -> runtime.submitCallable(OrgCapturedTask.original(callable), new IRuntime.ITurnExecution<>() {
             @Override
             public void onComplete(Void result) {
                 totalProcessed.incrementAndGet();
@@ -268,7 +272,7 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
                 totalProcessed.incrementAndGet();
                 submitNext(conversationId, queue);
             }
-        }, null);
+        }, null));
     }
 
     /**
@@ -281,15 +285,23 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
     }
 
     /**
+     * The error text every dead-letter sink stores. An exception message routinely
+     * carries a resolved URL or a provider's error body, and dead letters are
+     * served by the dead-letter REST endpoints: credential shapes are redacted with
+     * the rules the logs use, the same way for the node-local ring and the shared
+     * stream.
+     */
+    protected static String deadLetterError(Throwable failure, String fallback) {
+        return failure.getMessage() != null ? SecretRedactionFilter.redact(failure.getMessage()) : fallback;
+    }
+
+    /**
      * The in-memory ring buffer; also the cluster coordinator's degraded fallback.
      *
      * @return the id of the entry recorded
      */
     protected final String recordLocalDeadLetter(String conversationId, Throwable failure, Callable<Void> task) {
-        // An exception message routinely carries a resolved URL or a provider's error
-        // body, and this entry is served by the dead-letter REST endpoints: credential
-        // shapes are redacted with the rules the logs use.
-        String error = failure.getMessage() != null ? SecretRedactionFilter.redact(failure.getMessage()) : "unknown";
+        String error = deadLetterError(failure, "unknown");
         long timestamp = System.currentTimeMillis();
         String payload = deadLetterPayload(conversationId, error, timestamp);
 
@@ -366,7 +378,7 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
      * The replayable description of a task, or {@code null} when it carries none.
      */
     protected static Map<String, Object> describe(Callable<Void> task) {
-        if (task instanceof IDescribedTask described) {
+        if (OrgCapturedTask.original(task) instanceof IDescribedTask described) {
             try {
                 return described.describe();
             } catch (RuntimeException e) {
@@ -410,7 +422,7 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
                         // runs. Tell the task so it can do that itself — otherwise
                         // dropping it here re-creates exactly the leak the release
                         // block exists to prevent, and the HTTP caller waits forever.
-                        if (next instanceof IDiscardableTask discardable) {
+                        if (OrgCapturedTask.original(next) instanceof IDiscardableTask discardable) {
                             if (discarded.isEmpty()) {
                                 discarded = new ArrayList<>(1);
                             }

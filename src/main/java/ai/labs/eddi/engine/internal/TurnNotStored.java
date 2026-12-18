@@ -7,8 +7,11 @@ package ai.labs.eddi.engine.internal;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationTooLargeException;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot.ConversationStepData;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot.SimpleConversationStep;
 import ai.labs.eddi.engine.model.TurnError;
 import com.mongodb.MongoException;
 import org.bson.BsonMaximumSizeExceededException;
@@ -16,6 +19,7 @@ import org.bson.BsonMaximumSizeExceededException;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -206,13 +210,51 @@ public final class TurnNotStored {
      * {@code chat_with_agent}, Slack, the sub-agent tools, group members — then
      * sees a failed turn with nothing to present as its reply, without having to
      * know about this error code.
+     * <p>
+     * One thing survives: the dynamic-agent bookkeeping of the turn's last step
+     * ({@link #SIDE_EFFECT_TRACKING_KEYS}). Those keys record deployments and
+     * teardowns the turn really made, whether or not its conversation write landed;
+     * a group reads them from this snapshot to know which agents to undeploy when
+     * it ends, so dropping them would leak a deployment.
      */
     public static void withoutAnswer(SimpleConversationMemorySnapshot snapshot, TurnError error) {
+        List<ConversationStepData> tracking = sideEffectTracking(snapshot);
         snapshot.setConversationState(ConversationState.ERROR);
         snapshot.setError(error);
         snapshot.setConversationOutputs(new ArrayList<>());
-        snapshot.setConversationSteps(new ArrayList<>());
+        List<SimpleConversationStep> steps = new ArrayList<>();
+        if (!tracking.isEmpty()) {
+            var step = new SimpleConversationStep();
+            step.setConversationStep(new ArrayList<>(tracking));
+            steps.add(step);
+        }
+        snapshot.setConversationSteps(steps);
         snapshot.setConversationProperties(new LinkedHashMap<>());
+    }
+
+    /**
+     * Step keys that record side effects outside the conversation (agents the turn
+     * deployed, retained or tore down) and so stay on a not-stored snapshot.
+     */
+    static final Set<String> SIDE_EFFECT_TRACKING_KEYS = Set.of(MemoryKeys.DYNAMIC_CREATED_AGENT_IDS,
+            MemoryKeys.DYNAMIC_RETAINED_AGENT_IDS, MemoryKeys.DYNAMIC_TORN_DOWN_AGENT_IDS);
+
+    private static List<ConversationStepData> sideEffectTracking(SimpleConversationMemorySnapshot snapshot) {
+        var steps = snapshot.getConversationSteps();
+        if (steps == null || steps.isEmpty()) {
+            return List.of();
+        }
+        var last = steps.get(steps.size() - 1);
+        if (last == null || last.getConversationStep() == null) {
+            return List.of();
+        }
+        List<ConversationStepData> kept = new ArrayList<>();
+        for (var data : last.getConversationStep()) {
+            if (data != null && data.getKey() != null && SIDE_EFFECT_TRACKING_KEYS.contains(data.getKey())) {
+                kept.add(data);
+            }
+        }
+        return kept;
     }
 
     /**
@@ -231,6 +273,21 @@ public final class TurnNotStored {
     /** Whether {@code error} reports a turn that ran but was not stored. */
     public static boolean isNotStored(TurnError error) {
         return error != null && ERROR_CODE.equals(error.code());
+    }
+
+    /**
+     * Whether {@code error} reports a turn that ran but whose write was never
+     * confirmed ({@link Reason#OUTCOME_UNKNOWN}, {@link Reason#STORE_FAILURE}): the
+     * conversation may have been stored as the turn left it — paused for approval
+     * included, which {@link #withoutAnswer} no longer shows in the snapshot's
+     * state.
+     */
+    public static boolean mayHaveBeenStored(TurnError error) {
+        if (!isNotStored(error)) {
+            return false;
+        }
+        Reason reason = reasonOf(error);
+        return reason == Reason.OUTCOME_UNKNOWN || reason == Reason.STORE_FAILURE;
     }
 
     /**

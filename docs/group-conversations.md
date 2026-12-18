@@ -805,7 +805,11 @@ message and stores nothing. Content is additionally capped at 256 KB per
 artifact, and `maxArtifactsPerDiscussion` at 1000 (a larger value is refused on save). A `JSON_SCHEMA` spec must be self-contained: a `$ref` may point inside
 the schema (`#/$defs/...`) or at a bundled JSON Schema meta-schema, never at an
 `http(s):`, `file:` or other external location — such a spec is refused at save
-time, and nothing is fetched or read.
+time, and nothing is fetched or read. The spec is JSON Schema 2020-12: a
+`$schema` naming another dialect, or a `$schema` below the top, is refused, and so
+is a pointer that percent-encodes a `/` or `~` (`#/$defs/a%2Fb`) — write a key's
+`/` as `~1` and `~` as `~0` (`#/$defs/a~1b`). Both are where the save-time cost
+check and the validator could read the same reference differently.
 
 Off by default with the same absence discipline as the task tools: no opt-in
 means the tools are never assembled. The member agent's own
@@ -826,7 +830,9 @@ so a member with `security.requirePeerVerification` (or whose setting cannot be
 read) is not given the artifact tools: they would hand it any member's text as
 stored ([Signed contributions](#signed-contributions)). Artifacts are deleted
 with their discussion (close/delete cascade) and by GDPR erasure; the durable
-trace of the work is the transcript.
+trace of the work is the transcript. The exception is a nested child's automatic
+close, which moves its artifacts to the parent instead
+([Nested groups](#nested-groups-group-of-groups)).
 
 People read artifacts in Workforce's side panel on the team board, with each
 version the `history` still holds (current first, then up to
@@ -884,12 +890,12 @@ Over MCP, `discuss_with_group` takes the same entries as its `attachments` argum
 
 Inline `data` is stored in the blob store owned by the group conversation, so it is granted to members and reaped with the conversation. Hosted `url` references pass through as-is. A ref carrying neither is skipped, as is a `url` ref with no `mimeType`.
 
-**How members receive them.** On a member's **first** turn the orchestrator grants that member's private conversation access to the group's blobs and injects them as `attachment_*` context — from there the ordinary single-agent attachment path applies (multimodal forwarding for vision models, PDF/text extraction otherwise). On **later** turns the member's own conversation history carries them: `AttachmentForwarder` notes the earlier attachments and the `readAttachment` tool is auto-enabled for any conversation that has them, independently of `builtInToolsWhitelist`. A recruited member gets the same grant on its own first turn, and a nested `GROUP` member propagates the whole set down.
+**How members receive them.** On a member's **first** turn the orchestrator grants that member's private conversation access to the group's blobs and injects them as `attachment_*` context — from there the ordinary single-agent attachment path applies (multimodal forwarding for vision models, PDF/text extraction otherwise). On **later** turns the member's own conversation history carries them: `AttachmentForwarder` notes the earlier attachments and the `readAttachment` tool is auto-enabled for any conversation that has them, independently of `builtInToolsWhitelist`. A recruited member gets the same grant on its own first turn, and a nested `GROUP` member propagates the whole set down. A configured task that names [file parts](#task-file-parts-tasksattachments) is the exception: its turn carries only those parts.
 
 **Bounds worth knowing:**
 
 - The per-turn forwarding cap (`eddi.attachments.max-per-turn`, default 5) applies to each member turn. A discussion sharing more than that will have the surplus dropped for that turn, reported in the member's `attachments:errors` — visible in that member's conversation, **not** in the group transcript.
-- `url`-only attachments are not blob-backed and are not re-hydrated after a HITL resume; blob-backed ones are.
+- `url`-only attachments are not blob-backed and are not re-hydrated after a HITL resume; blob-backed ones are — the discussion's own uploads and the files passed to it by reference, each with its part (`pages`, `unit`, `split`), from the list the group conversation document keeps (`attachmentSelectors`). A discussion stored before that list existed rebuilds only its own uploads.
 - Inline files are held to the 1:1 limits — `eddi.attachments.max-size-bytes` per file, `max-per-conversation` and `max-total-bytes-per-conversation` per discussion, and the owner's per-user quotas — and a refusal answers `400` before the discussion runs. Deleting the discussion deletes its blobs.
 
 ## Nested Groups (Group-of-Groups)
@@ -926,15 +932,28 @@ member answering, is a `FAILED` turn of its GROUP member — not an answer.
 Each GROUP-member turn runs a fresh child discussion, which is **closed** as soon
 as its answer has been read: its member conversations end and the agents its
 members created are cleaned up under its `lifecyclePolicy`, as for any closed
-discussion. Its shared artifacts are deleted with it, as on any close: what the
-parent keeps is the child's answer text, and the child's transcript stays as the
-trace. A child stays readable, but it cannot be driven on its own — `continue`
-and `followup` on a discussion with `depth > 0` are refused with `409 Conflict`
-by the plain REST endpoints, and refused by the MCP tools too. The streaming
-`continue/stream` endpoint has already opened its SSE stream when it checks, so
-it answers `200` and ends the stream with a single `group_error` event carrying
-the same refusal text. If the discussion cannot be read to check its depth, the
-request fails rather than running. A child is held to its parent's budget only while the parent runs
+discussion. Its shared artifacts are **not** deleted, as they would be by a close
+over REST or MCP: they move to the parent, so a sub-group whose deliverable is an
+artifact hands it over along with its answer. Each keeps its id, content and
+history, takes the next version (so a member's write that began before the close fails
+its version check rather than moving the artifact back), and records where it came from in `carriedFromGroupConversationId`;
+the parent's listeners get an `artifact_updated` event for it. An artifact whose
+name the parent already uses (names are unique per discussion, case-insensitive)
+takes the GROUP member's display name as a suffix — `Plan (Research Team)`, then
+`Plan (Research Team 2)`. Carried artifacts do not count against the parent's
+`maxArtifactsPerDiscussion`, which bounds what its own members create, and they
+are listed, edited and deleted with the parent like its own; with artifact tools
+enabled in the parent, its members can read and update them. Carrying stops once
+the parent holds 1000 artifacts in all; an artifact that cannot be moved (that
+cap, or a store error) stays on the closed child, as all of them do if the child
+cannot be closed. A child's transcript and answer
+stay readable, but it cannot be driven on its own —
+`continue` and `followup` on a discussion with `depth > 0` are refused with
+`409 Conflict` by the plain REST endpoints, and refused by the MCP tools too.
+The streaming `continue/stream` endpoint has already opened its SSE stream when
+it checks, so it answers `200` and ends the stream with a single `group_error`
+event carrying the same refusal text. If the discussion cannot be read to check
+its depth, the request fails rather than running. A child is held to its parent's budget only while the parent runs
 it (the team budget admits and charges the root discussion), so a continuation of
 the child would have spent outside it. Continue the parent instead.
 
@@ -1234,6 +1253,168 @@ When `tasks` is provided, the system posts `[System] "Pre-configured task plan: 
 A `CUSTOM` group whose phases include `EXECUTE` but no `PLAN` gets the same
 materialization at the start of `EXECUTE`. A `requiresApproval` gate on a PLAN
 phase does not apply there, because there is no plan phase to pause after.
+An EXECUTE phase materializes the configured tasks only while the task list is
+empty, so an EXECUTE after a PLAN never files them twice.
+
+#### Task file parts (`tasks[].attachments`)
+
+A configured task can work on part of a file the discussion was started with — "pages 12–19 of the
+report" — instead of every member getting the whole file. Each entry of a task's `attachments` names a file
+by its **position** among the discussion's attachments and, optionally, which part of it:
+
+```json
+{
+  "name": "Report Review",
+  "style": "TASK_FORCE",
+  "moderatorAgentId": "moderator-id",
+  "members": [
+    {"agentId": "analyst-a", "displayName": "Analyst A"},
+    {"agentId": "analyst-b", "displayName": "Analyst B"}
+  ],
+  "tasks": [
+    {
+      "subject": "Market overview",
+      "description": "Summarize the market overview chapter in five bullet points.",
+      "attachments": [{"attachmentIndex": 0, "unit": "u3"}]
+    },
+    {
+      "subject": "Risks",
+      "description": "List every risk the report names, with its page.",
+      "attachments": [{"attachmentIndex": 0, "pages": "80-91"}]
+    },
+    {
+      "subject": "Merge",
+      "description": "Combine both summaries into one page.",
+      "dependsOn": ["Market overview", "Risks"]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `attachmentIndex` | Required. 0-based position of the file among the discussion's `attachments`, in the order they were sent. It must be a stored file (inline `data`, or a stored file a nested group passed down); a hosted `url` cannot be sent in parts. |
+| `pages` | `"<from>-<to>"`, 1-based and inclusive. Authoritative. |
+| `unit` | A chapter id such as `u3` or `u3.1`, as the document's structure numbers it under the group's split: its [`documentSplit.split`](#chapter-tasks-from-one-document-documentsplit) when the group has that block, else the default split every agent gets (one unit per outline chapter where the PDF has an outline). It is turned into pages when the task is created. |
+
+Neither `unit` nor `pages` sends the whole file. Both must name the same pages. A file part is only for a
+PDF.
+
+**What a member receives.** The member's turn for that task carries exactly the task's parts — granted to its
+conversation and injected as `attachment_*` context, on that turn whether or not it is the member's first —
+and **not** the discussion-wide set. Each part travels with its pages, so the member gets those pages even
+when its own agent cuts the file into different chapters. A document-capable model receives a PDF of only
+those pages; other models receive the pages' text (see
+[What the model receives](attachments-guide.md#what-the-model-receives)). The task prompt says which pages are attached ("This task
+covers pages 80-91 of the discussion's file(s)."). A task without `attachments` behaves as before: its
+member gets the discussion's files on its first turn. A member whose first turn is a task with
+`attachments` is never given the discussion-wide set, not even on a later turn for a task without them. A nested `GROUP` member assigned such a task hands
+its sub-group the parts, not the whole files.
+
+**When parts cannot be sent, the task fails before it runs** — with the reason in its `verificationNote` and
+an `ERROR` entry in the transcript — and is never assigned. It is never run with the whole file instead. This
+happens when the index is past the last attachment, the file is a hosted `url`, a part of a non-PDF file is
+asked for, the chapter does not exist or the pages lie outside the document, a `unit` and `pages` disagree,
+the discussion cannot read the file, or the task names more parts than a member turn takes
+(`eddi.attachments.max-per-turn`, default 5; each part counts as one attachment). A task that depends on a
+failed task does not run either. At save time a group is refused when an index is negative or missing, a
+page range is not written `first-last`, a unit is not written `u3`/`u3.1`, or a task names more than 20
+parts.
+
+The resolved parts (storage reference, pages, chapter id and split hash) are stored on the task, so a
+restarted or resumed discussion sends the same pages. A part is granted exactly as the discussion's files
+are granted to every member, so it gives a member access to nothing beyond them: it limits what is *sent*,
+not what the member could read with `readAttachment`. A part is given only when the discussion itself can
+read the file. If the discussion is resumed before its tasks are created, the attachment list is rebuilt
+from the store, which holds stored files only — so name stored files first if a group also takes `url`
+attachments.
+
+#### Chapter tasks from one document (`documentSplit`)
+
+A group can file **one task per chapter** of the PDF a discussion is started with, in document order, with
+no LLM planning: a fan-out over a long report, each member summarizing its chapters. `documentSplit` is a
+task source beside `tasks`, at the top level of the group:
+
+```json
+{
+  "name": "Report Readers",
+  "style": "TASK_FORCE",
+  "moderatorAgentId": "moderator-id",
+  "members": [
+    {"agentId": "reader-a", "displayName": "Reader A"},
+    {"agentId": "reader-b", "displayName": "Reader B"},
+    {"agentId": "reader-c", "displayName": "Reader C"}
+  ],
+  "documentSplit": {
+    "enabled": true,
+    "split": {"strategy": "AUTO", "maxUnitTokens": 12000, "maxUnits": 40},
+    "perUnitInstruction": "Summarize '{unit.title}' (pages {unit.pages}) of {document.name} in at most 200 words.",
+    "assign": "ROUND_ROBIN",
+    "maxUnitsPerMember": 6,
+    "maxParallelUnits": 4,
+    "waitForStructure": true
+  },
+  "protocol": {"maxCostPerDiscussion": 5.00}
+}
+```
+
+**What `null` means.** `documentSplit` is a **switch, not a defaults block**: absent, or present with
+`enabled` other than `true`, the split does not run — no structure is read, no task filed, no estimate
+made. An enabled block, or one that sets `split`, gives the group its own split, which the [file parts](#task-file-parts-tasksattachments)
+of its configured `tasks` are resolved under; otherwise they keep the deployment's split.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | — | `true` turns the split on |
+| `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | `AUTO`, 10, 12000, 500, **40** | How the document is cut into chapters — the keys of an agent's [`documents.split`](document-handover.md#split-strategies). Unset values come from the operator defaults `eddi.documents.defaults.split.*`, else these; the operator bounds of `split.*` apply |
+| `perUnitInstruction` | the instruction above | The task description. Exactly three placeholders: `{unit.title}`, `{unit.pages}`, `{document.name}`; any other expression is refused at save |
+| `assign` | `ROUND_ROBIN` | `ROUND_ROBIN` over the members that are not HUMAN (and not the moderator, unless no one else is left), in member order; `ROLE:<name>` over the non-HUMAN members of that role |
+| `maxUnitsPerMember` | 6 | Most chapter tasks one member takes (1–50) |
+| `maxParallelUnits` | 4 | Most members working on chapters at the same time (1–100): an EXECUTE wave runs at most this many members, the others' tasks wait for the next wave |
+| `waitForStructure` | `true` | Wait for a document structure that is still being computed. Today the structure is always computed on the spot, so there is nothing to wait for |
+
+Not available yet, and refused at save: `assign: "BID"`, `merge.*` (`strategy`, `maxInputTokens`),
+`maxCostPerUnit`, `onUnitFailure` and `retryOnOtherMember`. The model accepts the keys, so a client may send
+the full shape; they become available with the ordered merge and the unit failure policy.
+
+**How it runs.** At the PLAN phase (or an EXECUTE phase with no PLAN before it), after the configured `tasks`:
+
+1. The discussion must hold **exactly one stored PDF** among its attachments. With none or several, a `PLAN`
+   transcript note says so and the split contributes nothing — the group behaves as if it had no
+   `documentSplit` (with no configured `tasks` either, the moderator plans as usual).
+2. The document's chapters are read under the group's `split` (the [document structure](document-handover.md)).
+3. **Chapters are fitted to the team, never refused for their number.** The team takes
+   `members × maxUnitsPerMember` tasks (counting the members `assign` hands chapters to). With more chapters,
+   adjacent ones are merged — the pair with the fewest tokens first, preferring a pair that still fits
+   `maxUnitTokens`, whole pages only — and a note says "merged 40 chapters into 18 tasks". A merged task
+   covers its chapters' pages and has no chapter id. The run is refused only when fitting would put more than
+   one member's share (`maxUnitsPerMember × maxUnitTokens` tokens) into one task, with the numbers.
+4. One task per chapter (or merged run of chapters), in document order: subject `u3 — <title>`, priority the
+   chapter's position, description the rendered `perUnitInstruction`, and as its [file part](#task-file-parts-tasksattachments)
+   the chapter's pages. The member's turn carries exactly those pages. The tasks are assigned when they are
+   created, even in a group whose task default is `BID`.
+5. **The cost is estimated before any model call.** Per chapter: its tokens, the instruction and some prompt
+   around it at the assignee's input price, plus an expected 1,000 output tokens at its output price —
+   priced like every model call (the task's own prices, else the price catalog). When the estimate plus what
+   the discussion already spent exceeds `protocol.maxCostPerDiscussion` (for a nested group, the tighter of its own
+   and what its parent had left), the discussion fails before any member turn, with both numbers in an `ERROR`
+   transcript entry: *"Document split refused before any model call: the 18 chapter tasks are
+   estimated at $6.20, above protocol.maxCostPerDiscussion of $5.00"*. A member whose model has no price
+   makes the estimate "unknown" for it; the run proceeds and the note says so. Only the chapter turns are
+   estimated, not a synthesis or verification turn after them; and the estimate is made at the PLAN phase, so in a
+   `CUSTOM` group, phases before it have already run. The split may file more tasks than `protocol.maxTurns`
+   leaves turns for; the tasks beyond it do not run.
+
+**HUMAN members.** A document in a personal library is refused when the group has a HUMAN member who is not
+its owner; a document in a team library is refused when the group has any HUMAN member, until team
+membership can be verified. A document the discussion itself owns (uploaded to it) has no such rule.
+
+**Template safety.** The chapter title comes from the PDF and the file name from the uploader: both are
+values, never part of the template's source, so a title such as `{#eval …}` reaches the member as that text.
+A title is stripped of control characters and cut at 200 characters.
+
+The chapter results go to the synthesis like any task's; merging them in document order with named gaps
+comes with the ordered merge.
 
 #### Task Dependencies
 
@@ -1376,7 +1557,7 @@ Guardrails for dynamic agent creation are configured per-group via `AgentGroupCo
 | `lifecyclePolicy` | `ephemeral` | `ephemeral`, `keep-deployed`, `undeploy-only`, or `agent-decides` (stored and returned in this form; upper-case `KEEP_DEPLOYED` is accepted on input too) |
 | `inheritParentModel` | `true` | Created agents inherit the parent's provider, model and API-key **reference** — see below |
 | `allowedProviders` | `null` (any) | Whitelist of LLM providers |
-| `allowedModels` | `null` (any) | Per-provider model whitelist |
+| `allowedModels` | `null` (the parent's model only) | Per-provider model whitelist. Without one, a sub-agent runs on the parent's own provider and model — any other choice is refused; list a model here to allow it |
 
 Dynamic agents are tracked in `GroupConversation.dynamicMembers`, `createdAgentIds`, and `retainedAgentIds`.
 
@@ -1443,12 +1624,25 @@ agents that have keys instead.
 `createSubAgent` takes `provider` and `model` as optional arguments. What is not
 given is inherited from the creating agent, in this order:
 
-1. **Provider** — the parent's, when `inheritParentModel` is on.
+1. **Provider** — the parent's, when `inheritParentModel` is on or no
+   `allowedModels` is configured.
 2. **Model** — the parent's, but only if the effective provider is *still* the
    parent's. An anthropic parent creating an `ollama` sub-agent does not hand it
    a Claude model name.
-3. **API key** — the parent's `${vault:...}` **reference**, again only when the
-   provider matches, because a vault reference names one provider's secret.
+3. **API key** — the parent's `${vault:...}` **reference**, only when
+   `inheritParentModel` is on and the provider matches, because a vault reference
+   names one provider's secret. With `inheritParentModel: false` the key is
+   never inherited, not even for the parent's own provider. The provider and
+   model still default to the parent's when no `allowedModels` is configured
+   (items 1 and 2); with `allowedModels` set, nothing at all is inherited.
+
+**Without `allowedModels`, the parent's model is the only model.** A sub-agent
+with another provider or model is refused with a message naming
+`dynamicAgents.allowedModels`; when the parent's configuration cannot be read,
+only the defaults (which inherit no key) are accepted. Before, an absent
+`allowedModels` meant "any model", so a steered model could put a sub-agent on
+the provider's most expensive model on the parent's key. An explicit allow-list
+works as before.
 
 **Only a vault reference is inherited, never a plaintext key.** When the vault is
 unconfigured, `vaultApiKey` falls back to storing the key in clear; copying such a
@@ -1467,9 +1661,289 @@ values after inheritance and defaults are applied, not the raw arguments. Omitti
   restricting `openai` to `gpt-4o-mini` will not silently build an *anthropic*
   agent running `gpt-4o-mini`.
 
+#### Cost ceilings across delegations
+
+A delegated turn — `converse_with_agent`, or `create_sub_agent`'s initial message
+— runs in a conversation of its own, and its spend is held to the caller's
+ceilings:
+
+- **Passed down.** What the caller has left under its effective ceiling
+  (`maxCostPerConversationUsd`, tightened by a schedule's `maxCostPerFire` or by a
+  delegation that reached the caller) — after its recorded spend, the allowances
+  other delegations of the turn still hold, and what the calling tool loop has
+  spent in this run and not yet recorded — travels as the reserved context
+  `delegationMaxCostUsd`; the callee's turn is held to it, or to its own ceiling
+  when that is tighter. A caller with nothing left does not delegate at all.
+- **Charged back.** After the turn, what the callee's conversation spent is added
+  to the caller's current step as `audit:delegated_cost`, which every
+  conversation total and ceiling counts — the tool loop stops at its next round
+  once it is over. The tenant's monthly counter is not charged again: the
+  callee's own turn already was.
+
+A new callee conversation's start turn and its message turn share one allowance:
+what the start turn spent is subtracted before the message turn is sent. A message
+that is skipped on a continued conversation is not charged. A delegation that times out is charged what the callee had recorded when the caller gave up, and the rest of the allowance it handed down is held for the remainder of that caller turn, so the same money is not handed out twice in the turn. That hold is not persisted: spend the callee makes after the caller's turn has ended is not charged back to the caller's conversation (it is still metered to the tenant, and the callee stays held to the allowance passed down).
+
+A delegated turn that pauses for human approval (`AWAITING_HUMAN`) is not over: a reviewer can resume it within the allowance it was handed. It is charged what it spent so far, and the rest of its allowance stays held for the caller's turn, as for a timeout. A start turn that pauses is reported as `PAUSED_FOR_APPROVAL` with the conversation id, and the message is not sent — also when the start used up the whole allowance.
+
+A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) holds the whole allowance for the rest of the caller's turn, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
+
+**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so in five cases the caller's ceiling can be exceeded by the allowance of a delegation whose outcome it never saw — and in three of them repeatedly:
+
+- a later caller turn, while a timed-out callee is still spending (above): each later turn can hand the same money out again while that callee runs;
+- a later caller turn, while a paused callee waits for its reviewer: the hold ends with the caller's turn (a delegated turn whose write was never confirmed, `outcome_unknown` or `store_failure`, is settled as a pause, since it may have been stored paused), so a later turn can hand the same money out again, and what the callee spends once resumed is not charged back to the caller (a later continuation reads its baseline after the resume);
+- the caller's own next model rounds in the same turn: the tool loop's per-round check counts recorded spend, not holds, so after a timeout the model keeps the turn and can spend up to the held amount while the callee may too;
+- a nested delegation: when the callee's own delegation timed out and the callee then returned, the caller charges only what the callee recorded, not the allowance the callee still holds for its own callee, and releases its own hold; this can repeat for every further delegation of the turn, up to `maxDelegationsPerTask`.
+- a delegation cut off by the tool's own execution timeout (`defaultToolTimeoutMs` or a `toolTimeoutsMs` entry shorter than the delegation timeout; with the defaults, 120 s against 60 s, it is not): the caller's turn goes on without waiting for the cancelled call to settle, so what the callee had spent is charged to the caller's live memory only, and is lost if the caller's step was stored first. Keep a delegating tool's execution timeout above its `delegationTimeoutSeconds`.
+
+The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing these gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation. Until then these five cases are a known limit of the ceiling, accepted by the maintainers; the fix (an outstanding allowance per delegation that is persisted, counted by the round check, by later caller turns and by a nested delegation's caller, and settled when the callee's turn finishes) is tracked in [issue #1615](https://github.com/labsai/EDDI/issues/1615). Do not rely on `maxCostPerConversationUsd` or `maxCostPerFire` as a hard cap for an agent that delegates while these cases can occur; the tenant's monthly budget still meters every callee turn.
+
+#### Sub-agents outside a group discussion
+
+`create_sub_agent` also works in a standalone conversation. There, its agents are
+torn down — undeployed and permanently deleted — when the conversation that
+created them **ends** (an explicit end, `CONVERSATION_END`) or is **deleted**,
+unless the model retained them with `retain_agent`. Only an agent whose
+`dynamicOrigin` names that conversation and no discussion, and is not marked
+retained there (`retain: true` at creation, or `retain_agent` since; `unretain_agent`
+clears it), is touched — and the
+end finds such agents by that origin too, so one a turn created but never stored
+is not missed — provided the end can read the conversation's snapshot, since only
+the snapshot says which agents the model retained. When the snapshot cannot be
+read (a store failure, or the conversation is already gone), the origin search
+does not run, and an agent no stored turn names stays deployed after the end until
+an administrator undeploys and deletes it (the log names the conversation). Nothing is torn down before the end has stored `ENDED`: an end that
+fails first leaves the conversation open and its agents in place. An ended
+conversation creates no further sub-agents, and neither does a conversation's opening
+(`CONVERSATION_START`) turn, which runs before the conversation has an id an agent's
+origin could name: the tool refuses there and works from the next turn. A user may
+have at most `eddi.dynamic-agents.standalone.max-live-per-user` (default 20)
+such agents deployed at once, across all their conversations; at the cap the
+tool refuses with a message naming `teardown_agent`. A non-retained agent whose
+conversation is stored as ended is not counted: the end tears such agents down,
+so one still deployed is a leftover (created before this cleanup existed, or one
+whose teardown failed), not one the user keeps. Retained agents count, and so does
+an agent whose conversation is gone (permanently deleted) or cannot be read: the
+cap fails closed.
+
+The origin search reads every deployed agent, so a single end runs it only when it
+can find something: when the conversation has recorded a sub-agent it created or
+tore down, or when its agent can create one — an LLM task with
+`enableBuiltInTools` whose `builtInToolsWhitelist` names `create_sub_agent` or is
+omitted, or a configuration that cannot be read. A bulk end and the deployment
+sweeps read the deployed agents once for all their conversations.
+
+Retaining and tearing down are coordinated **cluster-wide**: the teardown holds
+the agent's lease (`subagent.<agentId>`, in the same lease store that serialises
+conversation turns) while it reads the retain flag, undeploys and deletes, and
+`retain_agent` / `unretain_agent` take the same lease to write the flag. A retain
+that cannot get it within a short wait is refused with "the agent is being torn
+down or changed elsewhere, try again"; a teardown that cannot get it leaves that
+agent for the next cleanup instead of deleting it unprotected. Teardown fails safe
+in three more cases, keeping the agent: the cluster lease is degraded (NATS
+unreachable, so the lease manager hands out an unfenced, node-local handle; retain
+and unretain are then refused too, with "cluster coordination is unavailable, try
+again"), the lease is lost before the undeploy or before
+the delete, or the agent was retained or changed while it was undeployed (the flag
+and version are read again right before the delete). An agent kept at that point is
+intact but only briefly unavailable: teardown marks its deployment records undeployed
+before it removes the agent from the runtime, in every environment it is deployed to,
+and puts those records back when it keeps the agent, so the deployment sweep deploys
+it again on its next pass. That recovery depends on putting the records back: a
+record that cannot be restored (logged as an error naming the agent, version and
+environment), or a process that stops between marking and restoring, leaves the
+kept agent recorded undeployed, which the sweep does not redeploy and the per-user
+cap does not count. Restore the deployment record or deploy the agent again by
+hand. A record that cannot be read or marked stops the teardown before anything is
+undeployed. Two windows remain, both accepted: the agent store offers no
+version-checked permanent delete, so a delete that takes longer than the lease's
+safety margin (two heartbeats between its local validity and its server-side
+expiry) could overlap a retain on another node; and an ordinary save of the
+sub-agent by someone allowed to edit it does not take the agent's lease, so a save
+that commits after the teardown's last version check and before the delete is
+deleted with the agent. With clustering off, a per-node
+lock does the same job. The per-user cap, by contrast, stays
+best-effort across nodes (see `eddi.dynamic-agents.standalone.max-live-per-user`
+in the [configuration reference](configuration-reference.md)).
+
+A teardown skipped at purge time (the lease could not be taken) leaves the agent deployed after its conversation is
+gone, and the purge also deletes the memory snapshot the retention check reads. Such an agent keeps counting against its
+owner's cap. When that owner's next `create_sub_agent` finds them at the cap, every such agent whose own retain flag
+says it was not retained is torn down through the ordinary teardown (under its lease, re-reading the flag), and the cap
+is counted again. An agent created before the retain flag existed has no flag, and its retention was recorded only in
+the deleted conversation, so it is never torn down automatically: it counts until an administrator undeploys it and
+deletes it permanently (from the Manager, or through the deployment and agent-store endpoints), or until the owner's
+cap is raised.
+
+A permanent delete can also succeed only in part, or not at all, or stop
+half-way. On MongoDB it removes the agent's current version and then its
+version history, with no transaction between the two, and the teardown then
+deletes the agent's deployment records; any step can fail, and the process can
+die between any two. So before it changes anything, every teardown that deletes
+permanently — the automatic one, `teardown_agent(delete=true)` and a
+discussion's ephemeral cleanup — records an **intent**: a durable
+**pending-delete marker** holding the agent id, the deployment records it is
+about to mark undeployed, and nothing else (no user or conversation id). If the
+intent cannot be written, nothing is deleted that time:
+`eddi_subagents_pending_delete_total{outcome="intent_failed"}` counts it, and
+none of the three changes anything: each writes its intent before it touches a
+deployment record, so the automatic teardown and the ephemeral cleanup keep the
+agent deployed for a later cleanup, and `teardown_agent(delete=true)` answers
+that nothing was changed and the agent stays deployed and tracked. Each deployment
+record the automatic teardown marks undeployed is stamped with the intent's
+write token, and only while it still says deployed: an undeploy decided after
+the teardown read the record is left as it is.
+
+All three hold the agent's guard (the `subagent.<agentId>` cluster lease that
+`retain_agent`, `unretain_agent` and the sweep below take) from before they read
+the agent until the delete is settled, and read its configuration — origin and
+retain flag together — from the primary under it, so a retain stored a moment
+ago on another node is seen even when a lagging replica does not show it yet.
+An agent that cannot be read there is not touched that time. The ephemeral
+cleanup writes its intent before it marks any deployment record undeployed, and
+`teardown_agent` checks the guard again once its marker write is done and then
+clears the write tokens an earlier teardown left on the agent's undeployed
+records (one conditional write that changes no status), so even a sweep that
+read its marker before the cancellation cannot deploy them again.
+
+A discussion's ephemeral cleanup that cannot finish an agent — its guard held
+elsewhere or the lease manager degraded (NATS unreachable), the lease lost
+part-way, the agent unreadable, the intent not written, the undeploy failing, or
+the delete failing with the configuration still there or its outcome unknown —
+leaves it in the discussion's created list and logs a WARN naming it. Closing
+the discussion leaves it at that (a closed discussion cannot be closed again),
+and **deleting the group conversation refuses** (`409`, the document kept) for
+as long as any such agent is left, so retrying the delete runs the cleanup again
+until it goes through; an agent already deleted counts as cleaned up, so an
+agent that stays unreadable can be released by deleting it by hand. The one
+exception is a discussion whose group configuration no longer exists: its
+lifecycle policy cannot be read, so the delete goes ahead and the created agents
+are left as they are for an administrator. A lease lost part-way starts nothing
+irreversible: lost before the undeploy, nothing changes; lost after it, the agent
+stays undeployed and is not deleted, and the intent is withdrawn. Under
+`agent-decides` the agent's own retain flag decides — written at once by
+`retain_agent` and `unretain_agent` under the same guard — and the discussion's
+retained list only for an agent created before the flag existed.
+
+When the teardown finishes, it settles its intent: nothing left, and the marker
+is dropped; the agent kept (its configuration survived a failed delete, or it
+was retained or changed meanwhile), and its records go back and the intent is
+withdrawn; the configuration gone but the history or the records left over (the
+history delete is retried once on the spot), and the marker is rewritten to
+name what is left. Once the current version is gone the agent cannot run, so the
+teardown counts it as deleted, and `teardown_agent` answers that some stored
+data is still being removed. If the teardown cannot settle its intent — the
+process died, the store refused the update — the intent stays, and the sweep
+treats it exactly like a delete whose outcome is unknown (below): nothing is
+left for an administrator to find by hand.
+
+Every node retries due markers every
+`eddi.dynamic-agents.pending-delete.sweep-interval` (default 5m), at most
+`max-per-sweep` per pass; an intent is first due ten minutes after it was
+written, well past the teardown that wrote it. A node claims a marker for ten
+minutes; the claim is not renewed, so a pass starts no new retry after five
+minutes and leaves the rest of its batch to a later sweep. Each marker is
+retried holding the agent's guard — the cluster lease that teardown, retain and
+unretain take — and read again under it, so a sweep never runs beside a
+teardown of the same agent on any node; when the guard is held elsewhere, the
+marker is left for a later sweep (`outcome="deferred"`, no attempt counted).
+Markers are removed only once every leftover is gone. Failed retries back off
+(1, 2, 4 … minutes, at most 6 hours), and after `max-attempts` (default 10) the
+marker stays, marked exhausted, with an ERROR naming the agent for an
+administrator.
+
+A retry never removes a current version. It reads from the primary whether the
+agent id has one, removes only the version history and only while there is none
+(on PostgreSQL in one statement), and reads again before it removes the
+deployment records. A marker whose delete is confirmed and whose id has a
+configuration again is left alone and dropped with a warning. No path writes a
+permanently deleted agent id again today — an import or a new agent gets a fresh
+id — so this guards against a future one. Only the history removal is one
+statement with its check, and only on PostgreSQL: on MongoDB the history
+removal, and on both databases the removal of the deployment records, follow
+their check as a separate step, so a write of the id from another node in
+between is not excluded.
+
+An intent the teardown did not settle — and a delete that failed while the read
+from the primary that would tell whether the current version is gone failed as
+well — is resolved by the sweep from the primary. Until then the agent stays
+undeployed (its records could name a configuration that no longer exists) and
+does not count against its user's
+`eddi.dynamic-agents.standalone.max-live-per-user` cap; `teardown_agent` keeps
+it tracked like a failed delete and answers that the delete could not be
+confirmed. If the configuration is gone, the sweep finishes the cleanup as
+above. If it is still there, the delete never removed it, and the sweep puts
+back each deployment record the automatic teardown had marked undeployed — so
+the agent is served again and its conversation's cleanup can find it — and
+drops the marker (`outcome="survived"`). A record is put back only while it
+still says undeployed and still carries the intent's write token, in one
+conditional write: any deploy or undeploy of that record since — by an
+operator, the REST API or `teardown_agent` — removed the token, and that newer
+decision stands. Each record leaves the marker as soon as it is handled, so a
+retry after a partial failure never writes it a second time. Only the automatic
+teardown names records to put back: `teardown_agent` and the ephemeral cleanup
+undeployed on purpose, so an agent of theirs that survives stays undeployed, and
+their intent (or, for an undeploy without delete, `teardown_agent` itself)
+cancels whatever an earlier failed teardown of the same agent had left to put
+back. `teardown_agent` does that before it undeploys anything: with
+`delete=true` the intent replaces the earlier list in the same write, and an
+undeploy without delete first empties the list. If that write fails, it answers
+with an error that nothing was changed, so no earlier restore can deploy again
+an agent it undeployed. The cancellation stands even when the undeploy then
+fails: the explicit decision is the newer one. Outcomes are counted on
+`eddi_subagents_pending_delete_total` (see [Metrics](metrics.md)).
+
+**A surviving configuration is not retried by the sweep.** When the sweep finds
+an intent's configuration still there, it only puts back what the automatic
+teardown named and drops the marker; it never retries a delete. Whoever tracks
+the agent does: a discussion's ephemeral cleanup and `teardown_agent` keep a
+survivor in their created list (the cleanup withdraws its intent itself when the
+delete fails with the configuration intact), and a group conversation cannot be
+deleted while one is left. A survivor of a discussion deleted without its group
+configuration (above) has no such owner left: remove its configuration by hand.
+
+**Exhausted markers.** A marker that ends exhausted is never retried again. The
+ERROR log names the agent (`Gave up … sub-agent '<agentId>'`) and the marker's
+id, which is the agent id, in `subagentpendingdeletes` (MongoDB) or
+`subagent_pending_deletes` (PostgreSQL). The counter
+`eddi_subagents_pending_delete_total{outcome="exhausted"}` deliberately carries
+no agent label, so alert on it and take the agent from the log or from the
+store's exhausted markers. If the agent's configuration exists, it survived its
+delete: redeploy it only if it should serve (`teardown_agent` and the ephemeral
+cleanup undeploy on purpose). Otherwise remove its version history
+and deployment records by hand. Either way, delete the marker afterwards.
+
+**Rolling upgrades on PostgreSQL.** The write token lives in the
+`deployments.write_token` column, which this release adds. A node still running
+an earlier build writes deployment records without clearing that column, so an
+undeploy it performs does not cancel the restore of a record a teardown on an
+upgraded node stamped, and a later sweep can deploy that record again. Finish
+the upgrade of every node before you rely on this. MongoDB is unaffected, since
+every ordinary write replaces the whole record and drops the token.
+
 ### Tenant Quota Enforcement
 
 If tenant quotas are enabled, `QuotaExceededException` is propagated regardless of the group's `onAgentFailure` policy — quota violations always abort the discussion to prevent runaway resource consumption.
+
+### Team budget: how the cap is applied
+
+A group's `teamBudget` (`monthlyBudgetUsd`, `onExhausted`, `oversight.teams`) caps a standing team's spend.
+Absent means no team cap: the group is neither metered nor gated. Changing it needs eddi-admin unless
+`eddi.groups.team-budget.admin-only-edits` is false.
+
+- **Window.** The UTC calendar month. The cap is the base plus this month's adjustment; next month starts at the base again.
+- **Who pays.** The ROOT discussion's group: ad-hoc discussions, cadence runs, follow-ups and continuations included. A nested
+  child charges its parent, is closed once its answer is read, and cannot be continued or followed up itself (409). Only priced
+  spend counts (an unpriced model is $0). Metering never fails a discussion.
+- **At the cap.** A new discussion, follow-up or continuation is refused (409, naming the team, what it spent, its budget, the
+  month and when it resets). A cadence fire is skipped, not failed. A cross-team handoff INTO the team is refused with the same
+  text. A budget that cannot be read refuses (reason `unavailable`, fail closed). A running discussion is not cut by the gate: it
+  stops at its team ceiling with the transcript entry "Team budget reached (YYYY-MM)" and the `onExhausted` policy (default: the
+  group's `protocol.onCostExceeded`, else SYNTHESIZE_NOW). A resume after a pause is not gated.
+- **Tenant budget.** It applies as well; `limitedBy` (TEAM or TENANT) says which binds first. With tenant quotas disabled the
+  tenant counter is 0.
+- **Metrics.** `eddi_team_budget_metering_total`, `eddi_team_budget_refusals_total` (by surface and reason),
+  `eddi_team_budget_adjustments_total`.
 
 ## Protocol Configuration
 

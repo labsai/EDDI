@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.org.OrgBound;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -34,6 +35,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
  */
 @ApplicationScoped
 @McpErrorResults
+@OrgBound
 public class McpGdprTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpGdprTools.class);
@@ -248,7 +250,7 @@ public class McpGdprTools {
                 map.put("truncated", true);
                 map.put("totalChars", json.length());
                 map.put("hint", "The bundle is too large to return here, so its sections are omitted and it is NOT a complete Art. 15 bundle. "
-                        + "Fetch it through the REST export (GET /admin/gdpr/{userId}/export).");
+                        + "Fetch it through the REST export (GET /admin/gdpr/{userId}/export, or POST /admin/gdpr-subject/export with {\"userId\": ...} in the body for a user id that cannot be put in a URL path).");
                 return jsonSerialization.serialize(map);
             } catch (Exception e) {
                 // As in delete_user_data: a reply that cannot be written leaves the

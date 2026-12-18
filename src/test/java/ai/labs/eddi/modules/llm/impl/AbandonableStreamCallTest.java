@@ -214,6 +214,31 @@ class AbandonableStreamCallTest {
     }
 
     @Test
+    @DisplayName("unmapped provider events (Bedrock's tool-call input deltas) keep the stream alive past the idle limit")
+    void unmappedEventsAreActivity() throws InterruptedException {
+        var call = recordingCall();
+        call.onPartialResponse("I will draft it now. ");
+
+        // Text, then only unmapped events for longer than the 1s idle limit, then the
+        // completed tool call and the answer.
+        var provider = new Thread(() -> {
+            try {
+                for (int i = 0; i < 6; i++) {
+                    Thread.sleep(300);
+                    call.onUnmappedRawEvent("contentBlockDelta.toolUse");
+                }
+            } catch (InterruptedException e) {
+                return;
+            }
+            call.onCompleteResponse(COMPLETE);
+        });
+        provider.setDaemon(true);
+        provider.start();
+
+        assertEquals(AbandonableStreamCall.Outcome.COMPLETED, call.await(30, 1, null));
+    }
+
+    @Test
     @DisplayName("the idle limit does not start before the first event: time to first token is the backstop's business")
     void idleLimitStartsWithTheFirstEvent() throws InterruptedException {
         var call = recordingCall();

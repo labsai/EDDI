@@ -11,6 +11,7 @@ import type {
   TranscriptEntry,
   TranscriptEntryType,
 } from "@eddi/core/groups";
+import { isUnansweredEntry } from "@eddi/core/groups";
 
 /**
  * The single normalised model the overview dashboard renders.
@@ -203,6 +204,15 @@ const TERMINAL_STATES: ReadonlySet<GroupConversationState> = new Set<GroupConver
 const FAILURE_TYPES: ReadonlySet<TranscriptEntryType> = new Set<TranscriptEntryType>(["ERROR", "SKIPPED"]);
 
 /**
+ * Whether an entry is a turn that produced nothing. The entry's `outcome`
+ * decides (a timed-out OPINION turn keeps its phase type); legacy entries go by
+ * {@link FAILURE_TYPES}, as `entryTurnOutcome` derives it.
+ */
+function isFailedTurn(e: TranscriptEntry): boolean {
+  return FAILURE_TYPES.has(e.type) || isUnansweredEntry(e);
+}
+
+/**
  * Entries that are bookkeeping rather than a member speaking. Excluded from
  * turn counts and from the matrix so a phase's grid shows contributions, not
  * machinery. QUESTION is the user's, not a member's.
@@ -321,7 +331,7 @@ function cellFor(
   discussionEnded: boolean,
 ): DigestCell {
   if (entries.length > 0) {
-    const failed = entries.some((e) => FAILURE_TYPES.has(e.type));
+    const failed = entries.some(isFailedTurn);
     const dissent = entries.some((e) => e.type === "DISSENT");
     const abstained = entries.every((e) => e.type === "ABSTAINED");
     return {
@@ -497,7 +507,7 @@ export function buildDigest(
     const id = entry.speakerAgentId;
     if (!memberOrder.includes(id)) memberOrder.push(id);
     if (entry.type === "DISSENT") dissented.add(id);
-    if (FAILURE_TYPES.has(entry.type)) {
+    if (isFailedTurn(entry)) {
       failed.add(id);
       continue;
     }

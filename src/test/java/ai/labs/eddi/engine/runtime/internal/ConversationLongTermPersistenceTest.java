@@ -37,6 +37,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 
 /**
@@ -56,11 +57,13 @@ class ConversationLongTermPersistenceTest {
     private IPropertiesHandler propertiesHandler;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         memory = new ConversationMemory("aabbccddeeff112233445566", "agent-1", 1, "user-1");
         userMemoryStore = mock(IUserMemoryStore.class);
         propertiesHandler = mock(IPropertiesHandler.class);
         when(propertiesHandler.getUserMemoryStore()).thenReturn(userMemoryStore);
+        // The conditional make-up write wins unless a test says otherwise.
+        when(userMemoryStore.upsertIfUnchanged(any(UserMemoryEntry.class), any())).thenReturn(true);
     }
 
     /**
@@ -163,6 +166,34 @@ class ConversationLongTermPersistenceTest {
         verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
     }
 
+    /**
+     * The key was loaded into this conversation and never changed by it. The
+     * conversation paused (or errored), so the resumed turn's baseline is empty and
+     * the key becomes owed. Meanwhile another conversation stored a newer value:
+     * the carried-over copy must not overwrite it.
+     */
+    @Test
+    @DisplayName("F4 — a key carried over unchanged into a resumed turn does not overwrite a value stored meanwhile")
+    void carriedOverUnchangedKeyYieldsToAStoredValue() throws Exception {
+        memory.setConversationState(ConversationState.ERROR);
+        memory.getConversationProperties().put("K", new Property("K", "A", Scope.longTerm));
+        var meanwhile = new UserMemoryEntry("e", "user-1", "K", "B", "fact", Visibility.global, "agent-2", List.of(), "conv-y", false, 0,
+                Instant.now().minusSeconds(5), Instant.now().minusSeconds(5));
+        when(userMemoryStore.getAllEntries("user-1")).thenReturn(List.of(meanwhile));
+
+        nextTurn().say("thanks", new LinkedHashMap<>());
+        commit();
+
+        verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
+        // The upsertIfUnchanged stub accepts any expected entry, so pin the argument: a
+        // key with no
+        // change time may be written only when the store holds no value (expected ==
+        // null), never
+        // against the stored B as if this conversation had last seen it.
+        verify(userMemoryStore, never()).upsertIfUnchanged(any(UserMemoryEntry.class), argThat(expected -> expected != null));
+        assertTrue(memory.getPendingLongTermWrites().isEmpty(), "the marker is settled, not retried forever");
+    }
+
     @Test
     @DisplayName("F4 — lists that print alike but differ are not 'already the same'")
     void listsThatPrintAlikeAreDifferent() {
@@ -230,7 +261,123 @@ class ConversationLongTermPersistenceTest {
         nextTurn().say("thanks", new LinkedHashMap<>());
         commit();
 
-        verify(userMemoryStore).upsert(argThat(e -> "K".equals(e.key()) && "1".equals(String.valueOf(e.value()))));
+        // Conditional on the entry it read, never a plain upsert.
+        verify(userMemoryStore).upsertIfUnchanged(argThat(e -> "K".equals(e.key()) && "1".equals(String.valueOf(e.value()))), eq(older));
+        verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
+        assertTrue(memory.getPendingLongTermWrites().isEmpty());
+    }
+
+    /**
+     * The race the conditional write closes: the read found an older value, then
+     * another conversation of the same user wrote K=2 before the make-up write. The
+     * store refuses the write, and the newer value stands.
+     */
+    @Test
+    @DisplayName("F4 — a value written between the read and the make-up write is not overwritten")
+    void makeUpWriteLosesToAValueWrittenAfterTheRead() throws Exception {
+        long changedAt = System.currentTimeMillis() - 60_000;
+        memory.setConversationState(ConversationState.READY);
+        memory.getConversationProperties().put("K", new Property("K", "1", Scope.longTerm));
+        memory.setPendingLongTermWrites(Set.of("K"));
+        memory.setPendingLongTermWritesSince(Map.of("K", changedAt));
+        var older = new UserMemoryEntry("e", "user-1", "K", "0", "fact", Visibility.global, "agent-1", List.of(), "conv-a", false, 0,
+                Instant.ofEpochMilli(changedAt - 1_000), Instant.ofEpochMilli(changedAt - 1_000));
+        when(userMemoryStore.getAllEntries("user-1")).thenReturn(List.of(older));
+        when(userMemoryStore.upsertIfUnchanged(any(UserMemoryEntry.class), any())).thenReturn(false);
+
+        nextTurn().say("thanks", new LinkedHashMap<>());
+        commit();
+
+        verify(userMemoryStore).upsertIfUnchanged(any(UserMemoryEntry.class), eq(older));
+        verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
+        verify(propertiesHandler).countLongTermWrite("skipped_newer");
+        assertTrue(memory.getPendingLongTermWrites().isEmpty(), "the newer value settles the marker; it is not retried");
+        assertTrue(memory.getPendingLongTermWritesSince().isEmpty());
+    }
+
+    @Test
+    @DisplayName("F4 — a refused make-up write keeps the key contested")
+    void contestedMarkerFollowsTheConfirmedMakeUpOutcome() throws Exception {
+        long changedAt = System.currentTimeMillis() - 60_000;
+        memory.setConversationState(ConversationState.READY);
+        memory.getConversationProperties().put("K", new Property("K", "1", Scope.longTerm));
+        memory.getConversationProperties().put(Conversation.KEY_CONTESTED_MEMORIES,
+                new Property(Conversation.KEY_CONTESTED_MEMORIES, new LinkedHashMap<>(Map.of("K", true)), Scope.conversation));
+        memory.setPendingLongTermWrites(Set.of("K"));
+        memory.setPendingLongTermWritesSince(Map.of("K", changedAt));
+        var older = new UserMemoryEntry("e", "user-1", "K", "0", "fact", Visibility.global, "agent-1", List.of(), "conv-a", false, 0,
+                Instant.ofEpochMilli(changedAt - 1_000), Instant.ofEpochMilli(changedAt - 1_000));
+        when(userMemoryStore.getAllEntries("user-1")).thenReturn(List.of(older));
+        when(userMemoryStore.upsertIfUnchanged(any(UserMemoryEntry.class), any())).thenReturn(false);
+
+        nextTurn().say("thanks", new LinkedHashMap<>());
+        // Scheduled, not yet confirmed: the marker stays until the write has an
+        // outcome.
+        assertTrue(memory.getConversationProperties().containsKey(Conversation.KEY_CONTESTED_MEMORIES));
+        commit();
+
+        verify(propertiesHandler).countLongTermWrite("skipped_newer");
+        assertEquals(Map.of("K", true), memory.getConversationProperties().get(Conversation.KEY_CONTESTED_MEMORIES).getValueObject(),
+                "the store refused the write, so nothing was accepted: K is still contested");
+    }
+
+    @Test
+    @DisplayName("F4 — a conditional make-up write the store fails is still owed, and retried by the next turn")
+    void failedConditionalWriteStaysOwed() throws Exception {
+        long changedAt = System.currentTimeMillis() - 60_000;
+        memory.setConversationState(ConversationState.READY);
+        memory.getConversationProperties().put("K", new Property("K", "1", Scope.longTerm));
+        memory.setPendingLongTermWrites(Set.of("K"));
+        memory.setPendingLongTermWritesSince(Map.of("K", changedAt));
+        when(userMemoryStore.getAllEntries("user-1")).thenReturn(List.of());
+        when(userMemoryStore.upsertIfUnchanged(any(UserMemoryEntry.class), any())).thenThrow(new ResourceStoreException("mongo down"));
+
+        nextTurn().say("thanks", new LinkedHashMap<>());
+        assertThrows(ResourceStoreException.class, this::commit);
+
+        assertEquals(Set.of("K"), memory.getPendingLongTermWrites(), "a store failure is not a newer value: K stays owed");
+        assertEquals(Map.of("K", changedAt), memory.getPendingLongTermWritesSince(), "and keeps the time of its change");
+        verify(propertiesHandler, never()).countLongTermWrite("skipped_newer");
+    }
+
+    @Test
+    @DisplayName("F4 — an entry created between the read of an empty slot and the make-up write is not overwritten")
+    void makeUpWriteIntoAnEmptySlotLosesToAnEntryCreatedAfterTheRead() throws Exception {
+        long changedAt = System.currentTimeMillis() - 60_000;
+        memory.setConversationState(ConversationState.READY);
+        memory.getConversationProperties().put("K", new Property("K", "1", Scope.longTerm));
+        memory.setPendingLongTermWrites(Set.of("K"));
+        memory.setPendingLongTermWritesSince(Map.of("K", changedAt));
+        // Another agent's self row is not the slot of a global write.
+        var otherSlot = new UserMemoryEntry("o", "user-1", "K", "9", "fact", Visibility.self, "agent-2", List.of(), "conv-c", false, 0,
+                Instant.now(), Instant.now());
+        when(userMemoryStore.getAllEntries("user-1")).thenReturn(List.of(otherSlot));
+        when(userMemoryStore.upsertIfUnchanged(any(UserMemoryEntry.class), any())).thenReturn(false);
+
+        nextTurn().say("thanks", new LinkedHashMap<>());
+        commit();
+
+        verify(userMemoryStore).upsertIfUnchanged(argThat(e -> "K".equals(e.key()) && e.visibility() == Visibility.global), isNull());
+        verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
+        verify(propertiesHandler).countLongTermWrite("skipped_newer");
+        assertTrue(memory.getPendingLongTermWrites().isEmpty());
+    }
+
+    @Test
+    @DisplayName("F4 — the slot of a write is the shared global entry, or the writing agent's own non-global one")
+    void slotEntryIsTheUpsertIdentity() {
+        Instant now = Instant.now();
+        var global = new UserMemoryEntry("g", "user-1", "K", "1", "fact", Visibility.global, "agent-1", List.of(), "c", false, 0, now, now);
+        var ownSelf = new UserMemoryEntry("s", "user-1", "K", "1", "fact", Visibility.self, "agent-1", List.of(), "c", false, 0, now, now);
+        var otherGroup = new UserMemoryEntry("o", "user-1", "K", "1", "fact", Visibility.group, "agent-2", List.of("g1"), "c", false, 0, now,
+                now);
+        var stored = List.of(otherGroup, ownSelf, global);
+
+        assertSame(global, Conversation.slotEntry(stored, "K", Visibility.global, "agent-2"));
+        assertSame(ownSelf, Conversation.slotEntry(stored, "K", Visibility.group, "agent-1"));
+        assertSame(otherGroup, Conversation.slotEntry(stored, "K", Visibility.self, "agent-2"));
+        assertNull(Conversation.slotEntry(stored, "K", Visibility.self, "agent-3"));
+        assertNull(Conversation.slotEntry(stored, "other", Visibility.global, "agent-1"));
     }
 
     @Test
@@ -533,7 +680,7 @@ class ConversationLongTermPersistenceTest {
         commit();
 
         ArgumentCaptor<UserMemoryEntry> entry = ArgumentCaptor.forClass(UserMemoryEntry.class);
-        verify(userMemoryStore).upsert(entry.capture());
+        verify(userMemoryStore).upsertIfUnchanged(entry.capture(), isNull());
         assertEquals("dietary_restriction", entry.getValue().key());
         assertEquals("vegan", entry.getValue().value());
     }
@@ -572,7 +719,7 @@ class ConversationLongTermPersistenceTest {
         commit();
 
         ArgumentCaptor<UserMemoryEntry> entry = ArgumentCaptor.forClass(UserMemoryEntry.class);
-        verify(userMemoryStore).upsert(entry.capture());
+        verify(userMemoryStore).upsertIfUnchanged(entry.capture(), isNull());
         assertEquals("dietary_restriction", entry.getValue().key());
         assertEquals("vegan", entry.getValue().value());
     }
@@ -594,7 +741,7 @@ class ConversationLongTermPersistenceTest {
         commit();
 
         ArgumentCaptor<UserMemoryEntry> entry = ArgumentCaptor.forClass(UserMemoryEntry.class);
-        verify(userMemoryStore).upsert(entry.capture());
+        verify(userMemoryStore).upsertIfUnchanged(entry.capture(), isNull());
         assertEquals("allergy", entry.getValue().key());
     }
 
@@ -612,7 +759,7 @@ class ConversationLongTermPersistenceTest {
         commit();
 
         ArgumentCaptor<UserMemoryEntry> entry = ArgumentCaptor.forClass(UserMemoryEntry.class);
-        verify(userMemoryStore).upsert(entry.capture());
+        verify(userMemoryStore).upsertIfUnchanged(entry.capture(), isNull());
         assertEquals("favorite_color", entry.getValue().key());
         assertEquals("blue", entry.getValue().value());
     }
@@ -636,12 +783,13 @@ class ConversationLongTermPersistenceTest {
         assertTrue(memory.getPendingLongTermWrites().contains("home_city"), "still owed after the failed write");
 
         reset(userMemoryStore);
+        when(userMemoryStore.upsertIfUnchanged(any(UserMemoryEntry.class), any())).thenReturn(true);
 
         nextTurn().say("thanks", new LinkedHashMap<>());
         commit();
 
         ArgumentCaptor<UserMemoryEntry> entry = ArgumentCaptor.forClass(UserMemoryEntry.class);
-        verify(userMemoryStore).upsert(entry.capture());
+        verify(userMemoryStore).upsertIfUnchanged(entry.capture(), isNull());
         assertEquals("home_city", entry.getValue().key());
     }
 

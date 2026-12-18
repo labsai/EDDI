@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -56,6 +57,18 @@ class MailTransportsTest {
         assertEquals(new MailTransport.Sent("250 ok", true), routing.sendSelfTest("i2", settings("imap"), new byte[0]));
         verify(graph, never()).send(anyString(), any(), any(), anyString());
         verify(imap, never()).sendMail(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    void forwardsTheEnvelopeFormsWithEveryRecipient() throws Exception {
+        MailTransport routing = transports().routing();
+        List<String> envelope = List.of("a@example.com", "cc@example.com");
+        when(imap.sendMail(anyString(), any(), any(), eq(envelope))).thenReturn(new MailTransport.Sent("250 ok", true));
+        assertEquals(new MailTransport.Sent("250 ok", true), routing.sendMail("i1", settings("imap"), new byte[0], envelope));
+        when(graph.send(anyString(), any(), any(), eq(envelope))).thenReturn("graph 202");
+        assertEquals("graph 202", routing.send("i2", settings("graph"), new byte[0], envelope));
+        verify(imap, never()).sendMail(anyString(), any(), any(), anyString());
+        verify(graph, never()).send(anyString(), any(), any(), anyString());
     }
 
     @Test

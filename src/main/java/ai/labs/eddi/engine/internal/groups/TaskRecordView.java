@@ -121,7 +121,7 @@ final class TaskRecordView {
         boolean showsTask = showsTask(task);
         return new TaskItem(task.id(), showsTask ? task.subject() : WITHHELD, showsTask ? task.description() : WITHHELD, task.status(),
                 task.assignedAgentId(), task.assignedDisplayName(), task.dependsOnIds(), result(task), note(task), task.verified(),
-                task.priority(), task.createdAt(), task.completedAt(), task.createdByAgentId(), task.bet());
+                task.priority(), task.createdAt(), task.completedAt(), task.createdByAgentId(), task.bet(), task.attachments());
     }
 
     /**

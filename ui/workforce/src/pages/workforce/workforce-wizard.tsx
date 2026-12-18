@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from "react";
+import { clientId } from "@eddi/app-kit/lib/client-id";
 import { Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -59,7 +60,7 @@ function emptySlot(
   systemPrompt = "",
 ): MemberSlot {
   return {
-    id: crypto.randomUUID(),
+    id: clientId("slot"),
     displayName,
     role,
     mode: "new",

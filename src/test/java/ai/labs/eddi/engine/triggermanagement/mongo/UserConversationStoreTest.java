@@ -11,6 +11,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ReadPreference;
 import com.mongodb.ServerAddress;
 import com.mongodb.WriteError;
 import com.mongodb.client.FindIterable;
@@ -51,6 +52,8 @@ class UserConversationStoreTest {
         jsonSerialization = mock(IJsonSerialization.class);
 
         when(database.getCollection("userconversations")).thenReturn(collection);
+        // The claim path reads the primary; in these tests it is the same collection.
+        lenient().when(collection.withReadPreference(ReadPreference.primary())).thenReturn(collection);
         store = new UserConversationStore(database, jsonSerialization, documentBuilder);
     }
 
@@ -80,6 +83,26 @@ class UserConversationStoreTest {
         UserConversation result = store.readUserConversation("greeting", "user-1");
         assertNotNull(result);
         assertEquals("greeting", result.getIntent());
+    }
+
+    /**
+     * The claim path decides on this read whether to end a conversation, so it must
+     * not come from a lagging secondary (the client reads the nearest member).
+     */
+    @Test
+    @DisplayName("readUserConversationFromPrimary — reads with primary read preference")
+    void readUserConversationFromPrimaryReadsThePrimary() throws Exception {
+        MongoCollection<Document> primary = mock(MongoCollection.class);
+        when(collection.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        Document doc = new Document("intent", "greeting").append("userId", "user-1");
+        FindIterable<Document> iterable = mock(FindIterable.class);
+        when(primary.find(any(Document.class))).thenReturn(iterable);
+        when(iterable.first()).thenReturn(doc);
+        UserConversation expected = new UserConversation("greeting", "user-1", Deployment.Environment.production, "agent-1", "conv-1");
+        when(documentBuilder.build(doc, UserConversation.class)).thenReturn(expected);
+
+        assertSame(expected, store.readUserConversationFromPrimary("greeting", "user-1"));
+        verify(collection, never()).find(any(Document.class));
     }
 
     @Test

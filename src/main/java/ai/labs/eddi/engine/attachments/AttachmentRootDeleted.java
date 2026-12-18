@@ -20,7 +20,8 @@ package ai.labs.eddi.engine.attachments;
  * @param rootRef
  *            the deleted root's storage reference
  * @param scope
- *            whom it belonged to
+ *            whom it belonged to; {@code null} when the stored scope is one
+ *            this release does not know
  * @param ownerKey
  *            the owner key it was stored under (the conversation id for a
  *            conversation-owned blob)

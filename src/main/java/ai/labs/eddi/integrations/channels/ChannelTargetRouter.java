@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.model.AgentDeploymentStatus;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.integrations.slack.SlackConfig;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -590,6 +591,25 @@ public class ChannelTargetRouter {
         return integrationMap.get(typeAndChannel);
     }
 
+    /**
+     * Whether any integration of {@code channelType}, channel-bound or not,
+     * declares {@code applicationId}. Lets an adapter refuse a token whose audience
+     * no integration names before doing any work for it.
+     */
+    public boolean declaresApplication(String channelType, String applicationId) {
+        refreshIfNeeded();
+        if (applicationId == null || applicationId.isBlank()) {
+            return false;
+        }
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        Optional<ChannelTypeDescriptor> descriptor = channelTypes.find(normalizedType);
+        if (descriptor.isEmpty()) {
+            return false;
+        }
+        return integrationsOf(normalizedType).stream()
+                .anyMatch(cfg -> descriptor.get().applicationId(cfg.getPlatformConfig()).filter(applicationId::equals).isPresent());
+    }
+
     /** The distinct indexed integrations of a type, lowest routing key first. */
     private List<ChannelIntegrationConfiguration> integrationsOf(String channelType) {
         String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
@@ -725,6 +745,16 @@ public class ChannelTargetRouter {
             return true;
         }
         return CHANNEL_TYPE_SLACK.equals(normalizedType) && legacyMap.containsKey(platformChannelId);
+    }
+
+    /**
+     * Whether no new-style integration of {@code channelType} is configured at all,
+     * from the router's cached index: a caller that can only act through one checks
+     * this before reading anything else.
+     */
+    public boolean hasNoIntegrations(String channelType) {
+        refreshIfNeeded();
+        return integrationsOf(channelType).isEmpty();
     }
 
     /**
@@ -1822,11 +1852,18 @@ public class ChannelTargetRouter {
         return weakWebhookSecretWarnings.get();
     }
 
+    /**
+     * A channel integration's platform credentials (bot token, signing secret) are
+     * used by the channel adapter, not by the agent it routes to, and the agent
+     * grant has never governed them (see {@link SecretAccess}).
+     */
+    private static final SecretAccess CHANNEL_CREDENTIALS = SecretAccess.outsideAgentGrants("channel integration");
+
     private String resolveSecret(String value) {
         if (value == null || value.isBlank())
             return null;
         try {
-            return secretResolver.resolveValue(value);
+            return secretResolver.resolveValue(value, CHANNEL_CREDENTIALS);
         } catch (Exception e) {
             LOGGER.warn("Failed to resolve secret", e);
             return null;

@@ -17,13 +17,18 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -36,6 +41,9 @@ import java.util.function.Consumer;
  * {@code FOR UPDATE SKIP LOCKED} selection of due rows, re-checking the state
  * and due time in its own {@code WHERE}: a second sweeper skips the rows the
  * first has locked, and finds them no longer due once it commits.
+ * <p>
+ * Reply recipients live in {@value #RECIPIENTS_TABLE}, keyed by
+ * {@code (row_id, address)}.
  */
 @ApplicationScoped
 @DefaultBean
@@ -44,9 +52,25 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     private static final Logger LOGGER = Logger.getLogger(PostgresEmailMessageLedger.class);
 
     static final String TABLE = "email_message_ledger";
+    static final String RECIPIENTS_TABLE = "email_reply_recipients";
+
+    private static final String CREATE_RECIPIENTS_TABLE = """
+            CREATE TABLE IF NOT EXISTS email_reply_recipients (
+                row_id VARCHAR(64) NOT NULL,
+                integration_id VARCHAR(255) NOT NULL,
+                conversation_id VARCHAR(255),
+                address VARCHAR(320) NOT NULL,
+                role VARCHAR(8) NOT NULL,
+                position INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP NOT NULL,
+                expires_at TIMESTAMP NOT NULL,
+                PRIMARY KEY (row_id, address)
+            )
+            """;
 
     private static final String COLUMNS = "id, integration_id, kind, direction, message_id, conversation_id, source_ref, idempotency_key, "
-            + "recipient, state, attempts, next_attempt_at, claim_token, provider_id, last_error, created_at, updated_at, expires_at, thread_key, signed";
+            + "recipient, state, attempts, next_attempt_at, claim_token, provider_id, last_error, created_at, updated_at, expires_at, "
+            + "thread_key, approval_state, content_hash, signed, auth_verdict, review_state, held_at";
 
     private static final String CREATE_TABLE = """
             CREATE TABLE IF NOT EXISTS email_message_ledger (
@@ -69,6 +93,12 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
                 updated_at TIMESTAMP,
                 expires_at TIMESTAMP NOT NULL,
                 thread_key VARCHAR(64),
+                approval_state VARCHAR(64),
+                content_hash VARCHAR(64),
+                signed BOOLEAN,
+                auth_verdict VARCHAR(32),
+                review_state VARCHAR(128),
+                held_at TIMESTAMP,
                 CONSTRAINT uq_email_ledger_idempotency UNIQUE (idempotency_key),
                 CONSTRAINT uq_email_ledger_message UNIQUE (integration_id, direction, message_id)
             )
@@ -77,11 +107,22 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     /**
      * Columns added after the table first shipped: {@code CREATE TABLE IF NOT
      * EXISTS} leaves an existing table as it is, so each is added here, before the
-     * indexes that read it. {@code signed}: whether an OUT row's message left
-     * S/MIME-signed (v3 phase C2); null when not known.
+     * indexes that read it. {@code thread_key}: the thread an OUT row belongs to,
+     * for the per-thread reply cap. {@code signed}: whether an OUT row's message
+     * left S/MIME-signed (v3 phase C2); null when not known. Each is
+     * {@code {column, ddl}}: the DDL runs only when the column is missing, since
+     * ALTER TABLE takes its lock before it reads IF NOT EXISTS (see
+     * {@link #createSchema}).
      */
-    private static final String[] COLUMN_MIGRATIONS = {"ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS thread_key VARCHAR(64)",
-            "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS signed BOOLEAN"};
+    private static final String[][] ADDED_COLUMNS = {
+            {"thread_key", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS thread_key VARCHAR(64)"},
+            {"approval_state", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS approval_state VARCHAR(64)"},
+            {"content_hash", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS content_hash VARCHAR(64)"},
+            {"signed", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS signed BOOLEAN"},
+            // Held mail (v3 phase C3): the verdict it was held with, and its review.
+            {"auth_verdict", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS auth_verdict VARCHAR(32)"},
+            {"review_state", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS review_state VARCHAR(128)"},
+            {"held_at", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS held_at TIMESTAMP"}};
 
     private static final String[] INDEXES = {"CREATE INDEX IF NOT EXISTS idx_email_ledger_due ON email_message_ledger (state, next_attempt_at)",
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_recipient ON email_message_ledger (recipient)",
@@ -92,16 +133,23 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_conversation ON email_message_ledger (conversation_id, kind, created_at)"};
 
     /**
-     * Indexes that arrived after the table already held production rows, as name
-     * and definition. They are built {@code CONCURRENTLY}, in the background (see
-     * {@link #buildLateIndexes()}): a plain {@code CREATE INDEX} in
-     * {@link #createSchema()} would take a {@code SHARE} lock on a large existing
-     * ledger and block every node's ledger writes for the whole build. Until one is
-     * built, the query it serves ({@link #countByThreadSince}) is answered without
-     * it.
+     * Indexes added after ledgers already held rows: built {@code CONCURRENTLY} in
+     * the background ({@link PostgresLateIndexes}), so the build never blocks
+     * ledger writes — and with them mail processing — for the length of a plain
+     * {@code CREATE INDEX}. Until one exists the query it serves scans: the
+     * per-thread reply cap ({@link #countByThreadSince}) and the mail log
+     * ({@link #findByIntegration}). A node of an earlier version still runs its DDL
+     * unconditionally on first use, which waits for the build and queues writes
+     * behind it: docs/email-integration.md (Operations) says not to overlap that
+     * with a build.
      */
     static final List<String[]> LATE_INDEXES = List.<String[]>of(
-            new String[]{"idx_email_ledger_thread", "email_message_ledger (integration_id, thread_key, kind, created_at)"});
+            new String[]{"idx_email_ledger_thread", "email_message_ledger (integration_id, thread_key, kind, created_at)"},
+            new String[]{"idx_email_ledger_integration_created", "email_message_ledger (integration_id, created_at DESC, id COLLATE \"C\" DESC)"},
+            new String[]{"idx_email_ledger_approval", "email_message_ledger (approval_state, next_attempt_at) WHERE approval_state IS NOT NULL"},
+            // Held mail (v3 phase C3): the held queue and the daily caps, by hold time
+            new String[]{"idx_email_ledger_held", "email_message_ledger (integration_id, state, created_at)"},
+            new String[]{"idx_email_ledger_held_at", "email_message_ledger (integration_id, held_at) WHERE held_at IS NOT NULL"});
 
     /**
      * First half of the advisory-lock key of a late index build (ASCII "emle"). The
@@ -110,16 +158,14 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
      */
     private static final int INDEX_LOCK_CLASS = 0x656d6c65;
 
-    /** Delays before the retries of a late-index build that failed transiently. */
-    private static final long[] INDEX_RETRY_DELAYS_MILLIS = {30_000L, 120_000L, 600_000L};
-
     /**
-     * Where {@link #buildLateIndexes()} runs: a virtual thread in production. A
-     * test swaps it for a no-op to see the ledger work before the index exists.
+     * The recipients table is new with the thread audience, so its indexes are
+     * built with it, not in the background; each only when missing.
      */
-    Consumer<Runnable> indexBuildLauncher = task -> Thread.ofVirtual().name("pg-email-ledger-index-build").start(task);
-
-    private final AtomicBoolean lateIndexBuildStarted = new AtomicBoolean();
+    private static final String[] RECIPIENT_INDEXES = {
+            "CREATE INDEX IF NOT EXISTS idx_email_reply_recipients_conversation ON email_reply_recipients (conversation_id, address)",
+            "CREATE INDEX IF NOT EXISTS idx_email_reply_recipients_address ON email_reply_recipients (address)",
+            "CREATE INDEX IF NOT EXISTS idx_email_reply_recipients_expires ON email_reply_recipients (expires_at)"};
 
     /**
      * Resolved lazily: on a MongoDB deployment the datasource bean is inactive, and
@@ -128,6 +174,13 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
      */
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
+    private final AtomicBoolean lateIndexBuildStarted = new AtomicBoolean();
+
+    /**
+     * Where the late index build runs: a virtual thread in production. A test swaps
+     * it for a no-op to see the ledger work before the index exists.
+     */
+    Consumer<Runnable> indexBuildLauncher = task -> Thread.ofVirtual().name("pg-email-ledger-index-build").start(task);
 
     @Inject
     public PostgresEmailMessageLedger(Instance<DataSource> dataSourceInstance) {
@@ -145,12 +198,30 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
         }
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresEmailMessageLedger", statement -> {
-                statement.execute(CREATE_TABLE);
-                for (String migration : COLUMN_MIGRATIONS) {
-                    statement.execute(migration);
+                Connection connection = statement.getConnection();
+                // Only what is missing: even CREATE INDEX IF NOT EXISTS asks for a SHARE lock
+                // before it finds the index, and that request queues behind another
+                // replica's concurrent late build — and ledger writes queue behind it.
+                if (!PostgresLateIndexes.exists(connection, TABLE)) {
+                    statement.execute(CREATE_TABLE);
+                }
+                if (!PostgresLateIndexes.exists(connection, RECIPIENTS_TABLE)) {
+                    statement.execute(CREATE_RECIPIENTS_TABLE);
+                }
+                for (String index : RECIPIENT_INDEXES) {
+                    if (!PostgresLateIndexes.hasIndex(connection, RECIPIENTS_TABLE, indexName(index))) {
+                        statement.execute(index);
+                    }
+                }
+                for (String[] column : ADDED_COLUMNS) {
+                    if (!PostgresLateIndexes.hasColumn(connection, TABLE, column[0])) {
+                        statement.execute(column[1]);
+                    }
                 }
                 for (String index : INDEXES) {
-                    statement.execute(index);
+                    if (!PostgresLateIndexes.hasIndex(connection, TABLE, indexName(index))) {
+                        statement.execute(index);
+                    }
                 }
             });
             schemaInitialized = true;
@@ -159,105 +230,52 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             throw e;
         }
         if (lateIndexBuildStarted.compareAndSet(false, true)) {
-            indexBuildLauncher.accept(this::buildLateIndexesWithRetries);
-        }
-    }
-
-    private void buildLateIndexesWithRetries() {
-        for (int attempt = 0;; attempt++) {
-            try {
-                buildLateIndexes();
-                return;
-            } catch (SQLException e) {
-                if (attempt >= INDEX_RETRY_DELAYS_MILLIS.length) {
-                    LOGGER.warnf("Could not build the email ledger indexes %s (%s). Thread reply caps count without them until the next "
-                            + "restart retries; or build them by hand with CREATE INDEX CONCURRENTLY.", lateIndexNames(), e.getMessage());
-                    return;
-                }
-                LOGGER.infof("Email ledger index build failed (%s, SQLState %s); retrying in %d s", e.getMessage(), e.getSQLState(),
-                        INDEX_RETRY_DELAYS_MILLIS[attempt] / 1000);
-                try {
-                    Thread.sleep(INDEX_RETRY_DELAYS_MILLIS[attempt]);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
+            DataSource dataSource = dataSourceInstance.get();
+            indexBuildLauncher.accept(() -> PostgresLateIndexes.buildWithRetries(dataSource::getConnection, INDEX_LOCK_CLASS, LATE_INDEXES,
+                    "email ledger", "Thread reply caps and the mail log scan an integration's rows until then"));
         }
     }
 
     /**
-     * Builds every {@link #LATE_INDEXES} entry with {@code CREATE INDEX
-     * CONCURRENTLY}, which does not block writes. Each build holds a session
-     * advisory lock, so replicas starting together do not build the same index
-     * twice (the loser throws and retries later, when the statement is a no-op). An
-     * index an interrupted build left INVALID is dropped and rebuilt, since
-     * {@code IF NOT EXISTS} would skip it for ever while every write still
-     * maintains it; a build that ends INVALID throws, so it is retried.
+     * Builds every {@link #LATE_INDEXES} entry once, without the retries (see
+     * {@link PostgresLateIndexes#build}).
      */
     void buildLateIndexes() throws SQLException {
-        try (Connection connection = dataSourceInstance.get().getConnection()) {
-            connection.setAutoCommit(true); // CREATE INDEX CONCURRENTLY refuses to run inside a transaction
-            for (String[] index : LATE_INDEXES) {
-                String name = index[0];
-                int key = name.hashCode();
-                if (!tryIndexLock(connection, key)) {
-                    throw new SQLException("another instance is building " + name, "55P03");
-                }
-                try (Statement statement = connection.createStatement()) {
-                    if (Boolean.FALSE.equals(isIndexValid(connection, name))) {
-                        LOGGER.infof("Rebuilding email ledger index %s, left invalid by an interrupted build", name);
-                        statement.execute("DROP INDEX CONCURRENTLY IF EXISTS " + name);
-                    }
-                    statement.execute("CREATE INDEX CONCURRENTLY IF NOT EXISTS " + name + " ON " + index[1]);
-                    if (!Boolean.TRUE.equals(isIndexValid(connection, name))) {
-                        throw new SQLException("index " + name + " is not valid after its build", "55000");
-                    }
-                } finally {
-                    releaseIndexLock(connection, key);
-                }
-            }
-        }
+        DataSource dataSource = dataSourceInstance.get();
+        PostgresLateIndexes.build(dataSource::getConnection, INDEX_LOCK_CLASS, LATE_INDEXES);
     }
 
-    /** {@code pg_index.indisvalid} of an index, or null when it does not exist. */
+    /**
+     * {@code pg_index.indisvalid} of a ledger index, or null when it does not
+     * exist.
+     */
     static Boolean isIndexValid(Connection connection, String indexName) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("SELECT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass(?)")) {
-            statement.setString(1, indexName);
-            try (ResultSet rows = statement.executeQuery()) {
-                return rows.next() ? rows.getBoolean(1) : null;
-            }
-        }
+        return PostgresLateIndexes.isValid(connection, TABLE, indexName);
     }
 
-    private static boolean tryIndexLock(Connection connection, int key) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("SELECT pg_try_advisory_lock(?, ?)")) {
-            statement.setInt(1, INDEX_LOCK_CLASS);
-            statement.setInt(2, key);
-            try (ResultSet rows = statement.executeQuery()) {
-                return rows.next() && rows.getBoolean(1);
-            }
-        }
+    /**
+     * The index name in a {@code CREATE INDEX IF NOT EXISTS <name> ON ...}
+     * statement.
+     */
+    static String indexName(String createIndex) {
+        String rest = createIndex.substring(createIndex.indexOf("IF NOT EXISTS ") + "IF NOT EXISTS ".length());
+        return rest.substring(0, rest.indexOf(' '));
     }
 
-    private static void releaseIndexLock(Connection connection, int key) {
-        try (PreparedStatement statement = connection.prepareStatement("SELECT pg_advisory_unlock(?, ?)")) {
-            statement.setInt(1, INDEX_LOCK_CLASS);
-            statement.setInt(2, key);
-            statement.execute();
-        } catch (SQLException e) {
-            LOGGER.warnf("Could not release the email ledger index lock: %s", e.getMessage());
-        }
-    }
-
-    private static List<String> lateIndexNames() {
-        return LATE_INDEXES.stream().map(index -> index[0]).toList();
+    /**
+     * The smallest microsecond at or after {@code instant}: PostgreSQL stores
+     * microseconds, and the driver rounds a finer bind value to the nearest one,
+     * which would move a bound across a row stored at that microsecond.
+     */
+    static Instant ceilToMicros(Instant instant) {
+        Instant truncated = instant.truncatedTo(ChronoUnit.MICROS);
+        return truncated.equals(instant) ? instant : truncated.plus(1, ChronoUnit.MICROS);
     }
 
     @Override
     public boolean insertIfAbsent(LedgerEntry entry) {
         String sql = "INSERT INTO " + TABLE + " (" + COLUMNS
-                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
+                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             int i = 1;
             statement.setString(i++, entry.id());
@@ -279,7 +297,12 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             statement.setTimestamp(i++, timestamp(entry.updatedAt()));
             statement.setTimestamp(i++, timestamp(entry.expiresAt()));
             statement.setString(i++, entry.threadKey());
-            setBoolean(statement, i, entry.signed());
+            statement.setString(i++, IEmailMessageLedger.cap(entry.approvalState(), MAX_APPROVAL_STATE));
+            statement.setString(i++, entry.contentHash());
+            setBoolean(statement, i++, entry.signed());
+            statement.setString(i++, IEmailMessageLedger.cap(entry.authVerdict(), MAX_AUTH_VERDICT));
+            statement.setString(i++, IEmailMessageLedger.cap(entry.review(), MAX_REVIEW));
+            statement.setTimestamp(i, timestamp(entry.heldAt()));
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write an email ledger row", e);
@@ -423,7 +446,10 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public long deleteExpired(Instant now) {
         try (Connection connection = connection();
+                PreparedStatement children = connection.prepareStatement("DELETE FROM " + RECIPIENTS_TABLE + " WHERE expires_at <= ?");
                 PreparedStatement statement = connection.prepareStatement("DELETE FROM " + TABLE + " WHERE expires_at <= ?")) {
+            children.setTimestamp(1, timestamp(now));
+            children.executeUpdate();
             statement.setTimestamp(1, timestamp(now));
             return statement.executeUpdate();
         } catch (SQLException e) {
@@ -496,7 +522,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public List<LedgerEntry> findDueResubmissions(String integrationId, Instant now, int limit) {
         String sql = "SELECT " + COLUMNS + " FROM " + TABLE + " WHERE integration_id = ? AND state = 'RECEIVED' AND kind = 'TRIGGER' "
-                + "AND conversation_id IS NOT NULL AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT ?";
+                + "AND (conversation_id IS NOT NULL OR review_state LIKE 'released:%') AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, integrationId);
             statement.setTimestamp(2, timestamp(now));
@@ -510,6 +536,110 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             return result;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the email ledger rows due for resubmission", e);
+        }
+    }
+
+    @Override
+    public boolean transitionReview(String id, State from, State to, String review, String authVerdict, String contentHash, Instant nextAttemptAt,
+                                    String lastError, Instant expiresAt, Instant now) {
+        String sql = "UPDATE " + TABLE + " SET state = ?, review_state = ?, next_attempt_at = ?, last_error = ?, updated_at = ?, "
+                + "auth_verdict = COALESCE(?, auth_verdict), content_hash = COALESCE(?, content_hash), "
+                + "held_at = CASE WHEN ? THEN ? ELSE held_at END, expires_at = GREATEST(expires_at, COALESCE(?, expires_at)) "
+                + "WHERE id = ? AND state = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, to.name());
+            statement.setString(2, IEmailMessageLedger.cap(review, MAX_REVIEW));
+            statement.setTimestamp(3, timestamp(nextAttemptAt));
+            statement.setString(4, IEmailMessageLedger.cap(lastError, MAX_LAST_ERROR));
+            statement.setTimestamp(5, timestamp(now));
+            statement.setString(6, IEmailMessageLedger.cap(authVerdict, MAX_AUTH_VERDICT));
+            statement.setString(7, contentHash);
+            statement.setBoolean(8, to == State.HELD);
+            statement.setTimestamp(9, timestamp(now));
+            statement.setTimestamp(10, timestamp(expiresAt));
+            statement.setString(11, id);
+            statement.setString(12, from.name());
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to change the review of an email ledger row", e);
+        }
+    }
+
+    @Override
+    public List<LedgerEntry> findHeld(String integrationId, int limit) {
+        String sql = "SELECT " + COLUMNS + " FROM " + TABLE + " WHERE integration_id = ? AND state = 'HELD' AND kind = 'TRIGGER' "
+                + "ORDER BY created_at, id LIMIT ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setInt(2, limit);
+            List<LedgerEntry> result = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    result.add(toEntry(rows));
+                }
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the held email ledger rows", e);
+        }
+    }
+
+    @Override
+    public long countHeldSince(String integrationId, String senderDomain, Boolean aligned, Instant since) {
+        boolean byDomain = Boolean.TRUE.equals(aligned) && senderDomain != null;
+        String sql = "SELECT COUNT(*) FROM " + TABLE + " WHERE integration_id = ? AND kind = 'TRIGGER' AND held_at >= ?"
+                + (Boolean.TRUE.equals(aligned) ? " AND auth_verdict = 'aligned-pass'" : "")
+                + (Boolean.FALSE.equals(aligned) ? " AND (auth_verdict IS NULL OR auth_verdict <> 'aligned-pass')" : "")
+                + (byDomain ? " AND recipient LIKE ? ESCAPE '\\'" : "");
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setTimestamp(2, timestamp(since));
+            if (byDomain) {
+                statement.setString(3, "%@" + senderDomain.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"));
+            }
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? rows.getLong(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to count held email ledger rows", e);
+        }
+    }
+
+    @Override
+    public boolean transitionApproval(String id, String from, String to, String contentHash, Instant now) {
+        String sql = "UPDATE " + TABLE + " SET approval_state = ?, content_hash = COALESCE(?, content_hash), updated_at = ? WHERE id = ? AND "
+                + (from == null ? "approval_state IS NULL" : "approval_state = ?");
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, IEmailMessageLedger.cap(to, MAX_APPROVAL_STATE));
+            statement.setString(2, contentHash);
+            statement.setTimestamp(3, timestamp(now));
+            statement.setString(4, id);
+            if (from != null) {
+                statement.setString(5, from);
+            }
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to change the approval of an email ledger row", e);
+        }
+    }
+
+    @Override
+    public List<LedgerEntry> findByApprovalState(String approvalState, Instant now, int limit) {
+        String sql = "SELECT " + COLUMNS + " FROM " + TABLE + " WHERE approval_state = ? AND kind = 'TRIGGER' "
+                + "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY next_attempt_at NULLS FIRST LIMIT ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, approvalState);
+            statement.setTimestamp(2, timestamp(now));
+            statement.setInt(3, limit);
+            List<LedgerEntry> result = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    result.add(toEntry(rows));
+                }
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the held email ledger rows", e);
         }
     }
 
@@ -546,16 +676,165 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public boolean hasSentReply(String conversationId, String recipient) {
-        String sql = "SELECT 1 FROM " + TABLE + " WHERE conversation_id = ? AND kind = 'REPLY' AND direction = 'OUT' AND state = 'SENT' "
-                + "AND recipient = ? LIMIT 1";
+        String sql = "SELECT 1 FROM " + TABLE + " l WHERE l.conversation_id = ? AND l.kind = 'REPLY' AND l.direction = 'OUT' "
+                + "AND l.state = 'SENT' AND COALESCE(l.source_ref, '') !~ '^[^|]*[|]pause[|]' AND (l.recipient = ? OR EXISTS (SELECT 1 FROM "
+                + RECIPIENTS_TABLE
+                + " r WHERE r.row_id = l.id AND r.address = ? AND r.role = 'CC')) LIMIT 1";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, conversationId);
             statement.setString(2, recipient);
+            statement.setString(3, recipient);
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next();
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the email ledger replies of a conversation", e);
+        }
+    }
+
+    @Override
+    public long countSentReplies(String conversationId) {
+        return count("SELECT COUNT(*) FROM " + TABLE + " WHERE conversation_id = ? AND kind = 'REPLY' AND direction = 'OUT' AND state = 'SENT' "
+                + "AND COALESCE(source_ref, '') !~ '^[^|]*[|]pause[|]'",
+                conversationId);
+    }
+
+    @Override
+    public long countSentRepliesTo(String conversationId, String recipient) {
+        return count("SELECT COUNT(*) FROM " + TABLE + " l WHERE l.conversation_id = ? AND l.kind = 'REPLY' AND l.direction = 'OUT' "
+                + "AND l.state = 'SENT' AND COALESCE(l.source_ref, '') !~ '^[^|]*[|]pause[|]' AND (l.recipient = ? OR EXISTS (SELECT 1 FROM "
+                + RECIPIENTS_TABLE
+                + " r WHERE r.row_id = l.id AND r.address = ? AND r.role = 'CC'))", conversationId, recipient, recipient);
+    }
+
+    @Override
+    public Set<String> turnMailIds(String conversationId) {
+        return strings("SELECT id FROM " + TABLE + " WHERE conversation_id = ? AND kind = 'TRIGGER' AND direction = 'IN' "
+                + "AND state IN ('TURN_SUBMITTED', 'DONE')", false, conversationId);
+    }
+
+    @Override
+    public Set<String> answeredMailIdsSentTo(String conversationId, String recipient) {
+        return strings("SELECT l.source_ref FROM " + TABLE + " l WHERE l.conversation_id = ? AND l.kind = 'REPLY' AND l.direction = 'OUT' "
+                + "AND l.state = 'SENT' AND COALESCE(l.source_ref, '') !~ '^[^|]*[|]pause[|]' AND (l.recipient = ? OR EXISTS (SELECT 1 FROM "
+                + RECIPIENTS_TABLE
+                + " r WHERE r.row_id = l.id AND r.address = ? AND r.role = 'CC'))", true, conversationId, recipient, recipient);
+    }
+
+    private Set<String> strings(String sql, boolean sourceRefs, String... parameters) {
+        Set<String> found = new LinkedHashSet<>();
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < parameters.length; i++) {
+                statement.setString(i + 1, parameters[i]);
+            }
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    String value = rows.getString(1);
+                    found.add(sourceRefs ? IEmailMessageLedger.inboundIdOf(value) : value);
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the email ledger turns of a conversation", e);
+        }
+        return found;
+    }
+
+    private long count(String sql, String... parameters) {
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < parameters.length; i++) {
+                statement.setString(i + 1, parameters[i]);
+            }
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? rows.getLong(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to count the email ledger replies of a conversation", e);
+        }
+    }
+
+    @Override
+    public void addReplyRecipients(List<ReplyRecipient> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        String sql = "INSERT INTO " + RECIPIENTS_TABLE + " (row_id, integration_id, conversation_id, address, role, position, created_at, "
+                + "expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < entries.size(); i++) {
+                ReplyRecipient entry = entries.get(i);
+                statement.setString(1, entry.rowId());
+                statement.setString(2, entry.integrationId());
+                statement.setString(3, entry.conversationId());
+                statement.setString(4, entry.address());
+                statement.setString(5, entry.role().name());
+                statement.setInt(6, i);
+                statement.setTimestamp(7, timestamp(entry.createdAt()));
+                statement.setTimestamp(8, timestamp(entry.expiresAt()));
+                statement.addBatch();
+            }
+            statement.executeBatch();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to write the recipients of an email reply", e);
+        }
+    }
+
+    @Override
+    public List<ReplyRecipient> findReplyRecipients(String rowId) {
+        return queryRecipients("SELECT row_id, integration_id, conversation_id, address, role, created_at, expires_at FROM " + RECIPIENTS_TABLE
+                + " WHERE row_id = ? ORDER BY CASE role WHEN 'TO' THEN 0 ELSE 1 END, position", rowId);
+    }
+
+    @Override
+    public long removeReplyRecipients(String rowId, Collection<String> addresses) {
+        if (addresses == null || addresses.isEmpty()) {
+            return 0;
+        }
+        String sql = "DELETE FROM " + RECIPIENTS_TABLE + " WHERE row_id = ? AND address = ?";
+        long removed = 0;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (String address : addresses) {
+                statement.setString(1, rowId);
+                statement.setString(2, address);
+                removed += statement.executeUpdate();
+            }
+            return removed;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to remove recipients of an email reply", e);
+        }
+    }
+
+    @Override
+    public long markReplyRecipientBounced(String rowId, String address) {
+        String sql = "UPDATE " + RECIPIENTS_TABLE + " SET role = 'BOUNCED' WHERE row_id = ? AND address = ? AND role = 'CC'";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, rowId);
+            statement.setString(2, address);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to mark a recipient of an email reply as bounced", e);
+        }
+    }
+
+    @Override
+    public List<ReplyRecipient> findReplyRecipientsByAddress(String address) {
+        return queryRecipients("SELECT row_id, integration_id, conversation_id, address, role, created_at, expires_at FROM " + RECIPIENTS_TABLE
+                + " WHERE address = ? ORDER BY created_at, row_id", address);
+    }
+
+    private List<ReplyRecipient> queryRecipients(String sql, String parameter) {
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, parameter);
+            List<ReplyRecipient> result = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    result.add(new ReplyRecipient(rows.getString("row_id"), rows.getString("integration_id"), rows.getString("conversation_id"),
+                            rows.getString("address"), RecipientRole.valueOf(rows.getString("role")), instant(rows.getTimestamp("created_at")),
+                            instant(rows.getTimestamp("expires_at"))));
+                }
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the recipients of email replies", e);
         }
     }
 
@@ -602,11 +881,101 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public long deleteByRecipient(String recipient) {
         try (Connection connection = connection();
+                PreparedStatement children = connection.prepareStatement("DELETE FROM " + RECIPIENTS_TABLE + " WHERE address = ? OR row_id IN "
+                        + "(SELECT id FROM " + TABLE + " WHERE recipient = ?)");
                 PreparedStatement statement = connection.prepareStatement("DELETE FROM " + TABLE + " WHERE recipient = ?")) {
+            children.setString(1, recipient);
+            children.setString(2, recipient);
+            children.executeUpdate();
             statement.setString(1, recipient);
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to delete email ledger rows", e);
+        }
+    }
+
+    @Override
+    public LedgerPage findByIntegration(String integrationId, LedgerQuery query) {
+        // Ids compare byte-wise (COLLATE "C"), as in MongoDB and the in-memory fake:
+        // a locale collation that ignores hyphens would order ties differently.
+        StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM " + TABLE + " WHERE integration_id = ?");
+        List<Object> parameters = new ArrayList<>();
+        parameters.add(integrationId);
+        if (query.direction() != null) {
+            sql.append(" AND direction = ?");
+            parameters.add(query.direction().name());
+        }
+        if (query.kind() != null) {
+            sql.append(" AND kind = ?");
+            parameters.add(query.kind().name());
+        }
+        if (query.state() != null) {
+            sql.append(" AND state = ?");
+            parameters.add(query.state().name());
+        }
+        if (query.reasonCategory() != null) {
+            // The whole category (LedgerQuery#inCategory), never a prefix of the text.
+            // starts_with, not LIKE: reasons contain '_', which LIKE reads as a wildcard
+            // (and not LEFT(n), which counts characters where Java counts UTF-16 units).
+            sql.append(" AND (last_error = ? OR starts_with(last_error, ?))");
+            parameters.add(query.reasonCategory());
+            parameters.add(query.reasonCategory() + ":");
+        }
+        if (query.since() != null) {
+            sql.append(" AND created_at >= ?");
+            parameters.add(timestamp(ceilToMicros(query.since())));
+        }
+        if (query.until() != null) {
+            sql.append(" AND created_at < ?");
+            parameters.add(timestamp(ceilToMicros(query.until())));
+        }
+        if (!query.includeMarkers()) {
+            sql.append(" AND (last_error IS NULL OR last_error <> ?)");
+            parameters.add(MARKER_REASON);
+        }
+        if (query.after() != null) {
+            sql.append(" AND (created_at < ? OR (created_at = ? AND id COLLATE \"C\" < ?))");
+            Timestamp at = timestamp(query.after().createdAt());
+            parameters.add(at);
+            parameters.add(at);
+            parameters.add(query.after().id());
+        }
+        sql.append(" ORDER BY created_at DESC, id COLLATE \"C\" DESC LIMIT ?");
+        parameters.add(query.limit() + 1);
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+            for (int i = 0; i < parameters.size(); i++) {
+                statement.setObject(i + 1, parameters.get(i));
+            }
+            List<LedgerEntry> readAhead = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    readAhead.add(toEntry(rows));
+                }
+            }
+            return LedgerPage.of(readAhead, query.limit());
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to list email ledger rows", e);
+        }
+    }
+
+    @Override
+    public Map<String, Long> countInboundByOutcome(String integrationId, Instant since, Instant until) {
+        String sql = "SELECT state, last_error, COUNT(*) FROM " + TABLE + " WHERE integration_id = ? AND kind = 'TRIGGER' AND created_at >= ? "
+                + "AND created_at < ? AND (last_error IS NULL OR last_error <> ?) GROUP BY state, last_error";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setTimestamp(2, timestamp(ceilToMicros(since)));
+            statement.setTimestamp(3, timestamp(ceilToMicros(until)));
+            statement.setString(4, MARKER_REASON);
+            Map<String, Long> counts = new TreeMap<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    counts.merge(IEmailMessageLedger.outcomeKey(State.valueOf(rows.getString(1)), rows.getString(2)), rows.getLong(3), Long::sum);
+                }
+            }
+            return counts;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to count email ledger rows", e);
         }
     }
 
@@ -631,8 +1000,9 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
                 rows.getString("source_ref"), rows.getString("idempotency_key"), rows.getString("recipient"), State.valueOf(rows.getString("state")),
                 rows.getInt("attempts"), instant(rows.getTimestamp("next_attempt_at")), rows.getString("claim_token"), rows.getString("provider_id"),
                 rows.getString("last_error"), instant(rows.getTimestamp("created_at")), instant(rows.getTimestamp("updated_at")),
-                instant(rows.getTimestamp("expires_at")), rows.getString("thread_key"),
-                (Boolean) rows.getObject("signed"));
+                instant(rows.getTimestamp("expires_at")), rows.getString("thread_key"), rows.getString("approval_state"),
+                rows.getString("content_hash"), (Boolean) rows.getObject("signed"), rows.getString("auth_verdict"), rows.getString("review_state"),
+                instant(rows.getTimestamp("held_at")));
     }
 
     private static Timestamp timestamp(Instant instant) {

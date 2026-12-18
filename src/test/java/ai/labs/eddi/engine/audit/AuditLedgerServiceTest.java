@@ -53,6 +53,7 @@ class AuditLedgerServiceTest {
         // "position 0 is taken" and turns into a first sequence of 1. Tests that
         // care about the seed override this.
         when(auditStore.maxSequence(anyString())).thenReturn(AuditEntry.UNSEQUENCED);
+        when(auditStore.maxSequenceOrNoEntries(anyString())).thenCallRealMethod();
         // The batched read the flush-time collision check uses is the interface's
         // per-conversation default here, so every maxSequence stub below applies.
         when(auditStore.maxSequences(anyCollection())).thenCallRealMethod();
@@ -259,6 +260,132 @@ class AuditLedgerServiceTest {
      * could "pass" by simply never evicting, which would strand every later
      * conversation on UNSEQUENCED.
      */
+    /**
+     * A turn the watchdog abandoned submits its audit entries from an interrupted
+     * thread. On PostgreSQL the seed read then failed ("This connection has been
+     * closed": the interrupt closes the read's socket) and every entry of the turn
+     * was recorded unsequenced. The store here refuses a read from an interrupted
+     * thread the same way.
+     */
+    @Test
+    @DisplayName("sequence seed — an interrupted submitter still gets a chain position, and keeps its interrupt")
+    void interruptedSubmitterIsStillSequenced() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        when(auditStore.maxSequence("abandoned")).thenAnswer(invocation -> {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("This connection has been closed.");
+            }
+            return 4L;
+        });
+        service = createService(true, null);
+
+        Thread.currentThread().interrupt();
+        try {
+            service.submit(entry("late-1", "abandoned", "agent1"));
+        } finally {
+            assertTrue(Thread.interrupted(), "the turn's interrupt must survive the seed read");
+        }
+        service.flush();
+
+        var persisted = ArgumentCaptor.forClass(List.class);
+        verify(auditStore).appendBatch(persisted.capture());
+        AuditEntry stored = (AuditEntry) persisted.getValue().getFirst();
+        assertEquals(5L, stored.sequence(), "seeded from max(sequence) + 1, not left unsequenced");
+    }
+
+    @Test
+    @DisplayName("the default maxSequenceOrNoEntries answers UNSEQUENCED for any negative maximum, never NO_ENTRIES")
+    void defaultMaxSequenceOrNoEntriesNeverAnswersNoEntries() {
+        when(auditStore.maxSequence("c")).thenReturn(IAuditStore.NO_ENTRIES);
+        assertEquals(AuditEntry.UNSEQUENCED, auditStore.maxSequenceOrNoEntries("c"));
+        when(auditStore.maxSequence("c")).thenReturn(-5L);
+        assertEquals(AuditEntry.UNSEQUENCED, auditStore.maxSequenceOrNoEntries("c"));
+        when(auditStore.maxSequence("c")).thenReturn(3L);
+        assertEquals(3L, auditStore.maxSequenceOrNoEntries("c"));
+    }
+
+    @Test
+    @DisplayName("eviction keeps a counter whose entry a failed flush re-queues between the two scans")
+    void evictionKeepsCounterOfEntryRequeuedMidScan() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        service = createService(true, null);
+
+        // the victim's entry owns position 0 and is taken off the queue, as a flush
+        // does
+        service.submit(entry("victim-0", "victim", "agent1"));
+        AuditEntry victim = service.queue.poll();
+        service.inFlightBatch = List.of(victim);
+        for (int i = 0; i < AuditLedgerService.MAX_TRACKED_CONVERSATIONS + 5; i++) {
+            service.submit(entry("fill-" + i, "filler-" + i, "agent1"));
+        }
+        service.flush(); // the fillers are persisted, so they are evictable
+        assertTrue(service.tracksSequenceFor("victim"));
+
+        // the flush that took the victim's entry fails: it is in flight, then the flush
+        // re-queues it and clears the in-flight batch, all while eviction is scanning
+        service.inFlightBatch = List.of(victim); // the fillers' flush reset it
+        service.evictionScanHook = () -> {
+            service.queue.offer(victim);
+            service.inFlightBatch = List.of();
+        };
+        service.submit(entry("trigger", "trigger-conv", "agent1"));
+
+        assertTrue(service.tracksSequenceFor("victim"), "the counter stays owned until the retry is accounted for");
+    }
+
+    @Test
+    @DisplayName("a seed read before an eviction is not installed after it: no position is handed out twice")
+    void staleSeedIsNotInstalledAfterEviction() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        service = createService(true, null);
+        AtomicBoolean interleaving = new AtomicBoolean();
+        AtomicBoolean interleaved = new AtomicBoolean();
+        List<Long> positions = new ArrayList<>();
+        // copy what is stored: the flush reuses its batch list
+        doAnswer(inv -> {
+            for (Object e : (List<?>) inv.getArgument(0)) {
+                if ("raced".equals(((AuditEntry) e).conversationId())) {
+                    positions.add(((AuditEntry) e).sequence());
+                }
+            }
+            return null;
+        }).when(auditStore).appendBatch(anyList());
+        // doAnswer, not when(): when() would run the real default method set up in
+        // setUp
+        doAnswer(inv -> {
+            if (!"raced".equals(inv.getArgument(0))) {
+                return IAuditStore.NO_ENTRIES;
+            }
+            if (interleaving.get()) {
+                return IAuditStore.NO_ENTRIES;
+            }
+            if (interleaved.compareAndSet(false, true)) {
+                interleaving.set(true);
+                try {
+                    // the slow first read has seen an empty store; meanwhile another
+                    // submitter takes position 0, it is flushed, and the idle counter evicted
+                    service.submit(entry("raced-0", "raced", "agent1"));
+                    service.flush();
+                    for (int i = 0; i < AuditLedgerService.MAX_TRACKED_CONVERSATIONS + 5; i++) {
+                        service.submit(entry("fill-" + i, "filler-" + i, "agent1"));
+                    }
+                    service.flush();
+                    service.submit(entry("trigger", "trigger-conv", "agent1"));
+                    service.flush();
+                } finally {
+                    interleaving.set(false);
+                }
+                return IAuditStore.NO_ENTRIES;
+            }
+            return 0L; // position 0 is now persisted
+        }).when(auditStore).maxSequenceOrNoEntries(anyString());
+
+        service.submit(entry("raced-1", "raced", "agent1"));
+        service.flush();
+
+        assertEquals(List.of(0L, 1L), positions, "the second entry continues the chain instead of reusing position 0");
+    }
+
     @Test
     @DisplayName("sequence eviction — fully-persisted conversations are evicted so new ones still chain")
     void sequenceEvictionReclaimsPersistedConversations() {
@@ -1361,6 +1488,8 @@ class AuditLedgerServiceTest {
 
         assertEquals(AuditEntry.UNSEQUENCED, storeWithoutSequenceSupport.maxSequence("conv-a"),
                 "0 would read as 'position 0 is taken' and silently shift the whole chain");
+        assertEquals(AuditEntry.UNSEQUENCED, storeWithoutSequenceSupport.maxSequenceOrNoEntries("conv-a"),
+                "a store that does not override it never claims NO_ENTRIES, so the count fallback stays");
         assertFalse(storeWithoutSequenceSupport.supportsSequence(),
                 "and such a store must not be handed sequences at all");
     }
@@ -1414,6 +1543,54 @@ class AuditLedgerServiceTest {
         List<AuditEntry> written = captor.getValue();
         assertEquals(10L, written.getFirst().sequence(),
                 "the chain must resume past the highest stored position, not at the row count");
+    }
+
+    /**
+     * A brand-new conversation: the store says it holds no row at all, so the chain
+     * starts at 0 on that one read and the count — which could only say 0 — is
+     * never asked.
+     */
+    @Test
+    @DisplayName("a conversation with no stored rows is seeded at 0 from one read, without the count")
+    void aNewConversationIsSeededWithoutTheCount() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        doReturn(IAuditStore.NO_ENTRIES).when(auditStore).maxSequenceOrNoEntries("conv-new");
+        service = createService(true, "master-key-1234567890");
+
+        service.submit(entry("id-1", "conv-new", "agent-1"));
+        service.submit(entry("id-2", "conv-new", "agent-1"));
+        verify(auditStore, times(1)).maxSequenceOrNoEntries("conv-new");
+        service.flush();
+
+        var captor = ArgumentCaptor.forClass(List.class);
+        verify(auditStore).appendBatch(captor.capture());
+        @SuppressWarnings("unchecked")
+        List<AuditEntry> written = captor.getValue();
+        assertEquals(List.of(0L, 1L), written.stream().map(AuditEntry::sequence).toList());
+        verify(auditStore, never()).countByConversation(anyString());
+    }
+
+    /**
+     * Rows that exist but carry no sequence (legacy rows) still seed from the count
+     * — NO_ENTRIES is the only answer that skips it.
+     */
+    @Test
+    @DisplayName("rows without a sequence still seed the chain from the row count")
+    void legacyRowsStillSeedFromTheCount() {
+        when(auditStore.supportsSequence()).thenReturn(true);
+        doReturn(AuditEntry.UNSEQUENCED).when(auditStore).maxSequenceOrNoEntries("conv-legacy");
+        when(auditStore.countByConversation("conv-legacy")).thenReturn(5L);
+        service = createService(true, "master-key-1234567890");
+
+        service.submit(entry("id-1", "conv-legacy", "agent-1"));
+        service.flush();
+
+        var captor = ArgumentCaptor.forClass(List.class);
+        verify(auditStore).appendBatch(captor.capture());
+        @SuppressWarnings("unchecked")
+        List<AuditEntry> written = captor.getValue();
+        assertEquals(5L, written.getFirst().sequence());
+        verify(auditStore, times(1)).countByConversation("conv-legacy");
     }
 
     /**

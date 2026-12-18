@@ -142,6 +142,28 @@ public class OutboundTargetPolicy {
     }
 
     /**
+     * {@link #validateUrl(String)} held to the protected rule whatever the switch
+     * says: refuses {@code url} unless it is an http(s) URL on a public address,
+     * allow-listed, or on this deployment's own origin.
+     * <p>
+     * For a URL that neither the editor nor the operator chose — a {@code $ref}
+     * inside a downloaded OpenAPI document names whatever host its publisher wrote.
+     * swagger-parser's resolver refused private and local addresses for those
+     * whatever the deployment's flag; the stricter rule keeps that for the
+     * documents EDDI now fetches itself.
+     *
+     * @throws IllegalArgumentException
+     *             naming the reason
+     */
+    public void validatePublisherChosenUrl(String url) {
+        UrlValidationUtils.rejectCloudMetadataTarget(url, hostResolver);
+        if (isSelf(url) || isAllowListed(url)) {
+            return;
+        }
+        UrlValidationUtils.validateUrl(url, hostResolver);
+    }
+
+    /**
      * {@link #validateUrl(String)} for a bare {@code host} or {@code host:port} — a
      * pgvector, Qdrant or MongoDB address that is opened as a raw TCP connection
      * rather than fetched as a URL. Wrapped in an {@code http://} URL for the

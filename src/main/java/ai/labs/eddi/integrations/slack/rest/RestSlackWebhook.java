@@ -5,10 +5,12 @@
 package ai.labs.eddi.integrations.slack.rest;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.slack.SlackEventHandler;
 import ai.labs.eddi.integrations.slack.SlackInteractivityHandler;
 import ai.labs.eddi.integrations.slack.SlackSignatureVerifier;
+import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.security.PermitAll;
@@ -71,6 +73,7 @@ import java.util.Set;
 // policy permits the path). quarkus.security.jaxrs.deny-unannotated-endpoints
 // denies anything unannotated.
 @PermitAll
+@OrgBound
 public class RestSlackWebhook {
 
     private static final Logger LOGGER = Logger.getLogger(RestSlackWebhook.class);
@@ -88,6 +91,7 @@ public class RestSlackWebhook {
     private final SlackEventHandler eventHandler;
     private final SlackInteractivityHandler interactivityHandler;
     private final ObjectMapper objectMapper;
+    private final SlackWorkspaceVerifier workspaceVerifier;
     private final int maxBodyBytes;
 
     @Inject
@@ -96,12 +100,14 @@ public class RestSlackWebhook {
             SlackEventHandler eventHandler,
             SlackInteractivityHandler interactivityHandler,
             ObjectMapper objectMapper,
+            SlackWorkspaceVerifier workspaceVerifier,
             @ConfigProperty(name = "eddi.slack.max-body-bytes", defaultValue = "1048576") int maxBodyBytes) {
         this.channelTargetRouter = channelTargetRouter;
         this.signatureVerifier = signatureVerifier;
         this.eventHandler = eventHandler;
         this.interactivityHandler = interactivityHandler;
         this.objectMapper = objectMapper;
+        this.workspaceVerifier = workspaceVerifier;
         this.maxBodyBytes = maxBodyBytes > 0 ? maxBodyBytes : DEFAULT_MAX_BODY_BYTES;
     }
 
@@ -110,8 +116,10 @@ public class RestSlackWebhook {
             SlackSignatureVerifier signatureVerifier,
             SlackEventHandler eventHandler,
             SlackInteractivityHandler interactivityHandler,
-            ObjectMapper objectMapper) {
-        this(channelTargetRouter, signatureVerifier, eventHandler, interactivityHandler, objectMapper, DEFAULT_MAX_BODY_BYTES);
+            ObjectMapper objectMapper,
+            SlackWorkspaceVerifier workspaceVerifier) {
+        this(channelTargetRouter, signatureVerifier, eventHandler, interactivityHandler, objectMapper, workspaceVerifier,
+                DEFAULT_MAX_BODY_BYTES);
     }
 
     /**
@@ -196,6 +204,30 @@ public class RestSlackWebhook {
                                 .build();
                     }
 
+                    // The declared teamId names the workspace of every user id this event
+                    // creates, and the integration's editor typed it: honour it only when
+                    // Slack says the integration's bot token belongs to that workspace.
+                    // Otherwise an editor could declare another integration's workspace
+                    // and act as its users (inbound-channels-2).
+                    if (origin.pinnedTeamId() != null) {
+                        switch (workspaceVerifier.verify(origin.botToken(), origin.pinnedTeamId())) {
+                            case VERIFIED -> {
+                                // the declaration holds
+                            }
+                            case UNAVAILABLE -> {
+                                // Slack redelivers an event that was not answered 2xx.
+                                return Response.status(Response.Status.SERVICE_UNAVAILABLE).build();
+                            }
+                            case REFUSED -> {
+                                LOGGER.warnf("Slack integration declares workspace %s, but its bot token does not belong to it "
+                                        + "(auth.test) — rejecting the event", sanitize(origin.pinnedTeamId()));
+                                return Response.status(Response.Status.FORBIDDEN)
+                                        .entity("{\"error\":\"Invalid signature\"}")
+                                        .build();
+                            }
+                        }
+                    }
+
                     // Pin the workspace to the SIGNING/owning integration's declared
                     // teamId. A validly-signed event whose claimed workspace disagrees
                     // with that declaration is forged — reject it.
@@ -263,7 +295,7 @@ public class RestSlackWebhook {
      *            channel. The handler holds every route the event takes to it. A
      *            resolved secret: never logged
      */
-    private record VerifiedOrigin(String signingIntegrationName, String pinnedTeamId, String signingSecret) {
+    private record VerifiedOrigin(String signingIntegrationName, String pinnedTeamId, String signingSecret, String botToken) {
         @Override
         public String toString() {
             return "VerifiedOrigin[signingIntegrationName=" + signingIntegrationName + ", pinnedTeamId="
@@ -291,7 +323,7 @@ public class RestSlackWebhook {
         if (channel == null) {
             // Nothing channel-bound to act on: the handler drops events without a
             // channel, so the pooled check is all there is to bind.
-            return new VerifiedOrigin(null, null, null);
+            return new VerifiedOrigin(null, null, null, null);
         }
         if (channelTargetRouter.isChannelOwned(CHANNEL_TYPE_SLACK, channel)) {
             var ownerSecret = channelTargetRouter.getSigningSecretForChannel(CHANNEL_TYPE_SLACK, channel);
@@ -301,16 +333,15 @@ public class RestSlackWebhook {
                         sanitize(channel));
                 return null;
             }
-            return new VerifiedOrigin(null,
-                    configuredTeamId(channelTargetRouter.getIntegration(CHANNEL_TYPE_SLACK, channel).orElse(null)),
-                    ownerSecret.get());
+            var owner = channelTargetRouter.getIntegration(CHANNEL_TYPE_SLACK, channel).orElse(null);
+            return new VerifiedOrigin(null, configuredTeamId(owner), ownerSecret.get(), botTokenOf(owner));
         }
         for (var identity : channelTargetRouter.getSigningIdentities(CHANNEL_TYPE_SLACK)) {
             if (signatureVerifier.verifyWithSecret(timestamp, rawBody, signature, identity.signingSecret())) {
                 var config = channelTargetRouter.getIntegrationByName(CHANNEL_TYPE_SLACK, identity.integrationName())
                         .orElse(null);
                 return new VerifiedOrigin(identity.integrationName(), configuredTeamId(config),
-                        identity.signingSecret());
+                        identity.signingSecret(), botTokenOf(config));
             }
         }
         // The pooled check passed a moment ago, so this is a refresh racing the
@@ -329,6 +360,11 @@ public class RestSlackWebhook {
         }
         String teamId = config.getPlatformConfig().get("teamId");
         return teamId != null && !teamId.isBlank() ? teamId : null;
+    }
+
+    /** The integration's resolved bot token, or {@code null}. */
+    private static String botTokenOf(ChannelIntegrationConfiguration config) {
+        return config == null || config.getPlatformConfig() == null ? null : stringOrNull(config.getPlatformConfig().get("botToken"));
     }
 
     private static String stringOrNull(Object value) {

@@ -707,6 +707,13 @@ server {
     ssl_certificate     __CERT_DIR__/fullchain.pem;
     ssl_certificate_key __CERT_DIR__/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
+    # Hybrid post-quantum key exchange (docs/cryptography.md, TLS key exchange).
+    # Off because it needs OpenSSL 3.5 or later: the default ubuntu-2204-lts image
+    # installs OpenSSL 3.0.2, where nginx -t rejects the group and HTTPS stays
+    # down. On a VM image with OpenSSL 3.5+, uncomment it here and in the
+    # Keycloak block below. For TLS 1.3 only (hybrid groups exist only in 1.3),
+    # also change ssl_protocols to TLSv1.3.
+    # ssl_ecdh_curve      X25519MLKEM768:X25519:secp384r1;
     ssl_prefer_server_ciphers off;
     ssl_session_cache   shared:SSL:10m;
     ssl_session_timeout 1d;
@@ -740,6 +747,8 @@ server {
     ssl_certificate     __CERT_DIR__/fullchain.pem;
     ssl_certificate_key __CERT_DIR__/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
+    # See the EDDI block above: needs OpenSSL 3.5+, which ubuntu-2204-lts lacks.
+    # ssl_ecdh_curve      X25519MLKEM768:X25519:secp384r1;
     ssl_prefer_server_ciphers off;
     ssl_session_cache   shared:SSL:10m;
     ssl_session_timeout 1d;
@@ -1869,6 +1878,14 @@ for arg in "$@"; do
       POSITIONAL+=("$arg") ;;
   esac
 done
+
+# --https binds EDDI to loopback, opens no direct port and enables nginx on 443
+# only after the Keycloak client is restricted, so it needs Keycloak. Flags are
+# applied in order, and a later --open-access turned auth off again and left a
+# VM that nothing could reach.
+if [[ "$SETUP_HTTPS" == "true" && "$WITH_AUTH" != "true" ]]; then
+  fail "--https cannot be combined with --open-access: HTTPS is served only once Keycloak protects EDDI.\n     Drop --open-access, or drop --https."
+fi
 
 # ── Validate what is spliced into the VM's root scripts ───────────────────────
 #

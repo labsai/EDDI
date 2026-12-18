@@ -57,7 +57,13 @@ export type EditorRenderFn = (
   parsed: unknown,
   onChange: (val: unknown) => void,
   readOnly: boolean,
-  meta: { resourceId: string; version: number; isDirty: boolean },
+  meta: {
+    resourceId: string;
+    version: number;
+    isDirty: boolean;
+    /** The document as loaded or last saved, parsed (null when it does not parse). */
+    saved?: unknown;
+  },
 ) => ReactNode;
 
 /**
@@ -94,6 +100,7 @@ export const EDITOR_MAP: Record<string, EditorRenderFn> = {
       resourceId={meta.resourceId}
       version={meta.version}
       isDirty={meta.isDirty}
+      savedData={typeof meta.saved === "object" && meta.saved !== null ? (meta.saved as RagConfig) : null}
     />
   ),
   snippets: (p, o, r) => (

@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -83,6 +84,14 @@ import java.util.regex.Pattern;
  * in which an argument escaped its slot, however the template got it
  * there.</li>
  * </ol>
+ * Two kinds of tag print text that is not the same in two renders although no
+ * argument left its place: a lone {@code {json:serialize(...)}} outside a
+ * string (its operand may be an argument run through {@code encoder:base64Url},
+ * whose inert stand-in encodes to other text) and a helper call inside a string
+ * ({@code {uuidUtils:generateUUID()}}). The inert render marks both, and the
+ * check asks of them what it can still decide: one JSON value at the slot, one
+ * string leaf around the helper's text (see {@code SLOT_OPEN}).
+ * <p>
  * The cost per guarded body render is one extra render of the body and two JSON
  * parses plus a tree walk — paid again by every render (each {@code forEach}
  * item, each retry), and only when the body is JSON, escaping is on and the
@@ -143,6 +152,43 @@ public final class ToolArgumentBodyEscaper {
     /** The inert render's stand-in for a canonical bare slot: any value. */
     private static final String WILDCARD = "";
     private static final String WILDCARD_JSON = "\"" + WILDCARD + "\"";
+
+    /**
+     * Marks, in the template of the inert render only, the output of a tag whose
+     * text may legitimately differ between the two renders. Private-use characters
+     * given as numbers, so no formatter can turn them into invisible literals.
+     * <ul>
+     * <li>{@link #SLOT_OPEN}…{@link #SLOT_CLOSE}: a lone
+     * {@code {json:serialize(...)}} outside a JSON string. Whatever it reads — an
+     * argument run through {@code encoder:base64Url}, a random id — it prints
+     * exactly one JSON value, so the structural check reads its span as a
+     * {@link #WILDCARD}: one value, any value.</li>
+     * <li>{@link #TEXT_OPEN}…{@link #TEXT_CLOSE}: a call into a helper namespace
+     * ({@link #HELPER_NAMESPACES}) inside a JSON string. Its text is computed, so
+     * it is not the same in two renders (a random id, a clock, an encoding of an
+     * argument whose inert stand-in is a different text); the structural check
+     * reads its span as one inert character, which makes the leaf argument-derived:
+     * a string there, any string.</li>
+     * </ul>
+     * Neither loosens what an argument may do. The sent body must still parse to
+     * the tree the inert render has: one node at a slot, one string leaf around a
+     * helper's text, everything else as before — so text that leaves its slot or
+     * its string changes the tree and is refused, where two renders that both let
+     * it out used to compare equal.
+     */
+    private static final char SLOT_OPEN = (char) 0xF8F0;
+    private static final char SLOT_CLOSE = (char) 0xF8F1;
+    private static final char TEXT_OPEN = (char) 0xF8F2;
+    private static final char TEXT_CLOSE = (char) 0xF8F3;
+    /** First and last character of the Unicode private-use area. */
+    private static final char PRIVATE_USE_FIRST = (char) 0xE000;
+    private static final char PRIVATE_USE_LAST = (char) 0xF8FF;
+    /**
+     * The namespaces whose calls compute text: EDDI's own helpers and Qute's string
+     * and date helpers. {@code json} is judged on its own and {@code data} is a
+     * plain read; the reference namespaces print themselves and stay author text.
+     */
+    private static final Set<String> HELPER_NAMESPACES = Set.of("encoder", "uuidUtils", "str", "time");
 
     private static final Pattern WHOLE_BODY_TEMPLATE = Pattern.compile("^\\{([A-Za-z_][A-Za-z0-9_]*)}$");
     /** A JSON number, as text. */
@@ -241,9 +287,32 @@ public final class ToolArgumentBodyEscaper {
      */
     public static final class ArgumentRefusedException extends RuntimeException {
         private static final long serialVersionUID = 1L;
+        /** The {@code reason} tag of {@link #REFUSED_METRIC}; null: not counted. */
+        private final String reason;
+        private final AtomicBoolean counted = new AtomicBoolean();
 
         public ArgumentRefusedException(String message) {
+            this(null, message);
+        }
+
+        private ArgumentRefusedException(String reason, String message) {
             super(message);
+            this.reason = reason;
+        }
+    }
+
+    /**
+     * Counts {@code refusal} in {@link #REFUSED_METRIC}, once however often it is
+     * handed in. Called where a refusal becomes the answer of a tool call (or of
+     * one of its retries), not where it is thrown: the same request is also
+     * rendered by checks that only look at it — the self-conversation check before
+     * an ungated call, the approval gate's pin — and a refusal thrown there is
+     * dropped or thrown again when the call executes, so counting at the throw
+     * counted one refused call two or three times.
+     */
+    public static void countRefusal(ArgumentRefusedException refusal) {
+        if (refusal.reason != null && refusal.counted.compareAndSet(false, true)) {
+            Metrics.globalRegistry.counter(REFUSED_METRIC, "reason", refusal.reason).increment();
         }
     }
 
@@ -267,6 +336,32 @@ public final class ToolArgumentBodyEscaper {
     }
 
     /**
+     * Whether {@code request} sends its body as JSON: by its {@code contentType},
+     * or by a {@code Content-Type} among its {@code headers}. The headers are
+     * written after the body entity and replace its content type, so a call that
+     * leaves {@code contentType} empty and sets the header sends JSON all the same;
+     * judged on {@code contentType} alone its body was neither escaped nor checked.
+     * A header value that is itself a template is not known here and decides
+     * nothing.
+     */
+    public static boolean sendsJsonBody(Request request) {
+        if (request == null) {
+            return false;
+        }
+        if (isJsonContentType(request.getContentType())) {
+            return true;
+        }
+        if (request.getHeaders() != null) {
+            for (Map.Entry<String, String> header : request.getHeaders().entrySet()) {
+                if (header.getKey() != null && "content-type".equalsIgnoreCase(header.getKey().trim()) && isJsonContentType(header.getValue())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * The guard for one tool invocation of {@code call}, or {@code null} when there
      * is nothing to guard: escaping opted out, no request, no model argument, or
      * neither a JSON body that mentions an argument nor a templated header.
@@ -284,14 +379,32 @@ public final class ToolArgumentBodyEscaper {
             return null;
         }
         String body = request.getBody();
-        boolean bodyGuarded = body != null && !body.isEmpty() && isJsonContentType(request.getContentType())
-                && !WHOLE_BODY_TEMPLATE.matcher(body.trim()).matches();
+        boolean bodyGuarded = body != null && !body.isEmpty() && sendsJsonBody(request) && !WHOLE_BODY_TEMPLATE.matcher(body.trim()).matches();
         boolean headersTemplated = request.getHeaders() != null
                 && request.getHeaders().values().stream().anyMatch(value -> value != null && value.indexOf('{') >= 0);
         if (!bodyGuarded && !headersTemplated) {
             return null;
         }
-        return new Guard(bodyGuarded ? body : null, Set.copyOf(argumentNames), Map.copyOf(typedValues), null);
+        // The model chooses the keys of an untyped call. One spelled like this
+        // class's own bindings is never an argument: see isReservedDataKey.
+        Set<String> names = new LinkedHashSet<>(argumentNames);
+        names.removeIf(ToolArgumentBodyEscaper::isReservedDataKey);
+        if (names.isEmpty()) {
+            return null;
+        }
+        return new Guard(bodyGuarded ? body : null, Set.copyOf(names), Map.copyOf(typedValues), null);
+    }
+
+    /**
+     * Whether {@code key} is spelled like one of the entries this class binds for
+     * the rewritten body ({@code eddiJsonVal_…}, {@code eddiJsonRaw_…}). Those
+     * names belong to the guard: a model argument carrying one is not merged into
+     * the template data ({@code HttpCallToolsProvider#safeTemplateMerge}), is never
+     * a guarded name, and is taken out of the data of a guarded render, so no
+     * argument can stand where a rewritten expression reads.
+     */
+    public static boolean isReservedDataKey(String key) {
+        return key != null && (key.startsWith(VALUE_PREFIX) || key.startsWith(RAW_PREFIX));
     }
 
     /**
@@ -504,7 +617,7 @@ public final class ToolArgumentBodyEscaper {
                 // analysis concluded: a body that does not read an argument renders
                 // the same against the escaped twins, and one that reads it in a way
                 // the analysis missed reads the escaped value.
-                Map<String, Object> escaped = new LinkedHashMap<>(data);
+                Map<String, Object> escaped = withoutReservedKeys(data);
                 for (String name : names) {
                     if (data.containsKey(name)) {
                         escaped.put(name, escapeLeaves(data.get(name)));
@@ -513,8 +626,8 @@ public final class ToolArgumentBodyEscaper {
                 return renderer.render(body, escaped);
             }
             requireNoRawReference(data);
-            Map<String, Object> escaped = new LinkedHashMap<>(data);
-            Map<String, Object> inert = new LinkedHashMap<>(data);
+            Map<String, Object> escaped = withoutReservedKeys(data);
+            Map<String, Object> inert = new LinkedHashMap<>(escaped);
             Inert stand = new Inert(inertKeys, inertStrings);
             for (String name : names) {
                 Object[] twin = twinsOf(name, data.get(name), stand);
@@ -545,13 +658,16 @@ public final class ToolArgumentBodyEscaper {
                 throw refused("not_json", "The request was NOT sent: with the arguments substituted, the request body is not valid "
                         + "JSON. Send plain values; if they are plain already, the tool's body template needs fixing.");
             }
-            String benign;
+            String marked;
             try {
-                benign = renderer.render(analysis.rewritten(), inert);
+                marked = renderer.render(analysis.inert(), inert);
             } catch (ITemplatingEngine.TemplateEngineException | RuntimeException e) {
-                benign = null;
+                marked = null;
             }
-            JsonNode expected = benign == null ? null : parseOrNull(benign);
+            // Read twice: with every marked span collapsed, for the structure; with the
+            // marks taken out and the text they held kept, for the references.
+            JsonNode expected = marked == null ? null : parseOrNull(slotsCollapsed(marked));
+            String benign = marked == null ? null : withoutSlotMarks(marked);
             if (expected == null || !sameStructure(expected, actual)) {
                 throw refused("structure", "The request was NOT sent: an argument value would change the structure of the JSON "
                         + "request body. A value used outside a JSON string may only be a plain number, true, false or null; "
@@ -601,9 +717,60 @@ public final class ToolArgumentBodyEscaper {
         return index < 0 ? segment : segment.substring(0, index);
     }
 
+    /** A copy of the template data without the keys reserved for the guard. */
+    private static Map<String, Object> withoutReservedKeys(Map<String, Object> data) {
+        Map<String, Object> copy = new LinkedHashMap<>(data);
+        copy.keySet().removeIf(ToolArgumentBodyEscaper::isReservedDataKey);
+        return copy;
+    }
+
+    /**
+     * The inert render as the structural check reads it: every span the inert
+     * template marked is replaced by what it stands for — a wildcard value for a
+     * serialised slot, one inert character for a helper's text. A mark without its
+     * closing mark is left in: the text then does not parse, or its leaf differs,
+     * and the call is refused.
+     */
+    static String slotsCollapsed(String marked) {
+        if (marked.indexOf(SLOT_OPEN) < 0 && marked.indexOf(TEXT_OPEN) < 0) {
+            return marked;
+        }
+        StringBuilder out = new StringBuilder(marked.length());
+        int i = 0;
+        while (i < marked.length()) {
+            char c = marked.charAt(i);
+            if (c == SLOT_OPEN || c == TEXT_OPEN) {
+                int close = marked.indexOf(c == SLOT_OPEN ? SLOT_CLOSE : TEXT_CLOSE, i + 1);
+                if (close >= 0) {
+                    out.append(c == SLOT_OPEN ? WILDCARD_JSON : String.valueOf(INERT));
+                    i = close + 1;
+                    continue;
+                }
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    /** The inert render with the marks removed and the text between them kept. */
+    static String withoutSlotMarks(String marked) {
+        if (marked.indexOf(SLOT_OPEN) < 0 && marked.indexOf(TEXT_OPEN) < 0) {
+            return marked;
+        }
+        StringBuilder out = new StringBuilder(marked.length());
+        for (int i = 0; i < marked.length(); i++) {
+            char c = marked.charAt(i);
+            if (c < SLOT_OPEN || c > TEXT_CLOSE) {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    /** A refusal carrying its metric reason; counted by {@link #countRefusal}. */
     private static ArgumentRefusedException refused(String reason, String message) {
-        Metrics.globalRegistry.counter(REFUSED_METRIC, "reason", reason).increment();
-        return new ArgumentRefusedException(message);
+        return new ArgumentRefusedException(reason, message);
     }
 
     /**
@@ -680,6 +847,10 @@ public final class ToolArgumentBodyEscaper {
      * @param rewritten
      *            plain bare {@code {arg}} pointed at {@code eddiJsonVal_arg},
      *            arguments inside {@code json:} pointed at {@code eddiJsonRaw_arg}
+     * @param inert
+     *            {@code rewritten} for the inert render: the same template with the
+     *            tags whose text may differ between two renders marked (a lone
+     *            {@code json:serialize} outside a string, a helper call inside one)
      * @param bare
      *            arguments read as a plain bare {@code {arg}}
      * @param raw
@@ -698,8 +869,8 @@ public final class ToolArgumentBodyEscaper {
      *            arguments read as a plain {@code {arg}} where the JSON string
      *            state is unknown
      */
-    record Analysis(String rewritten, Set<String> bare, Set<String> raw, Set<String> decoded, boolean mentions, List<String> findings,
-            Set<String> aliasedRaw, Set<String> ambiguous) {
+    record Analysis(String rewritten, String inert, Set<String> bare, Set<String> raw, Set<String> decoded, boolean mentions,
+            List<String> findings, Set<String> aliasedRaw, Set<String> ambiguous) {
     }
 
     /** JSON string state of the analysis: outside a string. */
@@ -806,6 +977,8 @@ public final class ToolArgumentBodyEscaper {
         Set<String> aliasedRaw = new LinkedHashSet<>();
         Set<String> ambiguous = new LinkedHashSet<>();
         Deque<Section> sections = new ArrayDeque<>();
+        // Where the inert template differs: {start, end, open mark} in `out`.
+        List<int[]> marks = new ArrayList<>();
         boolean mentions = false;
         int quote = OUTSIDE;
         int n = body.length();
@@ -916,7 +1089,12 @@ public final class ToolArgumentBodyEscaper {
                 i++;
                 continue;
             }
+            int tagStart = out.length();
             out.append('{').append(expression(tag, quote, names, sections, bare, raw, decoded, findings, aliasedRaw, ambiguous)).append('}');
+            char mark = slotMark(tag, quote);
+            if (mark != 0) {
+                marks.add(new int[]{tagStart, out.length(), mark});
+            }
             mentions |= mentionsAny(tag, names, sections) || expressionRootIsArgument(tag, names, sections);
             i = end + 1;
         }
@@ -930,7 +1108,8 @@ public final class ToolArgumentBodyEscaper {
         // The data: namespace reaches the same map ({#for v in data:values}), so any
         // data: counts as well.
         mentions |= namesAnywhere(body, names) || namesAnywhere(body, THIS) || body.contains("data:");
-        return new Analysis(out.toString(), bare, raw, decoded, mentions, List.copyOf(findings), aliasedRaw, ambiguous);
+        return new Analysis(out.toString(), inertTemplate(out, marks), bare, raw, decoded, mentions, List.copyOf(findings), aliasedRaw,
+                ambiguous);
     }
 
     /**
@@ -1054,6 +1233,45 @@ public final class ToolArgumentBodyEscaper {
             }
         }
         return false;
+    }
+
+    /**
+     * The mark the inert template puts around the tag {@code expression}, or 0 for
+     * a tag both renders must agree on. Decided by where the tag stands and what it
+     * is, never by what it reads: outside a JSON string a lone
+     * {@code json:serialize(...)} prints one JSON value whatever its operand;
+     * inside one, a helper call prints text that only has to stay inside that
+     * string. Where the string state is unknown nothing is marked.
+     */
+    private static char slotMark(String expression, int quote) {
+        Matcher namespace = NAMESPACE.matcher(expression);
+        if (!namespace.find()) {
+            return 0;
+        }
+        String ns = namespace.group(1);
+        if (quote == OUTSIDE && "json".equals(ns) && isLoneSerialize(expression)) {
+            return SLOT_OPEN;
+        }
+        if (quote == INSIDE && HELPER_NAMESPACES.contains(ns)) {
+            return TEXT_OPEN;
+        }
+        return 0;
+    }
+
+    /** {@code rewritten} with each marked tag between its open and close mark. */
+    private static String inertTemplate(StringBuilder rewritten, List<int[]> marks) {
+        if (marks.isEmpty()) {
+            return rewritten.toString();
+        }
+        StringBuilder inert = new StringBuilder(rewritten.length() + 2 * marks.size());
+        int from = 0;
+        for (int[] mark : marks) {
+            char open = (char) mark[2];
+            inert.append(rewritten, from, mark[0]).append(open).append(rewritten, mark[0], mark[1])
+                    .append(open == SLOT_OPEN ? SLOT_CLOSE : TEXT_CLOSE);
+            from = mark[1];
+        }
+        return inert.append(rewritten, from, rewritten.length()).toString();
     }
 
     /**
@@ -1463,11 +1681,19 @@ public final class ToolArgumentBodyEscaper {
      * ({@code order-items}, {@code a$b}) and stands whole at {@code at}: followed
      * by the end, a dot, whitespace or a bracket, parenthesis or comma. Empty when
      * none does.
+     * <p>
+     * Only a name Qute reads as one identifier ({@link #isOneQutePart}) is matched.
+     * On an untyped call the model chooses the keys, and one such as
+     * {@code properties.userId} is not an argument a template can read: matched
+     * whole, it turned the author's own {@code {properties.userId}} into a read of
+     * {@code eddiJsonVal_properties}, an entry the model could supply as a second
+     * argument. Such a key stays a guarded name, so its value is escaped wherever a
+     * template does reach it, but no expression is ever rewritten for it.
      */
     private static String nonPlainNameAt(String text, int at, Set<String> names) {
         String found = "";
         for (String name : names) {
-            if (name.length() > found.length() && !isPlainIdentifier(name) && text.startsWith(name, at)) {
+            if (name.length() > found.length() && !isPlainIdentifier(name) && isOneQutePart(name) && text.startsWith(name, at)) {
                 int after = at + name.length();
                 if (after == text.length() || endsQutePart(text.charAt(after))) {
                     found = name;
@@ -1483,6 +1709,26 @@ public final class ToolArgumentBodyEscaper {
 
     private static boolean isPlainIdentifier(String name) {
         return !name.isEmpty() && leadingIdentifier(name).length() == name.length();
+    }
+
+    /**
+     * Whether {@code name} is one identifier to Qute: letters, digits, {@code _},
+     * {@code -} and {@code $} only. Anything else — a dot, whitespace, a bracket, a
+     * parenthesis, a comma, a colon, a quote — ends a part of an expression or
+     * starts another construct, so a key holding one spans more than the root of an
+     * expression and must not be matched as that root.
+     */
+    static boolean isOneQutePart(String name) {
+        if (name.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!isIdentifierPart(c) && c != '-' && c != '$') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -1891,16 +2137,18 @@ public final class ToolArgumentBodyEscaper {
     /**
      * Whether {@code s} holds no character that can form JSON structure or a
      * post-render reference: no quote, backslash, brace, bracket, comma, colon,
-     * dollar sign, control character (CR, LF, TAB, ...) or inert marker. Letters of
-     * any script, digits, spaces and other punctuation pass: written anywhere in a
-     * body, such a value is string content or a run of bare tokens that JSON cannot
-     * join without a separator it does not contain.
+     * dollar sign, control character (CR, LF, TAB, ...) or private-use character
+     * (the inert markers, the wildcard and the slot marks are all private-use, so a
+     * value kept as it is can spell none of them). Letters of any script, digits,
+     * spaces and other punctuation pass: written anywhere in a body, such a value
+     * is string content or a run of bare tokens that JSON cannot join without a
+     * separator it does not contain.
      */
     static boolean isStructureFree(String s) {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c < 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '{' || c == '}' || c == '[' || c == ']' || c == ',' || c == ':'
-                    || c == '$' || c >= INERT && c <= INERT_LAST) {
+                    || c == '$' || c >= PRIVATE_USE_FIRST && c <= PRIVATE_USE_LAST) {
                 return false;
             }
         }
@@ -2020,7 +2268,11 @@ public final class ToolArgumentBodyEscaper {
             while (e.hasNext()) {
                 var expectedField = e.next();
                 var actualField = a.next();
-                if (!isArgumentDerived(expectedField.getKey()) && !expectedField.getKey().equals(actualField.getKey())) {
+                // A key that is a canonical bare slot ({json:serialize(...)} in key position)
+                // is the one string this class serialised itself: any key, like a wildcard
+                // value.
+                if (!WILDCARD.equals(expectedField.getKey()) && !isArgumentDerived(expectedField.getKey())
+                        && !expectedField.getKey().equals(actualField.getKey())) {
                     return false;
                 }
                 if (!sameStructure(expectedField.getValue(), actualField.getValue())) {

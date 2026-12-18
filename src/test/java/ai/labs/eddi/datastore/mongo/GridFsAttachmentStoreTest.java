@@ -7,22 +7,33 @@ package ai.labs.eddi.datastore.mongo;
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.blob.BlobBackend;
+import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
+import ai.labs.eddi.engine.attachments.blob.BlobLocator;
 import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.QuotaMode;
 import com.mongodb.MongoException;
 import com.mongodb.MongoOperationTimeoutException;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.gridfs.GridFSBucket;
+import com.mongodb.client.gridfs.GridFSDownloadStream;
 import com.mongodb.client.gridfs.GridFSFindIterable;
 import com.mongodb.client.gridfs.model.GridFSFile;
 import com.mongodb.client.gridfs.model.GridFSUploadOptions;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
+import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.UpdateOptions;
+import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.result.DeleteResult;
 import org.bson.BsonDocument;
+import org.bson.json.JsonMode;
+import org.bson.json.JsonWriterSettings;
 import org.bson.BsonValue;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -34,8 +45,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,8 +68,8 @@ class GridFsAttachmentStoreTest {
 
     private GridFSBucket gridFSBucket;
     private MongoCollection<Document> filesCollection;
-    private MongoCollection<Document> chunksCollection;
     private MongoCollection<Document> grantsCollection;
+    private MongoCollection<Document> chunksCollection;
     private GridFsAttachmentStore sut;
 
     @BeforeEach
@@ -97,11 +111,32 @@ class GridFsAttachmentStoreTest {
         filesField.set(store, files);
         Field locksField = GridFsAttachmentStore.class.getDeclaredField("locksCollection");
         locksField.setAccessible(true);
-        locksField.set(store, mock(MongoCollection.class));
+        locksField.set(store, heldLocks());
         Field grantsField = GridFsAttachmentStore.class.getDeclaredField("grantsCollection");
         grantsField.setAccessible(true);
         grantsField.set(store, grantsCollection);
+        // No reservations: the usage counts and the conversation cascade find none.
+        Field reservationsField = GridFsAttachmentStore.class.getDeclaredField("reservationsCollection");
+        reservationsField.setAccessible(true);
+        reservationsField.set(store, mock(MongoCollection.class, RETURNS_DEEP_STUBS));
+        // No tombstones: an erasure's completeness check finds none pending.
+        Field tombstonesField = GridFsAttachmentStore.class.getDeclaredField("tombstonesCollection");
+        tombstonesField.setAccessible(true);
+        tombstonesField.set(store, mock(MongoCollection.class));
         return store;
+    }
+
+    /**
+     * A locks collection in which every lock taken stays held: each holder check
+     * finds its document.
+     */
+    @SuppressWarnings("unchecked")
+    private static MongoCollection<Document> heldLocks() {
+        MongoCollection<Document> locks = mock(MongoCollection.class);
+        FindIterable<Document> held = mock(FindIterable.class);
+        when(held.first()).thenReturn(new Document("owner", "held"));
+        when(locks.find(any(Bson.class))).thenReturn(held);
+        return locks;
     }
 
     /** The ObjectId a single-field filter such as {@code eq("_id", id)} matches. */
@@ -460,7 +495,9 @@ class GridFsAttachmentStoreTest {
         doReturn(cursor).when(lineage).iterator();
         when(cursor.hasNext()).thenReturn(true, false, false);
         when(cursor.next()).thenReturn(view);
-        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, lineage);
+        // the ref read to take the source lock, the same read under the lock, then the
+        // lineage
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, byRef, lineage);
         when(chunksCollection.deleteMany(argThat((Bson filter) -> viewId.equals(idIn(filter, "files_id")))))
                 .thenThrow(new MongoException("connection reset"));
         RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
@@ -483,7 +520,9 @@ class GridFsAttachmentStoreTest {
         @SuppressWarnings("unchecked")
         MongoCursor<GridFSFile> none = mock(MongoCursor.class);
         doReturn(none).when(empty).iterator();
-        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, empty).thenThrow(new MongoOperationTimeoutException("slow"));
+        // the ref read to take the source lock, the same read under the lock, the first
+        // lineage sweep, then the second one fails
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, byRef, empty).thenThrow(new MongoOperationTimeoutException("slow"));
         RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
         setField("rootDeletedEvent", events);
 
@@ -536,7 +575,7 @@ class GridFsAttachmentStoreTest {
     }
 
     @Test
-    @DisplayName("a root another delete removed first is neither counted nor announced by the conversation sweep, but its lineage is swept")
+    @DisplayName("a root the conversation sweep did not remove is neither counted, announced nor swept: another delete removed it and sweeps its lineage itself, or a promote made it a library document")
     void deleteByConversation_aRootAnotherDeleteRemovedIsNotAnnounced() throws Exception {
         ObjectId id = new ObjectId();
         whenFindIterate(mockFile(id, "conv-1", "text/plain", List.of(), "root-1"));
@@ -546,8 +585,10 @@ class GridFsAttachmentStoreTest {
 
         assertEquals(0, sut.deleteByConversation("conv-1"));
         assertTrue(events.fired().isEmpty());
-        // the conversation's files once, then the lineage sweep under root-1
-        verify(gridFSBucket, times(2)).find(any(Bson.class));
+        // the conversation's files once; no lineage sweep under a root this call did
+        // not
+        // remove, since a promoted root's views are the library's
+        verify(gridFSBucket, times(1)).find(any(Bson.class));
     }
 
     @Test
@@ -627,6 +668,62 @@ class GridFsAttachmentStoreTest {
     }
 
     @Test
+    @DisplayName("a slice is opened even when recording its access fails")
+    void open_slice_aFailedAccessUpdateStillOpensTheBytes() throws Exception {
+        ObjectId id = new ObjectId();
+        GridFSFile root = mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1");
+        GridFSFile slice = mockFile(id, "conv-1", "application/pdf", List.of(), "slice-1");
+        slice.getMetadata().append("rootRef", "root-1").append("kind", "PDF_SLICE");
+        GridFSFindIterable bySlice = mock(GridFSFindIterable.class);
+        when(bySlice.first()).thenReturn(slice);
+        GridFSFindIterable byRoot = mock(GridFSFindIterable.class);
+        when(byRoot.first()).thenReturn(root);
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(bySlice, byRoot);
+        GridFSDownloadStream download = mock(GridFSDownloadStream.class);
+        when(download.read(any(byte[].class), anyInt(), anyInt())).thenAnswer(invocation -> {
+            byte[] target = invocation.getArgument(0);
+            int offset = invocation.getArgument(1);
+            byte[] content = "%PDF".getBytes();
+            System.arraycopy(content, 0, target, offset, content.length);
+            return content.length;
+        }).thenReturn(-1);
+        when(gridFSBucket.openDownloadStream(id)).thenReturn(download);
+        when(filesCollection.updateOne(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("not primary"));
+
+        try (InputStream opened = sut.open("slice-1", "conv-1")) {
+            assertArrayEquals("%PDF".getBytes(), opened.readAllBytes());
+        }
+    }
+
+    @Test
+    @DisplayName("a file whose bytes cannot be marked for removal is kept, so a retry still finds it")
+    @SuppressWarnings("unchecked")
+    void delete_locatedFile_aFailedRetirementMarkerKeepsTheRecord() throws Exception {
+        ObjectId id = new ObjectId();
+        GridFSFile file = mockFile(id, "conv-1", "application/pdf", List.of(), "root-1");
+        file.getMetadata().append("blobBackend", "s3").append("blobKey", "key-1");
+        whenFindFirst(file);
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        when(tombstones.updateOne(any(Bson.class), anyList(), any(UpdateOptions.class))).thenThrow(new MongoException("not primary"));
+        setField("tombstonesCollection", tombstones);
+
+        assertThrows(IllegalStateException.class, () -> sut.delete("root-1", "conv-1"));
+        verifyDocumentNotDeleted(id);
+    }
+
+    @Test
+    @DisplayName("a rolled-back upload whose chunk delete fails keeps its document for a retry")
+    void deleteQuietly_aFailedChunkDeleteKeepsTheDocument() throws Exception {
+        ObjectId id = new ObjectId();
+        when(chunksCollection.deleteMany(any(Bson.class))).thenThrow(new MongoException("chunk delete failed"));
+        var method = GridFsAttachmentStore.class.getDeclaredMethod("deleteQuietly", ObjectId.class);
+        method.setAccessible(true);
+
+        assertEquals(false, method.invoke(sut, id));
+        verifyDocumentNotDeleted(id);
+    }
+
+    @Test
     @DisplayName("a lineage read whose requester lost access meanwhile returns nothing")
     void findDerived_accessRevokedAfterTheCheck_isNotFound() throws Exception {
         ObjectId rootId = new ObjectId();
@@ -690,11 +787,32 @@ class GridFsAttachmentStoreTest {
         when(f1.getObjectId()).thenReturn(id1);
         when(f2.getObjectId()).thenReturn(id2);
         whenFindIterate(f1, f2);
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(1));
 
         long count = sut.deleteByConversation("conv-1");
         assertEquals(2, count);
-        verifyDeleted(id1);
-        verifyDeleted(id2);
+        // Each file goes only while it is still the conversation's: one conditional
+        // delete of its files document, then its chunks.
+        ArgumentCaptor<Bson> condition = ArgumentCaptor.forClass(Bson.class);
+        verify(filesCollection, times(2)).deleteOne(condition.capture());
+        String rendered = condition.getValue().toBsonDocument().toJson();
+        assertTrue(rendered.contains("\"metadata.ownerScope\": {\"$nin\": [\"USER\", \"TEAM\"]}"), rendered);
+        verify(chunksCollection).deleteMany(Filters.eq("files_id", id1));
+        verify(chunksCollection).deleteMany(Filters.eq("files_id", id2));
+    }
+
+    @Test
+    @DisplayName("a file a promote moved after the cursor read it stays, and is not announced")
+    void deleteByConversation_keepsAFilePromotedMeanwhile() {
+        ObjectId id = new ObjectId();
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(id);
+        whenFindIterate(file);
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
+
+        assertEquals(0, sut.deleteByConversation("conv-1"));
+        verify(chunksCollection, never()).deleteMany(any(Bson.class));
+        verify(gridFSBucket, never()).delete(any(ObjectId.class));
     }
 
     @Test
@@ -709,9 +827,11 @@ class GridFsAttachmentStoreTest {
         bucketField.setAccessible(true);
         bucketField.set(sut, nearest);
 
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(1));
+
         assertEquals(1, sut.deleteByConversation("conv-1"));
         verify(nearest, never()).find(any(Bson.class));
-        verifyDeleted(id);
+        verify(filesCollection).deleteOne(any(Bson.class));
     }
 
     @Test
@@ -730,8 +850,192 @@ class GridFsAttachmentStoreTest {
         setField("rootDeletedEvent", events);
 
         assertThrows(MongoOperationTimeoutException.class, () -> sut.deleteByConversation("conv-1"));
-        verifyDeleted(id);
+        verify(filesCollection).deleteOne(any(Bson.class));
         assertEquals(List.of("root-1"), events.fired().stream().map(AttachmentRootDeleted::rootRef).toList());
+    }
+
+    @Test
+    @DisplayName("the erasure deletes the reservations and scans the files under the conversation lock, and deletes the files after it")
+    @SuppressWarnings("unchecked")
+    void deleteByConversation_deletesReservationsAndScansUnderTheConversationLock() throws Exception {
+        MongoCollection<Document> locks = heldLocks();
+        setField("locksCollection", locks);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        setField("reservationsCollection", reservations);
+        ObjectId id = new ObjectId();
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(id);
+        whenFindIterate(file);
+
+        assertEquals(1, sut.deleteByConversation("conv-1"));
+
+        // A reserve or convert, which take the same lock, cannot fall between the
+        // reservation delete and the scan
+        ArgumentCaptor<Document> taken = ArgumentCaptor.forClass(Document.class);
+        InOrder order = inOrder(locks, reservations, gridFSBucket, filesCollection);
+        order.verify(locks).insertOne(taken.capture());
+        order.verify(reservations).deleteMany(any(Bson.class));
+        order.verify(gridFSBucket).find(any(Bson.class));
+        order.verify(locks).deleteOne(any(Bson.class));
+        order.verify(filesCollection).deleteOne(any(Bson.class));
+        assertEquals("conversation:conv-1", taken.getValue().getString("_id"));
+    }
+
+    @Test
+    @DisplayName("an erasure that cannot delete the owner's bytes fails, after sweeping the owner's tombstones only")
+    @SuppressWarnings("unchecked")
+    void deleteByConversation_pendingTombstones_sweepsTheOwnersOnlyThenFails() throws Exception {
+        setField("locksCollection", heldLocks());
+        setField("reservationsCollection", mock(MongoCollection.class));
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        when(tombstones.countDocuments(any(Bson.class))).thenReturn(1L);
+        when(tombstones.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class))).thenReturn(null);
+        setField("tombstonesCollection", tombstones);
+        whenFindIterate();
+
+        IllegalStateException incomplete = assertThrows(IllegalStateException.class, () -> sut.deleteByConversation("conv-1"));
+
+        assertTrue(incomplete.getMessage().contains("retry"));
+        ArgumentCaptor<Bson> claim = ArgumentCaptor.forClass(Bson.class);
+        verify(tombstones).findOneAndUpdate(claim.capture(), anyList(), any(FindOneAndUpdateOptions.class));
+        String json = claim.getValue().toBsonDocument().toJson();
+        assertTrue(json.contains("ownerKey") && json.contains("conv-1"), "the claim names the erased owner: " + json);
+    }
+
+    @Test
+    @DisplayName("a large upload whose reservation an erasure took while its type was sniffed writes no bytes and keeps no tombstone")
+    @SuppressWarnings("unchecked")
+    void store_streamedLarge_reservationGoneAfterTheMarker_writesNothing() throws Exception {
+        setLong("maxSizeBytes", 5L);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        FindIterable<Document> live = mock(FindIterable.class);
+        when(live.first()).thenReturn(new Document("_id", "res-1").append("ownerKey", "conv-1").append("bytes", 100L).append("count", 1)
+                .append("expiresAt", new Date(System.currentTimeMillis() + 60_000L)));
+        FindIterable<Document> gone = mock(FindIterable.class);
+        when(gone.first()).thenReturn(null);
+        // the first lookup (the cover check) finds it, the recheck after the marker
+        // does not
+        when(reservations.find(any(Bson.class))).thenReturn(live, gone);
+        setField("reservationsCollection", reservations);
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        setField("tombstonesCollection", tombstones);
+        BlobBackend backend = mock(BlobBackend.class);
+        when(backend.name()).thenReturn("s3");
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forWrites()).thenReturn(backend);
+        sut.blobBackends = selector;
+        byte[] bytes = new byte[100];
+
+        assertThrows(AttachmentQuotaExceededException.class, () -> sut.store(new ByteArrayInputStream(bytes), bytes.length,
+                "application/octet-stream", "big.bin", "conv-1", "t", "user-1", "res-1", QuotaMode.LARGE_PER_USER));
+
+        verify(tombstones).updateOne(any(Bson.class), anyList(), any(UpdateOptions.class));
+        verify(tombstones).deleteOne(any(Bson.class));
+        verify(backend, never()).put(anyString(), any(InputStream.class), anyLong(), anyLong());
+    }
+
+    @Test
+    @DisplayName("a large upload whose conversion fails marks its bytes for retirement before it removes its file record")
+    @SuppressWarnings("unchecked")
+    void store_streamedLarge_conversionFails_marksRetirementBeforeRemovingTheRecord() throws Exception {
+        setLong("maxSizeBytes", 5L);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        FindIterable<Document> live = mock(FindIterable.class);
+        when(live.first()).thenReturn(new Document("_id", "res-1").append("ownerKey", "conv-1").append("bytes", 100L).append("count", 1)
+                .append("expiresAt", new Date(System.currentTimeMillis() + 60_000L)));
+        FindIterable<Document> gone = mock(FindIterable.class);
+        when(gone.first()).thenReturn(null);
+        // the cover check and the recheck after the marker find it, the conversion does
+        // not
+        when(reservations.find(any(Bson.class))).thenReturn(live, live, gone);
+        setField("reservationsCollection", reservations);
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        FindIterable<Document> intent = mock(FindIterable.class);
+        when(intent.first()).thenReturn(new Document("_id", "s3/key"));
+        when(tombstones.find(any(Bson.class))).thenReturn(intent);
+        setField("tombstonesCollection", tombstones);
+        BlobBackend backend = mock(BlobBackend.class);
+        when(backend.name()).thenReturn("s3");
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forWrites()).thenReturn(backend);
+        when(selector.forLocator(any())).thenReturn(backend);
+        sut.blobBackends = selector;
+        ObjectId id = new ObjectId();
+        when(gridFSBucket.uploadFromStream(anyString(), any(ByteArrayInputStream.class), any(GridFSUploadOptions.class))).thenReturn(id);
+        byte[] bytes = new byte[100];
+
+        assertThrows(AttachmentQuotaExceededException.class, () -> sut.store(new ByteArrayInputStream(bytes), bytes.length,
+                "application/octet-stream", "big.bin", "conv-1", "t", "user-1", "res-1", QuotaMode.LARGE_PER_USER));
+
+        // the intent, then its promotion to a retirement mark, then the record goes
+        ArgumentCaptor<List<Bson>> updates = ArgumentCaptor.forClass(List.class);
+        InOrder order = inOrder(tombstones, filesCollection);
+        order.verify(tombstones).updateOne(any(Bson.class), updates.capture(), any(UpdateOptions.class));
+        order.verify(tombstones).updateOne(any(Bson.class), updates.capture(), any(UpdateOptions.class));
+        order.verify(filesCollection).deleteOne(any(Bson.class));
+        assertFalse(updates.getAllValues().get(0).toString().contains(GridFsAttachmentStore.KIND_RETIREMENT));
+        assertTrue(updates.getAllValues().get(1).toString().contains(GridFsAttachmentStore.KIND_RETIREMENT));
+    }
+
+    @Test
+    @DisplayName("a failed large upload keeps its file record when its bytes cannot be marked for retirement")
+    @SuppressWarnings("unchecked")
+    void store_streamedLarge_retirementMarkFails_keepsTheRecord() throws Exception {
+        setLong("maxSizeBytes", 5L);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        FindIterable<Document> live = mock(FindIterable.class);
+        when(live.first()).thenReturn(new Document("_id", "res-1").append("ownerKey", "conv-1").append("bytes", 100L).append("count", 1)
+                .append("expiresAt", new Date(System.currentTimeMillis() + 60_000L)));
+        FindIterable<Document> gone = mock(FindIterable.class);
+        when(gone.first()).thenReturn(null);
+        when(reservations.find(any(Bson.class))).thenReturn(live, live, gone);
+        setField("reservationsCollection", reservations);
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        FindIterable<Document> intent = mock(FindIterable.class);
+        when(intent.first()).thenReturn(new Document("_id", "s3/key"));
+        when(tombstones.find(any(Bson.class))).thenReturn(intent);
+        // the intent is written, the promotion and the make-due after it are not
+        when(tombstones.updateOne(any(Bson.class), anyList(), any(UpdateOptions.class))).thenReturn(null)
+                .thenThrow(new IllegalStateException("down"));
+        setField("tombstonesCollection", tombstones);
+        BlobBackend backend = mock(BlobBackend.class);
+        when(backend.name()).thenReturn("s3");
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forWrites()).thenReturn(backend);
+        when(selector.forLocator(any())).thenReturn(backend);
+        sut.blobBackends = selector;
+        when(gridFSBucket.uploadFromStream(anyString(), any(ByteArrayInputStream.class), any(GridFSUploadOptions.class)))
+                .thenReturn(new ObjectId());
+        byte[] bytes = new byte[100];
+
+        assertThrows(AttachmentQuotaExceededException.class, () -> sut.store(new ByteArrayInputStream(bytes), bytes.length,
+                "application/octet-stream", "big.bin", "conv-1", "t", "user-1", "res-1", QuotaMode.LARGE_PER_USER));
+
+        verify(filesCollection, never()).deleteOne(any(Bson.class));
+        verify(backend, never()).delete(anyString());
+    }
+
+    @Test
+    @DisplayName("an erasure that lost its lock's lease part way scans again, and gives up rather than miss a reservation")
+    @SuppressWarnings("unchecked")
+    void deleteByConversation_lostLease_scansAgain_thenGivesUp() throws Exception {
+        MongoCollection<Document> locks = mock(MongoCollection.class);
+        FindIterable<Document> lost = mock(FindIterable.class);
+        when(lost.first()).thenReturn(null);
+        when(locks.find(any(Bson.class))).thenReturn(lost);
+        setField("locksCollection", locks);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        setField("reservationsCollection", reservations);
+        ObjectId id = new ObjectId();
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(id);
+        whenFindIterate(file);
+
+        assertThrows(IllegalStateException.class, () -> sut.deleteByConversation("conv-1"));
+
+        verify(reservations, times(GridFsAttachmentStore.ERASURE_SCAN_ATTEMPTS)).deleteMany(any(Bson.class));
+        verify(locks, times(GridFsAttachmentStore.ERASURE_SCAN_ATTEMPTS)).deleteOne(any(Bson.class));
+        verifyDocumentNotDeleted(id);
     }
 
     @Test
@@ -900,5 +1204,150 @@ class GridFsAttachmentStoreTest {
         assertDoesNotThrow(() -> ensureIndexesWithin(files, 10_000, () -> NOW));
 
         verify(files).createIndex(Indexes.ascending("metadata.grants"));
+    }
+
+    // ─── tombstone sweep: claims, retirement marks, the upload fence ───
+
+    /**
+     * A tombstone as the claim returns it: the document after this sweep's claim.
+     */
+    private static Document claimedMarker(String kind, Date claimedUntil) {
+        Document marker = new Document("_id", "s3/key-1").append("backend", "s3").append("key", "key-1");
+        marker.append("claimedUntil", claimedUntil);
+        if (kind != null) {
+            marker.append("kind", kind);
+        }
+        return marker;
+    }
+
+    @SuppressWarnings("unchecked")
+    private MongoCollection<Document> sweepWith(Document claimed, GridFSFile referencedBy, BlobBackend backend) throws Exception {
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        when(tombstones.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class))).thenReturn(claimed, (Document) null);
+        when(tombstones.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(1));
+        setField("tombstonesCollection", tombstones);
+        GridFSFindIterable it = mock(GridFSFindIterable.class);
+        when(it.first()).thenReturn(referencedBy);
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(it);
+        BlobBackendSelector selector = mock(BlobBackendSelector.class);
+        when(selector.forLocator(any())).thenReturn(backend);
+        sut.blobBackends = selector;
+        return tombstones;
+    }
+
+    @Test
+    @DisplayName("a sweep whose delete failed past its claim releases only the claim it took")
+    void sweepTombstones_failedDelete_matchesItsOwnClaim() throws Exception {
+        Date mine = new Date(1_000_000L);
+        BlobBackend backend = mock(BlobBackend.class);
+        doThrow(new IOException("backend down")).when(backend).delete("key-1");
+        MongoCollection<Document> tombstones = sweepWith(claimedMarker(null, mine), null, backend);
+
+        assertEquals(0, sut.sweepTombstones(5));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<FindOneAndUpdateOptions> options = ArgumentCaptor.forClass(FindOneAndUpdateOptions.class);
+        // the fixture hands out one marker, then none: two claim queries
+        verify(tombstones, times(2)).findOneAndUpdate(any(Bson.class), anyList(), options.capture());
+        for (FindOneAndUpdateOptions each : options.getAllValues()) {
+            assertEquals(ReturnDocument.AFTER, each.getReturnDocument(), "the claim read back is the one just taken");
+        }
+        verify(tombstones).updateOne(filter.capture(), anyList());
+        assertMatchesClaim(filter.getValue(), mine);
+        verify(tombstones, never()).deleteOne(any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("a sweep deferring a retirement mark matches its own claim")
+    void sweepTombstones_retirementDefer_matchesItsOwnClaim() throws Exception {
+        Date mine = new Date(1_000_000L);
+        MongoCollection<Document> tombstones = sweepWith(claimedMarker("retirement", mine),
+                mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1"), mock(BlobBackend.class));
+
+        assertEquals(0, sut.sweepTombstones(5));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(tombstones).updateOne(filter.capture(), anyList());
+        assertMatchesClaim(filter.getValue(), mine);
+    }
+
+    /** The filter names this sweep's marker and the claim value it took. */
+    private static void assertMatchesClaim(Bson filter, Date claim) {
+        BsonDocument doc = filter.toBsonDocument();
+        String json = doc.toJson(JsonWriterSettings.builder().outputMode(JsonMode.EXTENDED).build());
+        assertTrue(json.contains("claimedUntil"), json);
+        assertTrue(json.contains(Long.toString(claim.getTime())), "the filter carries the claim value: " + json);
+        assertTrue(json.contains("s3/key-1"), "the filter carries the marker's identity: " + json);
+    }
+
+    @Test
+    @DisplayName("a sweep counts only the tombstones it actually removed")
+    void sweepTombstones_countsOnlyWhatItDeleted() throws Exception {
+        MongoCollection<Document> tombstones = sweepWith(claimedMarker(null, new Date(1_000_000L)),
+                mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1"), mock(BlobBackend.class));
+        when(tombstones.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
+
+        assertEquals(0, sut.sweepTombstones(5), "a promoted intent or a marker already gone is not cleared by this sweep");
+    }
+
+    @Test
+    @DisplayName("an intent whose file exists is removed unless a deleter has made it a retirement mark since")
+    void sweepTombstones_referencedIntent_leavesARetirementMark() throws Exception {
+        MongoCollection<Document> tombstones = sweepWith(claimedMarker(null, new Date(1_000_000L)),
+                mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1"), mock(BlobBackend.class));
+
+        assertEquals(1, sut.sweepTombstones(5));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(tombstones).deleteOne(filter.capture());
+        String json = filter.getValue().toBsonDocument().toJson();
+        assertTrue(json.contains("$ne") && json.contains("retirement"), json);
+    }
+
+    @Test
+    @DisplayName("a bucket-recorded upload clears only its intent, not a retirement mark")
+    void removeIntent_excludesRetirementMarks() throws Exception {
+        @SuppressWarnings("unchecked")
+        MongoCollection<Document> tombstones = mock(MongoCollection.class);
+        setField("tombstonesCollection", tombstones);
+        var method = GridFsAttachmentStore.class.getDeclaredMethod("removeIntent", BlobLocator.class);
+        method.setAccessible(true);
+
+        method.invoke(sut, new BlobLocator("s3", "key-1"));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        verify(tombstones).deleteOne(filter.capture());
+        String json = filter.getValue().toBsonDocument().toJson();
+        assertTrue(json.contains("s3/key-1") && json.contains("$ne") && json.contains("retirement"), json);
+    }
+
+    @Test
+    @DisplayName("an upload whose intent a sweep took is refused its next chunk")
+    void fencedInputStream_refusesBytesOnceTheIntentIsGone() throws Exception {
+        boolean[] live = {true};
+        var fenced = new GridFsAttachmentStore.FencedInputStream(new ByteArrayInputStream(new byte[100]), 10, TimeUnit.HOURS.toNanos(1),
+                () -> live[0]);
+        byte[] buffer = new byte[10];
+
+        assertEquals(10, fenced.read(buffer), "live: the chunk passes");
+        live[0] = false;
+        assertThrows(IOException.class, () -> assertEquals(10, fenced.read(buffer)),
+                "the writer stalled past the sweep: its next bytes are refused");
+    }
+
+    @Test
+    @DisplayName("the fence checks only once per interval, not on every read")
+    void fencedInputStream_checksOncePerInterval() throws Exception {
+        int[] checks = {0};
+        var fenced = new GridFsAttachmentStore.FencedInputStream(new ByteArrayInputStream(new byte[100]), 50, TimeUnit.HOURS.toNanos(1), () -> {
+            checks[0]++;
+            return true;
+        });
+        byte[] buffer = new byte[10];
+        for (int i = 0; i < 10; i++) {
+            assertEquals(buffer.length, fenced.read(buffer));
+        }
+
+        assertEquals(2, checks[0]);
     }
 }

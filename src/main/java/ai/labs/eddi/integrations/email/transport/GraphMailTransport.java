@@ -254,13 +254,25 @@ public class GraphMailTransport implements MailTransport {
         return sendMail(integrationId, settings, mime, recipient).providerResponse();
     }
 
-    /**
-     * Signs (as {@code emailControl.smime} says, right before submission, exactly
-     * as the IMAP transport does), checks that the MIME names only
-     * {@code recipient}, and posts it to {@code sendMail}.
-     */
+    @Override
+    public String send(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients) throws MailSendException {
+        return sendMail(integrationId, settings, mime, envelopeRecipients).providerResponse();
+    }
+
     @Override
     public Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+        return sendMail(integrationId, settings, mime, recipient == null ? List.of() : List.of(recipient));
+    }
+
+    /**
+     * Signs (as {@code emailControl.smime} says, right before submission, exactly
+     * as the IMAP transport does), checks that the MIME names exactly
+     * {@code envelopeRecipients} — its {@code To}, then any {@code Cc} a thread
+     * audience allowed — and posts it to {@code sendMail}.
+     */
+    @Override
+    public Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients)
+            throws MailSendException {
         if (settings == null || !settings.replies()) {
             throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true,
                     "Email integration " + integrationId + " is not in conversation mode and never sends mail.", null);
@@ -274,7 +286,7 @@ public class GraphMailTransport implements MailTransport {
         } else {
             prepared = new EmailSmimeSigning.Prepared(mime, false);
         }
-        requireOnlyRecipient(prepared.mime(), recipient);
+        requireOnlyRecipients(prepared.mime(), envelopeRecipients);
         String body = Base64.getEncoder().encodeToString(prepared.mime());
         if (body.length() > MAX_SEND_BASE64_BYTES) {
             throw new MailSendException(MailSendException.Category.REJECTED, true,
@@ -289,10 +301,12 @@ public class GraphMailTransport implements MailTransport {
     }
 
     /**
-     * Graph delivers to the recipients the MIME names, so the reply must name
-     * exactly {@code recipient}: in To, and nobody in Cc or Bcc.
+     * Graph delivers to the recipients the MIME names, not to an envelope, so the
+     * MIME's {@code To}, {@code Cc} and {@code Bcc} together must name exactly
+     * {@code envelopeRecipients}, each once: the reply sender's envelope is the
+     * only list of who may get it.
      */
-    static void requireOnlyRecipient(byte[] mime, String recipient) throws MailSendException {
+    static void requireOnlyRecipients(byte[] mime, List<String> envelopeRecipients) throws MailSendException {
         List<String> named = new ArrayList<>();
         try {
             InternetHeaders headers = new InternetHeaders(new ByteArrayInputStream(mime));
@@ -312,9 +326,15 @@ public class GraphMailTransport implements MailTransport {
         } catch (MessagingException e) {
             throw new MailSendException(MailSendException.Category.REJECTED, true, "The reply's headers do not parse.", e);
         }
-        if (recipient == null || named.size() != 1 || !named.getFirst().equals(recipient.strip().toLowerCase(Locale.ROOT))) {
-            throw new MailSendException(MailSendException.Category.REJECTED, true,
-                    "A Graph reply must name exactly its one recipient in To, Cc and Bcc; it names " + named.size() + " address(es).", null);
+        Set<String> expected = new LinkedHashSet<>();
+        for (String recipient : envelopeRecipients == null ? List.<String>of() : envelopeRecipients) {
+            if (recipient != null && !recipient.isBlank()) {
+                expected.add(recipient.strip().toLowerCase(Locale.ROOT));
+            }
+        }
+        if (expected.isEmpty() || named.size() != expected.size() || !expected.equals(new LinkedHashSet<>(named))) {
+            throw new MailSendException(MailSendException.Category.REJECTED, true, "A Graph reply must name exactly its "
+                    + expected.size() + " recipient(s) in To, Cc and Bcc; it names " + named.size() + " address(es).", null);
         }
     }
 

@@ -8,7 +8,10 @@ import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.mail.MailSendException;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 
@@ -76,14 +79,40 @@ public interface MailTransport {
         MarkResult markProcessed(MailboxMessage message, EmailChannelSettings settings) throws MailboxException;
 
         /**
+         * Marks a message held for review (email channel v3 plan §7.2): as
+         * {@link #markProcessed}, except that with {@code move:<folder>} it moves to
+         * the Held folder ({@link EmailChannelSettings#heldFolder()}) instead. The
+         * cursor advances past it either way; a release finds it again by its
+         * Message-ID ({@link #findByMessageId}, which searches the Held folder too).
+         */
+        default MarkResult markHeld(MailboxMessage message, EmailChannelSettings settings) throws MailboxException {
+            return markProcessed(message, settings);
+        }
+
+        /**
          * Finds a message by its Message-ID in the polled folder or, when processed
-         * mail is moved, in that folder, and fetches it (at most {@code maxBytes}). How
-         * a mail whose turn never ran is submitted again: it was marked or moved
-         * already, so the cursor does not list it any more. Empty when it is in neither
-         * folder.
+         * mail is moved, in that folder or the Held folder, and fetches it (at most
+         * {@code maxBytes}). How a mail whose turn never ran is submitted again: it was
+         * marked or moved already, so the cursor does not list it any more. Empty when
+         * it is in neither folder.
          */
         default Optional<FoundMessage> findByMessageId(String messageId, EmailChannelSettings settings, long maxBytes) throws MailboxException {
             return Optional.empty();
+        }
+
+        /**
+         * As {@link #findByMessageId(String, EmailChannelSettings, long)}, choosing
+         * among several messages that carry the id: the one whose raw bytes hash to
+         * {@code expectedSha256} (the mail an approver let through, see
+         * {@code EmailApprovalNotes}), else the one at {@code preferredSourceRef}
+         * (where it was first seen), else the first. A Message-ID is not a secret, so a
+         * second mail can carry it; only the hash says which one was approved. Both
+         * preferences may be null.
+         */
+        default Optional<FoundMessage> findByMessageId(String messageId, EmailChannelSettings settings, long maxBytes, String preferredSourceRef,
+                                                       String expectedSha256)
+                throws MailboxException {
+            return findByMessageId(messageId, settings, maxBytes);
         }
 
         @Override
@@ -106,6 +135,24 @@ public interface MailTransport {
     }
 
     /**
+     * Submits one rendered reply to every address of {@code envelopeRecipients} —
+     * its {@code To} first, then the {@code Cc} recipients a thread audience
+     * allowed (email v2 plan §9.5) — in one submission. A transport that only knows
+     * {@link #send(String, EmailChannelSettings, byte[], String)} takes a single
+     * recipient and refuses more, rather than silently dropping them.
+     */
+    default String send(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients) throws MailSendException {
+        if (envelopeRecipients == null || envelopeRecipients.isEmpty()) {
+            throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, "A reply needs a recipient.", null);
+        }
+        if (envelopeRecipients.size() > 1) {
+            throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, "Transport " + id() + " sends to one recipient only.",
+                    null);
+        }
+        return send(integrationId, settings, mime, envelopeRecipients.get(0));
+    }
+
+    /**
      * What a submission produced: the relay's answer, and whether the message left
      * S/MIME-signed ({@code emailControl.smime}).
      */
@@ -125,6 +172,22 @@ public interface MailTransport {
                     "smime_unavailable: transport " + id() + " cannot S/MIME-sign, and emailControl.smime.sign is required.", null);
         }
         return new Sent(send(integrationId, settings, mime, recipient), false);
+    }
+
+    /**
+     * {@link #send(String, EmailChannelSettings, byte[], List)}, reporting whether
+     * the message was signed. A transport that signs overrides this; the default is
+     * {@link #sendMail(String, EmailChannelSettings, byte[], String)}'s rule: it
+     * cannot sign, so under {@code emailControl.smime.sign: required} it sends
+     * nothing.
+     */
+    default Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients)
+            throws MailSendException {
+        if (settings != null && settings.smimeSign() == EmailControl.SignMode.REQUIRED) {
+            throw new MailSendException(MailSendException.Category.SIGNING, false,
+                    "smime_unavailable: transport " + id() + " cannot S/MIME-sign, and emailControl.smime.sign is required.", null);
+        }
+        return new Sent(send(integrationId, settings, mime, envelopeRecipients), false);
     }
 
     /**
@@ -154,6 +217,41 @@ public interface MailTransport {
         @Override
         public String toString() {
             return "FoundMessage[" + raw.length + " bytes, " + sourceRef + "]";
+        }
+
+        /** SHA-256 (hex) of {@link #raw()}. */
+        public String sha256() {
+            try {
+                return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw));
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("SHA-256 is not available", e);
+            }
+        }
+
+        /**
+         * Of the messages found under one Message-ID: the one hashing to
+         * {@code expectedSha256}, else the one at {@code preferredSourceRef}, else the
+         * first; empty for none.
+         */
+        public static Optional<FoundMessage> choose(List<FoundMessage> candidates, String preferredSourceRef, String expectedSha256) {
+            if (candidates == null || candidates.isEmpty()) {
+                return Optional.empty();
+            }
+            if (expectedSha256 != null) {
+                for (FoundMessage candidate : candidates) {
+                    if (expectedSha256.equalsIgnoreCase(candidate.sha256())) {
+                        return Optional.of(candidate);
+                    }
+                }
+            }
+            if (preferredSourceRef != null) {
+                for (FoundMessage candidate : candidates) {
+                    if (preferredSourceRef.equals(candidate.sourceRef())) {
+                        return Optional.of(candidate);
+                    }
+                }
+            }
+            return Optional.of(candidates.get(0));
         }
     }
 

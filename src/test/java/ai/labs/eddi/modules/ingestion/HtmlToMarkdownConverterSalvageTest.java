@@ -682,12 +682,15 @@ class HtmlToMarkdownConverterSalvageTest {
         // convertElement's visit(): a page of empty items was not bounded by
         // MAX_ELEMENTS at all.
         int items = HtmlToMarkdownConverter.MAX_ELEMENTS + 50_000;
-        String page = "<html><body><ul>" + "<li></li>".repeat(items) + "</ul></body></html>";
+        // Not empty: an item that renders nothing is dropped, and would count as
+        // nothing
+        // written whatever the allowance.
+        String page = "<html><body><ul>" + "<li>x</li>".repeat(items) + "</ul></body></html>";
 
         String result = converter.convert(page, null, Integer.MAX_VALUE);
 
-        assertTrue(occurrences(result, "- \n") < HtmlToMarkdownConverter.MAX_ELEMENTS,
-                "the walk must stop at its element allowance, wrote " + occurrences(result, "- \n") + " items");
+        assertTrue(occurrences(result, "- x\n") < HtmlToMarkdownConverter.MAX_ELEMENTS,
+                "the walk must stop at its element allowance, wrote " + occurrences(result, "- x\n") + " items");
     }
 
     private static int occurrences(String haystack, String needle) {

@@ -7,7 +7,7 @@ package ai.labs.eddi.engine.httpclient.outbound;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientAgent;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpConnection;
@@ -49,14 +49,14 @@ class VertxOutboundEnginePeerRefusalTest {
 
     private static final URI TARGET = URI.create("http://rebind.example:8080/secret");
 
-    private HttpClient client;
+    private HttpClientAgent client;
     private HttpConnection connection;
     private VertxOutboundEngine engine;
 
     @BeforeEach
     void setUp() {
         Vertx vertx = mock(Vertx.class);
-        client = mock(HttpClient.class);
+        client = mock(HttpClientAgent.class);
         connection = mock(HttpConnection.class);
         SocketAddress loopback = mock(SocketAddress.class);
         when(loopback.hostAddress()).thenReturn("127.0.0.1");

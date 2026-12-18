@@ -121,8 +121,10 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
 
     /**
      * The same collections read with {@link ReadPreference#primary()}. The client
-     * default is {@code nearest()} (PersistenceModule), which can serve a lagging
-     * secondary. Indexes are not re-ensured: the source already did.
+     * default is primary too (PersistenceModule); callers that must see the latest
+     * write ask for this view explicitly, so they keep doing so if a default or a
+     * store ever reads from a secondary. Indexes are not re-ensured: the source
+     * already did.
      */
     @Override
     public IResourceStorage<T> primaryReads() {
@@ -423,14 +425,22 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     }
 
     @Override
-    public boolean setNumberField(String id, String fieldName, long value) {
+    public boolean raiseNumberField(String id, String fieldName, long value) {
         checkNotNull(id, "id");
         IResourceStorage.requireTopLevelFieldName(fieldName);
         if (!ObjectId.isValid(id)) {
             return false;
         }
-        // One updateOne $set on the live row: no read, and no other field is rewritten.
-        return currentCollection.updateOne(Filters.eq(ID_FIELD, new ObjectId(id)), Updates.set(fieldName, value)).getMatchedCount() > 0;
+        // One pipeline updateOne on the live row: no read, no other field rewritten.
+        // Not
+        // $max: it orders by BSON type, so a stored date or string would never be
+        // raised.
+        String current = "$" + fieldName;
+        Document keepOrRaise = new Document("$cond", List.of(
+                new Document("$and", List.of(new Document("$isNumber", current), new Document("$gt", List.of(current, value)))),
+                current, value));
+        return currentCollection.updateOne(Filters.eq(ID_FIELD, new ObjectId(id)),
+                List.of(new Document("$set", new Document(fieldName, keepOrRaise)))).getMatchedCount() > 0;
     }
 
     @Override
@@ -821,6 +831,23 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         }
         remove(id);
         historyCollection.deleteMany(historyRowsOf(id));
+    }
+
+    /**
+     * Checks the current collection on the primary, then removes the history rows.
+     * Two steps without a transaction: see
+     * {@link IResourceStorage#removeHistoryIfNoCurrentVersion}.
+     */
+    @Override
+    public boolean removeHistoryIfNoCurrentVersion(String id) {
+        if (!isStorableId(id)) {
+            return true;
+        }
+        if (primaryReads().getCurrentVersion(id) != -1) {
+            return false;
+        }
+        historyCollection.deleteMany(historyRowsOf(id));
+        return true;
     }
 
     @Override

@@ -10,11 +10,15 @@ import ai.labs.eddi.engine.schedule.ScheduleOwnerScope;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.engine.schedule.mongo.MongoScheduleStore;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import org.junit.jupiter.api.*;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -120,6 +124,92 @@ class MongoScheduleStoreTest extends MongoTestBase {
             store.updateSchedule(id, body);
 
             assertTrue(store.readSchedule(id).isEnabled());
+        }
+
+        @Test
+        @DisplayName("update — a stored origin taint survives a clean write from a copy read before it was set")
+        void updateKeepsStoredTurnOrigin() throws Exception {
+            String id = store.createSchedule(newSchedule("Taint", "agent-1"));
+            var staleCopy = store.readSchedule(id);
+
+            // A tainted turn's edit lands (stored as a caller sent it: not canonical) ...
+            var tainted = store.readSchedule(id);
+            tainted.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, " Email ")));
+            store.updateSchedule(id, tainted);
+            // ... then a clean edit of the copy read before it.
+            staleCopy.setName("Edited");
+            staleCopy.setMetadata(new HashMap<>(Map.of("note", "clean")));
+            store.updateSchedule(id, staleCopy);
+
+            var found = store.readSchedule(id);
+            assertEquals("Edited", found.getName(), "the edit itself lands");
+            assertEquals("clean", found.getMetadata().get("note"));
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(found.getMetadata()), "the taint is sticky");
+
+            // A copy that carries no metadata at all keeps it too.
+            staleCopy.setMetadata(null);
+            store.updateSchedule(id, staleCopy);
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()));
+        }
+
+        @Test
+        @DisplayName("update — a clean schedule's clean write stays clean")
+        void updateOfCleanScheduleStaysClean() throws Exception {
+            String id = store.createSchedule(newSchedule("Taint", "agent-1"));
+            var body = store.readSchedule(id);
+            body.setMetadata(new HashMap<>(Map.of("note", "x")));
+            store.updateSchedule(id, body);
+
+            var found = store.readSchedule(id);
+            assertNull(TurnOrigin.fromMetadata(found.getMetadata()));
+            assertEquals("x", found.getMetadata().get("note"));
+        }
+
+        @Test
+        @DisplayName("setTurnOrigin — stamps the origin alone: an edit committed after the stamping path read the schedule survives")
+        void setTurnOriginKeepsAConcurrentEdit() throws Exception {
+            var created = newSchedule("Taint", "agent-1");
+            created.setMetadata(new HashMap<>(Map.of("note", "kept")));
+            String id = store.createSchedule(created);
+            // The retry/enable/dismiss path reads the schedule to decide whether to stamp
+            // ...
+            var readByStampingPath = store.readSchedule(id);
+            // ... a configuration edit lands in between ...
+            var edit = store.readSchedule(id);
+            edit.setName("Edited");
+            edit.setMessage("edited message");
+            edit.setCronExpression("0 30 * * * ?");
+            store.updateSchedule(id, edit);
+            // ... and the stamp follows.
+            assertNull(TurnOrigin.fromMetadata(readByStampingPath.getMetadata()));
+            store.setTurnOrigin(id, TurnOrigin.EMAIL);
+
+            var found = store.readSchedule(id);
+            assertEquals("Edited", found.getName(), "the edit is not reverted");
+            assertEquals("edited message", found.getMessage());
+            assertEquals("0 30 * * * ?", found.getCronExpression());
+            assertEquals("kept", found.getMetadata().get("note"), "other metadata stays");
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(found.getMetadata()));
+        }
+
+        @Test
+        @DisplayName("setTurnOrigin — a schedule stored without metadata gets one holding the origin; a null origin writes nothing")
+        void setTurnOriginWithoutMetadata() throws Exception {
+            var created = newSchedule("Taint", "agent-1");
+            created.setMetadata(null);
+            String id = store.createSchedule(created);
+
+            store.setTurnOrigin(id, null);
+            assertNull(TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()));
+
+            store.setTurnOrigin(id, TurnOrigin.EMAIL);
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()));
+        }
+
+        @Test
+        @DisplayName("setTurnOrigin non-existent — throws ResourceNotFoundException")
+        void setTurnOriginNotFound() {
+            assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.setTurnOrigin("ghost", TurnOrigin.EMAIL));
         }
 
         @Test
@@ -673,6 +763,68 @@ class MongoScheduleStoreTest extends MongoTestBase {
             assertThrows(IResourceStore.ResourceNotFoundException.class,
                     () -> store.setScheduleEnabled("ghost", true, Instant.now()));
         }
+
+        @Test
+        @DisplayName("setScheduleEnabled true (the deploy hook) — a row a fire holds keeps its claim, so that fire can still complete it")
+        void enableKeepsRunningFiresClaim() throws Exception {
+            var cfg = newSchedule("Running", "a");
+            cfg.setEnabled(true);
+            Instant due = Instant.now().minusSeconds(60);
+            cfg.setNextFire(due);
+            String id = store.createSchedule(cfg);
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
+            String fireId = store.readSchedule(id).getFireId();
+            assertTrue(store.recordOccurrenceConversation(id, id + "@1000", "conv-1", null, fireId));
+
+            // The agent is undeployed and deployed again while the fire runs.
+            store.setScheduleEnabled(id, false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+            store.setScheduleEnabled(id, true, Instant.now().plusSeconds(3600));
+
+            var read = store.readSchedule(id);
+            assertTrue(read.isEnabled());
+            assertNull(read.getDisabledReason());
+            assertEquals(FireStatus.CLAIMED, read.getFireStatus(), "a PENDING row would be claimed a second time while the fire runs");
+            assertEquals(fireId, read.getFireId());
+            assertEquals(due.toEpochMilli(), read.getNextFire().toEpochMilli(), "the running fire sets the next fire when it ends");
+            assertEquals(id + "@1000", read.getOccurrenceRunId(), "the running fire's retries still need its occurrence");
+            assertEquals("conv-1", read.getOccurrenceConversationId());
+            assertFalse(store.tryClaim(id, "node-2", Instant.now(), Duration.ofMinutes(5)).isPresent());
+
+            Instant next = Instant.now().plusSeconds(7200);
+            store.markCompleted(id, fireId, next);
+            assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus(), "the fire's own completion still matches its claim");
+            assertEquals(next.toEpochMilli(), store.readSchedule(id).getNextFire().toEpochMilli());
+        }
+
+        @Test
+        @DisplayName("setScheduleEnabled true — a failed row is still reset to PENDING")
+        void enableResetsFailedRow() throws Exception {
+            var cfg = newSchedule("Failed", "a");
+            cfg.setEnabled(true);
+            cfg.setNextFire(Instant.now().minusSeconds(60));
+            String id = store.createSchedule(cfg);
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
+            store.markFailed(id, Instant.now().plusSeconds(600));
+            store.setScheduleEnabled(id, false, null);
+
+            store.setScheduleEnabled(id, true, null);
+
+            var read = store.readSchedule(id);
+            assertEquals(FireStatus.PENDING, read.getFireStatus());
+            assertEquals(0, read.getFailCount());
+            assertNull(read.getNextRetryAt());
+        }
+
+        @Test
+        @DisplayName("readSchedulesByAgentId(agentId) — returns every row of the agent, also beyond 500")
+        void readsEveryScheduleOfAnAgent() throws Exception {
+            for (int i = 0; i < 510; i++) {
+                store.createSchedule(newSchedule("bulk-" + i, "busy-agent"));
+            }
+            store.createSchedule(newSchedule("other", "other-agent"));
+
+            assertEquals(510, store.readSchedulesByAgentId("busy-agent").size());
+        }
     }
 
     // ─── Fire Logs ──────────────────────────────────────────────
@@ -843,6 +995,190 @@ class MongoScheduleStoreTest extends MongoTestBase {
     }
 
     // ─── Helpers ────────────────────────────────────────────────
+
+    // ─── An edit during a run, and the run's resolution ──────────
+
+    @Nested
+    @DisplayName("Edit during a run")
+    class EditDuringARun {
+
+        /** A due row, claimed: the fire is in flight. Returns its fireId. */
+        private String claimed(String id, Instant claimAt) throws Exception {
+            assertTrue(store.tryClaim(id, "node-1", claimAt, Duration.ofMinutes(5)).isPresent());
+            return IScheduleStore.fireIdOf(id, claimAt);
+        }
+
+        private String dueSchedule(String name) throws Exception {
+            var cfg = newSchedule(name, "a");
+            cfg.setEnabled(true);
+            cfg.setFireStatus(FireStatus.PENDING);
+            cfg.setNextFire(Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS));
+            cfg.setMessage("original");
+            return store.createSchedule(cfg);
+        }
+
+        @Test
+        @DisplayName("update of a claimed row — the configuration lands, the run's due time stays, in one write")
+        void updateOfAClaimedRowKeepsTheDueTime() throws Exception {
+            String id = dueSchedule("claimed-edit");
+            Instant due = store.readSchedule(id).getNextFire();
+            claimed(id, Instant.now());
+
+            var body = store.readSchedule(id);
+            body.setMessage("edited");
+            body.setCronExpression("*/5 * * * *");
+            body.setNextFire(Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MILLIS));
+            store.updateSchedule(id, body);
+
+            var found = store.readSchedule(id);
+            assertEquals("edited", found.getMessage());
+            assertEquals("*/5 * * * *", found.getCronExpression());
+            assertEquals(due, found.getNextFire(), "the due time names the run in flight");
+            assertEquals(FireStatus.CLAIMED, found.getFireStatus());
+        }
+
+        /**
+         * The interleaving: the editor reads the row CLAIMED, the fire completes and
+         * re-arms it, and only then does the edit land. The store judges the status at
+         * the write - PENDING by then - and takes the edit's own due time. (The REST
+         * layer used to write the due time it had read, which re-armed the completed
+         * occurrence.)
+         */
+        @Test
+        @DisplayName("update after the run completed between the editor's read and write — the edit's due time applies")
+        void updateAfterACompletionInBetweenTakesTheEditsDueTime() throws Exception {
+            String id = dueSchedule("completed-between");
+            Instant due = store.readSchedule(id).getNextFire();
+            String fireId = claimed(id, Instant.now());
+            var snapshot = store.readSchedule(id);
+            assertEquals(FireStatus.CLAIMED, snapshot.getFireStatus());
+
+            Instant rearmed = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
+            store.markCompleted(id, fireId, rearmed);
+            Instant edited = Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.MILLIS);
+            snapshot.setNextFire(edited);
+            snapshot.setMessage("edited");
+            store.updateSchedule(id, snapshot);
+
+            var found = store.readSchedule(id);
+            assertEquals(edited, found.getNextFire(), "the edit's time, never the completed occurrence's");
+            assertNotEquals(due, found.getNextFire());
+            assertEquals("edited", found.getMessage());
+        }
+
+        @Test
+        @DisplayName("update — metadata is replaced, not merged, and '$' values are stored as they are")
+        void updateReplacesMetadataAndKeepsDollarValues() throws Exception {
+            var cfg = newSchedule("literal", "a");
+            cfg.setMetadata(Map.of("a", "1", "b", "2"));
+            String id = store.createSchedule(cfg);
+
+            var body = store.readSchedule(id);
+            body.setMetadata(Map.of("a", "9"));
+            body.setMessage("$name");
+            body.setName("$message");
+            store.updateSchedule(id, body);
+
+            var found = store.readSchedule(id);
+            assertEquals(Map.of("a", "9"), found.getMetadata());
+            assertEquals("$name", found.getMessage());
+            assertEquals("$message", found.getName());
+        }
+
+        /**
+         * The completion re-arms from the stored timing, conditionally: a timing edited
+         * since the completion read it makes the write match nothing, and the row stays
+         * claimed for the completion to read again.
+         */
+        @Test
+        @DisplayName("completeIfTimingUnchanged — misses on an edited timing, writes on the current one")
+        void completeIfTimingUnchanged() throws Exception {
+            String id = dueSchedule("complete-timing");
+            String fireId = claimed(id, Instant.now());
+            var read = store.readSchedule(id);
+            ScheduleTiming before = ScheduleTiming.of(read);
+
+            read.setCronExpression("*/5 * * * *");
+            store.updateSchedule(id, read);
+            Instant next = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MILLIS);
+
+            assertFalse(store.completeIfTimingUnchanged(id, fireId, next, null, before));
+            assertEquals(FireStatus.CLAIMED, store.readSchedule(id).getFireStatus(), "a miss writes nothing");
+
+            ScheduleTiming current = ScheduleTiming.of(store.readSchedule(id));
+            assertTrue(store.completeIfTimingUnchanged(id, fireId, next, null, current));
+            var found = store.readSchedule(id);
+            assertEquals(FireStatus.PENDING, found.getFireStatus());
+            assertEquals(next, found.getNextFire());
+            assertFalse(store.completeIfTimingUnchanged(id, fireId, next, null, current), "the claim is gone: fenced");
+        }
+
+        /**
+         * {@code /enable} ({@code enableIfTimingUnchanged}) releases a claim without
+         * clearing its fireId: a fire still running then (a manual "fire now" of a
+         * one-shot) must not undo the release with its late outcome, or a finished
+         * one-shot disables the schedule /enable just re-armed. A held claim's
+         * completion still lands. (The deploy hook's {@code setScheduleEnabled} keeps a
+         * running fire's claim instead: {@code enableKeepsRunningFiresClaim}.)
+         */
+        @Test
+        @DisplayName("outcome writes — only while the claim is still held, not after /enable released it")
+        void outcomeAfterEnableReleasedTheClaimWritesNothing() throws Exception {
+            String id = dueSchedule("released-by-enable");
+            String fireId = claimed(id, Instant.now());
+            ScheduleTiming timing = ScheduleTiming.of(store.readSchedule(id));
+            Instant rearmed = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
+
+            assertTrue(store.enableIfTimingUnchanged(id, rearmed, timing));
+            assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus(), "/enable releases the claim");
+            assertEquals(fireId, store.readSchedule(id).getFireId(), "the release leaves the fireId behind");
+
+            assertFalse(store.completeIfTimingUnchanged(id, fireId, null, null, timing));
+            store.markCompleted(id, fireId, null);
+            store.markFailed(id, fireId, Instant.now().plusSeconds(60));
+            store.markSkipped(id, fireId, Instant.now().plusSeconds(60));
+            store.markDeadLettered(id, fireId);
+            var found = store.readSchedule(id);
+            assertTrue(found.isEnabled(), "the late outcome must not disable the re-armed schedule");
+            assertEquals(FireStatus.PENDING, found.getFireStatus());
+            assertEquals(rearmed, found.getNextFire());
+            assertEquals(0, found.getFailCount());
+
+            // A held claim (here a manual fire's, the row not being due) is still resolved.
+            Instant at = Instant.now();
+            assertTrue(store.tryClaimAnyTime(id, "node-1", at, Duration.ofMinutes(5)).isPresent());
+            String next = IScheduleStore.fireIdOf(id, at);
+            store.markFailed(id, next, Instant.now().minusSeconds(1));
+            assertEquals(FireStatus.FAILED, store.readSchedule(id).getFireStatus());
+        }
+
+        @Test
+        @DisplayName("skip, dismiss and enable — conditional on the timing too")
+        void otherResolutionsAreConditionalOnTheTiming() throws Exception {
+            String id = dueSchedule("others");
+            String fireId = claimed(id, Instant.now());
+            ScheduleTiming current = ScheduleTiming.of(store.readSchedule(id));
+            ScheduleTiming stale = new ScheduleTiming(current.triggerType(), "1 1 1 1 *", current.heartbeatIntervalSeconds(),
+                    current.timeZone(), current.oneTimeAt());
+            Instant next = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MILLIS);
+
+            assertFalse(store.skipIfTimingUnchanged(id, fireId, next, stale));
+            assertTrue(store.skipIfTimingUnchanged(id, fireId, next, current));
+            assertEquals(next, store.readSchedule(id).getNextFire());
+
+            store.markDeadLettered(id, IScheduleStore.UNFENCED);
+            assertFalse(store.dismissDeadLetterIfTimingUnchanged(id, next, stale));
+            assertEquals(FireStatus.DEAD_LETTERED, store.readSchedule(id).getFireStatus());
+            assertTrue(store.dismissDeadLetterIfTimingUnchanged(id, next, current));
+            assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus());
+
+            store.setScheduleEnabled(id, false, null);
+            assertFalse(store.enableIfTimingUnchanged(id, next, stale));
+            assertFalse(store.readSchedule(id).isEnabled());
+            assertTrue(store.enableIfTimingUnchanged(id, next, current));
+            assertTrue(store.readSchedule(id).isEnabled());
+        }
+    }
 
     private static ScheduleConfiguration newSchedule(String name, String agentId) {
         var cfg = new ScheduleConfiguration();

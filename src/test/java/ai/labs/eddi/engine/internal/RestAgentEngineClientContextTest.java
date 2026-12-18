@@ -90,7 +90,7 @@ class RestAgentEngineClientContextTest {
         return context;
     }
 
-    private static void assertOnlyOrdinaryKeysRemain(Map<String, Context> forwarded) {
+    private static void assertOnlyOrdinaryKeysRemain(Map<String, Context> forwarded) throws Exception {
         assertEquals(Map.of("language", "en"), Map.of("language", forwarded.get("language").getValue()));
         assertEquals(1, forwarded.size(), "only the ordinary key may reach the engine, got " + forwarded.keySet());
     }
@@ -151,7 +151,7 @@ class RestAgentEngineClientContextTest {
         return context;
     }
 
-    private static void assertInvalidContext(BadRequestException e) {
+    private static void assertInvalidContext(BadRequestException e) throws Exception {
         assertEquals(400, e.getResponse().getStatus());
         var body = (Map<?, ?>) e.getResponse().getEntity();
         var error = (TurnError) body.get("error");

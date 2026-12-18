@@ -74,6 +74,7 @@ class ArtifactToolsTest {
             c.setHistory(new ArrayList<>(a.getHistory()));
             c.setCreatedAt(a.getCreatedAt());
             c.setUpdatedAt(a.getUpdatedAt());
+            c.setCarriedFromGroupConversationId(a.getCarriedFromGroupConversationId());
             return c;
         }
 
@@ -213,6 +214,32 @@ class ArtifactToolsTest {
         assertFalse(reply.startsWith("Created"), reply);
         assertTrue(reply.contains("limit"), reply);
         assertEquals(2, store.listByGroupConversationId(GC_ID).size());
+    }
+
+    @Test
+    @DisplayName("artifacts carried up from a closed nested child do not use up the members' own creation quota")
+    void create_countCap_ignoresCarriedArtifacts() throws Exception {
+        for (String name : List.of("child-one", "child-two")) {
+            var carried = new SharedArtifact();
+            carried.setGroupConversationId(GC_ID);
+            carried.setCarriedFromGroupConversationId("child-gc");
+            carried.setName(name);
+            carried.setType(SharedArtifact.ArtifactType.TEXT);
+            carried.setContent("from the sub-group");
+            carried.setVersion(1);
+            store.create(carried);
+        }
+        var tools = tools(new ArtifactConfig(true, 2, List.of()));
+
+        String first = tools.createArtifact("one", "text", "1");
+        String second = tools.createArtifact("two", "text", "2");
+        String third = tools.createArtifact("three", "text", "3");
+
+        assertTrue(first.startsWith("Created"), first);
+        assertTrue(second.startsWith("Created"), second);
+        assertFalse(third.startsWith("Created"), "the cap still holds for the members' own artifacts: " + third);
+        assertTrue(third.contains("2 artifacts"), third);
+        assertEquals(4, store.listByGroupConversationId(GC_ID).size());
     }
 
     @Test

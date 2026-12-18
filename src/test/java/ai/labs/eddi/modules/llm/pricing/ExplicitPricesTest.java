@@ -123,8 +123,8 @@ class ExplicitPricesTest {
         ModelPriceResolver.price(PriceOverride.of(1.0, 1.0), usage("openai", "gpt-4o"), CATALOG);
 
         assertEquals(0.0, hosted.usd(), 1e-12);
-        assertEquals(1.0, registry.counter(ExplicitPrices.ZERO_PRICED_CALLS, "provider", "openai").count());
-        assertEquals(0.0, registry.counter(ExplicitPrices.ZERO_PRICED_CALLS, "provider", "ollama").count());
+        assertEquals(1.0, registry.counter(ExplicitPrices.ZERO_PRICED_EVALUATIONS, "provider", "openai").count());
+        assertEquals(0.0, registry.counter(ExplicitPrices.ZERO_PRICED_EVALUATIONS, "provider", "ollama").count());
     }
 
     @Test
@@ -146,8 +146,8 @@ class ExplicitPricesTest {
         ModelPriceResolver.price(PriceOverride.of(0.0, 0.0), Map.of("inputTokens", 5L, "outputTokens", 5L, "pricingModel", "made-up-{x}/m"), CATALOG);
         ModelPriceResolver.price(PriceOverride.of(0.0, 0.0), Map.of("inputTokens", 5L, "outputTokens", 5L, "pricingModel", "xai/grok"), CATALOG);
 
-        assertEquals(1.0, registry.counter(ExplicitPrices.ZERO_PRICED_CALLS, "provider", "other").count());
-        assertEquals(1.0, registry.counter(ExplicitPrices.ZERO_PRICED_CALLS, "provider", "xai").count());
+        assertEquals(1.0, registry.counter(ExplicitPrices.ZERO_PRICED_EVALUATIONS, "provider", "other").count());
+        assertEquals(1.0, registry.counter(ExplicitPrices.ZERO_PRICED_EVALUATIONS, "provider", "xai").count());
     }
 
     @Test

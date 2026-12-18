@@ -93,6 +93,23 @@ prompt keeps `main`'s condensed text plus a short Graph paragraph (symptoms, cau
 Full Metrics dashboard's Graph panels were renumbered (485, 486: `main` had taken 469 and 470) and placed below
 `main`'s new A2A panel; the split copies follow `main`'s new `indent=0` format.
 
+### Merged with `main` again (2026-12-18)
+
+`main` had moved 89 commits, among them the email channel's thread audience (`replyAudience: thread`: a reply goes
+to its envelope — the sender, then allowed `Cc` recipients), an `INCOMPLETE` mailbox category, password-login
+uniqueness, a three-part Kubernetes dashboard split and a Teams prompt paragraph. Resolved so that both stand: the
+router now forwards the envelope (list) forms of `send` and `sendMail` too — their defaults allow one recipient and
+cannot sign, so every thread reply, IMAP's included, would have been refused through the router; the Graph transport
+sends to an envelope and checks that the MIME's `To`, `Cc` and `Bcc` name exactly its addresses, each once (Graph
+delivers to the MIME headers); `GONE` sits beside `INCOMPLETE`; mailbox uniqueness keeps both the Graph mailbox set and
+`main`'s same-login check; the Manager's Sending section hides the relay and S/MIME for Graph. `main`'s
+resolution-time agent grants (#1179) made the resolver name its caller: a per-user Graph call now carries the agent
+whose turn it is (`GraphCall.agentId`) and resolves its connection for that agent (`SecretAccess.agent`), so the
+secret's `allowedAgents` must name it; app-only calls stay on `resolveService`, which resolves as the channel
+integration (outside agent grants). Operator revision 130
+(129 is claimed by another branch). The prompt lineage keeps every line of `main`'s list and adds this branch's,
+plus the lines of the commits this shallow clone can render; dashboard panels 501 and 502.
+
 ### Not verified (no Exchange Online tenant was available)
 
 Designed defensively and covered by unit tests over response shapes written from the Microsoft Learn pages, **not**

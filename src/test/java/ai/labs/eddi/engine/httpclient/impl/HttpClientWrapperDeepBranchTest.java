@@ -7,7 +7,7 @@ package ai.labs.eddi.engine.httpclient.impl;
 import ai.labs.eddi.engine.httpclient.IHttpClient;
 import ai.labs.eddi.engine.httpclient.IRequest;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.impl.headers.HeadersMultiMap;
+import io.vertx.core.http.HttpHeaders;
 import io.vertx.ext.web.client.HttpRequest;
 import io.vertx.ext.web.client.WebClientSession;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,7 +58,7 @@ class HttpClientWrapperDeepBranchTest {
         when(mockVertxRequest.addQueryParam(anyString(), anyString())).thenReturn(mockVertxRequest);
         when(mockVertxRequest.basicAuthentication(anyString(), anyString())).thenReturn(mockVertxRequest);
         when(mockVertxRequest.timeout(anyLong())).thenReturn(mockVertxRequest);
-        var headers = HeadersMultiMap.httpHeaders();
+        var headers = HttpHeaders.headers();
         when(mockVertxRequest.headers()).thenReturn(headers);
         when(webClient.requestAbs(any(), anyString())).thenReturn(mockVertxRequest);
 
@@ -172,7 +172,7 @@ class HttpClientWrapperDeepBranchTest {
         @Test
         @DisplayName("converts MultiMap to Map<String, String>")
         void convertsHeaders() {
-            var multiMap = HeadersMultiMap.httpHeaders();
+            var multiMap = HttpHeaders.headers();
             multiMap.add("Content-Type", "application/json");
             multiMap.add("X-Custom", "value");
 
@@ -184,7 +184,7 @@ class HttpClientWrapperDeepBranchTest {
         @Test
         @DisplayName("empty MultiMap returns empty map")
         void emptyHeaders() {
-            var multiMap = HeadersMultiMap.httpHeaders();
+            var multiMap = HttpHeaders.headers();
             Map<String, String> result = HttpClientWrapper.convertHeaderToMap(multiMap);
             assertTrue(result.isEmpty());
         }
@@ -237,7 +237,7 @@ class HttpClientWrapperDeepBranchTest {
         void encodingOnlyNoContentType() {
             reset(mockVertxRequest);
             when(mockVertxRequest.putHeader(anyString(), anyString())).thenReturn(mockVertxRequest);
-            var headers = HeadersMultiMap.httpHeaders();
+            var headers = HttpHeaders.headers();
             when(mockVertxRequest.headers()).thenReturn(headers);
             when(webClient.requestAbs(any(), anyString())).thenReturn(mockVertxRequest);
 

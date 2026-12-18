@@ -108,8 +108,9 @@ final class CascadeConfigValidator {
             warn(taskId, "acceptanceCriterion is set but there is no judgeModel with a 'type' — only the judge reads it, so it has no effect");
         }
 
-        // Cross-provider credentials: a step of another provider type never inherits
-        // the task's apiKey, endpoint or headers (CascadeCredentialPolicy), so one
+        // Cross-provider credentials: a step of another provider type, or of the
+        // task's type with an endpoint of its own, never inherits the task's apiKey,
+        // endpoint or headers (CascadeCredentialPolicy), so one
         // that would have relied on it must bring its own. A hard error — the old
         // behaviour released one vendor's secret to another vendor's host. The judge
         // never inherited the task's parameters.
@@ -128,7 +129,7 @@ final class CascadeConfigValidator {
         if (convertToObject && EvaluationStrategy.fromConfigOrDefault(evalStrategy) == EvaluationStrategy.STRUCTURED_OUTPUT) {
             LOGGER.warnf("LLM task '%s': convertToObject=true is incompatible with the structured_output confidence wrapper — "
                     + "the cascade will use %s for confidence evaluation instead.", taskId,
-                    cascade.getJudgeModel() != null ? "judge_model" : "heuristic");
+                    cascade.getJudgeModel() != null && !isBlank(cascade.getJudgeModel().getType()) ? "judge_model" : "heuristic");
         }
 
         // Ceilings + pricing are NEW fields — no stored config predating this release

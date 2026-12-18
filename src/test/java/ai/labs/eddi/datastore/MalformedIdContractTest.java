@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import jakarta.enterprise.inject.Instance;
@@ -143,6 +144,7 @@ class MalformedIdContractTest {
         private final MongoCollection<ConversationMemorySnapshot> snapshots = mock(MongoCollection.class);
 
         Mongo() {
+            when(database.withReadPreference(ReadPreference.primary())).thenReturn(database);
             when(database.getCollection(anyString())).thenReturn(collection);
             when(database.getCollection("conversationmemories", Document.class)).thenReturn(collection);
             when(database.getCollection("conversationmemories", ConversationMemorySnapshot.class)).thenReturn(snapshots);

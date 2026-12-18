@@ -7,11 +7,14 @@ package ai.labs.eddi.modules.llm.tools;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.SharePolicy;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -23,6 +26,10 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -44,6 +51,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -148,6 +156,35 @@ class ConverseWithAgentToolAttachmentsTest {
         assertTrue(store.isGranted(REPORT, STARTED));
         assertEquals(1, store.grantCount(REPORT));
         assertEquals(0, store.grantCount(NOTES));
+    }
+
+    @Test
+    @DisplayName("a chapter reaches the delegate as the sender's pages, and the grant is on the whole file")
+    void aChapterReachesTheDelegateAsItsPages() throws Exception {
+        String book = "2123456789abcdef01234567";
+        store.put(book, "book.pdf", "application/pdf", PdfFixtures.outlined(4, 3), CALLER);
+        var structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
+        DocumentUnit u3 = structure.manifest(book, CALLER, SplitConfig.defaults()).units().stream().filter(u -> u.id().equals("u3"))
+                .findFirst().orElseThrow();
+        var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null, structure), store, policy(5, 0));
+        var tool = new ConverseWithAgentAndFilesTool(
+                new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0, null, null, TurnCounter.local(), binding));
+
+        String result = tool.converseWithAgent("agent-b", "summarise chapter 3", null, List.of("book.pdf#u3"));
+
+        assertTrue(result.startsWith("📎 Shared with the agent: book.pdf — u3, p."), result);
+        Map<String, Object> value = attachmentValue(sentInput(), 0);
+        assertEquals(book, value.get(AttachmentContextExtractor.FIELD_STORAGE_REF));
+        assertEquals(u3.firstPage() + "-" + u3.lastPage(), value.get(AttachmentContextExtractor.FIELD_PAGES));
+        assertEquals("u3", value.get(AttachmentContextExtractor.FIELD_UNIT));
+        assertEquals(SplitConfig.defaults().hash(), value.get(AttachmentContextExtractor.FIELD_SPLIT));
+        // No part label as a file name: the delegate's intake takes the stored name,
+        // the one its readAttachment and share listing know.
+        assertNull(value.get("fileName"), value.toString());
+        // The delegate's intake reads the same pages back.
+        List<Attachment> parsed = AttachmentContextExtractor.extractAttachments(sentInput().getContext());
+        assertEquals(u3.firstPage() + "-" + u3.lastPage(), AttachmentSelector.fromAttachment(parsed.get(0)).pages());
+        assertTrue(store.isGranted(book, STARTED), "a part is a read grant on the whole file");
     }
 
     @Test
@@ -268,9 +305,42 @@ class ConverseWithAgentToolAttachmentsTest {
     }
 
     @Test
-    @DisplayName("a file whose input was refused earlier in this same step is not shareable")
+    @DisplayName("a file whose input was blocked earlier in this same step is not shareable")
     void fileWithheldInTheCurrentStepIsNotShareable() throws Exception {
-        // An earlier LLM task of this turn refused the input; a later one delegates.
+        // An earlier LLM task of this turn blocked the input; a later one delegates.
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_GUARDRAIL_PREFIX + "input:pii",
+                List.of(Map.of("phase", "input", "type", "pii", "action", "block"))));
+
+        String result = tool().converseWithAgent("agent-b", "hi", null, List.of("report.pdf"));
+
+        verify(store, never()).grantAccess(eq(REPORT), any());
+        assertTrue(result.startsWith("⚠️ Not shared: report.pdf (not found)."), result);
+    }
+
+    @Test
+    @DisplayName("a file of this step whose input was only redacted stays shareable: the model was given it")
+    void fileOfARedactedCurrentStepIsShareable() throws Exception {
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        // The flag a redaction sets too, and its audit record: no block.
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_GUARDRAIL_PREFIX + "input:pii",
+                List.of(Map.of("phase", "input", "type", "pii", "action", "redact", "taskId", "t"))));
+
+        String result = tool().converseWithAgent("agent-b", "hi", null, List.of("report.pdf"));
+
+        verify(store).grantAccess(eq(REPORT), any());
+        assertTrue(result.startsWith("📎 Shared with the agent: report.pdf."), result);
+    }
+
+    @Test
+    @DisplayName("a file of this step whose input was withheld without being screened is not shareable")
+    void fileOfAnUnscreenedCurrentStepIsNotShareable() throws Exception {
+        // An earlier LLM task of this turn was refused its spend: it flagged the input
+        // as withheld and screened nothing, so no guardrail record stands beside it.
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
                 List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
@@ -279,6 +349,56 @@ class ConverseWithAgentToolAttachmentsTest {
 
         verify(store, never()).grantAccess(eq(REPORT), any());
         assertTrue(result.startsWith("⚠️ Not shared: report.pdf (not found)."), result);
+    }
+
+    @Test
+    @DisplayName("a file withheld on an earlier turn stays withheld when this turn names a part of it")
+    void fileWithheldEarlierStaysWithheldWhenThisTurnNamesItAgain() throws Exception {
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+        memory.startNextStep();
+        Attachment part = new Attachment("application/pdf", "report.pdf", 1_000, REPORT);
+        part.getMetadata().putAll(new AttachmentSelector(REPORT, "1-2", null, null).toMetadata());
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(part)));
+
+        String result = tool().converseWithAgent("agent-b", "hi", null, List.of("report.pdf"));
+
+        verify(store, never()).grantAccess(eq(REPORT), any());
+        assertTrue(result.startsWith("⚠️ Not shared: report.pdf (not found)."), result);
+    }
+
+    @Test
+    @DisplayName("a busy delegate: the result says the shared files did not reach it, so the model names them again")
+    void undeliveredShareSaysSo() throws Exception {
+        doAnswer(invocation -> {
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onSkipped(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String result = tool().converseWithAgent("agent-b", "please summarise", null, List.of("report.pdf"));
+
+        assertTrue(result.startsWith("📎 Shared with the agent: report.pdf."), result);
+        assertTrue(result.contains("is busy processing another turn"), result);
+        assertTrue(result.endsWith("did not reach the agent: name them again in attachments when you retry."), result);
+    }
+
+    @Test
+    @DisplayName("a delegate that paused before the message's turn came up: the result says the shared files did not reach it")
+    void undeliveredShareToAPausedDelegateSaysSo() throws Exception {
+        doAnswer(invocation -> {
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            var paused = new SimpleConversationMemorySnapshot();
+            paused.setConversationState(ConversationState.AWAITING_HUMAN);
+            handler.onSkipped(paused);
+            return null;
+        }).when(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String result = tool().converseWithAgent("agent-b", "please summarise", null, List.of("report.pdf"));
+
+        assertTrue(result.startsWith("📎 Shared with the agent: report.pdf."), result);
+        assertTrue(result.endsWith("did not reach the agent: name them again in attachments when you retry."), result);
     }
 
     @Test

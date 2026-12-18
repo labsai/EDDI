@@ -25,11 +25,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -148,6 +150,36 @@ class OpenApiSpecFetcherTest {
 
         assertTrue(e.getMessage().contains("no longer passes"), e.getMessage());
         assertEquals(2, calls.get(), "checked before sending and again once the response arrived");
+    }
+
+    @Test
+    @DisplayName("a hop gate sees every request URL before it is sent: a refused redirect target is never contacted")
+    void hopGateRefusesARedirectTargetBeforeItIsRequested() {
+        List<String> gated = new CopyOnWriteArrayList<>();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> fetcher(OutboundTargetPolicy.permissive()).fetchSpec(origin + "/moved", url -> {
+            gated.add(url);
+            if (url.endsWith("/openapi.json")) {
+                throw new IllegalArgumentException("refused by the publisher rule");
+            }
+        }));
+
+        assertTrue(e.getMessage().contains("refused by the publisher rule"), e.getMessage());
+        assertEquals(List.of(origin + "/moved", origin + "/openapi.json"), gated);
+        assertEquals(List.of("/moved"), requests, "the redirect target was refused before any request reached it");
+    }
+
+    @Test
+    @DisplayName("the fetch records whether the starting URL was internal when it was requested, for the same origin only")
+    void fetchRecordsTheInternalClassification() {
+        OutboundTargetPolicy policy = mock(OutboundTargetPolicy.class);
+        doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(policy)
+                .validatePublisherChosenUrl(anyString());
+
+        assertTrue(fetcher(policy).fetchSpec(origin + "/openapi.json").internal());
+        // a policy that accepts the publisher-chosen URL: public, no exemption to
+        // record
+        assertFalse(fetcher(mock(OutboundTargetPolicy.class)).fetchSpec(origin + "/openapi.json").internal());
     }
 
     @Test

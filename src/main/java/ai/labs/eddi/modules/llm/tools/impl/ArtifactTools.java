@@ -54,7 +54,7 @@ public class ArtifactTools {
 
     private static final Logger LOGGER = Logger.getLogger(ArtifactTools.class);
 
-    static final int MAX_NAME_LENGTH = 200;
+    static final int MAX_NAME_LENGTH = SharedArtifact.MAX_NAME_LENGTH;
 
     private final LiveDiscussionRegistry registry;
     private final String groupConversationId;
@@ -114,9 +114,13 @@ public class ArtifactTools {
                 return "An artifact named \"%s\" already exists. Read it with readArtifact and use proposeArtifactUpdate to change it."
                         .formatted(trimmedName);
             }
-            if (existing.size() >= config.maxArtifactsPerDiscussion()) {
+            // Artifacts carried up from a closed nested child are not this
+            // discussion's creations: counting them would let one sub-group's output
+            // use up the quota its own members were given.
+            long ownArtifacts = existing.stream().filter(a -> !a.carried()).count();
+            if (ownArtifacts >= config.maxArtifactsPerDiscussion()) {
                 return "This discussion already has %d artifacts, which is the limit. Update an existing one instead of creating more."
-                        .formatted(existing.size());
+                        .formatted(ownArtifacts);
             }
 
             var artifact = new SharedArtifact();

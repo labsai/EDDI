@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
 import ai.labs.eddi.engine.httpclient.outbound.Profile;
 import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
+import ai.labs.eddi.secrets.SecretAccess;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
@@ -357,7 +358,7 @@ public class GraphClient {
         try {
             ConnectionResolver resolver = connectionResolver.get();
             return call.perUser()
-                    ? resolver.resolve(call.reference(), target, call.principal())
+                    ? resolver.resolve(call.reference(), target, call.principal(), SecretAccess.agent(call.agentId()))
                     : resolver.resolveService(call.reference(), target, SERVICE_AUTH_TYPES);
         } catch (ConnectionException e) {
             count(call, "credential");

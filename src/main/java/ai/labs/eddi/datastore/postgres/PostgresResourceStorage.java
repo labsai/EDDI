@@ -382,21 +382,29 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     }
 
     @Override
-    public boolean setNumberField(String id, String fieldName, long value) {
+    public boolean raiseNumberField(String id, String fieldName, long value) {
         checkNotNull(id, "id");
         IResourceStorage.requireTopLevelFieldName(fieldName);
         if (!PostgresIds.isStorableId(id)) {
             return false;
         }
         // One UPDATE on the live row: jsonb_set rewrites only this key, the version
-        // and every other field stay as they are.
-        String sql = "UPDATE resources SET data = jsonb_set(data, ?::text[], to_jsonb(?::bigint)) "
-                + "WHERE id = ?::uuid AND collection_name = ?";
+        // and every other field stay as they are; a larger stored number is kept.
+        // The numeric cast sits in a WHEN that the type check before it guards:
+        // CASE evaluates its branches in order, so a non-number is never cast.
+        String raised = "jsonb_set(data, ?::text[], to_jsonb(?::bigint))";
+        String sql = "UPDATE resources SET data = CASE WHEN jsonb_typeof(data -> ?) IS DISTINCT FROM 'number' THEN " + raised
+                + " WHEN (data ->> ?)::numeric > ? THEN data ELSE " + raised + " END WHERE id = ?::uuid AND collection_name = ?";
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, "{" + fieldName + "}");
-            ps.setLong(2, value);
-            ps.setString(3, id);
-            ps.setString(4, collectionName);
+            ps.setString(1, fieldName);
+            ps.setString(2, "{" + fieldName + "}");
+            ps.setLong(3, value);
+            ps.setString(4, fieldName);
+            ps.setLong(5, value);
+            ps.setString(6, "{" + fieldName + "}");
+            ps.setLong(7, value);
+            ps.setString(8, id);
+            ps.setString(9, collectionName);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set field " + fieldName, e);
@@ -848,6 +856,36 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to permanently remove resource", e);
+        }
+    }
+
+    /**
+     * One statement: the history rows go only when no current row exists, and the
+     * same statement answers whether one existed. Its CTEs share one snapshot, so
+     * the answer is the very check the {@code DELETE} acted on — a separate read
+     * afterwards could see a current row removed meanwhile by another node and
+     * report history as gone that this statement kept.
+     */
+    @Override
+    public boolean removeHistoryIfNoCurrentVersion(String id) {
+        if (!PostgresIds.isStorableId(id)) {
+            return true;
+        }
+        String sql = "WITH current_row AS (SELECT EXISTS (SELECT 1 FROM resources WHERE id = ?::uuid AND collection_name = ?) AS present), "
+                + "removed AS (DELETE FROM resources_history WHERE id = ?::uuid AND collection_name = ? "
+                + "AND NOT (SELECT present FROM current_row) RETURNING 1) "
+                + "SELECT (SELECT present FROM current_row) AS present, (SELECT COUNT(*) FROM removed) AS removed";
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, id);
+            ps.setString(2, collectionName);
+            ps.setString(3, id);
+            ps.setString(4, collectionName);
+            try (ResultSet rs = ps.executeQuery()) {
+                // No current row: the history, if any, is gone — also when there was none.
+                return rs.next() && !rs.getBoolean("present");
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to remove the resource's history", e);
         }
     }
 

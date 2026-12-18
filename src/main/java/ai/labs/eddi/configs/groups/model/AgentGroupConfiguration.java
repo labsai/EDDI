@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.annotation.JsonCreator;
 
@@ -139,6 +140,96 @@ public class AgentGroupConfiguration {
 
     public void setTaskListConfig(GroupTaskConfig taskListConfig) {
         this.taskListConfig = taskListConfig;
+    }
+
+    /**
+     * A task source beside {@link #tasks} (WP 3.2): one task per chapter of the
+     * single stored PDF the discussion was started with, in document order, with no
+     * LLM planning. See {@link DocumentSplitConfig}.
+     * <p>
+     * <b>A switch, not a defaults block:</b> {@code null}, or a block whose
+     * {@code enabled} is not {@code true}, means the split does not run — no
+     * manifest is read, no task is filed and no estimate is made. A block that is
+     * present still supplies the group's split ({@code split}) to the file parts of
+     * configured {@link #tasks}.
+     *
+     * @since 6.7.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private DocumentSplitConfig documentSplit;
+
+    public DocumentSplitConfig getDocumentSplit() {
+        return documentSplit;
+    }
+
+    public void setDocumentSplit(DocumentSplitConfig documentSplit) {
+        this.documentSplit = documentSplit;
+    }
+
+    /**
+     * The {@code documentSplit} block (WP 3.2). Every field is boxed and nullable,
+     * like an agent's {@code documents} block: unset means the default, and a group
+     * that sets nothing saves byte-identical. The engine reads it through
+     * {@code EffectiveDocumentSplit.resolve}.
+     * <p>
+     * {@code null} or {@code enabled != true}: the split does not run (a switch,
+     * not a defaults block). Keys whose behaviour has not shipped yet —
+     * {@code assign: "BID"}, {@code merge.*}, {@code maxCostPerUnit},
+     * {@code onUnitFailure}, {@code retryOnOtherMember} — exist in the model so a
+     * client may send the full shape, but are refused at save until their package
+     * makes them available.
+     *
+     * @param enabled
+     *            {@code true} turns the split on; anything else leaves it off
+     * @param split
+     *            how the document is cut into chapters; unset values come from the
+     *            operator defaults ({@code eddi.documents.defaults.split.*}), else
+     *            AUTO / 10 pages / 12,000 tokens / 500 tokens / 40 chapters
+     * @param perUnitInstruction
+     *            the task description, an author-written template with exactly the
+     *            placeholders {@code {unit.title}}, {@code {unit.pages}} and
+     *            {@code {document.name}}; their values are data, never template
+     *            source
+     * @param assign
+     *            {@code ROUND_ROBIN} (default) or {@code ROLE:<name>}; {@code BID}
+     *            is not available yet
+     * @param maxUnitsPerMember
+     *            how many chapter tasks one member takes at most (default 6); more
+     *            chapters than the team can take are merged, never refused
+     * @param maxParallelUnits
+     *            how many members work on chapters at the same time (default 4)
+     * @param waitForStructure
+     *            whether to wait for a document's structure that is still being
+     *            computed (default {@code true}); today the structure is always
+     *            computed inline
+     * @param merge
+     *            how the results are merged (not available yet)
+     * @param maxCostPerUnit
+     *            dollar ceiling for one chapter (not available yet)
+     * @param onUnitFailure
+     *            {@code NOTE_GAP} or {@code FAIL} (not available yet)
+     * @param retryOnOtherMember
+     *            whether a failed chapter is retried once on another member (not
+     *            available yet)
+     * @since 6.7.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record DocumentSplitConfig(Boolean enabled, Split split, String perUnitInstruction, String assign, Integer maxUnitsPerMember,
+            Integer maxParallelUnits, Boolean waitForStructure, Merge merge, Double maxCostPerUnit, String onUnitFailure,
+            Boolean retryOnOtherMember) {
+
+        /**
+         * How the group's document is cut, with the same keys as an agent's
+         * {@code documents.split}.
+         */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public record Split(String strategy, Integer pagesPerUnit, Integer maxUnitTokens, Integer minUnitTokens, Integer maxUnits) {
+        }
+
+        /** How chapter results are merged (WP 3.3; not available yet). */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public record Merge(String strategy, Integer maxInputTokens) {
+        }
     }
 
     /**
@@ -1799,6 +1890,16 @@ public class AgentGroupConfiguration {
      *            subjects of tasks that must complete first
      * @param priority
      *            0 = highest
+     * @param assignmentMode
+     *            how the task finds its agent; {@code null} falls back to the group
+     *            default
+     * @param attachments
+     *            the parts of the discussion's files this task works on — each a
+     *            {@link TaskAttachmentRef}. Empty (the default, and what a stored
+     *            configuration without the key reads as): the task's member is
+     *            handed the discussion's files on its first turn, as before. Not
+     *            empty: the member's turn for this task carries exactly these parts
+     *            and not the discussion-wide set
      * @param createdByAgentId
      *            the agent whose text the task is, for a standing team's backlog
      *            task an agent filed (a handoff), or {@code null}. Set by the
@@ -1813,10 +1914,19 @@ public class AgentGroupConfiguration {
             List<String> dependsOn,
             int priority,
             AssignmentMode assignmentMode,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TaskAttachmentRef> attachments,
             @JsonIgnore String createdByAgentId) {
 
         public TaskDefinition(String subject, String description) {
             this(subject, description, "ALL", List.of(), 0);
+        }
+
+        /**
+         * The form that predates {@code attachments}: the task carries no file parts.
+         */
+        public TaskDefinition(String subject, String description, String assignToRole, List<String> dependsOn, int priority,
+                AssignmentMode assignmentMode, String createdByAgentId) {
+            this(subject, description, assignToRole, dependsOn, priority, assignmentMode, List.of(), createdByAgentId);
         }
 
         /** Backward-compatible constructor without {@code assignmentMode} (I18). */
@@ -1827,7 +1937,7 @@ public class AgentGroupConfiguration {
         /** A task of the configuration: no agent wrote it. */
         public TaskDefinition(String subject, String description, String assignToRole, List<String> dependsOn, int priority,
                 AssignmentMode assignmentMode) {
-            this(subject, description, assignToRole, dependsOn, priority, assignmentMode, null);
+            this(subject, description, assignToRole, dependsOn, priority, assignmentMode, List.of(), null);
         }
 
         public TaskDefinition {
@@ -1839,7 +1949,44 @@ public class AgentGroupConfiguration {
             if (assignToRole == null) {
                 assignToRole = "ALL";
             }
+            // Copied, not List.copyOf: a null entry is kept for the save-time
+            // validation to name, instead of failing deserialization with an NPE.
+            attachments = attachments == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(attachments));
         }
+    }
+
+    /**
+     * One part of the discussion's files that a pre-configured task works on (WP
+     * 3.1). The designer-facing form of a selector: a designer cannot know a
+     * storage reference, so the file is named by its position among the
+     * discussion's attachments and the engine resolves it when the task is created.
+     * <ul>
+     * <li><b>{@code attachmentIndex}</b> — required, 0-based: the position of the
+     * file among the attachments the discussion was started with, in the order they
+     * were sent. It must be a stored file (an uploaded or inline one); a hosted
+     * {@code url} attachment cannot be sent in parts.</li>
+     * <li><b>{@code pages}</b> — {@code "<from>-<to>"}, 1-based and inclusive, for
+     * example {@code "12-19"}. Authoritative.</li>
+     * <li><b>{@code unit}</b> — a chapter id such as {@code u3}, as the document's
+     * structure numbers it under the group's split (today: the deployment's default
+     * split). Resolved to pages when the task is created; the task keeps the
+     * pages.</li>
+     * </ul>
+     * Neither {@code unit} nor {@code pages}: the whole file. Both: they must name
+     * the same pages, or the task fails. A part of a file that is not a PDF, an
+     * index past the last attachment, an unknown unit or a page range outside the
+     * document fails the task with the reason, before any member turn — never a
+     * fallback to the whole file.
+     *
+     * @param attachmentIndex
+     *            0-based position among the discussion's attachments
+     * @param unit
+     *            chapter id ({@code u3}, {@code u3.1}), or {@code null}
+     * @param pages
+     *            page range {@code "<from>-<to>"}, or {@code null}
+     * @since 6.7.0
+     */
+    public record TaskAttachmentRef(Integer attachmentIndex, String unit, String pages) {
     }
 
     /**

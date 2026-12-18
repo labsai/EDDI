@@ -4,10 +4,12 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
+import ai.labs.eddi.configs.agents.mongo.AgentStore;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest;
@@ -18,13 +20,18 @@ import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.rest.ResourceInUseGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
+import ai.labs.eddi.engine.health.HealthAgentCleanup;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.health.HealthConfigValidator;
+import ai.labs.eddi.engine.health.HealthRefDeclarations;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
@@ -44,6 +51,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ClientErrorException;
@@ -71,6 +79,7 @@ import static jakarta.ws.rs.core.Response.Status.BAD_REQUEST;
  */
 
 @ApplicationScoped
+@OrgBound
 public class RestAgentStore implements IRestAgentStore {
     private static final String WORKFLOW_URI = IRestWorkflowStore.resourceURI;
     private static final String SIGNING_KEYS_PATH = "/agentstore/agents/{id}/signing-keys";
@@ -90,6 +99,26 @@ public class RestAgentStore implements IRestAgentStore {
     private final VaultGrantService vaultGrantService;
 
     private static final Logger log = Logger.getLogger(RestAgentStore.class);
+
+    /** Response header of save-time warnings, as the channel store answers them. */
+    static final String WARNINGS_HEADER = "X-Eddi-Warnings";
+
+    /**
+     * The save-time check of {@code healthConfig.externalRefs} against the agent's
+     * property setters — a warning only. Field-injected and null-checked: tests
+     * build this class by hand.
+     */
+    @Inject
+    Instance<HealthRefDeclarations> healthRefDeclarations;
+
+    /** The response with the health warnings of {@code configuration}, if any. */
+    private Response withHealthWarnings(Response response, AgentConfiguration configuration) {
+        if (healthRefDeclarations == null || !healthRefDeclarations.isResolvable() || response == null || response.getStatus() >= 300) {
+            return response;
+        }
+        List<String> warnings = healthRefDeclarations.get().warnings(configuration);
+        return warnings.isEmpty() ? response : Response.fromResponse(response).header(WARNINGS_HEADER, String.join(",", warnings)).build();
+    }
 
     /**
      * Refuses deleting a deployed agent with active conversations; null skips it.
@@ -140,6 +169,14 @@ public class RestAgentStore implements IRestAgentStore {
      */
     @Inject
     SlackNotifyAccess slackNotifyAccess;
+
+    /**
+     * Agent Health's administrative rows of a deleted agent — report links,
+     * profile, alert states. Field-injected and null-checked: the tests build this
+     * class by hand.
+     */
+    @Inject
+    Instance<HealthAgentCleanup> healthCleanup;
 
     @Inject
     public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,
@@ -237,8 +274,17 @@ public class RestAgentStore implements IRestAgentStore {
         AgentConfiguration stored = restVersionInfo.read(id, version);
         return resourceAccessGuard != null && resourceAccessGuard.isAdmin()
                 ? stored
-                : ConfigSecretRedactor.redact(stored, AgentConfiguration.class);
+                : ConfigSecretRedactor.redact(stored, AgentConfiguration.class, NOT_CONFIGURATION);
     }
+
+    /**
+     * Maps in an agent whose keys a designer names freely and whose values are
+     * labels, not credentials: the review reason codes ({@code code -> label}) and
+     * a capability's attributes. Judged by key name, a reason code such as
+     * {@code LEAKED_SECRET} was read back to non-admins as the redaction marker,
+     * and every save of the agent by an editor was then refused for carrying it.
+     */
+    public static final Set<String> NOT_CONFIGURATION = Set.of("hitlConfig.review.reasonCodes", "capabilities[].attributes");
 
     /**
      * {@link #readAgent} without the read-redaction, for server-side work an
@@ -270,7 +316,7 @@ public class RestAgentStore implements IRestAgentStore {
      */
     private static void checkCredentials(AgentConfiguration agentConfiguration) {
         RedactionMarkerGuard.requireNone(agentConfiguration);
-        List<String> plaintext = ConfigSecretRedactor.plaintextSecretPaths(agentConfiguration, Set.of());
+        List<String> plaintext = ConfigSecretRedactor.plaintextSecretPaths(agentConfiguration, NOT_CONFIGURATION);
         if (!plaintext.isEmpty()) {
             log.warnf("Agent configuration stores %s in plaintext — GET /agentstore/agents/{id} returns it to administrators "
                     + "(redacted for everyone else) and it is scrubbed from exports. Store the key in the secrets vault and "
@@ -282,6 +328,7 @@ public class RestAgentStore implements IRestAgentStore {
     public Response updateAgent(String id, Integer version, AgentConfiguration agentConfiguration, Boolean compatible) {
         checkCredentials(agentConfiguration);
         RatingConfigValidator.validate(agentConfiguration);
+        HealthConfigValidator.validate(agentConfiguration);
         // The agent's own EDIT check first: the workflow lookup below answers "exists
         // / does not exist", which a caller with no rights to this agent must not be
         // able to use as an oracle for arbitrary workflow ids — and the signing-key
@@ -315,9 +362,11 @@ public class RestAgentStore implements IRestAgentStore {
         agentConfiguration.setIdentity(stored != null ? stored.getIdentity() : null);
         validateSecurityFlags(id, agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
+        // The version the carry-over check reads (stored) is the version updated.
+        requireMayAuthorProvider(agentConfiguration, stored);
         Response response = updateWithCompatibility(id, resolvedVersion, agentConfiguration, Boolean.TRUE.equals(compatible));
         capabilityRegistryService.register(id, agentConfiguration);
-        return response;
+        return withHealthWarnings(response, agentConfiguration);
     }
 
     /**
@@ -448,6 +497,22 @@ public class RestAgentStore implements IRestAgentStore {
     }
 
     /**
+     * The agent's Dream settings name an LLM provider: a restricted one needs an
+     * administrator unless the replaced version already had it — see
+     * {@link LlmProviderAuthorPolicy}.
+     */
+    private void requireMayAuthorProvider(AgentConfiguration candidate, AgentConfiguration stored) {
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(candidate, stored, "agent");
+        }
+    }
+
+    // Field-injected so the direct constructions in tests keep compiling; null
+    // there, which skips the check.
+    @Inject
+    LlmProviderAuthorPolicy llmProviderAuthorPolicy;
+
+    /**
      * As {@link #storedCurrentVersion}, for a version already resolved — so an
      * update takes its engine-owned fields from the same version it checks and
      * replaces.
@@ -467,7 +532,9 @@ public class RestAgentStore implements IRestAgentStore {
         checkCredentials(agentConfiguration);
         validateSecurityFlags(null, agentConfiguration);
         RatingConfigValidator.validate(agentConfiguration);
+        HealthConfigValidator.validate(agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
+        requireMayAuthorProvider(agentConfiguration, null);
         requireSlackNotifyUse(agentConfiguration);
         // A new agent's identity is not the caller's to declare either: no vault key
         // can exist for an id that does not exist yet, so any key in the body is one
@@ -497,8 +564,8 @@ public class RestAgentStore implements IRestAgentStore {
             log.debugf("Could not register capabilities for new agent: %s", sanitize(e.getMessage()));
         }
 
-        return Response.created(createdUri).location(createdUri)
-                .header("X-Resource-URI", createdUri.toString()).build();
+        return withHealthWarnings(Response.created(createdUri).location(createdUri)
+                .header("X-Resource-URI", createdUri.toString()).build(), agentConfiguration);
     }
 
     @Override
@@ -520,6 +587,8 @@ public class RestAgentStore implements IRestAgentStore {
             // credentials. A marker can only be here if something stored one.
             RedactionMarkerGuard.requireNone(agentConfig);
             RatingConfigValidator.validate(agentConfig);
+            HealthConfigValidator.validate(agentConfig);
+            requireMayAuthorProvider(agentConfig, null);
             // The copy is an agent a person made, not one create_sub_agent
             // provisioned: it must not inherit the original's provenance.
             agentConfig.setDynamicOrigin(null);
@@ -734,6 +803,11 @@ public class RestAgentStore implements IRestAgentStore {
         // Clearing first would strip a still-live Agent of the capabilities that
         // capabilityMatch rules and A2A discovery route on, with no error anywhere.
         capabilityRegistryService.unregister(id);
+
+        // Same reason: only once the delete went through. Never throws.
+        if (healthCleanup != null && healthCleanup.isResolvable()) {
+            healthCleanup.get().agentDeleted(id, Boolean.TRUE.equals(permanent));
+        }
 
         // Permanent deletes ONLY, and only for Agents that actually declare key
         // material.
@@ -1116,6 +1190,34 @@ public class RestAgentStore implements IRestAgentStore {
         return agentStore.getCurrentResourceId(id);
     }
 
+    /**
+     * Every check {@link #updateAgent} — here and in {@code AgentStore.update} —
+     * applies to an agent's own settings, as opposed to its workflow list, other
+     * than the signing check: {@code ratingConfig}, {@code healthConfig}, the HITL
+     * config, the Dream settings, the continuation bounds and the presentation
+     * blocks. Whether {@code signInterAgentMessages} can stay on depends on the
+     * target's own keys, so {@code UpgradeExecutor} turns it off with a warning
+     * instead ({@link #signingKeyProblem(String)}).
+     * <p>
+     * An upgrade or a sync ({@code UpgradeExecutor}) writes snippets, extensions
+     * and workflows before the agent, so it runs these on the settings it is about
+     * to adopt before its first write. Otherwise a refusal came only at the agent
+     * update, wrapped into a 500, with everything before it left in place.
+     *
+     * @throws BadRequestException
+     *             naming the offending field
+     */
+    public static void validateSettings(AgentConfiguration config) {
+        RatingConfigValidator.validate(config);
+        HealthConfigValidator.validate(config);
+        try {
+            AgentStore.validateSettings(config);
+        } catch (IllegalArgumentException e) {
+            // A 400 like the one IllegalArgumentExceptionMapper gives the update.
+            throw new BadRequestException(e.getMessage(), ErrorResponses.badRequest(e.getMessage()));
+        }
+    }
+
     @Override
     public Response createSigningKey(String id, Integer version) {
         restVersionInfo.requireEditAccess(id);
@@ -1340,14 +1442,18 @@ public class RestAgentStore implements IRestAgentStore {
      * treats as a creation or not at all, so without this the descriptor stays
      * behind: every later save of the agent is answered 404, and a conversation on
      * the new version cannot start.
+     * <p>
+     * Also what every other in-process save of an agent has to call, see
+     * {@link IRestAgentStore#advanceDescriptor}.
      */
-    private void advanceDescriptor(String id, int fromVersion, int toVersion) {
+    @Override
+    public void advanceDescriptor(String id, int fromVersion, int toVersion) {
         try {
             DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(id, fromVersion);
             descriptor.setLastModifiedOn(new Date());
             descriptor.setResource(RestUtilities.createURI(resourceURI, id, versionQueryParam, toVersion));
             DescriptorAccess.rebuildIndex(descriptor);
-            documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor);
+            documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor, ChangeKind.UPDATE);
         } catch (Exception e) {
             log.errorf(e, "Agent %s was saved as version %d, but its descriptor could not be moved from version %d", sanitize(id), toVersion,
                     fromVersion);

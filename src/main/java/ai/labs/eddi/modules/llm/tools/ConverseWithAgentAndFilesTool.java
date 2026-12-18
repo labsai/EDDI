@@ -56,7 +56,9 @@ public class ConverseWithAgentAndFilesTool {
                                     @P("The ID of the target agent to converse with") String agentId,
                                     @P("The message to send to the agent") String message,
                                     @P("Optional conversation ID for continuing a multi-turn conversation") String conversationId,
-                                    @P(value = "Optional: names of files from this conversation to hand to the agent (see listAttachments).",
+                                    @P(value = "Optional: files from this conversation to hand to the agent, each by its exact name as "
+                                            + "listAttachments shows it (not its ref). When two files share a name, the reply numbers "
+                                            + "them with their type and size; pass that number instead.",
                                        required = false) List<String> attachments) {
         return core.converse(agentId, message, conversationId, attachments);
     }

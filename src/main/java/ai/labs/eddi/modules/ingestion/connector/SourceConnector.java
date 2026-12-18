@@ -103,6 +103,26 @@ public interface SourceConnector {
     }
 
     /**
+     * Whether a document's title and citation URL are the source's own record of it
+     * — reported at discovery ({@link WorkItem#citation()}), as a stored file's
+     * name is — rather than read from what a fetch returned, as a crawled page's
+     * {@code <title>} and final URL are.
+     *
+     * <p>
+     * When the citation of a document with unchanged content differs and the
+     * embedding store cannot rewrite chunk metadata in place, only a connector that
+     * answers {@code true} has the document embedded again to carry the new
+     * citation. A fetched citation can vary from one fetch to the next (a dated
+     * title, a redirect to another final URL), and re-embedding on each variation
+     * would embed the same unchanged page on every run; such a document keeps the
+     * citation it was embedded with until its content changes. The default is
+     * {@code false}.
+     */
+    default boolean reportsCitationAtDiscovery() {
+        return false;
+    }
+
+    /**
      * Lists one partition from its cursor and hands every document found to
      * {@link DiscoveryContext#accept}, in order, as it is found.
      *

@@ -197,14 +197,30 @@ the root credential. Hex, so it needs no URI encoding.
 {{- end }}
 
 {{- /*
-  A value written into a Java properties file (application-secrets.properties):
-  a backslash starts an escape and a line break ends the entry, so a credential
-  holding either would be read back changed, or inject another property. SmallRye
-  Config then expands "${...}" in the value (written "$${" to stay literal), and
-  Properties.load drops leading blanks (a leading one is written "\ ").
+  A value written into a Java properties file (application-secrets.properties,
+  postgres-secrets.properties), read by Properties.load and then by SmallRye
+  Config's expression expansion. Two layers, escaped for in reverse order:
+    - SmallRye Config 4 (Quarkus 4: EDDI images after 6.7.1) expands a value
+      only when it holds "${". It parses such a value: "${...}" is an
+      expression and a backslash escapes the next character ("\$" is a "$",
+      "\\" a "\", "\n" a line break). A value without "${" is taken as it
+      is, backslashes and "$$" included. So only a value holding "${" is
+      escaped for it, with each backslash doubled and each "$" written "\$".
+    - Properties.load: a backslash starts an escape and a line break ends the
+      entry, so each backslash is doubled and CR/LF are written \r / \n; a
+      leading blank is dropped, so it is written "\ ".
+  Images up to and including 6.7.1 (SmallRye Config 3, the chart's default
+  appVersion among them) expand every value and collapse "$$" and "\$" to "$",
+  so on them a value holding "$$" or "\$" without "${", or a backslash
+  together with "${", still reaches EDDI changed; no single spelling reads back
+  the same under both versions. DeploymentManifestsTest runs this helper's two
+  replace chains through Properties.load and the SmallRye Config EDDI ships with
+  and compares the result.
 */}}
 {{- define "eddi.propertyValue" -}}
-{{- $v := . | toString | replace "\\" "\\\\" | replace "${" "$${" | replace "\n" "\\n" | replace "\r" "\\r" -}}
+{{- $s := . | toString -}}
+{{- if contains "${" $s }}{{ $s = $s | replace "\\" "\\\\" | replace "$" "\\$" }}{{ end -}}
+{{- $v := $s | replace "\\" "\\\\" | replace "\n" "\\n" | replace "\r" "\\r" -}}
 {{- if or (hasPrefix " " $v) (hasPrefix "\t" $v) }}{{ "\\" }}{{ end -}}
 {{- $v -}}
 {{- end }}

@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
 import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
+import ai.labs.eddi.secrets.SecretAccess;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -66,7 +67,7 @@ class GraphClientTest {
         when(resolvers.isResolvable()).thenReturn(true);
         when(resolvers.get()).thenReturn(resolver);
         when(resolver.resolveService(anyString(), any(), any())).thenReturn(new ResolvedCredential("Authorization", "Bearer app-token"));
-        when(resolver.resolve(anyString(), any(), anyString())).thenReturn(new ResolvedCredential("Authorization", "Bearer user-token"));
+        when(resolver.resolve(anyString(), any(), anyString(), any())).thenReturn(new ResolvedCredential("Authorization", "Bearer user-token"));
         meters = new SimpleMeterRegistry();
         slept = new ArrayList<>();
         client = client(2, Duration.ofSeconds(30), 3);
@@ -125,14 +126,15 @@ class GraphClientTest {
             client.getJson(call(), "/me");
             verify(resolver).resolveService(eq("${connection:graph-mail}"), eq(URI.create("https://graph.microsoft.com/v1.0/me")),
                     eq(GraphClient.SERVICE_AUTH_TYPES));
-            verify(resolver, never()).resolve(anyString(), any(), any());
+            verify(resolver, never()).resolve(anyString(), any(), any(), any());
         }
 
         @Test
         void aPerUserCallResolvesAsThePrincipal() throws Exception {
             answer(ok("{}"));
-            client.getJson(GraphCall.perUser("graph-onedrive", "user-1", null, "drive.list"), "/me/drive");
-            verify(resolver).resolve("${connection:graph-onedrive}", URI.create("https://graph.microsoft.com/v1.0/me/drive"), "user-1");
+            client.getJson(GraphCall.perUser("graph-onedrive", "user-1", "agent-7", null, "drive.list"), "/me/drive");
+            verify(resolver).resolve("${connection:graph-onedrive}", URI.create("https://graph.microsoft.com/v1.0/me/drive"), "user-1",
+                    SecretAccess.agent("agent-7"));
             verify(resolver, never()).resolveService(anyString(), any(), any());
             assertEquals(List.of("Bearer user-token"), sent(1).getFirst().headers().get("Authorization"));
         }

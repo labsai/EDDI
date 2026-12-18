@@ -87,6 +87,20 @@ public class MailTransports {
                 return sendTransport(settings).sendMail(integrationId, settings, mime, recipient);
             }
 
+            // The list forms too: the reply sender sends to its envelope (To, then a thread
+            // audience's Cc), and their defaults allow one recipient and cannot sign.
+            @Override
+            public String send(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients)
+                    throws MailSendException {
+                return sendTransport(settings).send(integrationId, settings, mime, envelopeRecipients);
+            }
+
+            @Override
+            public Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients)
+                    throws MailSendException {
+                return sendTransport(settings).sendMail(integrationId, settings, mime, envelopeRecipients);
+            }
+
             @Override
             public Sent sendSelfTest(String integrationId, EmailChannelSettings settings, byte[] mime) throws MailSendException {
                 return sendTransport(settings).sendSelfTest(integrationId, settings, mime);

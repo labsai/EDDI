@@ -14,6 +14,7 @@ import {
   EMAIL_IDENTITY_MODES,
   EMAIL_MODES,
   EMAIL_PORTS,
+  EMAIL_REPLY_AUDIENCES,
   EMAIL_REPLY_TEMPLATE_VARIABLES,
   EMAIL_SMTP_PORTS,
   EMAIL_TEMPLATE_VARIABLES,
@@ -21,14 +22,20 @@ import {
   EMAIL_TRANSPORTS,
   aiDisclosureEnabled,
   emailConfigProblems,
+  emailControlProblems,
   emailMode,
   emailTransport,
   isOpenTrigger,
+  repliesToThread,
+  smimeSign,
   splitList,
   withEmailFixedKeys,
+  withSmime,
+  type EmailControlLike,
+  type EmailControlProblem,
   type EmailProblem,
 } from "@/lib/email-channel";
-import { emailProblemMessage } from "@/lib/email-channel-messages";
+import { emailControlProblemMessage, emailProblemMessage } from "@/lib/email-channel-messages";
 import { useMailboxGrants } from "@/hooks/use-mailbox-grants";
 import { useHasRole } from "@eddi/app-kit/hooks/use-auth";
 
@@ -58,11 +65,17 @@ const GRAPH_AUTH_TYPES = new Set(["OAUTH2_CLIENT_CREDENTIALS"]);
 export function EmailPlatformFields({
   platformConfig: pc,
   onChange,
+  emailControl,
+  onEmailControlChange,
   advancedOpen = false,
   senderLists,
 }: {
   platformConfig: Record<string, string>;
   onChange: (platformConfig: Record<string, string>) => void;
+  /** The integration's `emailControl` (S/MIME signing); null when unset. */
+  emailControl?: EmailControlLike | null;
+  /** Omitted: the S/MIME settings are not shown. */
+  onEmailControlChange?: (emailControl: EmailControlLike | null) => void;
   /** Whether the advanced section starts expanded (the detail page), or collapsed (the create dialog). */
   advancedOpen?: boolean;
   /**
@@ -112,6 +125,28 @@ export function EmailPlatformFields({
   const mailboxAddress = (pc.address ?? "").trim().toLowerCase();
   const mailboxGrant = mailboxGrants.data?.find((g) => g.address === mailboxAddress);
 
+  const smimeConnectionNames = useMemo(
+    () =>
+      (connections ?? [])
+        .filter((c) => c.authType === "SMIME_SIGNING")
+        .map((c) => c.connectionName)
+        .filter((n): n is string => !!n),
+    [connections],
+  );
+  const sign = smimeSign(emailControl);
+  const smimeConnection = emailControl?.smime?.connection ?? "";
+  const setSmime = (patch: { sign?: true | false | "required"; connection?: string }) =>
+    onEmailControlChange?.(withSmime(emailControl, { sign, connection: smimeConnection, ...patch }));
+  const controlProblems = new Set(emailControlProblems(emailControl));
+  const controlProblemFor = (...codes: EmailControlProblem[]) => {
+    const code = codes.find((c) => controlProblems.has(c));
+    return code ? (
+      <p className="text-[10px] text-destructive" data-testid={`email-problem-${code}`}>
+        {emailControlProblemMessage(code, t)}
+      </p>
+    ) : null;
+  };
+
   const problems = new Set(emailConfigProblems(pc));
   const problemFor = (...codes: EmailProblem[]) => {
     const code = codes.find((c) => problems.has(c));
@@ -130,6 +165,15 @@ export function EmailPlatformFields({
   const requireAuthentication = conversation || (pc.requireAuthentication || EMAIL_DEFAULTS.requireAuthentication) !== "false";
   const disclosureOn = aiDisclosureEnabled(pc);
   const honorReplyTo = (pc.honorReplyTo || EMAIL_DEFAULTS.honorReplyTo) === "true";
+  const threadAudience = repliesToThread(pc);
+  // Choosing the thread audience preselects what it requires (actWhen
+  // addressed); going back to the sender drops the keys only the thread reads,
+  // which the backend refuses otherwise.
+  const setAudience = (next: string) => {
+    const updated: Record<string, string> = { ...pc, replyAudience: next };
+    if (next === "thread") updated.actWhen = "addressed";
+    onChange(withEmailFixedKeys(updated));
+  };
   // The other mode's keys go at once: the backend refuses them, and a hidden
   // field must not keep a value the user can no longer see.
   const setMode = (next: string) => onChange(withEmailFixedKeys({ ...pc, mode: next }));
@@ -164,7 +208,9 @@ export function EmailPlatformFields({
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
         <div className="space-y-0.5">
           <p>
-            {conversation
+            {conversation && threadAudience
+              ? t("emailChannel.modeNoteConversationThread", "Conversation mode: the agent replies in the mail thread over SMTP, to the sender whose address DKIM/DMARC authenticated (with Reply to the Reply-To address switched on: to the mail's single Reply-To instead, which DMARC does not cover). With the thread audience, the answered mail's other To and Cc recipients that match the allowed recipients are copied — never anyone the model names.")
+              : conversation
               ? t(
                   "emailChannel.modeNoteConversation",
                   "Conversation mode: the agent replies in the mail thread over SMTP, to the sender whose address DKIM/DMARC authenticated (with Reply to the Reply-To address switched on: to the mail's single Reply-To instead, which DMARC does not cover) — never to Cc, never to anyone the model names.",
@@ -426,6 +472,97 @@ export function EmailPlatformFields({
         </div>
       </div>
 
+      {/* Sending: the SMTP relay (replies in conversation mode, the self-test in both) and S/MIME signing. */}
+      <div className="space-y-3 border-t border-border/50 pt-3" data-testid="email-sending-section">
+        <p className="text-xs font-semibold text-muted-foreground">{t("emailChannel.sendingSection", "Sending (SMTP)")}</p>
+        {!conversation && !graph && (
+          <p className={hintClass} data-testid="email-smtp-trigger-hint">
+            {t(
+              "emailChannel.smtpTriggerHint",
+              "Optional in trigger mode, which never replies: the relay is used only for the sending-health self-test.",
+            )}
+          </p>
+        )}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {!graph && (
+          <>
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-smtp-host`} className={labelClass}>{t("emailChannel.smtpHost", "SMTP host")}</label>
+            <Input id={`${uid}-smtp-host`} data-testid="email-smtp-host" value={pc.smtpHost ?? ""} onChange={(e) => set("smtpHost", e.target.value)} placeholder="smtp.office365.com" />
+            <p className={hintClass}>
+              {t("emailChannel.smtpHostHint", "Required. The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.")}
+            </p>
+            {problemFor("smtpHostRequired", "smtpHostIpLiteral", "smtpHostInvalid")}
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-smtp-port`} className={labelClass}>{t("emailChannel.smtpPort", "SMTP port")}</label>
+            <select id={`${uid}-smtp-port`} data-testid="email-smtp-port" className={selectClass} value={pc.smtpPort || EMAIL_DEFAULTS.smtpPort} onChange={(e) => set("smtpPort", e.target.value)}>
+              {EMAIL_SMTP_PORTS.map((p) => (
+                <option key={p} value={p}>
+                  {p === "587" ? "587 (STARTTLS)" : "465 (TLS)"}
+                </option>
+              ))}
+            </select>
+            {problemFor("smtpPort")}
+          </div>
+          </>
+          )}
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-from-name`} className={labelClass}>{t("emailChannel.fromName", "Sender name")}</label>
+            <Input id={`${uid}-from-name`} data-testid="email-from-name" value={pc.fromName ?? ""} onChange={(e) => set("fromName", e.target.value)} placeholder="Contoso Support" />
+            <p className={hintClass}>{t("emailChannel.fromNameHint", "Shown next to the mailbox address on every reply.")}</p>
+            {problemFor("fromNameInvalid")}
+          </div>
+        </div>
+        {onEmailControlChange && !graph && (
+          <div className="space-y-3" data-testid="email-smime-section">
+            <p className="text-xs font-semibold text-muted-foreground">{t("emailChannel.smimeSection", "S/MIME signing")}</p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor={`${uid}-smime-sign`} className={labelClass}>{t("emailChannel.smimeSign", "Sign outgoing mail")}</label>
+                <select
+                  id={`${uid}-smime-sign`}
+                  data-testid="email-smime-sign"
+                  className={selectClass}
+                  value={String(sign)}
+                  onChange={(e) =>
+                    setSmime({ sign: e.target.value === "required" ? "required" : e.target.value === "false" ? false : true })
+                  }
+                >
+                  <option value="true">{t("emailChannel.smimeSignOn", "On — sign when a certificate is configured (default)")}</option>
+                  <option value="required">{t("emailChannel.smimeSignRequired", "Required — never send unsigned mail")}</option>
+                  <option value="false">{t("emailChannel.smimeSignOff", "Off")}</option>
+                </select>
+                <p className={hintClass}>
+                  {sign === "required"
+                    ? t("emailChannel.smimeSignRequiredHint", "A missing, expired or mismatched certificate holds outgoing mail and tells the owners; nothing goes out unsigned.")
+                    : t("emailChannel.smimeSignHint", "Recipients' mail clients show signed mail as coming from this mailbox. Mail the system mailer sends (owner notices) is not signed.")}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={`${uid}-smime-connection`} className={labelClass}>{t("emailChannel.smimeConnection", "Signing certificate connection")}</label>
+                <Input
+                  id={`${uid}-smime-connection`}
+                  data-testid="email-smime-connection"
+                  list={`${uid}-smime-connection-names`}
+                  value={smimeConnection}
+                  disabled={sign === false}
+                  onChange={(e) => setSmime({ connection: e.target.value })}
+                  placeholder="mailbox-smime"
+                />
+                <datalist id={`${uid}-smime-connection-names`}>
+                  {smimeConnectionNames.map((n) => (<option key={n} value={n} />))}
+                </datalist>
+                <p className={hintClass}>
+                  {t("emailChannel.smimeConnectionHint", "The name of an SMIME_SIGNING connection holding a certificate issued to the mailbox address; its allowlist must contain the SMTP origin.")}
+                </p>
+                {controlProblemFor("smimeConnectionRequired", "smimeConnectionInvalid")}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       {conversation && (
         <div className="space-y-3 border-t border-border/50 pt-3" data-testid="email-replies-section">
           <p className="text-xs font-semibold text-muted-foreground">{t("emailChannel.repliesSection", "Replies")}</p>
@@ -435,35 +572,6 @@ export function EmailPlatformFields({
             </p>
           )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {!graph && (
-            <>
-            <div className="space-y-1">
-              <label htmlFor={`${uid}-smtp-host`} className={labelClass}>{t("emailChannel.smtpHost", "SMTP host")}</label>
-              <Input id={`${uid}-smtp-host`} data-testid="email-smtp-host" value={pc.smtpHost ?? ""} onChange={(e) => set("smtpHost", e.target.value)} placeholder="smtp.office365.com" />
-              <p className={hintClass}>
-                {t("emailChannel.smtpHostHint", "Required. The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.")}
-              </p>
-              {problemFor("smtpHostRequired", "smtpHostIpLiteral", "smtpHostInvalid")}
-            </div>
-            <div className="space-y-1">
-              <label htmlFor={`${uid}-smtp-port`} className={labelClass}>{t("emailChannel.smtpPort", "SMTP port")}</label>
-              <select id={`${uid}-smtp-port`} data-testid="email-smtp-port" className={selectClass} value={pc.smtpPort || EMAIL_DEFAULTS.smtpPort} onChange={(e) => set("smtpPort", e.target.value)}>
-                {EMAIL_SMTP_PORTS.map((p) => (
-                  <option key={p} value={p}>
-                    {p === "587" ? "587 (STARTTLS)" : "465 (TLS)"}
-                  </option>
-                ))}
-              </select>
-              {problemFor("smtpPort")}
-            </div>
-            </>
-            )}
-            <div className="space-y-1">
-              <label htmlFor={`${uid}-from-name`} className={labelClass}>{t("emailChannel.fromName", "Sender name")}</label>
-              <Input id={`${uid}-from-name`} data-testid="email-from-name" value={pc.fromName ?? ""} onChange={(e) => set("fromName", e.target.value)} placeholder="Contoso Support" />
-              <p className={hintClass}>{t("emailChannel.fromNameHint", "Shown next to the mailbox address on every reply.")}</p>
-              {problemFor("fromNameInvalid")}
-            </div>
             <div className="space-y-1">
               <label htmlFor={`${uid}-participants`} className={labelClass}>{t("emailChannel.threadParticipants", "Who may continue a thread")}</label>
               <select
@@ -525,6 +633,92 @@ export function EmailPlatformFields({
               </span>
             </div>
           )}
+          <div className="space-y-3 rounded-lg border border-border/50 p-3" data-testid="email-reply-audience-section">
+            <div className="space-y-1">
+              <label htmlFor={`${uid}-reply-audience`} className={labelClass}>{t("emailChannel.replyAudience", "Who reads a reply")}</label>
+              <select
+                id={`${uid}-reply-audience`}
+                data-testid="email-reply-audience"
+                className={selectClass}
+                value={threadAudience ? "thread" : "sender"}
+                onChange={(e) => setAudience(e.target.value)}
+              >
+                {EMAIL_REPLY_AUDIENCES.map((a) => (
+                  <option key={a} value={a}>
+                    {a === "thread"
+                      ? t("emailChannel.replyAudienceThread", "The sender, and the thread's internal recipients")
+                      : t("emailChannel.replyAudienceSender", "The sender only")}
+                  </option>
+                ))}
+              </select>
+              <p className={hintClass}>
+                {t(
+                  "emailChannel.replyAudienceHint",
+                  "The reply goes To the authenticated sender, or to the single Reply-To address when “Reply to the Reply-To address” is on. With the thread, the answered mail's other To and Cc recipients that match the allowed recipients are copied — never an address the model names.",
+                )}
+              </p>
+            </div>
+            {threadAudience && (
+              <>
+                <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs" role="note" data-testid="email-reply-audience-warning">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+                  <span>
+                    {t(
+                      "emailChannel.replyAudienceWarning",
+                      "Everyone copied reads what the agent answers, including what its tools looked up. These conversations run without long-term memory, so nothing one person told the agent in an earlier conversation reaches their colleagues. Within the thread, though, the agent answers from the shared conversation, so a reply copied to a colleague can include what an earlier message said.",
+                    )}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label htmlFor={`${uid}-reply-allowed`} className={labelClass}>{t("emailChannel.replyAllowedRecipients", "Allowed recipients")}</label>
+                    <Input
+                      id={`${uid}-reply-allowed`}
+                      data-testid="email-reply-allowed-recipients"
+                      value={pc.replyAllowedRecipients ?? ""}
+                      onChange={(e) => set("replyAllowedRecipients", e.target.value)}
+                      placeholder="*@example.com, *@*.example.com"
+                    />
+                    <p className={hintClass}>
+                      {t("emailChannel.replyAllowedRecipientsHint", "Required. Only recipients matching one of these are copied — keep it to your own domains.")}
+                    </p>
+                    {problemFor("replyAllowedRecipientsRequired", "replyAllowedRecipientsInvalid")}
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={`${uid}-list-addresses`} className={labelClass}>{t("emailChannel.listAddresses", "Never copy")}</label>
+                    <Input
+                      id={`${uid}-list-addresses`}
+                      data-testid="email-list-addresses"
+                      value={pc.listAddresses ?? ""}
+                      onChange={(e) => set("listAddresses", e.target.value)}
+                      placeholder="all-staff@example.com"
+                    />
+                    <p className={hintClass}>
+                      {t("emailChannel.listAddressesHint", "Distribution lists and groups: never copied, even when they match the allowed recipients.")}
+                    </p>
+                    {problemFor("listAddressesInvalid")}
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={`${uid}-max-reply-recipients`} className={labelClass}>{t("emailChannel.maxReplyRecipients", "Most copies")}</label>
+                    <Input
+                      id={`${uid}-max-reply-recipients`}
+                      data-testid="email-max-reply-recipients"
+                      inputMode="numeric"
+                      value={pc.maxReplyRecipients ?? ""}
+                      onChange={(e) => set("maxReplyRecipients", e.target.value)}
+                      placeholder={EMAIL_DEFAULTS.maxReplyRecipients}
+                    />
+                    <p className={hintClass}>
+                      {t("emailChannel.maxReplyRecipientsHint", "1–50. A mail with more allowed recipients than this is answered to the sender alone.")}
+                    </p>
+                    {problemFor("maxReplyRecipients")}
+                  </div>
+                </div>
+                {problemFor("replyAudienceNeedsAddressed")}
+                {problemFor("replyAudienceIdentityMode")}
+              </>
+            )}
+          </div>
           <label className="flex items-start gap-2 text-xs">
             <input
               type="checkbox"
@@ -661,6 +855,14 @@ export function EmailPlatformFields({
             <Input id={`${uid}-owners`} data-testid="email-owner-notify" value={pc.ownerNotifyAddresses ?? ""} onChange={(e) => set("ownerNotifyAddresses", e.target.value)} placeholder="ops@example.com" />
             <p className={hintClass}>{t("emailChannel.ownerNotifyHint", "Up to 5, comma-separated. They get one email a day when the integration stops on a budget, if the system mailer is configured.")}</p>
             {problemFor("ownerNotifyTooMany", "ownerNotifyInvalid")}
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-digest`} className={labelClass}>{t("emailChannel.ownerDigest", "Daily mail digest")}</label>
+            <select id={`${uid}-digest`} data-testid="email-owner-digest" className={selectClass} value={String(pc.ownerDigest ?? "").trim().toLowerCase() === "daily" ? "daily" : "off"} onChange={(e) => set("ownerDigest", e.target.value === "daily" ? "daily" : "")}>
+              <option value="off">{t("emailChannel.ownerDigestOff", "Off")}</option>
+              <option value="daily">{t("emailChannel.ownerDigestDaily", "Daily")}</option>
+            </select>
+            <p className={hintClass}>{t("emailChannel.ownerDigestHint", "Daily: allowed owner addresses get one email a day with the previous UTC day's inbound mail counts by outcome (no addresses or content). Sent only if the system mailer is configured, an owner address passes the recipient domain policy, and the previous day had inbound mail other than loop refusals.")}</p>
           </div>
         </div>
       </details>

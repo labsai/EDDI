@@ -972,7 +972,7 @@ class AgentSetupServiceTest {
                 verify(wiredAdmin, never()).deployAgent(any(), eq(AGENT_ID), eq(1), anyBoolean(), anyBoolean());
                 assertEquals("eddi://ai.labs.agent/agentstore/agents/" + AGENT_ID + "?version=2", result.resources().get("agentLocation"));
                 var moved = ArgumentCaptor.forClass(DocumentDescriptor.class);
-                verify(inProcessDescriptors).updateDescriptor(eq(AGENT_ID), eq(1), moved.capture());
+                verify(inProcessDescriptors).updateDescriptor(eq(AGENT_ID), eq(1), moved.capture(), any());
                 assertEquals(URI.create("eddi://ai.labs.agent/agentstore/agents/" + AGENT_ID + "?version=2"), moved.getValue().getResource());
                 assertNotNull(moved.getValue().getLastModifiedOn());
             }
@@ -980,7 +980,8 @@ class AgentSetupServiceTest {
             @Test
             @DisplayName("a failure after the stamp rolls back the marked version, not the replaced one")
             void failureAfterStampDeletesMarkedVersion() throws Exception {
-                when(inProcessDescriptors.updateDescriptor(eq(AGENT_ID), eq(1), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+                when(inProcessDescriptors.updateDescriptor(eq(AGENT_ID), eq(1), any(), any()))
+                        .thenThrow(new IResourceStore.ResourceStoreException("down"));
 
                 assertThrows(AgentSetupService.AgentSetupException.class, () -> wiredService.setupAgent(fullRequest(), origin));
 

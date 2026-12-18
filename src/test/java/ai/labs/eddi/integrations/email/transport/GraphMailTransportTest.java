@@ -541,6 +541,30 @@ class GraphMailTransportTest {
         }
 
         @Test
+        void aThreadReplyGoesOutWhenTheMimeNamesExactlyTheEnvelope() throws Exception {
+            when(graph.postText(any(), anyString(), anyString(), anyString())).thenReturn(202);
+            byte[] mime = mime("To: alice@example.org\r\nCc: Bob <bob@example.org>\r\n");
+            MailTransport.Sent sent = transport.sendMail("int-1", settings, mime, List.of("alice@example.org", "Bob@Example.org"));
+            assertEquals("graph 202", sent.providerResponse());
+        }
+
+        @Test
+        void aThreadReplyNamingAnyoneOutsideTheEnvelopeIsRefused() throws Exception {
+            for (String headers : List.of("To: alice@example.org\r\nCc: bob@example.org, eve@example.org\r\n",
+                    "To: alice@example.org\r\n", "To: alice@example.org\r\nCc: bob@example.org\r\nBcc: eve@example.org\r\n",
+                    // every envelope address, but one of them twice
+                    "To: alice@example.org\r\nCc: Alice@example.org, bob@example.org\r\n")) {
+                MailSendException e = assertThrows(MailSendException.class,
+                        () -> transport.sendMail("int-1", settings, mime(headers), List.of("alice@example.org", "bob@example.org")), headers);
+                assertTrue(e.isPermanent(), headers);
+            }
+            assertThrows(MailSendException.class, () -> transport.sendMail("int-1", settings, mime("To: alice@example.org\r\n"), List.of()));
+            // an empty envelope is refused even when the MIME names no one either
+            assertThrows(MailSendException.class, () -> transport.sendMail("int-1", settings, mime(""), List.of()));
+            verify(graph, never()).postText(any(), anyString(), anyString(), anyString());
+        }
+
+        @Test
         void aPolicyRefusalOnSendIsRetried() throws Exception {
             // OutboundHttp reports a Graph host that does not resolve (a DNS blip) as a
             // policy refusal.

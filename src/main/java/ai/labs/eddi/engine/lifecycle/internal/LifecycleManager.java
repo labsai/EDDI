@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.lifecycle.model.ReviewerEditRequest;
 import ai.labs.eddi.engine.memory.ConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
@@ -295,6 +296,32 @@ public class LifecycleManager implements ILifecycleManager {
             List<ILifecycleTask> tasks = this.lifecycleTasks.subList(startAbsolute, this.lifecycleTasks.size());
             executeTaskRange(conversationMemory, tasks, 0, startAbsolute);
         }
+    }
+
+    /**
+     * Reruns a failed turn from the task that failed. Starts at
+     * {@code failedTaskIndex} when the task there is still of
+     * {@code failedTaskType}: the tasks before it ran in the failed turn and keep
+     * their results, whatever {@code lifecycleTaskTypes} would have selected. When
+     * the task at that index is of another type (the workflow changed since the
+     * failure), the failure position means nothing here and only
+     * {@code lifecycleTaskTypes} decides, as for any rerun.
+     */
+    @Override
+    public void rerunFromFailedTask(IConversationMemory conversationMemory, int failedTaskIndex, String failedTaskType,
+                                    List<String> lifecycleTaskTypes)
+            throws LifecycleException, ConversationStopException, ConversationPauseException {
+        checkNotNull(conversationMemory, "conversationMemory");
+        int start = isNullOrEmpty(lifecycleTaskTypes) ? -1 : getLifecycleStartIndex(lifecycleTaskTypes);
+        boolean located = failedTaskIndex >= 0 && failedTaskIndex < this.lifecycleTasks.size()
+                && Objects.equals(this.lifecycleTasks.get(failedTaskIndex).getType(), failedTaskType);
+        if (located) {
+            start = failedTaskIndex;
+        }
+        if (start < 0) {
+            return;
+        }
+        executeTaskRange(conversationMemory, this.lifecycleTasks.subList(start, this.lifecycleTasks.size()), 0, start);
     }
 
     /**
@@ -598,7 +625,7 @@ public class LifecycleManager implements ILifecycleManager {
                 if (strictWriteEnabled && currentStep instanceof ConversationStep cs) {
                     // === Strict Write Discipline: handle task failure ===
                     String onFailureMode = resolveOnFailureMode(memoryPolicy);
-                    handleTaskFailure(cs, task, e, dataIdentitiesBefore,
+                    handleTaskFailure(cs, task, absoluteIndex, e, dataIdentitiesBefore,
                             outputBefore, actionsBefore, onFailureMode);
                 } else if (strictWriteConfigured && currentStep instanceof ConversationStep cs) {
                     // keep_all: the failed task's data stays, but the failure is still
@@ -615,7 +642,7 @@ public class LifecycleManager implements ILifecycleManager {
                     // strict write already uses. It reaches the client only; nothing reads
                     // it back into what the model sees, so an agent's prompts are unchanged.
                     // Strict write keeps its own semantics — "exclude_all" still means silence.
-                    reportFailureToCaller(cs, task, e);
+                    reportFailureToCaller(cs, task, absoluteIndex, e);
                 }
 
                 // Collect failure audit entry. Best-effort: an audit failure must not
@@ -652,6 +679,10 @@ public class LifecycleManager implements ILifecycleManager {
                             errTaskId, sanitize(conversationMemory.getConversationId()));
                     continue;
                 }
+
+                // The pipeline stops here: remember where, independently of how the failure
+                // was reported above (the digest policy can say nothing at all).
+                recordRerunPosition(currentStep, absoluteIndex, errTaskType);
 
                 // Re-throw — pipeline stops (the default).
                 // The error digest and task_failed action are stored in the
@@ -1045,7 +1076,7 @@ public class LifecycleManager implements ILifecycleManager {
      * pre-failure action state</li>
      * </ol>
      */
-    private void handleTaskFailure(ConversationStep step, ILifecycleTask task, Exception exception,
+    private void handleTaskFailure(ConversationStep step, ILifecycleTask task, int absoluteIndex, Exception exception,
                                    Map<String, IData<?>> dataIdentitiesBefore,
                                    Map<String, Object> outputBefore, List<String> actionsBefore,
                                    String onFailureMode) {
@@ -1071,7 +1102,7 @@ public class LifecycleManager implements ILifecycleManager {
 
         // 3. Inject error digest and task_failed action
         if ("digest".equals(onFailureMode)) {
-            injectErrorDigest(step, task, exception);
+            injectErrorDigest(step, task, absoluteIndex, exception);
         }
         injectFailureAction(step, task, actionsBefore);
     }
@@ -1118,8 +1149,8 @@ public class LifecycleManager implements ILifecycleManager {
      * assistant output. The UI can render taskErrors with distinct styling (warning
      * icon, different color).
      */
-    private void injectErrorDigest(ConversationStep step, ILifecycleTask task, Exception exception) {
-        String digestText = reportFailureToCaller(step, task, exception);
+    private void injectErrorDigest(ConversationStep step, ILifecycleTask task, int absoluteIndex, Exception exception) {
+        String digestText = reportFailureToCaller(step, task, absoluteIndex, exception);
 
         // Also store as committed IData so it's visible in memory
         Data<String> digestData = new Data<>("taskError:" + task.getId(), digestText);
@@ -1154,12 +1185,16 @@ public class LifecycleManager implements ILifecycleManager {
      * {@code taskErrors} key — never mixed into {@code output}, so
      * {@link ConversationLogGenerator} does not concatenate it with the reply. A
      * client renders it as a failure rather than as something the agent said.
+     * <p>
+     * The entry also records where the task sits ({@code workflowId},
+     * {@code taskIndex}): a task's id and type name its kind, not its position, and
+     * a rerun restarts at the position ({@link #rerunFromFailedTask}).
      *
      * @return the digest text
      */
-    private String reportFailureToCaller(ConversationStep step, ILifecycleTask task, Exception exception) {
+    private String reportFailureToCaller(ConversationStep step, ILifecycleTask task, int absoluteIndex, Exception exception) {
         try {
-            return reportFailureToCallerUnguarded(step, task, exception);
+            return reportFailureToCallerUnguarded(step, task, absoluteIndex, exception);
         } catch (StackOverflowError overflow) {
             // The handler itself must not throw out of the turn's failure path: report
             // the bare failure type rather than nothing (security review L14).
@@ -1168,6 +1203,7 @@ public class LifecycleManager implements ILifecycleManager {
             errorOutput.put("type", "errorDigest");
             errorOutput.put("taskId", task.getId().name());
             errorOutput.put("taskType", task.getType());
+            putTaskPosition(errorOutput, absoluteIndex);
             errorOutput.put("errorType", "stack_overflow");
             errorOutput.put("text", digestText);
             step.addConversationOutputList(TASK_ERRORS, List.of(errorOutput));
@@ -1191,13 +1227,49 @@ public class LifecycleManager implements ILifecycleManager {
         return String.format("Task '%s' failed: %s", task.getId(), summarizeException(exception, scrubber));
     }
 
-    private String reportFailureToCallerUnguarded(ConversationStep step, ILifecycleTask task, Exception exception) {
+    /**
+     * Records, as internal step data, the position of the task that stopped the
+     * turn, so a rerun can restart there. Kept apart from the {@code taskErrors}
+     * digest, which {@code onFailure: exclude_all} and {@code keep_all} leave out
+     * and which a caller-facing policy may shape.
+     */
+    private void recordRerunPosition(IConversationMemory.IWritableConversationStep step, int absoluteIndex, String taskType) {
+        if (step == null || workflowId == null || workflowId.getId() == null) {
+            return;
+        }
+        try {
+            List<Map<String, Object>> positions = new ArrayList<>();
+            IData<List<Map<String, Object>>> existing = step.getLatestData(MemoryKeys.RERUN_FAILED_TASKS);
+            if (existing != null && existing.getResult() != null) {
+                positions.addAll(existing.getResult());
+            }
+            var position = new LinkedHashMap<String, Object>();
+            position.put(KEY_FAILED_WORKFLOW_ID, workflowId.getId());
+            position.put(KEY_FAILED_TASK_INDEX, absoluteIndex);
+            position.put("taskType", taskType);
+            positions.add(position);
+            step.set(MemoryKeys.RERUN_FAILED_TASKS, positions);
+        } catch (RuntimeException e) {
+            // Best-effort, like the audit entry: it must not replace the task's failure.
+            LOGGER.warnf(e, "Recording the rerun position failed for workflow '%s'", sanitize(workflowId.getId()));
+        }
+    }
+
+    private void putTaskPosition(Map<String, Object> errorOutput, int absoluteIndex) {
+        if (workflowId != null && workflowId.getId() != null) {
+            errorOutput.put(KEY_FAILED_WORKFLOW_ID, workflowId.getId());
+            errorOutput.put(KEY_FAILED_TASK_INDEX, absoluteIndex);
+        }
+    }
+
+    private String reportFailureToCallerUnguarded(ConversationStep step, ILifecycleTask task, int absoluteIndex, Exception exception) {
         UnaryOperator<String> scrubber = scrubberFor(exception);
         String digestText = clientFailureDigest(task, exception, scrubber);
         var errorOutput = new LinkedHashMap<String, Object>();
         errorOutput.put("type", "errorDigest");
         errorOutput.put("taskId", task.getId().name());
         errorOutput.put("taskType", task.getType());
+        putTaskPosition(errorOutput, absoluteIndex);
         // The classification the streaming task_failed event and the error metric
         // carry, so the non-streaming response can report the same thing.
         errorOutput.put("errorType", classifyError(exception));

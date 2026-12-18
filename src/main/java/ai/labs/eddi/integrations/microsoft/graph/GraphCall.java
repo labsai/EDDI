@@ -31,6 +31,12 @@ import java.util.Objects;
  * @param principal
  *            for a per-user call, the conversation's user id (a cross-check of
  *            the principal bound to the turn); null for a service call
+ * @param agentId
+ *            for a per-user call, the agent whose turn it is: the connection's
+ *            secrets are resolved for that agent, so its vault grant
+ *            ({@code allowedAgents}) must name it; null for a service call (a
+ *            per-user call without one resolves only secrets open to every
+ *            agent)
  * @param perUser
  *            whether this is a delegated call
  * @param concurrencyKey
@@ -42,7 +48,8 @@ import java.util.Objects;
  * @param headers
  *            extra request headers (e.g. {@code Prefer})
  */
-public record GraphCall(String connection, String principal, boolean perUser, String concurrencyKey, String operation, Map<String, String> headers) {
+public record GraphCall(String connection, String principal, String agentId, boolean perUser, String concurrencyKey, String operation,
+        Map<String, String> headers) {
 
     public GraphCall {
         Objects.requireNonNull(connection, "connection");
@@ -57,24 +64,24 @@ public record GraphCall(String connection, String principal, boolean perUser, St
      * An app-only call (client credentials, secret or certificate).
      */
     public static GraphCall service(String connection, String concurrencyKey, String operation) {
-        return new GraphCall(connection, null, false, concurrencyKey, operation, Map.of());
+        return new GraphCall(connection, null, null, false, concurrencyKey, operation, Map.of());
     }
 
     /** A delegated call as the verified user of the current turn. */
-    public static GraphCall perUser(String connection, String principal, String concurrencyKey, String operation) {
-        return new GraphCall(connection, principal, true, concurrencyKey, operation, Map.of());
+    public static GraphCall perUser(String connection, String principal, String agentId, String concurrencyKey, String operation) {
+        return new GraphCall(connection, principal, agentId, true, concurrencyKey, operation, Map.of());
     }
 
     /** The same call with another operation name. */
     public GraphCall withOperation(String newOperation) {
-        return new GraphCall(connection, principal, perUser, concurrencyKey, newOperation, headers);
+        return new GraphCall(connection, principal, agentId, perUser, concurrencyKey, newOperation, headers);
     }
 
     /** The same call with one more header ({@code name} replaced if present). */
     public GraphCall withHeader(String name, String value) {
         Map<String, String> next = new LinkedHashMap<>(headers);
         next.put(name, value);
-        return new GraphCall(connection, principal, perUser, concurrencyKey, operation, next);
+        return new GraphCall(connection, principal, agentId, perUser, concurrencyKey, operation, next);
     }
 
     /** The connection reference the resolver takes. */

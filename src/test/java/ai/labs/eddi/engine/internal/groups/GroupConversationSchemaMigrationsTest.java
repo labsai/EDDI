@@ -9,6 +9,8 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionExceptio
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -98,6 +100,22 @@ class GroupConversationSchemaMigrationsTest {
         assertTrue(read.isRequiresGroupLease());
         assertEquals(GroupConversation.GroupConversationState.COMPLETED, read.getClosedFromState());
         assertTrue(read.getSchemaVersion() > 5, "a v5 pod must refuse a document carrying the cadence fields");
+    }
+
+    /**
+     * {@code attachmentSelectors} is resume-consumed (v7): a pod that predates it
+     * re-saves a paused document without the list, and the resumed leg then
+     * rebuilds a part as the whole file. Such a pod (v6) must refuse the document.
+     */
+    @Test
+    void attachmentSelectorDocuments_claimAVersionAboveSix() throws Exception {
+        var gc = gc(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setAttachmentSelectors(new ArrayList<>());
+
+        assertTrue(gc.getSchemaVersion() > 6, "a v6 pod must see a document carrying attachmentSelectors as newer than it understands");
+        var result = GroupConversationSchemaMigrations.prepareForResume(gc(6));
+        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v6 document rides the identity hop");
+        assertNull(result.getAttachmentSelectors(), "and has no list: it rebuilds as it did before");
     }
 
     @Test

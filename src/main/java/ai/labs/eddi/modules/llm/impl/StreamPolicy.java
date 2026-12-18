@@ -122,7 +122,7 @@ record StreamPolicy(long backstopSeconds, long idleTimeoutSeconds, boolean requi
     static StreamPolicy ofBackstop(long backstopSeconds) {
         StreamingSettings settings = StreamingSettings.global();
         boolean strict = settings.requireFinishReason() == null || settings.requireFinishReason();
-        return new StreamPolicy(backstopSeconds, settings.idleTimeoutSeconds(), strict, null, null, false);
+        return new StreamPolicy(backstopSeconds, settings.idleTimeoutSecondsFor(null), strict, null, null, false);
     }
 
     /**
@@ -152,7 +152,7 @@ record StreamPolicy(long backstopSeconds, long idleTimeoutSeconds, boolean requi
         boolean requireFinishReason = requireFinishReason(type, parameters, config, settings);
         long idle = config != null && config.getIdleTimeoutSeconds() != null
                 ? config.getIdleTimeoutSeconds()
-                : settings.idleTimeoutSeconds();
+                : settings.idleTimeoutSecondsFor(type);
         boolean keepPartial = config != null && config.keepsPartialText();
         BooleanSupplier cancelled = memory != null ? memory::isCancelled : null;
         Consumer<String> sink = memory != null ? text -> recordPartialText(memory, task, text) : null;
