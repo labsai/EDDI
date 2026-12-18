@@ -4671,9 +4671,12 @@ public class IngestionPipeline {
                 outcome = IngestionReport.Outcome.FAILED;
             } else if (mode == Mode.PREVIEW) {
                 outcome = IngestionReport.Outcome.PREVIEW;
-            } else if (throttle != null || sourceThrottledUntil != null) {
+            } else if ((throttle != null || sourceThrottledUntil != null)
+                    && stopReason != WebCrawler.StopReason.BUDGET_EXHAUSTED) {
                 // Not FAILED, and not the error column either, which the Manager shows
-                // as an alert: the stop reason and resumeAfter say it.
+                // as an alert: the stop reason and resumeAfter say it. A budget stop wins
+                // over a throttle met after it, as in afterDrain: the outcome and the stop
+                // reason must not disagree.
                 outcome = IngestionReport.Outcome.THROTTLED;
             } else {
                 outcome = IngestionReport.Outcome.COMPLETED;

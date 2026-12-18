@@ -18,6 +18,8 @@ import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
+import ai.labs.eddi.modules.ingestion.connector.SourceError;
+import ai.labs.eddi.modules.ingestion.connector.SourceException;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
@@ -38,6 +40,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
@@ -247,6 +250,40 @@ class IngestionPipelineCostTest {
         assertEquals(1, report.documentsIngested());
         assertTrue(embeddingStore.segmentsOf("b").isEmpty(), "b was not embedded, so not paid for");
         assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "b waits in the work table");
+    }
+
+    @Test
+    @DisplayName("a budget stop followed by a throttled listing page reports the budget in both its outcome and its stop reason")
+    void budgetStopWinsOverALaterListingThrottle() {
+        double perDocument = costOfOneDocument();
+        // Hands its documents over where it found them and keeps paging after the
+        // stop, until the next page is throttled.
+        var connector = new SourceConnector() {
+            @Override
+            public String type() {
+                return IngestionSource.TYPE_WEB;
+            }
+
+            @Override
+            public SourceDocument fetch(WorkItem item, SourceContext context) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) throws SourceException {
+                for (String id : List.of("a", "b")) {
+                    context.accept(WorkItem.prefetched(new SourceDocument(id, new Content.Text(BODY + " " + id), null, null,
+                            false, Map.of(SourceMetadataKeys.TITLE, id, SourceMetadataKeys.CITATION_URL, "doc:" + id)),
+                            context.partition()));
+                }
+                throw new SourceException(new SourceError.Throttled("429 on the next page", Duration.ofSeconds(60)));
+            }
+        };
+
+        IngestionReport report = pipeline(connector).run(KB, knowledgeBase(), source(PRICE, perDocument * 1.5), Mode.INGEST);
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), "the outcome follows the stop reason");
     }
 
     @Test

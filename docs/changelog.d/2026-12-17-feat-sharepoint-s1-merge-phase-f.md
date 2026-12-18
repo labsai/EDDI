@@ -57,3 +57,6 @@ SharePoint test.
 naming the sources. Operator revision is 132 (Phase F 131, main 130). The SharePoint clause is shortened
 to keep the read_write prompt within its 125,000-character cost budget. Graph panels stay at 495/496,
 and the k8s parts were regenerated (parts 2 and 3 differ from main).
+Phase F's second-round fixes were merged in afterwards. To stay within budget again the SharePoint
+clause now reads "`microsoft365Files`: SharePoint, delta-synced"; docs/rag.md has the detail. The
+revision stays 132 with a new fingerprint.
