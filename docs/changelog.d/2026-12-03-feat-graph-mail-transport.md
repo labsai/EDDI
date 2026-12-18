@@ -131,3 +131,9 @@ recordings of a real tenant:
 
 A live run against a Microsoft 365 test mailbox settles 1–6 before the transport is called verified. Graph change
 notifications and the Outlook-3 send tools stay out of scope (plan §16).
+
+`main`'s held-mail review reaches a Graph session only through the `MailboxSession` defaults: `markHeld` moves held
+mail to the processed folder (no Held folder over Graph yet), and the release lookup ignores the approved hash when
+choosing among mails with one Message-ID. The release still compares the hash itself and refuses a mismatch, so this
+fails closed — a release can be refused, never let a different mail through. Overriding both in `GraphMailTransport`
+is the follow-up.
