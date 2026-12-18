@@ -244,7 +244,10 @@ final class PdfEmbeddedFileCollector {
         AudioSink sink = options.sink();
         for (Found file : files) {
             requireBefore(deadline);
-            Read head = read(file.stream(), headLimit(), deadline);
+            // The first read honours the per-file and the unit-wide bounds too, so a
+            // file over either never fits inside it and is stored whole.
+            int headCap = (int) Math.min(headLimit(), Math.min(maxFileBytes, allowance.remaining()));
+            Read head = read(file.stream(), headCap, deadline);
             allowance.decoded += head.bytes().length;
             String mime = head.unsupported() ? null : recognised(head.bytes());
             if (mime == null || !mime.startsWith("audio/")) {
@@ -256,6 +259,11 @@ final class PdfEmbeddedFileCollector {
             String reason;
             byte[] bytes = head.bytes();
             boolean whole = !head.more();
+            if (whole && head.damaged()) {
+                blocks.add(placeholder(file, page, y, "its data is damaged"));
+                sink.notExtracted(page, "DAMAGED");
+                continue;
+            }
             if (!whole) {
                 long budget = PdfDecodeBudget.remaining();
                 long cap = Math.min(maxFileBytes, allowance.remaining());
@@ -274,6 +282,11 @@ final class PdfEmbeddedFileCollector {
                             : "it is larger than the " + maxFileBytes + " bytes one embedded file may have";
                     blocks.add(placeholder(file, page, y, why));
                     sink.notExtracted(page, reason);
+                    continue;
+                }
+                if (all.damaged()) {
+                    blocks.add(placeholder(file, page, y, "its data is damaged"));
+                    sink.notExtracted(page, "DAMAGED");
                     continue;
                 }
                 bytes = all.bytes();
@@ -528,8 +541,14 @@ final class PdfEmbeddedFileCollector {
      *            whether the stream holds more than that
      * @param unsupported
      *            whether its encoding is not read here; then {@code bytes} is empty
+     * @param damaged
+     *            whether a compressed stream ended early or failed to decode, so
+     *            {@code bytes} is only what came out before that
      */
-    record Read(byte[] bytes, boolean more, boolean unsupported) {
+    record Read(byte[] bytes, boolean more, boolean unsupported, boolean damaged) {
+        Read(byte[] bytes, boolean more, boolean unsupported) {
+            this(bytes, more, unsupported, false);
+        }
     }
 
     private static final int CHUNK = 16 * 1024;
@@ -569,10 +588,11 @@ final class PdfEmbeddedFileCollector {
         try {
             byte[] probe = new byte[1];
             while (true) {
+                requireBefore(deadline);
                 if (inflater.needsInput()) {
                     int n = raw.read(input);
                     if (n < 0) {
-                        return new Read(out.toByteArray(), false, false);
+                        return new Read(out.toByteArray(), false, false, !inflater.finished());
                     }
                     inflater.setInput(input, 0, n);
                 }
@@ -583,7 +603,7 @@ final class PdfEmbeddedFileCollector {
                         return new Read(out.toByteArray(), true, false);
                     }
                     if (inflater.finished() || inflater.needsDictionary()) {
-                        return new Read(out.toByteArray(), false, false);
+                        return new Read(out.toByteArray(), false, false, !inflater.finished());
                     }
                     continue;
                 }
@@ -593,12 +613,13 @@ final class PdfEmbeddedFileCollector {
                     out.write(buffer, 0, n);
                     requireBefore(deadline);
                 } else if (inflater.finished() || inflater.needsDictionary()) {
-                    return new Read(out.toByteArray(), false, false);
+                    return new Read(out.toByteArray(), false, false, !inflater.finished());
                 }
             }
         } catch (DataFormatException e) {
-            // Damaged data: what came out before it is all there is.
-            return new Read(out.toByteArray(), false, false);
+            // Damaged data: what came out before it is all there is, and it is not a whole
+            // file.
+            return new Read(out.toByteArray(), false, false, true);
         } finally {
             inflater.end();
         }
