@@ -2695,6 +2695,17 @@
       "switchTypeConfirm": "ウェブサイトに切り替え",
       "filesLoadFailed": "ファイルを読み込めませんでした: {{error}}"
     },
+    "media": {
+      "title": "メディア",
+      "off": "オフ：画像はインデックスされません（settings.media）",
+      "kbDisabled": "このソースでは有効ですが、ナレッジベースの multimodal がオフのため、メディアはインデックスされません",
+      "notAcknowledged": "有効ですが、acknowledgeProviderProcessing が設定されていないため、ナレッジベースを保存できません",
+      "imageSkipped": "画像はスキップされます：埋め込みモデルが画像を埋め込めず、補助モデルも設定されていません",
+      "imageFallback": "画像：キャプションベクトルのみ（埋め込みモデルが画像を直接埋め込めないため）",
+      "imageMedia": "画像：ネイティブ画像ベクトルのみ",
+      "imageCaption": "画像：キャプションベクトルのみ",
+      "imageBoth": "画像：画像ごとにネイティブ画像ベクトルとキャプションベクトル"
+    },
     "chunkStrategyLegacy": "{{value}}（再帰として保存）",
     "saveBeforeIngest": "まず変更を保存してください。ドキュメントは画面上の編集内容ではなく、保存済みナレッジベースのストアと埋め込みモデルで取り込まれます。",
     "chunkStrategyUnsupported": "{{value}}（非対応）",
@@ -2737,6 +2748,10 @@
       "cost": "推定コスト",
       "stopReason": "終了の仕方",
       "changeFeed": "変更フィード",
+      "media": "メディア",
+      "mediaCounts": "インデックスした画像：{{segments}}、キャプションなし：{{companionFailed}}、スキップ：{{skipped}}",
+      "mediaCallsLabel": "メディア呼び出し",
+      "mediaCalls": "画像埋め込み：{{nativeEmbeds}}、キャプション呼び出し：{{captionCalls}}（推定コストには含まれません）、次回の実行に持ち越したキャプション：{{captionsPending}}",
       "feedStarted": "ソース全体を一覧し、一覧の前の時点から変更の読み取りを開始しました",
       "feedApplied": "前回の実行以降の変更のみを読み取りました（フィード内 {{changes}} 件）。一覧は行っていません",
       "feedAppliedThenListed": "変更を読み取り（フィード内 {{changes}} 件）、続けてソース全体を一覧しました。一覧が未完了だったか、定期一覧の時期でした",

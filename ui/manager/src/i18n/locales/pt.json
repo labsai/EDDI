@@ -2723,6 +2723,17 @@
       "switchTypeConfirm": "Mudar para site",
       "filesLoadFailed": "Não foi possível carregar os arquivos: {{error}}"
     },
+    "media": {
+      "title": "Mídia",
+      "off": "Desligado: as imagens não são indexadas (settings.media)",
+      "kbDisabled": "Ativado nesta fonte, mas multimodal está desligado na base de conhecimento, então nenhuma mídia é indexada",
+      "notAcknowledged": "Ativado, mas acknowledgeProviderProcessing não está definido: a base de conhecimento não será salva",
+      "imageSkipped": "As imagens são ignoradas: o modelo de embeddings não consegue processá-las e nenhum modelo auxiliar está configurado",
+      "imageFallback": "Imagens: apenas um vetor de descrição, porque o modelo de embeddings não processa imagens por si só",
+      "imageMedia": "Imagens: apenas um vetor nativo da imagem",
+      "imageCaption": "Imagens: apenas um vetor de descrição",
+      "imageBoth": "Imagens: um vetor nativo da imagem e um vetor de descrição por imagem"
+    },
     "chunkStrategyLegacy": "{{value}} (salvo como Recursivo)",
     "saveBeforeIngest": "Salve suas alterações primeiro — os documentos são ingeridos com o armazenamento e o modelo de embeddings da base de conhecimento salva, não com as edições na tela.",
     "chunkStrategyUnsupported": "{{value}} (não suportado)",
@@ -2765,6 +2776,10 @@
       "cost": "Custo estimado",
       "stopReason": "Como terminou",
       "changeFeed": "Feed de alterações",
+      "media": "Mídia",
+      "mediaCounts": "{{segments}} imagens indexadas, {{companionFailed}} sem descrição, {{skipped}} ignoradas",
+      "mediaCallsLabel": "Chamadas de mídia",
+      "mediaCalls": "{{nativeEmbeds}} embeddings de imagem e {{captionCalls}} chamadas de descrição, fora do custo estimado; {{captionsPending}} descrições pendentes para a próxima execução",
       "feedStarted": "Toda a fonte foi listada, e a leitura das suas alterações começou num ponto anterior à listagem",
       "feedApplied": "Só foi lido o que mudou desde a última execução ({{changes}} no feed); nada foi listado",
       "feedAppliedThenListed": "As alterações foram lidas ({{changes}} no feed) e depois toda a fonte foi listada: havia uma listagem pendente ou a periódica estava na hora",

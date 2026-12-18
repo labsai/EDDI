@@ -762,6 +762,9 @@ public class RestRagIngestion implements IRestRagIngestion {
      * the request is synchronous, so this bounds both the bill and the time a
      * request holds a worker.
      */
+    @ConfigProperty(name = "eddi.rag.multimodal.require-paid-tier-ack", defaultValue = "false")
+    boolean requirePaidTierAck = false;
+
     @ConfigProperty(name = MAX_EVALUATION_QUERIES_PROPERTY, defaultValue = "100")
     int maxEvaluationQueries = 100;
 
@@ -1321,7 +1324,10 @@ public class RestRagIngestion implements IRestRagIngestion {
                         () -> Files.readAllBytes(file.uploadedFile())))
                 .toList();
 
-        var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming);
+        // With the media the source reads: an image is stored only on a source whose
+        // settings.media reads images, and refused with the fix everywhere else.
+        var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming,
+                resolved.source().mediaModalities(resolved.knowledgeBase().getMultimodal(), requirePaidTierAck));
         List<Map<String, Object>> rejected = new ArrayList<>();
         outcome.rejected().forEach(rejection -> rejected
                 .add(Map.of("fileName", rejection.fileName(), "reason", rejection.reason())));

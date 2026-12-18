@@ -2778,6 +2778,17 @@
       "switchTypeConfirm": "Switch to website",
       "filesLoadFailed": "Could not load the files: {{error}}"
     },
+    "media": {
+      "title": "Media",
+      "off": "Off: images are not indexed (settings.media)",
+      "kbDisabled": "Enabled on this source, but multimodal is off on the knowledge base, so no media is indexed",
+      "notAcknowledged": "Enabled, but acknowledgeProviderProcessing is not set: the knowledge base will not save",
+      "imageSkipped": "Images are skipped: the embedding model cannot embed them and no companion model is configured",
+      "imageFallback": "Images: a caption vector only, because the embedding model cannot embed images itself",
+      "imageMedia": "Images: a native image vector only",
+      "imageCaption": "Images: a caption vector only",
+      "imageBoth": "Images: a native image vector and a caption vector per image"
+    },
     "chunkStrategyLegacy": "{{value}} (saved as Recursive)",
     "saveBeforeIngest": "Save your changes first — documents are ingested with the saved knowledge base's store and embedding model, not the edits on screen.",
     "chunkStrategyUnsupported": "{{value}} (not supported)",
@@ -2820,6 +2831,10 @@
       "cost": "Estimated cost",
       "stopReason": "How it ended",
       "changeFeed": "Change feed",
+      "media": "Media",
+      "mediaCounts": "{{segments}} images indexed, {{companionFailed}} without a caption, {{skipped}} skipped",
+      "mediaCallsLabel": "Media calls",
+      "mediaCalls": "{{nativeEmbeds}} image embeddings and {{captionCalls}} caption calls, not in the cost estimate; {{captionsPending}} captions owed to the next run",
       "feedStarted": "Listed the whole source, and started reading its changes from before the listing",
       "feedApplied": "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",
       "feedAppliedThenListed": "Read the changes ({{changes}} in the feed), then listed the whole source: a listing was still owed, or the periodic one was due",

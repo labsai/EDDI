@@ -5,9 +5,12 @@
 package ai.labs.eddi.modules.ingestion.connector;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * The run a connector is working for.
@@ -37,18 +40,33 @@ import java.util.Objects;
  *            the run has none
  */
 public record SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
-        SourceCredentials credentials, Instant deadline) {
+        SourceCredentials credentials, Instant deadline, Set<MediaModality> mediaModalities) {
 
     public SourceContext {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(sourceKey, "sourceKey");
         credentials = credentials == null ? SourceCredentials.NONE : credentials;
+        mediaModalities = mediaModalities == null || mediaModalities.isEmpty()
+                ? Set.of()
+                : Set.copyOf(EnumSet.copyOf(mediaModalities));
     }
 
-    /** A run without a deadline of its own. */
+    /**
+     * A context with media off. {@code mediaModalities} — what the source's
+     * {@code settings.media} reads within its knowledge base's {@code multimodal}
+     * block — is the framework's to work out, since a connector cannot see the
+     * knowledge base: a connector lists a media file only when its modality is in
+     * it.
+     */
     public SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
             SourceCredentials credentials) {
-        this(source, sourceKey, runId, preview, credentials, null);
+        this(source, sourceKey, runId, preview, credentials, null, Set.of());
+    }
+
+    /** A run with a deadline of its own and media off. */
+    public SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
+            SourceCredentials credentials, Instant deadline) {
+        this(source, sourceKey, runId, preview, credentials, deadline, Set.of());
     }
 
     /** A run of a source that needs no credential. */

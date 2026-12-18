@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.modules.ingestion.IngestionChangeFeedContract;
+import ai.labs.eddi.modules.ingestion.IngestionMediaContract;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
@@ -41,7 +42,8 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
         implements
             IngestionStateStoreContract,
             IngestionWorkQueueContract,
-            IngestionChangeFeedContract {
+            IngestionChangeFeedContract,
+            IngestionMediaContract {
 
     private static PostgresIngestionStateStore store;
     private static DataSource dataSource;

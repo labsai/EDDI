@@ -2723,6 +2723,17 @@
       "switchTypeConfirm": "Cambiar a sitio web",
       "filesLoadFailed": "No se pudieron cargar los archivos: {{error}}"
     },
+    "media": {
+      "title": "Medios",
+      "off": "Desactivado: las imágenes no se indexan (settings.media)",
+      "kbDisabled": "Activado en esta fuente, pero multimodal está desactivado en la base de conocimiento, así que no se indexa ningún medio",
+      "notAcknowledged": "Activado, pero acknowledgeProviderProcessing no está definido: la base de conocimiento no se guardará",
+      "imageSkipped": "Las imágenes se omiten: el modelo de embeddings no puede procesarlas y no hay un modelo complementario configurado",
+      "imageFallback": "Imágenes: solo un vector de descripción, porque el modelo de embeddings no puede procesar imágenes por sí mismo",
+      "imageMedia": "Imágenes: solo un vector nativo de la imagen",
+      "imageCaption": "Imágenes: solo un vector de descripción",
+      "imageBoth": "Imágenes: un vector nativo de la imagen y un vector de descripción por imagen"
+    },
     "chunkStrategyLegacy": "{{value}} (se guarda como Recursivo)",
     "saveBeforeIngest": "Guarde primero sus cambios: los documentos se ingieren con el almacén y el modelo de embeddings de la base de conocimiento guardada, no con los cambios en pantalla.",
     "chunkStrategyUnsupported": "{{value}} (no compatible)",
@@ -2765,6 +2776,10 @@
       "cost": "Coste estimado",
       "stopReason": "Cómo terminó",
       "changeFeed": "Feed de cambios",
+      "media": "Medios",
+      "mediaCounts": "{{segments}} imágenes indexadas, {{companionFailed}} sin descripción, {{skipped}} omitidas",
+      "mediaCallsLabel": "Llamadas de medios",
+      "mediaCalls": "{{nativeEmbeds}} embeddings de imagen y {{captionCalls}} llamadas de descripción, no incluidos en el coste estimado; {{captionsPending}} descripciones pendientes para la próxima ejecución",
       "feedStarted": "Se listó toda la fuente y se empezaron a leer sus cambios desde antes del listado",
       "feedApplied": "Solo se leyó lo que cambió desde la última ejecución ({{changes}} en el feed); no se listó nada",
       "feedAppliedThenListed": "Se leyeron los cambios ({{changes}} en el feed) y luego se listó toda la fuente: quedaba un listado pendiente o tocaba el periódico",

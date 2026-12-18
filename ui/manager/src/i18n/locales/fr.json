@@ -2723,6 +2723,17 @@
       "switchTypeConfirm": "Passer au site web",
       "filesLoadFailed": "Impossible de charger les fichiers : {{error}}"
     },
+    "media": {
+      "title": "Médias",
+      "off": "Désactivé : les images ne sont pas indexées (settings.media)",
+      "kbDisabled": "Activé sur cette source, mais multimodal est désactivé sur la base de connaissances : aucun média n’est indexé",
+      "notAcknowledged": "Activé, mais acknowledgeProviderProcessing n’est pas défini : la base de connaissances ne pourra pas être enregistrée",
+      "imageSkipped": "Les images sont ignorées : le modèle d’embedding ne peut pas les traiter et aucun modèle d’accompagnement n’est configuré",
+      "imageFallback": "Images : un vecteur de description seulement, car le modèle d’embedding ne traite pas les images lui-même",
+      "imageMedia": "Images : un vecteur d’image natif seulement",
+      "imageCaption": "Images : un vecteur de description seulement",
+      "imageBoth": "Images : un vecteur d’image natif et un vecteur de description par image"
+    },
     "chunkStrategyLegacy": "{{value}} (enregistré comme Récursif)",
     "saveBeforeIngest": "Enregistrez d'abord vos modifications : les documents sont ingérés avec le stockage et le modèle d'embedding de la base de connaissances enregistrée, pas avec les modifications à l'écran.",
     "chunkStrategyUnsupported": "{{value}} (non pris en charge)",
@@ -2765,6 +2776,10 @@
       "cost": "Coût estimé",
       "stopReason": "Comment elle s'est terminée",
       "changeFeed": "Flux de modifications",
+      "media": "Médias",
+      "mediaCounts": "{{segments}} images indexées, {{companionFailed}} sans description, {{skipped}} ignorées",
+      "mediaCallsLabel": "Appels médias",
+      "mediaCalls": "{{nativeEmbeds}} embeddings d’image et {{captionCalls}} appels de description, hors coût estimé ; {{captionsPending}} descriptions dues à la prochaine exécution",
       "feedStarted": "Toute la source a été listée, et la lecture de ses modifications commence à un point antérieur au listage",
       "feedApplied": "Seules les modifications depuis la dernière exécution ont été lues ({{changes}} dans le flux) ; rien n'a été listé",
       "feedAppliedThenListed": "Les modifications ont été lues ({{changes}} dans le flux), puis toute la source a été listée : un listage restait dû, ou le listage périodique était échu",

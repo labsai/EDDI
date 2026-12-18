@@ -2695,6 +2695,17 @@
       "switchTypeConfirm": "Zu Website wechseln",
       "filesLoadFailed": "Die Dateien konnten nicht geladen werden: {{error}}"
     },
+    "media": {
+      "title": "Medien",
+      "off": "Aus: Bilder werden nicht indexiert (settings.media)",
+      "kbDisabled": "Für diese Quelle aktiviert, aber multimodal ist in der Wissensbasis aus, daher werden keine Medien indexiert",
+      "notAcknowledged": "Aktiviert, aber acknowledgeProviderProcessing ist nicht gesetzt: die Wissensbasis lässt sich nicht speichern",
+      "imageSkipped": "Bilder werden übersprungen: das Embedding-Modell kann sie nicht einbetten, und kein Begleitmodell ist konfiguriert",
+      "imageFallback": "Bilder: nur ein Beschreibungsvektor, weil das Embedding-Modell Bilder nicht selbst einbetten kann",
+      "imageMedia": "Bilder: nur ein nativer Bildvektor",
+      "imageCaption": "Bilder: nur ein Beschreibungsvektor",
+      "imageBoth": "Bilder: ein nativer Bildvektor und ein Beschreibungsvektor je Bild"
+    },
     "chunkStrategyLegacy": "{{value}} (wird als Rekursiv gespeichert)",
     "saveBeforeIngest": "Speichern Sie zuerst Ihre Änderungen – Dokumente werden mit dem Speicher und dem Embedding-Modell der gespeicherten Wissensbasis aufgenommen, nicht mit den Änderungen auf dem Bildschirm.",
     "chunkStrategyUnsupported": "{{value}} (nicht unterstützt)",
@@ -2737,6 +2748,10 @@
       "cost": "Geschätzte Kosten",
       "stopReason": "Wie er endete",
       "changeFeed": "Änderungsfeed",
+      "media": "Medien",
+      "mediaCounts": "{{segments}} Bilder indexiert, {{companionFailed}} ohne Beschreibung, {{skipped}} übersprungen",
+      "mediaCallsLabel": "Medienaufrufe",
+      "mediaCalls": "{{nativeEmbeds}} Bild-Embeddings und {{captionCalls}} Beschreibungsaufrufe, nicht in den geschätzten Kosten; {{captionsPending}} Beschreibungen stehen für den nächsten Lauf aus",
       "feedStarted": "Die ganze Quelle wurde aufgelistet, und ihre Änderungen werden ab einem Zeitpunkt vor der Auflistung gelesen",
       "feedApplied": "Nur die Änderungen seit dem letzten Lauf gelesen ({{changes}} im Feed); nichts wurde aufgelistet",
       "feedAppliedThenListed": "Die Änderungen gelesen ({{changes}} im Feed) und dann die ganze Quelle aufgelistet: eine Auflistung stand noch aus oder die regelmäßige war fällig",
