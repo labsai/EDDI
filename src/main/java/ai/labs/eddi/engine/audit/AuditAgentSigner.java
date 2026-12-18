@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.agents.AgentConfigurationCache;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.AgentIdentity;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
@@ -28,9 +29,9 @@ import java.util.regex.Pattern;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * An agent's own Ed25519 signature on its audit entries: written by
- * {@link AuditLedgerService} when an entry is submitted, checked by
- * {@code /auditstore/verify}.
+ * An agent's own signature on its audit entries, under the algorithm of the key
+ * that made it (Ed25519 or ML-DSA): written by {@link AuditLedgerService} when
+ * an entry is submitted, checked by {@code /auditstore/verify}.
  *
  * <p>
  * <strong>Who signs, and with what.</strong> The agent version that produced
@@ -100,6 +101,20 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * version, to be checked against.</li>
  * </ul>
  *
+ * <p>
+ * <strong>Proven, but old.</strong> {@link Verdict#KEY_LEGACY} is a signature
+ * that verifies under a key the agent has <em>superseded</em> since, or under a
+ * key weaker than the minimum signature algorithm now in force. Neither makes
+ * the signature wrong: superseding retires a key that was not compromised, and
+ * raising the minimum must not turn an honest ledger red. Both are read from
+ * the agent's <em>newest</em> version (and the deployment's setting), never
+ * from the version the entry names: whoever wrote the row chose that version,
+ * and an older version still declares the key as current and the minimum as it
+ * was. The key's strength is read from the key itself. A revoked key stays
+ * {@link Verdict#KEY_REVOKED}, and a signature that does not verify stays
+ * {@link Verdict#INVALID}, whatever else is true of the key.
+ * </p>
+ *
  * @since 6.8.0
  */
 @ApplicationScoped
@@ -152,7 +167,22 @@ public class AuditAgentSigner {
         /**
          * The entry carries no signature, and its agent version would have signed it.
          */
-        MISSING
+        MISSING,
+        /**
+         * {@link #MISSING}, and the key the entry's agent version would have signed
+         * with is a legacy one today: superseded by the agent's newest version, or
+         * weaker than the minimum signature algorithm in force. Still a missing
+         * signature. It is told apart because it is the only state in which a GDPR
+         * redaction drops a verified signature without making a new one, so it is the
+         * only one in which a redaction marker saying so can be true.
+         */
+        MISSING_UNDER_LEGACY_KEY,
+        /**
+         * The signature verifies, under a key the agent's newest version has superseded
+         * since, or one weaker than the minimum signature algorithm now in force for
+         * the agent: old evidence, told apart from new, and not a finding.
+         */
+        KEY_LEGACY
     }
 
     /**
@@ -240,8 +270,8 @@ public class AuditAgentSigner {
     private void logKeyNotInVault(String tenantId, AuditEntry entry, int keyVersion) {
         var key = new VersionKey(tenantId, entry.agentId(), entry.agentVersion(), keyVersion);
         if (warnedKeyNotInVault.asMap().putIfAbsent(key, Boolean.TRUE) == null) {
-            LOGGER.warnf("Audit entry '%s' of agent '%s' version %d is not signed: key v%d is not in the secrets vault (revoked or"
-                    + " deleted). Entries of that version stay unsigned until a version declaring a current key is deployed;"
+            LOGGER.warnf("Audit entry '%s' of agent '%s' version %d is not signed: key v%d is not in the secrets vault (revoked,"
+                    + " superseded or deleted). Entries of that version stay unsigned until a version declaring a current key is deployed;"
                     + " further ones in the next %d minutes are logged at DEBUG", sanitize(entry.id()), sanitize(entry.agentId()),
                     entry.agentVersion(), keyVersion, KEY_NOT_IN_VAULT_WARN_INTERVAL.toMinutes());
         } else {
@@ -290,7 +320,13 @@ public class AuditAgentSigner {
                 return Verdict.NOT_SIGNED;
             }
             int keyVersion = identity.signingKeyVersion();
-            return withdrawnSince(entry, keyVersion, identity.getKeyForVersion(keyVersion)) ? Verdict.KEY_REVOKED : Verdict.MISSING;
+            // The same question a verified signature is asked, about the key that would
+            // have made it. A current key makes the absence a plain finding.
+            return switch (standingOf(entry, config, keyVersion, identity.getKeyForVersion(keyVersion))) {
+                case KEY_REVOKED -> Verdict.KEY_REVOKED;
+                case KEY_LEGACY -> Verdict.MISSING_UNDER_LEGACY_KEY;
+                default -> Verdict.MISSING;
+            };
         }
         if (legacy) {
             return verifyLegacy(entry, config, stored);
@@ -310,10 +346,53 @@ public class AuditAgentSigner {
         }
         int keyVersion = identity.signingKeyVersion();
         String publicKey = identity.getKeyForVersion(keyVersion);
+        // The legacy unversioned key is Ed25519 by definition: the ledger could not
+        // have signed as v0 with anything else, so another key declared in its place
+        // is not that key.
+        if (keyVersion == 0 && !isEd25519(publicKey)) {
+            return Verdict.INVALID;
+        }
         if (!signingService.verify(publicKey, signedBytes(entry), matcher.group(2))) {
             return Verdict.INVALID;
         }
-        return withdrawnSince(entry, keyVersion, publicKey) ? Verdict.KEY_REVOKED : Verdict.VALID;
+        return standingOf(entry, config, keyVersion, publicKey);
+    }
+
+    /**
+     * What the agent says today about a key whose signature on {@code entry} has
+     * just verified: revoked, legacy, or still good. Revoked first: a key that may
+     * have leaked vouches for nothing, and superseding it afterwards does not
+     * soften that.
+     *
+     * @param entryVersion
+     *            the agent version the entry names, which speaks for the agent only
+     *            when nothing newer exists
+     */
+    private Verdict standingOf(AuditEntry entry, AgentConfiguration entryVersion, int keyVersion, String publicKey) {
+        AgentConfiguration newer = newerVersionOf(entry);
+        if (newer != null && withdrawn(newer, keyVersion, publicKey)) {
+            return Verdict.KEY_REVOKED;
+        }
+        // The deployment's minimum changes without any new agent version, so this is
+        // asked even when the entry's version is the newest one.
+        AgentConfiguration newest = newer != null ? newer : entryVersion;
+        AgentIdentity identity = newest.getIdentity();
+        if (identity != null && identity.supersededAtMs(keyVersion) != null) {
+            return Verdict.KEY_LEGACY;
+        }
+        SignatureAlgorithm floor = signingService.effectiveFloor(newest);
+        if (floor != null) {
+            SignatureAlgorithm algorithm = signingService.algorithmOf(publicKey);
+            if (algorithm == null || !algorithm.atLeast(floor)) {
+                return Verdict.KEY_LEGACY;
+            }
+        }
+        return Verdict.VALID;
+    }
+
+    /** Whether {@code publicKey} is an Ed25519 key, read from the key itself. */
+    private boolean isEd25519(String publicKey) {
+        return signingService.algorithmOf(publicKey) == SignatureAlgorithm.ED25519;
     }
 
     /**
@@ -326,14 +405,16 @@ public class AuditAgentSigner {
      */
     private Verdict verifyLegacy(AuditEntry entry, AgentConfiguration config, String stored) {
         String legacyKey = config.getIdentity() != null ? config.getIdentity().getKeyForVersion(0) : null;
-        if (legacyKey == null) {
-            // The vault key signed whether or not its public half was ever declared.
+        if (legacyKey == null || !isEd25519(legacyKey)) {
+            // The vault key signed whether or not its public half was ever declared. And
+            // it was Ed25519: anything else declared in its place is not the key that
+            // made this signature.
             return Verdict.KEY_UNAVAILABLE;
         }
         if (!signingService.verify(legacyKey, entry.hmac(), stored)) {
             return Verdict.INVALID;
         }
-        return withdrawnSince(entry, 0, legacyKey) ? Verdict.KEY_REVOKED : Verdict.VALID;
+        return standingOf(entry, config, 0, legacyKey);
     }
 
     /**
@@ -362,31 +443,37 @@ public class AuditAgentSigner {
     }
 
     /**
-     * Whether the agent's newest version has withdrawn key {@code keyVersion}:
-     * revoked it, or no longer declares {@code publicKey} for it. The newest
-     * version counts whether or not it is soft-deleted: revoking a leaked key and
-     * then deleting the agent is how a compromise is handled, and the delete must
-     * not take the revocation back. Only an agent with no version newer than the
-     * entry's has nothing more to say.
+     * The agent's newest version, soft-deleted or not, when it is another one than
+     * the entry's; {@code null} when the entry's own version is the newest, or
+     * nothing newer can be read because the agent was deleted permanently since.
+     *
+     * @throws IllegalStateException
+     *             if the agent store could not be read
      */
-    private boolean withdrawnSince(AuditEntry entry, int keyVersion, String publicKey) {
-        AgentConfiguration newest;
+    private AgentConfiguration newerVersionOf(AuditEntry entry) {
         try {
             Integer newestVersion = agentStore.getNewestVersionIncludingDeleted(entry.agentId());
             if (newestVersion == null || newestVersion.equals(entry.agentVersion())) {
-                return false;
+                return null;
             }
-            newest = agentConfigurations.readIncludingDeleted(entry.agentId(), newestVersion);
+            return agentConfigurations.readIncludingDeleted(entry.agentId(), newestVersion);
         } catch (ResourceNotFoundException e) {
             // Deleted permanently since the entry's version was read: nothing newer is
             // left to say anything.
-            return false;
+            return null;
         } catch (ResourceStoreException e) {
             throw unreadable(entry, null, e);
         }
-        if (newest == null) {
-            return false;
-        }
+    }
+
+    /**
+     * Whether {@code newest} has withdrawn key {@code keyVersion}: revoked it, or
+     * no longer declares {@code publicKey} for it. The newest version counts
+     * whether or not it is soft-deleted: revoking a leaked key and then deleting
+     * the agent is how a compromise is handled, and the delete must not take the
+     * revocation back.
+     */
+    private static boolean withdrawn(AgentConfiguration newest, int keyVersion, String publicKey) {
         AgentIdentity identity = newest.getIdentity();
         if (identity == null || !publicKey.equals(identity.getKeyForVersion(keyVersion))) {
             return true;

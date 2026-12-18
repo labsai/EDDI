@@ -145,6 +145,7 @@ public class RestAuditStore implements IRestAuditStore {
         int invalid = 0;
         int unsigned = 0;
         int agentSignatureUnproven = 0;
+        int agentSignatureLegacy = 0;
         var problems = new ArrayList<EntryProblem>();
         // One budget for the whole sweep — see AuditRecoveryBudget. Spent only on
         // rows whose direct check already failed.
@@ -168,6 +169,11 @@ public class RestAuditStore implements IRestAuditStore {
                 // missing. Not tampering (an owner deleting their agent is routine),
                 // but not proven either.
                 case AGENT_SIGNATURE_MISSING, AGENT_KEY_REVOKED, AGENT_KEY_UNAVAILABLE -> agentSignatureUnproven++;
+                // The signature verified, under a key the agent has superseded or one
+                // below the minimum algorithm now in force: proven, and old. Listed with
+                // the problems so an auditor can tell which entries, counted on its own so
+                // retiring a key or raising the minimum does not turn the sweep red.
+                case AGENT_KEY_LEGACY -> agentSignatureLegacy++;
                 case UNSIGNED -> unsigned++;
                 case SIGNING_DISABLED -> {
                     // counted only as a problem — nothing was actually checked
@@ -187,8 +193,8 @@ public class RestAuditStore implements IRestAuditStore {
                 : ChainStatus.NOT_APPLICABLE;
 
         return new AuditVerificationReport(scope, scopeId, signingEnabled, entries.size(), valid, recovered,
-                recoveryBudget.searchesSkipped(), invalid, unsigned, agentSignatureUnproven, chainStatus, missing, undelivered, duplicates, problems,
-                Instant.now());
+                recoveryBudget.searchesSkipped(), invalid, unsigned, agentSignatureUnproven, agentSignatureLegacy, chainStatus, missing,
+                undelivered, duplicates, problems, Instant.now());
     }
 
     /**

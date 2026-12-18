@@ -7,6 +7,8 @@ package ai.labs.eddi.configs.agents.rest;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
+import ai.labs.eddi.configs.agents.RetiredSigningKeys;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.mongo.AgentStore;
@@ -83,6 +85,9 @@ import static jakarta.ws.rs.core.Response.Status.BAD_REQUEST;
 public class RestAgentStore implements IRestAgentStore {
     private static final String WORKFLOW_URI = IRestWorkflowStore.resourceURI;
     private static final String SIGNING_KEYS_PATH = "/agentstore/agents/{id}/signing-keys";
+    private static final String MINIMUM_ALGORITHM_PATH = "/agentstore/agents/{id}/minimum-signature-algorithm/{algorithm}";
+    /** The path value that removes an agent's minimum signature algorithm. */
+    static final String NO_MINIMUM_ALGORITHM = "none";
     private final IAgentStore agentStore;
     private final IRestWorkflowStore restWorkflowStore;
     private final IJsonSchemaCreator jsonSchemaCreator;
@@ -97,6 +102,11 @@ public class RestAgentStore implements IRestAgentStore {
     private final IAgentFactory agentFactory;
     private final String defaultTenantId;
     private final VaultGrantService vaultGrantService;
+    /**
+     * Built here from what this class already holds, so the constructor keeps its
+     * shape.
+     */
+    private final RetiredSigningKeys retiredSigningKeys;
 
     private static final Logger log = Logger.getLogger(RestAgentStore.class);
 
@@ -203,6 +213,7 @@ public class RestAgentStore implements IRestAgentStore {
         this.deploymentStore = deploymentStore;
         this.agentSigningService = agentSigningService;
         this.defaultTenantId = defaultTenantId;
+        this.retiredSigningKeys = new RetiredSigningKeys(agentStore, deploymentStore, agentFactory, agentSigningService, defaultTenantId);
     }
 
     /**
@@ -360,6 +371,12 @@ public class RestAgentStore implements IRestAgentStore {
         AgentConfiguration stored = storedVersion(id, resolvedVersion);
         agentConfiguration.setDynamicOrigin(stored != null ? stored.getDynamicOrigin() : null);
         agentConfiguration.setIdentity(stored != null ? stored.getIdentity() : null);
+        // - security.minimumSignatureAlgorithm is not engine-owned, but a save only
+        // ever raises it: every editor's PUT, an import merge, a sync and the cascade
+        // arrive here, and a ZIP exported before the field existed has none. If any
+        // of them could lower it, the floor would stop nobody who can save the agent.
+        // Lowering is the admin-only call that names the new value in its path.
+        neverLowerMinimumSignatureAlgorithm(id, agentConfiguration, stored);
         validateSecurityFlags(id, agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
         // The version the carry-over check reads (stored) is the version updated.
@@ -530,6 +547,9 @@ public class RestAgentStore implements IRestAgentStore {
     @Override
     public Response createAgent(AgentConfiguration agentConfiguration) {
         checkCredentials(agentConfiguration);
+        // Nothing is stored yet, so there is nothing to lower: this only refuses a
+        // value that names no algorithm and writes the name the canonical way.
+        neverLowerMinimumSignatureAlgorithm(null, agentConfiguration, null);
         validateSecurityFlags(null, agentConfiguration);
         RatingConfigValidator.validate(agentConfiguration);
         HealthConfigValidator.validate(agentConfiguration);
@@ -1219,32 +1239,54 @@ public class RestAgentStore implements IRestAgentStore {
     }
 
     @Override
-    public Response createSigningKey(String id, Integer version) {
+    public Response createSigningKey(String id, Integer version, String algorithmName) {
         restVersionInfo.requireEditAccess(id);
         version = restVersionInfo.validateParameters(id, version);
+        // Absent is the default. A value that names no algorithm is refused rather
+        // than read as the default: the caller asked for something, and Ed25519 in
+        // its place would be a downgrade nobody chose.
+        SignatureAlgorithm algorithm = SignatureAlgorithm.ED25519;
+        if (algorithmName != null && !algorithmName.isBlank()) {
+            algorithm = SignatureAlgorithm.parse(algorithmName);
+            if (algorithm == null) {
+                throw new BadRequestException("algorithm '" + algorithmName + "' is not one of " + SignatureAlgorithm.ids() + ".");
+            }
+        }
         // Refused BEFORE the vault is touched. The next key version is computed from
         // the configuration read here, so a stale one would number the new key from
         // an outdated list.
         AgentConfiguration config = currentVersionForKeyChange(id, version);
 
         var identity = config.getIdentity() != null ? config.getIdentity() : new AgentConfiguration.AgentIdentity();
-        int nextVersion = identity.signingKeyVersion() + 1;
+        refuseWeakerKey(config, identity, algorithm);
+        int previousVersion = identity.signingKeyVersion();
+        int nextVersion = previousVersion + 1;
         if (nextVersion > AgentPublicKey.MAX_VERSION) {
             throw new ClientErrorException("Agent " + id + " has used every signing key version up to " + AgentPublicKey.MAX_VERSION
                     + "; no further key can be generated for it.", Response.Status.CONFLICT);
         }
         AgentSigningService.GeneratedKey generated;
         try {
-            generated = agentSigningService.generateKey(defaultTenantId, id, nextVersion);
+            generated = agentSigningService.generateKey(defaultTenantId, id, nextVersion, algorithm);
         } catch (AgentSigningService.AgentSigningException e) {
             log.warnf("Could not generate a signing key for Agent %s: %s", sanitize(id), sanitize(e.getMessage()));
             throw vaultUnavailable("Could not generate a signing key: " + e.getMessage());
         }
 
-        // Older keys stay, unexpired: entries they signed are verified by the exact
-        // version they declare, and only the newest key signs from now on.
-        AgentPublicKey key = AgentPublicKey.createCurrent(generated.version(), generated.publicKeyB64());
-        List<AgentPublicKey> keys = new ArrayList<>(identity.getKeys() != null ? identity.getKeys() : List.of());
+        // Older keys stay declared: entries they signed are verified by the exact
+        // version they name, and only the newest key signs from now on. The key this
+        // one replaces gets an expiry, a grace ahead so that an entry signed on a node
+        // whose clock runs slightly ahead is still inside it. Hygiene, not a defence:
+        // the window is checked at a time the signer chooses, so only superseding or
+        // revoking the old key stops whoever holds it.
+        AgentPublicKey key = AgentPublicKey.createCurrent(generated.version(), generated.publicKeyB64(), algorithm);
+        long replacedUntil = key.validFromMs() + agentSigningService.retiredKeyGraceMs();
+        List<AgentPublicKey> keys = new ArrayList<>();
+        for (AgentPublicKey declared : identity.getKeys() != null ? identity.getKeys() : List.<AgentPublicKey>of()) {
+            boolean replaced = previousVersion > 0 && declared.version() == previousVersion && !declared.revoked()
+                    && declared.validUntilMs() == 0;
+            keys.add(replaced ? declared.withExpiry(replacedUntil) : declared);
+        }
         keys.add(key);
         identity.setKeys(keys);
         config.setIdentity(identity);
@@ -1268,8 +1310,323 @@ public class RestAgentStore implements IRestAgentStore {
             }
         }
         advanceDescriptor(id, version, newVersion);
-        log.infof("Generated signing key v%d for Agent %s (now at version %d)", generated.version(), sanitize(id), newVersion);
+        log.infof("Generated %s signing key v%d for Agent %s (now at version %d)", algorithm.id(), generated.version(), sanitize(id),
+                newVersion);
+        // A key change is a moment to look again at keys superseded earlier whose
+        // private half had to wait for a deployed version to stop signing with them.
+        retiredSigningKeys.discardUnused(id);
         return keyChangeResponse(id, newVersion, key);
+    }
+
+    /**
+     * Refuses a new key of {@code algorithm} that would downgrade the agent: weaker
+     * than the minimum signature algorithm in force for it, or weaker than its
+     * newest key. Without this a single default (Ed25519) key generation would
+     * quietly move an agent that had reached ML-DSA back, since the newest key is
+     * the one that signs. The newest key's strength is read from the key itself; a
+     * revoked or superseded newest key still counts, because its algorithm is what
+     * the agent had reached.
+     *
+     * @throws BadRequestException
+     *             naming the weakest algorithm that is accepted
+     */
+    private void refuseWeakerKey(AgentConfiguration config, AgentConfiguration.AgentIdentity identity, SignatureAlgorithm algorithm) {
+        SignatureAlgorithm floor = agentSigningService.effectiveFloor(config);
+        if (floor != null && !algorithm.atLeast(floor)) {
+            throw new BadRequestException("A " + algorithm.id() + " key is weaker than this agent's minimum signature algorithm, "
+                    + floor.id() + " (security.minimumSignatureAlgorithm, or the deployment's eddi.agents.signing.minimum-algorithm)."
+                    + " Generate it with ?algorithm=" + floor.id() + " or stronger.");
+        }
+        int newestVersion = identity.signingKeyVersion();
+        SignatureAlgorithm newest = agentSigningService.algorithmOf(identity.getKeyForVersion(newestVersion));
+        if (newest != null && !algorithm.atLeast(newest)) {
+            throw new BadRequestException("A " + algorithm.id() + " key is weaker than this agent's newest key ("
+                    + (newestVersion > 0 ? "v" + newestVersion : "the legacy key") + ", " + newest.id() + "): the newest key is the one"
+                    + " that signs, so this would downgrade the agent. Generate it with ?algorithm=" + newest.id() + " or stronger.");
+        }
+    }
+
+    @Override
+    public Response supersedeSigningKey(String id, Integer keyVersion, Integer version) {
+        restVersionInfo.requireEditAccess(id);
+        version = restVersionInfo.validateParameters(id, version);
+        if (keyVersion == null) {
+            throw new BadRequestException("keyVersion is required");
+        }
+        AgentConfiguration config = currentVersionForKeyChange(id, version);
+        var identity = config.getIdentity();
+        String notDeclared = "Agent " + id + " declares no signing key v" + keyVersion
+                + (keyVersion == 0 ? " and no legacy signing key (identity.publicKey)" : "");
+        if (identity == null) {
+            throw new NotFoundException(notDeclared);
+        }
+        boolean legacy = keyVersion == 0 && identity.getPublicKey() != null && !identity.getPublicKey().isBlank();
+        List<AgentPublicKey> keys = identity.getKeys() != null ? identity.getKeys() : List.of();
+        List<AgentPublicKey> entries = keys.stream().filter(k -> k.version() == keyVersion).toList();
+        if (!legacy && entries.isEmpty()) {
+            throw new NotFoundException(notDeclared);
+        }
+        // A revoked key is trusted for nothing, and stays that way: superseding it
+        // would make what it signed read as old evidence instead.
+        if (entries.stream().anyMatch(AgentPublicKey::revoked)) {
+            throw new ClientErrorException("Signing key v" + keyVersion + " of agent " + id + " is revoked. A revoked key is trusted for"
+                    + " nothing, whenever it signed, and cannot be superseded.", Response.Status.CONFLICT);
+        }
+        long now = System.currentTimeMillis();
+        boolean alreadySuperseded = (!legacy || identity.getPublicKeySupersededAtMs() != null)
+                && entries.stream().allMatch(AgentPublicKey::superseded);
+        if (alreadySuperseded) {
+            // Nothing to write, and the answer names the version that says so. The
+            // delete of its private half is deferred while a deployed version signs
+            // with it, so calling again is how it is retried.
+            retiredSigningKeys.discardUnused(id);
+            return keyChangeResponse(id, version, supersededEntry(identity, keyVersion, legacy, entries));
+        }
+        requireNewerCurrentKey(id, identity, keyVersion, now);
+
+        // Every entry of that version, as for revocation. The window is closed too,
+        // a grace ahead: live verification reads the supersession from here whatever
+        // an entry claims, and the expiry says the same to anything that reads only
+        // windows.
+        long until = now + agentSigningService.retiredKeyGraceMs();
+        identity.setKeys(keys.stream().map(k -> {
+            if (k.version() != keyVersion) {
+                return k;
+            }
+            AgentPublicKey superseded = k.supersede(now);
+            return superseded.validUntilMs() == 0 ? superseded.withExpiry(until) : superseded;
+        }).toList());
+        if (legacy && identity.getPublicKeySupersededAtMs() == null) {
+            identity.setPublicKeySupersededAtMs(now);
+        }
+        AgentPublicKey answer = supersededEntry(identity, keyVersion, legacy, identity.getKeys().stream().filter(k -> k.version() == keyVersion)
+                .toList());
+
+        Integer newVersion;
+        try {
+            newVersion = agentStore.update(id, version, config, true);
+        } catch (IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {
+            throw sneakyThrow(e);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            // The outcome is unknown, as when generating or revoking a key.
+            newVersion = versionIfSaved(id, "Superseding signing key v" + keyVersion,
+                    saved -> saved.getIdentity() != null && saved.getIdentity().supersededAtMs(keyVersion) != null, e);
+            if (newVersion == null) {
+                throw sneakyThrow(e);
+            }
+        }
+        advanceDescriptor(id, version, newVersion);
+        // After the configuration that says so is written, and only for keys no
+        // deployed version signs with: see RetiredSigningKeys.
+        Set<Integer> discarded = retiredSigningKeys.discardUnused(id);
+        log.infof("Superseded signing key v%d of Agent %s (now at version %d); its private key %s", keyVersion, sanitize(id), newVersion,
+                discarded.contains(keyVersion)
+                        ? "was deleted from the vault"
+                        : "stays in the vault until no deployed version signs with it");
+        return keyChangeResponse(id, newVersion, answer);
+    }
+
+    /**
+     * Refuses to supersede key {@code keyVersion} unless a newer key is current:
+     * the key the agent signs with (its highest version) is newer, not revoked, not
+     * superseded, inside its validity window, and its private half is in the vault
+     * and matches. Otherwise superseding would leave an agent that can sign with
+     * nothing: the old key retired, the new one unusable.
+     *
+     * @throws ClientErrorException
+     *             409, naming what is wrong with the newer key
+     * @throws WebApplicationException
+     *             503, if the vault could not answer
+     */
+    private void requireNewerCurrentKey(String id, AgentConfiguration.AgentIdentity identity, int keyVersion, long now) {
+        String refused = "Signing key v" + keyVersion + " of agent " + id + " cannot be superseded: ";
+        int newestVersion = identity.signingKeyVersion();
+        AgentPublicKey newest = identity.signingKey();
+        if (newest == null || newestVersion <= keyVersion) {
+            throw new ClientErrorException(refused + "it is the agent's newest key. Generate its replacement first with POST "
+                    + SIGNING_KEYS_PATH + " (eddi-admin).", Response.Status.CONFLICT);
+        }
+        String problem = null;
+        if (newest.revoked()) {
+            problem = "is revoked";
+        } else if (identity.supersededAtMs(newestVersion) != null) {
+            problem = "is superseded itself";
+        } else if (!newest.isValidAt(now)) {
+            problem = "is outside its validity window";
+        } else {
+            AgentSigningService.SigningKeyStatus status;
+            try {
+                status = agentSigningService.checkSigningKey(defaultTenantId, id, newestVersion, newest.publicKeyB64());
+            } catch (AgentSigningService.AgentSigningException e) {
+                throw vaultUnavailable("Could not check the newer signing key: " + e.getMessage());
+            }
+            if (status != AgentSigningService.SigningKeyStatus.USABLE) {
+                problem = "cannot sign (" + status + ")";
+            }
+        }
+        if (problem != null) {
+            throw new ClientErrorException(refused + "the agent's newest key, v" + newestVersion + ", " + problem
+                    + ", so the agent would be left with no key that signs. Generate a new key first with POST " + SIGNING_KEYS_PATH
+                    + " (eddi-admin).", Response.Status.CONFLICT);
+        }
+    }
+
+    /**
+     * The superseded key as a key change answers it; version 0 is the legacy key.
+     */
+    private static AgentPublicKey supersededEntry(AgentConfiguration.AgentIdentity identity, int keyVersion, boolean legacy,
+                                                  List<AgentPublicKey> entries) {
+        if (!entries.isEmpty()) {
+            return entries.get(0);
+        }
+        return new AgentPublicKey(0, legacy ? identity.getPublicKey() : null, 0, 0, false, SignatureAlgorithm.ED25519.id(),
+                identity.getPublicKeySupersededAtMs());
+    }
+
+    /** What {@link #setMinimumSignatureAlgorithm} answers. */
+    public record MinimumSignatureAlgorithm(String minimumSignatureAlgorithm) {
+    }
+
+    @Override
+    public Response setMinimumSignatureAlgorithm(String id, String algorithmName, Integer version) {
+        restVersionInfo.requireEditAccess(id);
+        version = restVersionInfo.validateParameters(id, version);
+        SignatureAlgorithm requested = null;
+        if (algorithmName == null || !NO_MINIMUM_ALGORITHM.equalsIgnoreCase(algorithmName.trim())) {
+            requested = SignatureAlgorithm.parse(algorithmName);
+            if (requested == null) {
+                throw new BadRequestException("algorithm '" + algorithmName + "' is not one of " + SignatureAlgorithm.ids() + " or '"
+                        + NO_MINIMUM_ALGORITHM + "'.");
+            }
+        }
+        AgentConfiguration config = currentVersionForKeyChange(id, version);
+        AgentConfiguration.SecurityConfig security = config.getSecurity();
+        String storedValue = security != null ? security.getMinimumSignatureAlgorithm() : null;
+        String requestedValue = requested != null ? requested.id() : null;
+        if (Objects.equals(storedValue, requestedValue)) {
+            return minimumAlgorithmResponse(id, version, requestedValue);
+        }
+        SignatureAlgorithm storedFloor = AgentSigningService.declaredFloor(config);
+        if (security == null) {
+            security = new AgentConfiguration.SecurityConfig();
+            config.setSecurity(security);
+        }
+        security.setMinimumSignatureAlgorithm(requestedValue);
+        // Raising it above the key the agent signs with would make every message it
+        // signs from now on one its peers refuse: the stronger key comes first. Only
+        // when raising: lowering must stay possible whatever the key is.
+        boolean raised = requested != null && (storedFloor == null || requested.compareTo(storedFloor) > 0);
+        if (raised && security.isSignInterAgentMessages()) {
+            String problem = belowMinimum(config.getIdentity(), agentSigningService.effectiveFloor(config));
+            if (problem != null) {
+                throw new BadRequestException(problem);
+            }
+        }
+        Integer newVersion;
+        try {
+            newVersion = agentStore.update(id, version, config, true);
+        } catch (IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {
+            throw sneakyThrow(e);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            // The outcome is unknown, as for a key change.
+            newVersion = versionIfSaved(id, "Setting the minimum signature algorithm",
+                    saved -> Objects.equals(requestedValue,
+                            saved.getSecurity() != null ? saved.getSecurity().getMinimumSignatureAlgorithm() : null),
+                    e);
+            if (newVersion == null) {
+                throw sneakyThrow(e);
+            }
+        }
+        advanceDescriptor(id, version, newVersion);
+        boolean lowered = storedFloor != null && (requested == null || requested.compareTo(storedFloor) < 0);
+        if (lowered) {
+            // The audit ledger records the call (method, path with the new value, status)
+            // through AdminActionAuditFilter; this is the line an operator greps for.
+            log.warnf("Minimum signature algorithm of Agent %s LOWERED from %s to %s by '%s' (now at version %d)", sanitize(id),
+                    sanitize(storedValue), requestedValue != null ? requestedValue : NO_MINIMUM_ALGORITHM,
+                    sanitize(resourceAccessGuard.currentPrincipal()), newVersion);
+        } else {
+            log.infof("Minimum signature algorithm of Agent %s set to %s (now at version %d)", sanitize(id),
+                    requestedValue != null ? requestedValue : NO_MINIMUM_ALGORITHM, newVersion);
+        }
+        return minimumAlgorithmResponse(id, newVersion, requestedValue);
+    }
+
+    /** 200 with the stored value, like {@link #keyChangeResponse}. */
+    private static Response minimumAlgorithmResponse(String id, int agentVersion, String storedValue) {
+        URI location = RestUtilities.createURI(resourceURI, id, versionQueryParam, agentVersion);
+        return Response.ok(new MinimumSignatureAlgorithm(storedValue)).location(location).build();
+    }
+
+    /**
+     * Keeps a save from lowering {@code security.minimumSignatureAlgorithm}: the
+     * value written is the stricter of the body's and the stored one, spelled the
+     * canonical way. A body that says less (or nothing, as every body written
+     * before the field existed does) keeps the stored value, exactly as it keeps
+     * the stored {@code identity}; lowering is
+     * {@link #setMinimumSignatureAlgorithm}, admin-only and on the audit record. A
+     * stored value that names no algorithm counts as the strictest one, as it does
+     * when signatures are checked.
+     *
+     * @param stored
+     *            the version being replaced, or {@code null} for a new agent
+     * @throws BadRequestException
+     *             if the body's value names no algorithm
+     */
+    private void neverLowerMinimumSignatureAlgorithm(String id, AgentConfiguration config, AgentConfiguration stored) {
+        AgentConfiguration.SecurityConfig security = config.getSecurity();
+        String declared = security != null ? security.getMinimumSignatureAlgorithm() : null;
+        SignatureAlgorithm requested = null;
+        if (declared != null && !declared.isBlank()) {
+            requested = SignatureAlgorithm.parse(declared);
+            if (requested == null) {
+                throw new BadRequestException(
+                        "security.minimumSignatureAlgorithm '" + declared + "' is not one of " + SignatureAlgorithm.ids() + ".");
+            }
+        }
+        SignatureAlgorithm kept = SignatureAlgorithm.stricter(requested, AgentSigningService.declaredFloor(stored));
+        if (kept != requested) {
+            log.infof("A save of Agent %s asked for minimum signature algorithm %s; the stored %s is kept. Lower it with POST %s"
+                    + " (eddi-admin)", sanitize(id), requested != null ? requested.id() : NO_MINIMUM_ALGORITHM, kept.id(),
+                    MINIMUM_ALGORITHM_PATH);
+        }
+        if (kept == null) {
+            if (security != null) {
+                security.setMinimumSignatureAlgorithm(null);
+            }
+            return;
+        }
+        if (security == null) {
+            security = new AgentConfiguration.SecurityConfig();
+            config.setSecurity(security);
+        }
+        security.setMinimumSignatureAlgorithm(kept.id());
+    }
+
+    /**
+     * Why the key {@code identity} signs with does not satisfy {@code floor}, or
+     * {@code null} when it does (or there is no floor, or no key to judge — which
+     * {@link #signingKeyProblem(String, AgentConfiguration.AgentIdentity, SignatureAlgorithm)}
+     * reports on its own).
+     */
+    private String belowMinimum(AgentConfiguration.AgentIdentity identity, SignatureAlgorithm floor) {
+        if (floor == null || identity == null) {
+            return null;
+        }
+        int keyVersion = identity.signingKeyVersion();
+        String publicKey = identity.getKeyForVersion(keyVersion);
+        if (publicKey == null || publicKey.isBlank()) {
+            return null;
+        }
+        SignatureAlgorithm algorithm = agentSigningService.algorithmOf(publicKey);
+        if (algorithm != null && algorithm.atLeast(floor)) {
+            return null;
+        }
+        String key = keyVersion > 0 ? "Signing key v" + keyVersion : "The legacy signing key (identity.publicKey)";
+        return key + " is " + (algorithm != null ? "an " + algorithm.id() + " key" : "of no supported algorithm")
+                + ", weaker than this agent's minimum signature algorithm " + floor.id() + " (security.minimumSignatureAlgorithm, or the"
+                + " deployment's eddi.agents.signing.minimum-algorithm): its peers would refuse what it signs. Generate a stronger key"
+                + " with POST " + SIGNING_KEYS_PATH + "?algorithm=" + floor.id() + " (eddi-admin), or turn signInterAgentMessages off.";
     }
 
     @Override
@@ -1338,6 +1695,7 @@ public class RestAgentStore implements IRestAgentStore {
         // behind is swept by the agent's permanent delete.
         agentSigningService.discardKey(defaultTenantId, id, keyVersion);
         log.infof("Revoked signing key v%d of Agent %s (now at version %d)", keyVersion, sanitize(id), newVersion);
+        retiredSigningKeys.discardUnused(id);
         return keyChangeResponse(id, newVersion, revoked);
     }
 
@@ -1479,12 +1837,13 @@ public class RestAgentStore implements IRestAgentStore {
         if (stored == null) {
             throw new NotFoundException("Agent " + id + " not found");
         }
-        return signingKeyProblem(id, stored.getIdentity());
+        return signingKeyProblem(id, stored.getIdentity(), agentSigningService.effectiveFloor(stored));
     }
 
     /**
      * Refuses {@code signInterAgentMessages} unless the agent can actually sign —
-     * see {@link #signingKeyProblem(String, AgentConfiguration.AgentIdentity)}.
+     * see
+     * {@link #signingKeyProblem(String, AgentConfiguration.AgentIdentity, SignatureAlgorithm)}.
      * <p>
      * Without this the save succeeded and every turn after it logged a WARN and
      * wrote an UNSIGNED transcript entry, while the configuration said messages
@@ -1513,7 +1872,7 @@ public class RestAgentStore implements IRestAgentStore {
             throw new BadRequestException("A new agent has no signing key yet. Create it with signInterAgentMessages off, "
                     + "generate its key with POST " + SIGNING_KEYS_PATH + " (eddi-admin), then turn signInterAgentMessages on.");
         }
-        String problem = signingKeyProblem(agentId, config.getIdentity());
+        String problem = signingKeyProblem(agentId, config.getIdentity(), agentSigningService.effectiveFloor(config));
         if (problem != null) {
             throw new BadRequestException(problem);
         }
@@ -1525,20 +1884,25 @@ public class RestAgentStore implements IRestAgentStore {
      * <ul>
      * <li>every key it declares that is not revoked is well-formed: a version from
      * 1 to {@link AgentPublicKey#MAX_VERSION}, declared once, holding a Base64
-     * X.509 Ed25519 public key. A peer trusts every declared key, not only the one
-     * that signs;</li>
+     * X.509 public key of a supported algorithm, and declaring no other algorithm
+     * than the key's own. A peer trusts every declared key, not only the one that
+     * signs;</li>
      * <li>the key version it would sign with ({@code identity.signingKeyVersion()},
-     * the same rule the signer uses) has a public key, is not revoked and is inside
-     * its validity window — the signer refuses a key outside it and does not fall
-     * back to an older one;</li>
+     * the same rule the signer uses) has a public key, is not revoked, is not
+     * superseded and is inside its validity window — the signer refuses a key
+     * outside it and does not fall back to an older one;</li>
+     * <li>that key is at least as strong as {@code floor}, the minimum signature
+     * algorithm in force for the agent — its peers refuse a weaker one;</li>
      * <li>the vault holds the private key that signs as that public key.</li>
      * </ul>
      * Each answer names the way out.
      *
+     * @param floor
+     *            the minimum signature algorithm in force, or {@code null} for none
      * @throws WebApplicationException
      *             503, if the vault could not answer
      */
-    private String signingKeyProblem(String agentId, AgentConfiguration.AgentIdentity identity) {
+    private String signingKeyProblem(String agentId, AgentConfiguration.AgentIdentity identity, SignatureAlgorithm floor) {
         String malformed = malformedKey(identity);
         if (malformed != null) {
             return malformed + " Revoke it with POST " + SIGNING_KEYS_PATH + "/{keyVersion}/revoke (eddi-admin), or turn signInterAgentMessages off.";
@@ -1555,9 +1919,21 @@ public class RestAgentStore implements IRestAgentStore {
         if (signingKey != null && signingKey.revoked()) {
             return key + " is revoked." + fix;
         }
+        if (identity.supersededAtMs(keyVersion) != null) {
+            return key + " is superseded." + fix;
+        }
         if (signingKey != null && !signingKey.isValidAt(System.currentTimeMillis())) {
             return key + " is outside its validity window (validFromMs " + signingKey.validFromMs() + ", validUntilMs "
                     + signingKey.validUntilMs() + ")." + fix;
+        }
+        // The legacy unversioned key is Ed25519 by definition; the vault never held
+        // anything else under its name.
+        if (keyVersion == 0 && !AgentSigningService.isEd25519PublicKey(publicKey)) {
+            return key + " is not a Base64 X.509 Ed25519 public key." + fix;
+        }
+        String belowMinimum = belowMinimum(identity, floor);
+        if (belowMinimum != null) {
+            return belowMinimum;
         }
         AgentSigningService.SigningKeyStatus status;
         try {
@@ -1567,18 +1943,20 @@ public class RestAgentStore implements IRestAgentStore {
         }
         return switch (status) {
             case USABLE -> null;
-            case INVALID_PUBLIC_KEY -> key + " is not a Base64 X.509 Ed25519 public key." + fix;
+            case INVALID_PUBLIC_KEY -> key + NOT_A_PUBLIC_KEY + fix;
             case NOT_IN_VAULT -> key + " has no private key in the secrets vault." + fix;
-            case UNREADABLE -> key + " is in the secrets vault but is not an Ed25519 private key." + fix;
+            case UNREADABLE -> key + " is in the secrets vault but is not an Ed25519, ML-DSA-65 or ML-DSA-87 private key." + fix;
             case MISMATCH -> key + " does not match the private key in the secrets vault." + fix;
         };
     }
 
     /**
      * The first declared key that is not revoked and is not well-formed, described,
-     * or {@code null} when there is none. Only the signing-key endpoints write
-     * keys, and they write well-formed ones; this finds what an agent stored before
-     * identity became engine-owned may still carry.
+     * or {@code null} when there is none. Well-formed includes agreeing with
+     * itself: the {@code algorithm} a key declares must be the one its bytes name.
+     * Only the signing-key endpoints write keys, and they write well-formed ones;
+     * this finds what an agent stored before identity became engine-owned may still
+     * carry.
      */
     private static String malformedKey(AgentConfiguration.AgentIdentity identity) {
         if (identity == null || identity.getKeys() == null) {
@@ -1595,12 +1973,25 @@ public class RestAgentStore implements IRestAgentStore {
             if (!seen.add(key.version())) {
                 return "Signing key v" + key.version() + " is declared more than once.";
             }
-            if (!AgentSigningService.isEd25519PublicKey(key.publicKeyB64())) {
-                return "Signing key v" + key.version() + " is not a Base64 X.509 Ed25519 public key.";
+            // The key is the authority: its algorithm is read from its own bytes, and a
+            // declaration that says otherwise is refused rather than believed. It also
+            // tells ML-DSA-65 from ML-DSA-87, which a parse of the family alone does not.
+            SignatureAlgorithm algorithm = SignatureAlgorithm.ofPublicKey(key.publicKeyB64());
+            if (algorithm == null) {
+                return "Signing key v" + key.version() + NOT_A_PUBLIC_KEY;
+            }
+            if (key.algorithm() != null && SignatureAlgorithm.parse(key.algorithm()) != algorithm) {
+                return "Signing key v" + key.version() + " declares algorithm '" + key.algorithm() + "' but is an " + algorithm.id() + " key.";
             }
         }
         return null;
     }
+
+    /**
+     * How a key that is no public key of a supported algorithm is described. The
+     * first clause is the wording older clients and tests know.
+     */
+    private static final String NOT_A_PUBLIC_KEY = " is not a Base64 X.509 Ed25519 public key, nor an ML-DSA-65 or ML-DSA-87 one.";
 
     /**
      * A 503 whose JSON body carries {@code message}: the exception mapper that

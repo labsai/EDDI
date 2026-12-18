@@ -446,7 +446,7 @@ class AuditLedgerErasureRedactionTest {
         AuditEntry signed = store.rows().getFirst();
         ledger.markUserErased(USER);
         var failing = spy(ledger);
-        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any());
+        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any(), any());
 
         assertThrows(IllegalStateException.class, () -> failing.pseudonymiseIfErased(signed, true));
 

@@ -2392,6 +2392,15 @@ each of its turns:
   in that member's own conversation history, which its model is shown again on
   later turns until the history window drops it; to keep a leaked key's text
   away from the members, start a new discussion.
+- A **superseded** key (retired without being distrusted, see
+  [Agent Signing Keys → Superseding a key](agent-signing.md#superseding-a-key))
+  is refused too, whatever time an entry claims, once
+  `eddi.agents.signing.retired-key-grace` has passed since it was superseded:
+  entries it signed in a discussion that is still running are then withheld
+  (`SUPERSEDED`). So is an entry signed with a key weaker than its author's
+  [minimum signature algorithm](agent-signing.md#minimum-signature-algorithm)
+  (`BELOW_MINIMUM`), and an agent whose own newest key is below its minimum
+  does not sign. Both are read from the author's current agent version.
 - An agent that has been deleted vouches for nothing either, whether it was
   deleted for good or can still be restored. An entry under its id is withheld
   from a verifying member, signed or not, when the discussion shows an agent
@@ -2438,11 +2447,12 @@ each of its turns:
 - The stored transcript is unchanged. Members that do not verify, the Manager,
   SSE and the REST and MCP readers see every entry as stored.
 - Each withheld entry is logged at ERROR the first time, with its index and
-  the reason (`UNSIGNED`, `UNKNOWN_KEY`, `REVOKED`, `OUT_OF_WINDOW`,
+  the reason (`UNSIGNED`, `UNKNOWN_KEY`, `REVOKED`, `SUPERSEDED`,
+  `BELOW_MINIMUM`, `OUT_OF_WINDOW`,
   `BAD_SIGNATURE`, `WRONG_ROUND`, `DUPLICATE`, `ENGINE_SYNTHESIS`,
   `NO_SUCH_AGENT`).
 - **Cost.** A verifying member checks every agent entry before each turn, but
-  each Ed25519 check is remembered on the node, so an entry costs one check
+  each signature check is remembered on the node, so an entry costs one check
   per node, not one per turn. Each pass still reads each distinct speaker's
   current agent version from the store, and every member, verifying or not,
   reads its own once per pass (two passes per turn: prompt and context).

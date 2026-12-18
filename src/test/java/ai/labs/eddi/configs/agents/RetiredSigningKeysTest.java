@@ -1,0 +1,236 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.configs.agents;
+
+import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration.AgentIdentity;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration.SecurityConfig;
+import ai.labs.eddi.configs.deployment.IDeploymentStore;
+import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.runtime.IAgent;
+import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.service.ServiceException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@link RetiredSigningKeys}: which superseded keys lose their private half,
+ * and that nothing is deleted when the answer cannot be known.
+ */
+class RetiredSigningKeysTest {
+
+    private static final String TENANT = "default";
+    private static final String AGENT_ID = "aabbccddee1122334455ff01";
+
+    private IAgentStore agentStore;
+    private IDeploymentStore deploymentStore;
+    private IAgentFactory agentFactory;
+    private AgentSigningService signing;
+    private RetiredSigningKeys retired;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        agentStore = mock(IAgentStore.class);
+        deploymentStore = mock(IDeploymentStore.class);
+        agentFactory = mock(IAgentFactory.class);
+        signing = mock(AgentSigningService.class);
+        retired = new RetiredSigningKeys(agentStore, deploymentStore, agentFactory, signing, TENANT);
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(resourceId(5));
+    }
+
+    private static IResourceStore.IResourceId resourceId(int version) {
+        return new IResourceStore.IResourceId() {
+            @Override
+            public String getId() {
+                return AGENT_ID;
+            }
+
+            @Override
+            public Integer getVersion() {
+                return version;
+            }
+        };
+    }
+
+    private static AgentPublicKey key(int version) {
+        return new AgentPublicKey(version, "public-key-" + version, 0, 0);
+    }
+
+    private static AgentConfiguration agent(boolean signs, AgentPublicKey... keys) {
+        var config = new AgentConfiguration();
+        var security = new SecurityConfig();
+        security.setSignInterAgentMessages(signs);
+        config.setSecurity(security);
+        var identity = new AgentIdentity();
+        identity.setKeys(new ArrayList<>(List.of(keys)));
+        config.setIdentity(identity);
+        return config;
+    }
+
+    private void newest(AgentConfiguration config) throws Exception {
+        when(agentStore.read(AGENT_ID, 5)).thenReturn(config);
+    }
+
+    private void deployed(int agentVersion, AgentConfiguration config) throws Exception {
+        var info = new DeploymentInfo();
+        info.setAgentId(AGENT_ID);
+        info.setAgentVersion(agentVersion);
+        info.setEnvironment(Deployment.Environment.production);
+        // doReturn: a test may have stubbed either call to throw before.
+        doReturn(List.of(info)).when(deploymentStore).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+        doReturn(config).when(agentStore).read(AGENT_ID, agentVersion);
+    }
+
+    @Test
+    @DisplayName("an agent with no superseded key costs no deployment read and no vault call")
+    void nothingSuperseded() throws Exception {
+        newest(agent(true, key(1), key(2)));
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+
+        verify(deploymentStore, never()).readDeploymentInfos(any());
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a superseded key no deployed version signs with is deleted; a current key never is")
+    void deletesAnUnusedSupersededKey() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        deployed(4, agent(true, key(1), key(2)));
+
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+
+        verify(signing).discardKey(TENANT, AGENT_ID, 1);
+        verify(signing, never()).discardKey(TENANT, AGENT_ID, 2);
+    }
+
+    @Test
+    @DisplayName("a superseded key a deployed version still signs with is kept")
+    void keepsAKeyADeployedVersionSignsWith() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        // Version 3 predates key 2: its newest key, the one it signs with, is key 1.
+        deployed(3, agent(true, key(1)));
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a deployed version that declares the key but has signing off signs nothing with it")
+    void aVersionWithSigningOffDoesNotKeepTheKey() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        deployed(3, agent(false, key(1)));
+
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+    }
+
+    @Test
+    @DisplayName("the legacy key is version 0, kept while a deployed legacy-only version signs with it")
+    void theLegacyKey() throws Exception {
+        var newest = agent(true, key(1));
+        newest.getIdentity().setPublicKey("legacy");
+        newest.getIdentity().setPublicKeySupersededAtMs(10L);
+        newest(newest);
+        var legacyOnly = agent(true);
+        legacyOnly.getIdentity().setPublicKey("legacy");
+        deployed(2, legacyOnly);
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID), "the deployed version signs with the legacy key");
+
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        assertEquals(Set.of(0), retired.discardUnused(AGENT_ID));
+        verify(signing).discardKey(TENANT, AGENT_ID, 0);
+    }
+
+    @Test
+    @DisplayName("a key that is revoked as well is not this class's business: revoking deleted it already")
+    void aRevokedKeyIsLeftToRevocation() throws Exception {
+        newest(agent(true, key(1).supersede(10L).revoke(), key(2)));
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+    }
+
+    @Test
+    @DisplayName("a version running on this node without a deployment record keeps its key")
+    void anUnrecordedDeploymentOnThisNode() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        when(agentStore.read(AGENT_ID, 3)).thenReturn(agent(true, key(1)));
+        IAgent running = mock(IAgent.class);
+        when(running.getAgentId()).thenReturn(AGENT_ID);
+        when(running.getAgentVersion()).thenReturn(3);
+        when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of(running));
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+    }
+
+    /**
+     * Fail safe: a key kept too long is deleted on the next run, a key deleted too
+     * early cannot be brought back.
+     */
+    @Test
+    @DisplayName("nothing is deleted when the deployment records, a deployed version, or the running agents cannot be read")
+    void failsSafe() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenThrow(new IResourceStore.ResourceStoreException("store down"));
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID), "deployment records");
+
+        deployed(3, agent(true, key(2)));
+        when(agentStore.read(AGENT_ID, 3)).thenThrow(new IResourceStore.ResourceStoreException("store down"));
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID), "a deployed version");
+
+        deployed(3, agent(true, key(2)));
+        when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenThrow(new ServiceException("runtime down"));
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID), "the running agents");
+
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("never throws: an agent that is gone, or cannot be read, deletes nothing")
+    void neverThrows() throws Exception {
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(null);
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+
+        doThrow(new IllegalStateException("socket timeout")).when(agentStore).getCurrentResourceId(AGENT_ID);
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a deployment record of a version that no longer exists holds nothing back")
+    void aRecordOfAVersionThatIsGone() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        deployed(3, agent(true, key(1)));
+        when(agentStore.read(AGENT_ID, 3)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+    }
+}

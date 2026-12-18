@@ -1276,7 +1276,7 @@ class GroupSigningEveryPromptTest {
         assertTrue(GroupSigningGuard.recordsTrustFeedback(guard, verifying, SIGNER, kept.verified(), kept.authorKeyVersion()));
 
         assertEquals(200, restAgentStore.revokeSigningKey(SIGNER, 1, currentVersion(SIGNER)).getStatus());
-        assertEquals(200, restAgentStore.createSigningKey(SIGNER, currentVersion(SIGNER)).getStatus());
+        assertEquals(200, restAgentStore.createSigningKey(SIGNER, currentVersion(SIGNER), null).getStatus());
         assertFalse(GroupSigningGuard.recordsTrustFeedback(guard, verifying, SIGNER, kept.verified(), kept.authorKeyVersion()),
                 "its key was revoked, and the replacement key does not vouch for it");
         assertFalse(GroupSigningGuard.recordsTrustFeedback(guard, verifying, SIGNER, true, null), "no recorded key version: withheld");
@@ -1570,7 +1570,7 @@ class GroupSigningEveryPromptTest {
     }
 
     private void provisionKeyAndEnableSigning(String agentId) throws Exception {
-        assertEquals(200, restAgentStore.createSigningKey(agentId, currentVersion(agentId)).getStatus());
+        assertEquals(200, restAgentStore.createSigningKey(agentId, currentVersion(agentId), null).getStatus());
         setSigning(agentId, true);
     }
 

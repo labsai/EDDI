@@ -278,7 +278,16 @@ function TaskCard({ entry, t }: { entry: AuditEntry; t: ReturnType<typeof useTra
               : t("audit.verify.entryInvalid", "Signature does not match")}
           </span>
         )}
-        {problem !== undefined && problem !== "INVALID" && problem !== "AGENT_SIGNATURE_INVALID" && (
+        {problem === "AGENT_KEY_LEGACY" && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-foreground/5 px-2 py-0.5 text-[11px] font-medium text-foreground/60"
+            data-testid="entry-verify-legacy-key"
+          >
+            <Shield className="h-3 w-3" />
+            {t("audit.verify.entryLegacyKey", "Legacy agent key")}
+          </span>
+        )}
+        {problem !== undefined && problem !== "INVALID" && problem !== "AGENT_SIGNATURE_INVALID" && problem !== "AGENT_KEY_LEGACY" && (
           <span
             className="inline-flex items-center gap-1 rounded-full bg-warn-500/10 px-2 py-0.5 text-[11px] font-medium text-warn-600 dark:text-warn-400"
             data-testid="entry-verify-unproven"
@@ -1308,6 +1317,14 @@ function IntegrityBanner({
               ? t("audit.verify.chainIntact", "No entry is missing from the sequence.")
               : t("audit.verify.chainNotApplicable", "Across conversations only signatures are checked, not the sequence.")}
           </p>
+          {(report.agentSignatureLegacy ?? 0) > 0 && (
+            <p className="text-xs text-emerald-600/70 dark:text-emerald-400/60" data-testid="integrity-legacy-keys">
+              {t(
+                "audit.verify.legacyAgentKeys",
+                "Some agent signatures were made with a legacy key: one the agent has superseded, or one below the minimum algorithm now in force. They verify; the entries are marked.",
+              )}
+            </p>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
