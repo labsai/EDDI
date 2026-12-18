@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.attachments.ShareReason;
+import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -117,6 +118,39 @@ class GroupShareToolTest {
 
         assertTrue(reply.startsWith("Shared with the group: report.pdf"), reply);
         assertTrue(store.isGranted(REPORT, GC_ID));
+    }
+
+    @Test
+    @DisplayName("a HUMAN recorded on the running discussion is checked even if the saved roster no longer lists them")
+    void recordedHumanChecked() throws Exception {
+        store.owner(REPORT, new OwnerRef(OwnerScope.CONVERSATION, MEMBER, "user-1"));
+        gc.setHumanMemberIds(List.of("user-9"));
+
+        String reply = tool(List.of(AGENT_A, AGENT_B), 20).shareWithGroup(List.of("report.pdf"));
+
+        assertTrue(reply.contains("report.pdf: " + GroupShareTool.REFUSED_OUTSIDER), reply);
+        verify(store, never()).grantAccess(any(), any());
+    }
+
+    @Test
+    @DisplayName("a recorded HUMAN who owns the file does not block the share")
+    void recordedHumanOwner() throws Exception {
+        store.owner(REPORT, new OwnerRef(OwnerScope.CONVERSATION, MEMBER, "user-1"));
+        gc.setHumanMemberIds(List.of("user-1"));
+
+        assertTrue(tool(List.of(AGENT_A), 20).shareWithGroup(List.of("report.pdf")).startsWith("Shared with the group"));
+    }
+
+    @Test
+    @DisplayName("a file already held by the discussion is refused as already shared, without a grant")
+    void duplicateRefused() throws Exception {
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile(REPORT), "report.pdf", "application/pdf", 1_000, OTHER);
+
+        String reply = tool(List.of(AGENT_A, AGENT_B), 20).shareWithGroup(List.of("report.pdf"));
+
+        assertTrue(reply.contains(GroupShareTool.REFUSED_ALREADY), reply);
+        verify(store, never()).grantAccess(any(), any());
+        assertEquals(1, gc.getMemberShares().size());
     }
 
     @Test

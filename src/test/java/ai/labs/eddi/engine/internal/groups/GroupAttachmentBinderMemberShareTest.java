@@ -139,6 +139,20 @@ class GroupAttachmentBinderMemberShareTest {
     }
 
     @Test
+    @DisplayName("the per-turn cap counts files given: an unreadable one does not use up the slot of a readable one")
+    void unreadableDoesNotConsumeCap() {
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c9dd"), "gone.pdf", "application/pdf", 1,
+                SHARER);
+        share(REPORT, "report.pdf");
+        Map<String, Context> context = new LinkedHashMap<>();
+
+        assertEquals(1, binder.deliverMemberShares(gc, OTHER, context, 1));
+        assertEquals(1, context.size());
+        assertFalse(gc.getMemberShares().get(0).deliveredTo().contains(OTHER), "the unreadable file stays pending");
+        assertTrue(gc.getMemberShares().get(1).deliveredTo().contains(OTHER));
+    }
+
+    @Test
     @DisplayName("a file the discussion can no longer read is not delivered, and stays pending")
     void unreadableStaysPending() {
         GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c9dd"), "gone.pdf", "application/pdf", 1,

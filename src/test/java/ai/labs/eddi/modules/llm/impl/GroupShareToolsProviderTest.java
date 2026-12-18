@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -154,6 +155,67 @@ class GroupShareToolsProviderTest {
     @DisplayName("an unreadable group withholds the tool")
     void unreadableGroup() throws Exception {
         when(groupStore.read(GROUP_ID, 1)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        assertTrue(provider().contribute(ctx(task(true), GC_ID)).specs().isEmpty());
+    }
+
+    private void nestedGroup(String id, AgentGroupConfiguration config) throws Exception {
+        var resourceId = mock(IResourceStore.IResourceId.class);
+        when(resourceId.getVersion()).thenReturn(1);
+        when(groupStore.getCurrentResourceId(id)).thenReturn(resourceId);
+        when(groupStore.read(id, 1)).thenReturn(config);
+    }
+
+    private static AgentGroupConfiguration groupOf(GroupMember... members) {
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of(members));
+        return config;
+    }
+
+    private static GroupMember subGroup(String id) {
+        return new GroupMember(id, "Sub", 2, null, AgentGroupConfiguration.MemberType.GROUP);
+    }
+
+    @Test
+    @DisplayName("a nested group is read: its HUMAN member counts for the owner check")
+    void nestedHumanInRoster() throws Exception {
+        group.setMembers(List.of(new GroupMember("agent-a", "A", 1, null), subGroup("sub-1")));
+        nestedGroup("sub-1", groupOf(new GroupMember("user-9", "Pat", 1, null, AgentGroupConfiguration.MemberType.HUMAN)));
+
+        var contribution = provider().contribute(ctx(task(true), GC_ID));
+
+        assertEquals(1, contribution.specs().size());
+        verify(groupStore).read("sub-1", 1);
+    }
+
+    @Test
+    @DisplayName("a nested group that cannot be read withholds the tool")
+    void unreadableNestedGroup() throws Exception {
+        group.setMembers(List.of(new GroupMember("agent-a", "A", 1, null), subGroup("sub-1")));
+        nestedGroup("sub-1", groupOf());
+        when(groupStore.read("sub-1", 1)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+        assertTrue(provider().contribute(ctx(task(true), GC_ID)).specs().isEmpty());
+    }
+
+    @Test
+    @DisplayName("groups that contain each other are read once, not forever")
+    void cycleGuard() throws Exception {
+        group.setMembers(List.of(subGroup("sub-1")));
+        nestedGroup("sub-1", groupOf(subGroup(GROUP_ID)));
+
+        assertEquals(1, provider().contribute(ctx(task(true), GC_ID)).specs().size());
+        verify(groupStore, times(1)).read("sub-1", 1);
+    }
+
+    @Test
+    @DisplayName("nesting deeper than the cap withholds the tool")
+    void depthCap() throws Exception {
+        group.setMembers(List.of(subGroup("g1")));
+        for (int i = 1; i <= 12; i++) {
+            nestedGroup("g" + i, groupOf(subGroup("g" + (i + 1))));
+        }
+        nestedGroup("g13", groupOf(new GroupMember("agent-b", "B", 1, null)));
+
         assertTrue(provider().contribute(ctx(task(true), GC_ID)).specs().isEmpty());
     }
 
