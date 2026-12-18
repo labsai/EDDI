@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.configs.properties.mongo.MongoUserMemoryStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.DocumentCardStoreChecks;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoWriteException;
 import org.bson.Document;
@@ -50,6 +51,43 @@ class MongoUserMemoryStoreTest extends MongoTestBase {
         // Dropping the collection drops its indexes too; a fresh store re-creates
         // them, so every test runs under the unique identity indexes production has.
         store = new MongoUserMemoryStore(getDatabase());
+    }
+
+    // ─── Document library memory cards (WP-5a.3) ────────────────
+
+    @Nested
+    @DisplayName("Document library memory cards")
+    class DocumentCards {
+
+        @Test
+        @DisplayName("cards take no place in the recall window")
+        void recallWindow() throws Exception {
+            DocumentCardStoreChecks.cardsTakeNoPlaceInTheRecallWindow(store);
+        }
+
+        @Test
+        @DisplayName("a card survives the round trip: write, recall order, visibility, remove")
+        void roundTrip() throws Exception {
+            DocumentCardStoreChecks.cardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("the user-memory erasure deletes the cards")
+        void erasure() throws Exception {
+            DocumentCardStoreChecks.userMemoryErasureDeletesCards(store);
+        }
+
+        @Test
+        @DisplayName("a card keeps a mail-started conversation's taint, and an untainted recall leaves it out")
+        void taint() throws Exception {
+            DocumentCardStoreChecks.taintedCardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("delete-all-memories and the properties delete keep the cards")
+        void bulkDeletes() throws Exception {
+            DocumentCardStoreChecks.bulkDeletesKeepCards(store);
+        }
     }
 
     // ─── Unique identities (#892) ───────────────────────────────
