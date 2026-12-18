@@ -456,21 +456,26 @@ public final class EmailApprovalGate {
 
     /**
      * The metadata an edit of a schedule writes, after {@link #keepStoredGate}:
-     * when a tainted request made the edit and the stored row carries no armed gate
-     * (none at all, or {@code policy: "none"}), the edit is gated as a create from
-     * that request would be ({@code carried}, or {@link #failClosedCarried()} when
-     * unknown) — otherwise rewriting the message of an ungated schedule would be an
-     * ungated conversation start. A stored armed gate is kept as it is.
+     * when the result is tainted, {@code gateable} says the edit is the one that
+     * taints it (a tainted request, or a body bringing a taint the stored row did
+     * not have) and the stored row carries no armed gate (none at all, or
+     * {@code policy: "none"}), the edit is gated as a create would be
+     * ({@code carried}, or {@link #failClosedCarried()} when unknown) — otherwise
+     * rewriting the message of an ungated schedule would be an ungated conversation
+     * start. A stored armed gate is kept as it is. An untainted edit of a row that
+     * was already tainted without a gate (stored before schedules were gated) adds
+     * none.
      *
      * @param kept
      *            the edit's metadata, the stored gate already kept
-     * @param requestTainted
-     *            whether the editing request is tainted
+     * @param gateable
+     *            whether the edit is gateable: the editing request is tainted, or
+     *            the stored row was not
      * @param carried
      *            the gate the editing turn runs under, or null when unknown
      */
-    public static Map<String, Object> gateEditedSchedule(Map<String, Object> kept, boolean requestTainted, Map<String, Object> carried) {
-        if (!requestTainted || !TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(kept))) {
+    public static Map<String, Object> gateEditedSchedule(Map<String, Object> kept, boolean gateable, Map<String, Object> carried) {
+        if (!gateable || !TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(kept))) {
             return kept;
         }
         Object stored = kept.get(SCHEDULE_METADATA_KEY);

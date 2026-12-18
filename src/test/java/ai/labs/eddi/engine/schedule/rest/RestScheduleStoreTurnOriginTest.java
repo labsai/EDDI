@@ -259,6 +259,20 @@ class RestScheduleStoreTurnOriginTest {
     }
 
     @Test
+    @DisplayName("an untainted edit whose body brings a taint the stored row lacked (an import over an existing id) is gated like a create")
+    void updateWithANewlyTaintedBodyIsGated() throws Exception {
+        when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
+        ScheduleConfiguration body = schedule("s1");
+        body.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY,
+                Map.of("policy", "none"))));
+
+        assertEquals(200, rest.updateSchedule("s1", body).getStatus());
+
+        assertEquals(Map.of("policy", "actions", "readOnlyTools", List.of()),
+                updated("s1").getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
+
+    @Test
     @DisplayName("an edit from a tainted request keeps a stored armed gate as it is")
     void updateFromTaintedRequestKeepsAnArmedGate() throws Exception {
         Map<String, Object> gate = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"));

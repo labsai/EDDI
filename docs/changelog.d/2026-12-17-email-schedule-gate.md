@@ -15,7 +15,8 @@ that later ran without approval.
   so an imported archive whose schedule says `turnOrigin: email` is gated too and its own gate is not trusted.
 - **Edit (`updateSchedule`).** `keepStoredGate` still keeps a stored gate; in addition `gateEditedSchedule` gates a
   schedule that a tainted request edits while it has no armed gate (none, or `policy: none`): the edit can rewrite the
-  message. A stored armed gate is kept as it is.
+  message. A stored armed gate is kept as it is. An edit whose body brings a taint the stored row did not have (a ZIP
+  import over an existing schedule id) is gated the same way, as the same body created anew would be.
 - **Fire (`ScheduleFireExecutor`).** A `new` conversation already started under the stored gate
   (`startContextValue`). A `persistent` schedule continued its existing conversation, whose recorded gate could be none
   (started before the schedule was gated) — and the turn input carries no gate, so the message ran ungated.
@@ -45,11 +46,18 @@ that later ran without approval.
 body gate replaced, tainted body gated, untainted body gate dropped; update: ungated and `none` gated, armed kept),
 `ScheduleFireExecutorTest` (API-created schedule starts under the fail-closed gate; persistent conversation without
 or with a `none` recorded gate is replaced, with the schedule's gate it is continued; `recordsScheduleGate` cases
-incl. the check-back exemption), `EmailApprovalGatePersistenceTest` (the stored gate through the real MongoDB and
+incl. the check-back exemption; an untainted edit whose body newly taints the row is gated), `EmailApprovalGatePersistenceTest` (the stored gate through the real MongoDB and
 PostgreSQL schedule stores, `readOnlyTools` back as a list, and the conversation a fire records matches it).
 Each security assertion was mutation-checked (fix reverted, test fails).
 
 ### What's next
+
+- Team cadences and lesson-consolidation schedules (`RestGroupWorkspace`, `RestGroupLessons`) are written straight to
+  the schedule store with the taint and no gate, and group members have no email gate of their own, so a cadence a
+  mail-tainted turn adds runs its members' tool calls ungated. Needs a gate on the discussion, not on a conversation
+  start (found in review; outside this change's paths).
+- `fireNow`, dead-letter retry and enable taint a stored row without gating it, and `SchedulePollerService` adopts the
+  taint of a claimed row but not its gate; the message is the untainted author's, so the impact is small.
 
 - Carry the turn's actual gate to this deployment's schedule API (see the design decision) so a target's
   `readOnlyTools` and `none` apply to API-created schedules instead of the fail-closed gate.

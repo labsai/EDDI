@@ -524,7 +524,13 @@ public class RestScheduleStore implements IRestScheduleStore {
             schedule.setMetadata(EmailApprovalGate.keepStoredGate(schedule.getMetadata(), stored != null ? stored.getMetadata() : null));
             // An edit from a tainted request of a schedule without an armed gate gates
             // it, as a create from that request would: the edit can rewrite the message.
-            schedule.setMetadata(EmailApprovalGate.gateEditedSchedule(schedule.getMetadata(), TurnOrigin.current() != null, requestEmailGate()));
+            // So does an edit whose body brings a taint the stored row did not have (an
+            // import over an existing id): it is gated exactly as the same body created
+            // anew would be.
+            boolean newlyOrStillTaintedByThisEdit = TurnOrigin.current() != null
+                    || TurnOrigin.fromMetadata(stored != null ? stored.getMetadata() : null) == null;
+            schedule.setMetadata(
+                    EmailApprovalGate.gateEditedSchedule(schedule.getMetadata(), newlyOrStillTaintedByThisEdit, requestEmailGate()));
 
             // Recompute nextFire from the edited timing, and hand it to the store as it
             // is. A row on an unresolved run keeps the due time that names that run
