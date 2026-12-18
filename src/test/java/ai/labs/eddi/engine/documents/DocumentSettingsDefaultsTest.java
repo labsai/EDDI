@@ -105,11 +105,17 @@ class DocumentSettingsDefaultsTest {
     @Test
     @DisplayName("WP-1.2: every bound property is actually read")
     void everyBoundPropertyIsRead() {
-        DocumentBounds.BOUND_PROPERTIES.values().forEach(property -> System.setProperty(property, "0"));
+        // zero is a valid bound, except for the render DPI, where it means the default
+        // (200)
+        // and so would not show that the property is read: it is set to 7 instead
+        DocumentBounds.BOUND_PROPERTIES.values()
+                .forEach(property -> System.setProperty(property, DocumentBounds.MAX_RENDER_DPI_PROPERTY.equals(property) ? "7" : "0"));
         try {
             var bounds = DocumentBounds.current();
-            DocumentBounds.BOUND_PROPERTIES.keySet().forEach(path -> assertEquals(0,
-                    BigDecimal.ZERO.compareTo(bounds.boundFor(path).orElseThrow()), path + " ignores its operator property"));
+            DocumentBounds.BOUND_PROPERTIES.forEach((path, property) -> assertEquals(0,
+                    new BigDecimal(DocumentBounds.MAX_RENDER_DPI_PROPERTY.equals(property) ? "7" : "0")
+                            .compareTo(bounds.boundFor(path).orElseThrow()),
+                    path + " ignores its operator property"));
         } finally {
             DocumentBounds.BOUND_PROPERTIES.values().forEach(System::clearProperty);
         }
