@@ -94,7 +94,7 @@ class McpToolAuditCoverageTest {
             "delete_resource", "create_agent_trigger", "update_agent_trigger", "delete_agent_trigger", "create_channel_integration",
             "update_channel_integration", "delete_channel_integration", "run_email_self_test", "update_email_senders", "update_email_roles",
             "update_email_send_out",
-            "decide_held_email");
+            "decide_held_email", "register_discord_commands");
 
     /**
      * The conversational data plane, audited per pipeline task like a chat message

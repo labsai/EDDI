@@ -94,7 +94,7 @@ final class McpToolTiers {
                 "read_channel_integration", "create_channel_integration", "update_channel_integration",
                 "delete_channel_integration", "list_email_senders", "update_email_senders", "list_email_roles", "update_email_roles",
                 "list_email_send_out", "read_email_policy", "update_email_send_out",
-                "run_email_self_test",
+                "run_email_self_test", "register_discord_commands",
                 // McpGroupTools: group configuration, templates and the team backlog
                 "list_groups", "read_group", "create_group", "update_group", "delete_group", "add_team_task",
                 "list_team_backlog", "list_group_templates", "create_group_from_template",

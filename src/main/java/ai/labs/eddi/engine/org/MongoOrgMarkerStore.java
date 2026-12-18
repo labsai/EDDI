@@ -29,9 +29,9 @@ import java.util.concurrent.TimeUnit;
  * in {@code org_platform_state}.
  * <p>
  * Every operation goes to the primary with majority read and write concern.
- * EDDI's client otherwise reads {@code nearest()}, and a lagging secondary
- * could hide a just-raised {@code layout.required} from {@link DataLayoutGuard}
- * (ADR 0001, DV-11).
+ * Named explicitly whatever the client default: a lagging secondary could hide
+ * a just-raised {@code layout.required} from {@link DataLayoutGuard} (ADR 0001,
+ * DV-11).
  */
 @ApplicationScoped
 @DefaultBean

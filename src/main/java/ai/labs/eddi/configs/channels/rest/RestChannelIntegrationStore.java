@@ -1593,6 +1593,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // A document read through the redacted view must not be stored with the
         // marker in place of the credential — see RedactionMarkerGuard.
         RedactionMarkerGuard.requireNone(config);
+        // The application proof is the server's to record: never taken from the
+        // request.
+        config.setKeyProof(null);
         if (config.getName() == null || config.getName().isBlank()) {
             throw new BadRequestException("Channel integration name is required.");
         }
@@ -1659,6 +1662,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (!connectionErrors.isEmpty()) {
                 throw new BadRequestException(String.join(" ", connectionErrors));
             }
+            channelCredentials.proofOfSave(descriptor, config.getPlatformConfig()).ifPresent(config::setKeyProof);
         }
         // The typed email settings (email plan v3 §4): sender roles, which only narrow.
         // (Refused on any other type above.)

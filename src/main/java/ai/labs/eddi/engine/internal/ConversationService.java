@@ -24,13 +24,16 @@ import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
@@ -860,8 +863,8 @@ public class ConversationService implements IConversationService, UserErasurePar
             // its own, so its requests never state that call's approval
             // (ApprovedCallScope#approvesHere).
             try (ApprovedCallScope.TurnBinding startTurnBinding = ApprovedCallScope.enterTurn(null)) {
-                conversation = latestAgent.startConversation(userId, context,
-                        createPropertiesHandler(userId, latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled()), null);
+                conversation = latestAgent.startConversation(userId, context, createPropertiesHandler(userId,
+                        latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled(), resolutionPrincipal.provenance()), null);
             } finally {
                 // Restore rather than clear — this can be a sub-agent conversation
                 // started from inside a parent's pipeline turn, whose bindings must
@@ -1098,6 +1101,18 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     @Inject
     Instance<ApprovalContextRenderer> approvalContextRenderer;
+
+    /**
+     * The documents settings, for the library's identity rule. Field-injected:
+     * {@code null} in unit tests that build the service by hand, where a
+     * self-asserted user has no library.
+     */
+    @Inject
+    Instance<DocumentSettings> documentSettings;
+
+    private boolean librarySelfAssertedAllowed() {
+        return documentSettings != null && documentSettings.isResolvable() && documentSettings.get().libraryAllowSelfAsserted();
+    }
 
     /** The approval-context renderer, or {@code null} when none is available. */
     ApprovalContextRenderer approvalContextRenderer() {
@@ -1473,8 +1488,12 @@ public class ConversationService implements IConversationService, UserErasurePar
         // Ending a PAUSED conversation terminally resolves its pending approval:
         // disarm the timeout schedule (a stale fire would log spurious errors and
         // leave a dead schedule row forever) and clear the persisted bookmark.
-        ConversationState previousState = conversationMemoryStore.getConversationState(conversationId);
-        setConversationState(conversationId, ConversationState.ENDED);
+        //
+        // The state ENDED replaced, read in the same write: a separate read before the
+        // write cost a round trip and left a window in which a pause could commit
+        // unseen, skipping the clean-up below.
+        ConversationState previousState = conversationMemoryStore.swapConversationState(conversationId, ConversationState.ENDED);
+        cacheConversationState(conversationId, ConversationState.ENDED);
         end.markEndedStored();
         if (endReason != null) {
             try {
@@ -3534,8 +3553,9 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
             // GDPR bookkeeping and engine keys are never written from a conversation —
             // the store refuses them, as the turn boundary does
-            // (Conversation.storePropertiesPermanently).
-            if (IUserMemoryStore.isRefusedWriteKey(key)) {
+            // (Conversation.storePropertiesPermanently). Nor is a document library's
+            // memory card, which is the library's.
+            if (IUserMemoryStore.isRefusedWriteKey(key) || UserMemoryWriteRules.isDocumentCardKey(key)) {
                 return;
             }
             try {
@@ -3656,6 +3676,17 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     IPropertiesHandler createPropertiesHandler(final String userId, final AgentConfiguration.UserMemoryConfig memoryConfig,
                                                final boolean memoryToolsEnabled) {
+        return createPropertiesHandler(userId, memoryConfig, memoryToolsEnabled, null);
+    }
+
+    /**
+     * @param provenance
+     *            how the conversation's user id was established, for a conversation
+     *            that starts now — it decides whether its first turn recalls the
+     *            user's document library cards ({@code null}: not verified)
+     */
+    IPropertiesHandler createPropertiesHandler(final String userId, final AgentConfiguration.UserMemoryConfig memoryConfig,
+                                               final boolean memoryToolsEnabled, final ResolutionPrincipal.Provenance provenance) {
         // An agent-test conversation neither reads nor writes long-term user memory:
         // without a store, Conversation skips loadUserProperties at init and
         // storePropertiesPermanently at every turn end. A test must not change what
@@ -3670,6 +3701,15 @@ public class ConversationService implements IConversationService, UserErasurePar
             @Override
             public IUserMemoryStore getUserMemoryStore() {
                 return memoryStore;
+            }
+
+            @Override
+            public boolean isLibraryUser() {
+                // The library's own identity rule (I2): a self-asserted user id — one
+                // shared /v1 key can claim any — is shown no library card, unless the
+                // operator allows it. Asked once, by Conversation.init.
+                return memoryStore != null && provenance != null
+                        && LibraryIdentity.of(userId, provenance, librarySelfAssertedAllowed()).isPresent();
             }
 
             @Override
@@ -4294,10 +4334,6 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     private IConversationMemory loadConversationMemory(String conversationId) throws ResourceStoreException, ResourceNotFoundException {
         return conversationStepRunner.loadConversationMemory(conversationId);
-    }
-
-    private void setConversationState(String conversationId, ConversationState conversationState) {
-        conversationStepRunner.setConversationState(conversationId, conversationState);
     }
 
     @Override

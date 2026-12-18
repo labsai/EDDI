@@ -449,7 +449,7 @@ class WorkflowStoreTest {
      */
     @Test
     @SuppressWarnings("unchecked")
-    @DisplayName("findWorkflowVersionsReferencing reads from the primary, not the nearest member")
+    @DisplayName("findWorkflowVersionsReferencing reads through the primary view, explicitly")
     void findWorkflowVersionsReferencing_readsFromThePrimary() {
         IResourceStorage<WorkflowConfiguration> primary = mock(IResourceStorage.class);
         when(resourceStorage.primaryReads()).thenReturn(primary);
