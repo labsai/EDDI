@@ -41,6 +41,7 @@ class AuditLedgerErasedUserTest {
     void setUp() {
         auditStore = mock(IAuditStore.class);
         when(auditStore.maxSequence(anyString())).thenReturn(AuditEntry.UNSEQUENCED);
+        when(auditStore.maxSequenceOrNoEntries(anyString())).thenCallRealMethod();
         ledger = AuditLedgerService.createForTesting(auditStore, true, 60, "master-key", new SimpleMeterRegistry());
         ledger.init();
     }

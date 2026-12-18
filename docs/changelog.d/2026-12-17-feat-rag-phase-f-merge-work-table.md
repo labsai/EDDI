@@ -70,3 +70,12 @@ refreshing its row revision token on a cursor write.
 
 **Next.** Merge this branch into `feat/sharepoint-s1`; SharePoint files then go through the queue
 like Drive files, keyed by S1's `versionOf`.
+
+**2026-12-18: origin/main merged again** (4d2afaacd4, ten commits) so the PR opens without conflicts.
+Only generated files conflicted. Dashboard: main's Discord panels took 492/493, so Phase F's
+"Change cursor resets" and "Change cursor held" moved to 501/502 (494 stays). The k8s parts were
+regenerated with main's new dense part format, and only part 3 changed. Operator: revision 131 (main
+is at 130); the lineage is the union of both sides. With main's additions the read_write prompt went
+over its 125,000-character cost budget, so Phase F's own sentences were shortened: the THROTTLED cause,
+the sitemap clause, and BUDGET_EXHAUSTED down to one line. The detail stays in docs/rag.md
+(`maxCostPerMonthUsd`).

@@ -82,6 +82,15 @@ public interface IGroupConversationService {
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #readGroupConversation} from the authoritative copy, for a decision
+     * that must not act on a stale replica read. Defaults to the plain read.
+     */
+    default GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return readGroupConversation(groupConversationId);
+    }
+
+    /**
      * Delete a group conversation and cascade-delete member conversations.
      *
      * @throws GroupDiscussionException

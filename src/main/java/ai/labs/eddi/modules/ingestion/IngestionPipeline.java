@@ -1968,8 +1968,8 @@ public class IngestionPipeline {
                     // The provider asked us to come back later, past every retry. Not a
                     // failure: a clean stop like a budget, with the cursor at its last
                     // checkpoint, nothing concluded deleted, and no further partition
-                    // asked of a provider that is already pushing back.
-                    collector.throttled();
+                    // asked of a provider that is already pushing back — not the drain either.
+                    collector.listingThrottled(throttled);
                     LOGGER.infof("Source '%s' was throttled on partition '%s' and stops here; the next run resumes (%s)",
                             LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(partition.id()),
                             LogSanitizer.sanitize(throttled.reason()));
@@ -2322,6 +2322,14 @@ public class IngestionPipeline {
      * met is the run's, even after a complete listing.
      */
     private static SourceRun afterDrain(SourceRun listing, Collector collector) {
+        if (collector.costCeiling != null) {
+            // The drain embeds and charges the queued documents, so it is where a cost
+            // ceiling is usually met. Coverage stays the listing's: the reconciliation
+            // already judged it, and a budget stop says nothing about what exists.
+            return new SourceRun(WebCrawler.StopReason.BUDGET_EXHAUSTED, listing.coverage(),
+                    listing.coveredWholeSource(), listing.incompleteReason(), listing.summary(),
+                    listing.scopeSignature());
+        }
         if (collector.throttle != null || collector.sourceThrottledUntil != null) {
             return new SourceRun(WebCrawler.StopReason.THROTTLED, listing.coverage(), listing.coveredWholeSource(),
                     listing.incompleteReason(), listing.summary(), listing.scopeSignature());
@@ -2859,7 +2867,8 @@ public class IngestionPipeline {
         private int poisoned;
         /**
          * When the source's own API takes calls again, once it throttled a fetch in the
-         * drain — Google Drive's quota, not the embedding provider's.
+         * drain or the listing — Google Drive's or Graph's quota, not the embedding
+         * provider's.
          */
         private Instant sourceThrottledUntil;
         /** The run's deadline, set when discovery starts. */
@@ -2978,7 +2987,23 @@ public class IngestionPipeline {
             meterRegistry.counter("eddi.ingestion.cursor.held", metricTags).increment();
         }
 
-        void throttled() {
+        /**
+         * The listing was throttled past the connector's retries. The drain that
+         * follows would ask the same API for every queued download, so it does not
+         * start; the queued documents wait for the continuation, armed for when the
+         * source takes calls again. No document is counted as throttled: none was
+         * fetched.
+         */
+        void listingThrottled(SourceError.Throttled throttled) {
+            Instant until = clock.get().plus(throttled.retryAfter()
+                    .filter(delay -> !delay.isNegative() && !delay.isZero())
+                    .orElse(throttleCooldown));
+            if (sourceThrottledUntil == null || until.isAfter(sourceThrottledUntil)) {
+                sourceThrottledUntil = until;
+            }
+            if (resumeAfter == null || until.isAfter(resumeAfter)) {
+                resumeAfter = until;
+            }
             meterRegistry.counter("eddi.ingestion.throttled", metricTags).increment();
         }
 

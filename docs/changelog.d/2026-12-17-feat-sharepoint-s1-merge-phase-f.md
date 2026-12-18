@@ -51,3 +51,9 @@ with agent access instead of `SecretAccess.withoutAgent`.
 **Not verified.** Still no live tenant (see the S1 fragments). A SharePoint scope change relying on the
 dropped-partition reconciliation is covered by Phase F's tests with a generic connector, not by a
 SharePoint test.
+
+**2026-12-18: Phase F merged again** after it took origin/main (4d2afaacd4) and the drain fixes
+(`2026-12-18-fix-rag-phase-f-drain-stops.md`). Only generated files conflicted, plus the operator sentence
+naming the sources. Operator revision is 132 (Phase F 131, main 130). The SharePoint clause is shortened
+to keep the read_write prompt within its 125,000-character cost budget. Graph panels stay at 495/496,
+and the k8s parts were regenerated (parts 2 and 3 differ from main).

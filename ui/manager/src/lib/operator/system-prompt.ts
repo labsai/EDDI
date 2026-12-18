@@ -635,9 +635,9 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
 - A knowledge base is its own versioned document in the \`rag\` store. It holds
   its \`name\`, the embedding provider and model, the vector store type and its
   connection parameters, the chunking settings, the default retrieval
-  parameters, and any ingestion \`sources\` (website; \`sitemap\`: exactly the pages
-  a site's sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`;
-  \`microsoft365Files\`: a SharePoint library read over Graph, then only changes:
+  parameters, and any ingestion \`sources\` (website; \`sitemap\`: only the pages
+  its sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`;
+  \`microsoft365Files\`: a SharePoint library, then its changes:
   docs/rag.md; each has an \`id\`, optional \`cron\`).
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
@@ -690,17 +690,14 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   \`name\` when it has no id) and the knowledge base VERSION are all required.
   Each run reports documents seen, ingested, unchanged, failed and removed,
   segments stored, cost and any error. No runs means it was never run.
-- A run with \`stopReason: THROTTLED\` was paused by a provider's rate limit
-  (the embedding provider's, or the source's own): not a failure, its
-  \`documentsThrottled\` documents wait for a later run, and \`resumeAfter\` is
-  when the provider takes calls again (say the date unless it is today). A
-  \`trigger: CONTINUATION\` run drains queued work. A FAILED run with an
-  \`insufficient_quota\` error is billing, not a throttle. See docs/rag.md, "The
-  work table".
-- A run with \`stopReason: BUDGET_EXHAUSTED\` stopped at a monthly cost ceiling
-  (the source's \`settings.maxCostPerMonthUsd\`, or the tenant's budget): not a
-  failure, nothing was treated as deleted, and the next run resumes once the
-  month or the ceiling changes.`;
+- A run with \`stopReason: THROTTLED\` was paused by a rate limit (embedding
+  provider or source): not a failure, its \`documentsThrottled\` documents wait
+  for a later run, and \`resumeAfter\` is when calls are taken again (say the
+  date unless it is today). A \`trigger: CONTINUATION\` run drains queued work.
+  A FAILED run with an \`insufficient_quota\` error is billing, not a throttle.
+  See docs/rag.md, "The work table".
+- \`stopReason: BUDGET_EXHAUSTED\`: a monthly cost ceiling was hit (source or
+  tenant): not a failure; it resumes next month or once raised.`;
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 
@@ -770,12 +767,26 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
   describeDocument and readDocumentUnit tools while its conversation holds a
   PDF. A unit (\`u3\`, \`u3.1\`) is a range of whole pages; its id is only a label
   for one file cut one way (\`split.*\`), so a unit always travels as its pages.
+  \`AUTO_EXPAND\` adds: a whole PDF the model cannot take as a PDF is sent as its
+  units (those that fit, plus a note naming the rest), not as flat text.
+- \`unitForm\`: \`AUTO\` (a PDF of the pages for a model that reads PDFs, else
+  text) or \`BLOCKS\` (always text and figures in reading order, same on every
+  provider). \`images.mode: EMBEDDED\` (absent = no images unless the deployment sets \`eddi.documents.defaults.images.mode\`; there is no OFF)
+  takes the PDF's figures into those blocks and, with \`structure\` ON_DEMAND or
+  AUTO_EXPAND, adds the extractDocumentImages tool;
+  \`images.maxPerUnit\`, \`maxEdgePx\`, \`minEdgePx\` tune it. A figure that is not
+  sent becomes a bracketed placeholder with its page and caption (and, for a
+  cap or an unreadable format, why); without vision only that is sent. Images extracted by extractDocumentImages become
+  files of the conversation but are NOT visible to the model in that turn (the
+  tool loop is text only): a delegate sees them once handed over, or this agent
+  on a later turn without new files. Rendering pages or tables as images works
+  only when this version accepts \`images.pageRender\` / \`tables.image\`.
 - \`sharing.delegation: true\` lets converse_with_agent hand files, or units of
   them, to the agent it talks to; \`sharing.maxFilesPerShare\`,
   \`maxSharesPerTurn\` and \`maxDepth\` cap that. An unset key takes the
   deployment default \`eddi.documents.defaults.<path>\`.
 - A save refused with "… is not available in this version" names a key this
-  version does not ship yet (\`structure: AUTO_EXPAND\`, \`library.*\`, …): remove
+  version does not ship yet (\`audio.*\`, \`embeddedFiles.*\`, …): remove
   it. "… above the operator bound of N (eddi.documents.…)": lower the number,
   or the administrator raises that property.
 - A tool call can carry a mandatory approval the agent designer cannot switch
@@ -1934,7 +1945,7 @@ your tool schemas do not cover it, not as a routine first step:
   returnDetailed=true. It never runs for an ENDED or AWAITING_HUMAN
   conversation, and the sweep never revives one; ending or cancelling it
   withdraws the next turn, recovered or not. Docs "long-jobs".
-- Channel integrations: channelType "slack", "webhook", "email" or "teams". A webhook
+- Channel integrations: channelType "slack", "webhook", "email", "teams" or "discord" (docs "discord"). A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
   /integrations/webhook/<integrationId>. Its platformConfig.signingSecret must
@@ -2024,9 +2035,9 @@ your tool schemas do not cover it, not as a routine first step:
   owns the mailbox, do NOT use the email channel: the helpdesk's trigger calls
   a platform "webhook" channel, and answers go through httpcalls against the
   helpdesk API. Admins set it up on the Channels page; point them there. Docs
-  "email-integration": sections "Every key" (every platformConfig field),
+  "email-integration": sections "Every key",
   addressing, "S/MIME signing", "Sending-health self-test", "Routing order", "Per-target senders", "Conversation mode",
-  "Operations" (metrics), "Helpdesk recipe".
+  "Operations", "Helpdesk recipe".
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset). A page is
 read whole and stays in your context for the rest of the turn, and a few are

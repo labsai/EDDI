@@ -5,12 +5,19 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -25,6 +32,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +40,9 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
@@ -169,6 +179,32 @@ class LibraryToolsProviderGateTest {
             assertEquals(List.of("removeFromLibrary"), result.gated().stream().map(ToolExecutionRequest::name).toList(), pattern);
             assertEquals(List.of("listLibraryDocuments"), result.allowed().stream().map(ToolExecutionRequest::name).toList(), pattern);
         }
+    }
+
+    @Test
+    @DisplayName("the memory cards the tools write carry a mail-started conversation's taint, computed at assembly")
+    void cardsCarryTheConversationsTaint() throws Exception {
+        String file = "6560a1b2c3d4e5f6a7b8c9d0";
+        var files = new InMemoryAttachmentStore().put(file, "book.pdf", "application/pdf", 1200, CONV);
+        var memories = mock(IUserMemoryStore.class);
+        var provider = new LibraryToolsProvider(files,
+                new DocumentLibraryService(files, new SimpleMeterRegistry(), new DocumentCardWriter(memories)), DocumentSettings.none());
+        memory.setOrigin("email");
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(new Attachment("application/pdf", "book.pdf", 1, file))));
+        ToolContribution contribution = provider
+                .contribute(new ToolAssemblyContext(memory, task(true, "TOOL", List.of("self", "global")), null, null, "alice", AGENT, null));
+
+        String saved = contribution.executors().get("saveToLibrary").execute(ToolExecutionRequest.builder().id("1").name("saveToLibrary")
+                .arguments("{\"file\":\"book.pdf\",\"scope\":\"global\",\"title\":\"Board book\"}").build(), null);
+        assertTrue(saved.startsWith("Saved"), saved);
+        String opened = contribution.executors().get("openLibraryDocument").execute(
+                ToolExecutionRequest.builder().id("2").name("openLibraryDocument").arguments("{\"name\":\"mine/board-book\"}").build(), null);
+        assertTrue(opened.startsWith("Opened"), opened);
+
+        var written = ArgumentCaptor.forClass(UserMemoryEntry.class);
+        verify(memories, atLeastOnce()).upsert(written.capture());
+        assertEquals(2, written.getAllValues().size(), "saved, then rewritten by the open");
+        assertTrue(written.getAllValues().stream().allMatch(card -> "email".equals(card.origin())), written.getAllValues().toString());
     }
 
     private static ToolExecutionRequest call(String id, String name) {

@@ -56,6 +56,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -682,7 +683,7 @@ class IngestionPipelineCursorTest {
 
         IngestionReport report = run(feed);
 
-        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), report.message());
+        assertEquals(IngestionReport.Outcome.THROTTLED, report.outcome(), report.message());
         assertEquals(WebCrawler.StopReason.THROTTLED, report.stopReason());
         assertEquals(0, report.documentsFailed(), "a throttle is not a failed document");
         assertEquals("1", storedCursor("p1"), "the page before the throttle is kept");
@@ -690,6 +691,26 @@ class IngestionPipelineCursorTest {
         assertFalse(tombstoned("c"), "p2 was not looked at");
         assertTrue(report.tombstoningSkipped());
         assertEquals(1.0, meters.find("eddi.ingestion.throttled").counter().count());
+    }
+
+    @Test
+    @DisplayName("a throttled listing does not start the drain: what it queued waits until the source takes calls again")
+    void throttledListingSkipsTheDrain() {
+        var feed = new Feed().page("default", Entry.upsert("a")).page("default", Entry.upsert("b"));
+        feed.throttleAtPage = 1;
+
+        Instant before = Instant.now();
+        IngestionReport report = run(feed);
+
+        assertEquals(List.of(), feed.fetched, "nothing is downloaded from a source that answered 429");
+        assertEquals(WebCrawler.StopReason.THROTTLED, report.stopReason());
+        assertEquals(IngestionReport.Outcome.THROTTLED, report.outcome());
+        assertEquals(0, report.documentsThrottled(), "no document was fetched, so none was throttled");
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "a stays queued");
+        assertNotNull(report.resumeAfter());
+        assertFalse(report.resumeAfter().isBefore(before.plus(Duration.ofSeconds(60))),
+                "resumes no earlier than the provider asked: " + report.resumeAfter());
+        assertEquals("1", storedCursor("default"), "the page before the throttle is kept");
     }
 
     @Test

@@ -1768,7 +1768,7 @@ for its **Browse the drive** dialog.
 
 | What happened | What the run does |
 | --- | --- |
-| `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial; nothing is concluded deleted |
+| `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial (outcome `THROTTLED`); nothing is concluded deleted, and the drain does not start: what the listing queued waits for the continuation, armed for when Drive takes calls again |
 | A listing or an access check (`drives.get`, `files.get`) answers `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
 | A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
 | A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |
@@ -2414,7 +2414,8 @@ connector reports.
   them, so it reconciles deletions through explicit `DELETE` items only. Absence is reconciled only
   when a full listing finishes within one run.
 - **A throttled download stops the run**, as a throttled listing does: nothing more is asked of
-  the provider that run. In the drain, the document is deferred to the time the source asked for,
+  the provider that run. After a throttled listing the drain does not start; what the listing
+  queued waits for the continuation, armed for the time the source asked for. In the drain, the document is deferred to the time the source asked for,
   like any throttle (see [Deferring is not failing](#the-work-table)). A
   document downloaded where it was found holds the cursor before it, and nothing is concluded
   deleted. A provider that answered 429 and is asked again extends the throttle, and SharePoint
