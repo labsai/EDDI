@@ -2861,6 +2861,36 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 Sorts.orderBy(Sorts.ascending("metadata." + META_REMOVED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
     }
 
+    @Override
+    public InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException {
+        BlobStreams.requireValidRange(offset, length);
+        if (ownerKey == null || storageRef == null) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        // The owner predicate is the authorization: a library root of this owner key,
+        // nothing else.
+        GridFSFile file = primaryReadBucket.find(Filters.and(refFilter(storageRef), libraryRoots(ownerKey))).first();
+        if (file == null) {
+            throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+        }
+        BlobLocator locator = locatorOf(file);
+        try {
+            if (locator == null) {
+                InputStream in = gridFSBucket.openDownloadStream(file.getObjectId());
+                try {
+                    in.skipNBytes(Math.min(offset, file.getLength()));
+                } catch (IOException | RuntimeException e) {
+                    in.close();
+                    throw e;
+                }
+                return BlobStreams.limit(in, length);
+            }
+            return openLocated(locator, offset, length);
+        } catch (IOException e) {
+            throw new AttachmentStoreException("Failed to open the attachment's bytes", e);
+        }
+    }
+
     // ------------------------------------------------------- quota reservations
 
     @Override

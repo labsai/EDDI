@@ -210,6 +210,27 @@ Titles were written by a user or an agent, possibly in another conversation, so 
 
 Opening a library document and then sending it on — to a delegate, later to an A2A peer — follows the same rules as any file of the conversation. One difference from an upload: on later turns the model's prompt does not repeat a reminder of an opened document (it is recorded like a part, not as input); `listAttachments` lists it.
 
+## The library over REST
+
+A user — or the Manager on their behalf — reaches the same personal library over REST, under `/documentlibrary`. Every path acts for the **authenticated caller** and their own library only: none takes a user id, and an administrator sees only their own library here. Roles: `eddi-admin`, `eddi-editor`, `eddi-user`, each listed (REST has no role hierarchy).
+
+| Method and path | What it does |
+|---|---|
+| `GET /documentlibrary/documents?scope=&query=&includeRemoved=&offset=&limit=` | A page of the caller's documents, most recently opened first: `{ items, offset, limit, total, truncated }` (`truncated` is `true` when the library holds more than the 2,000 documents read to answer, so a search covered only the most recently opened ones). `query` matches part of a title, name or file name; `scope` is `self` or `global`; removed documents only with `includeRemoved=true`. `limit` defaults to 50 and is clamped to `eddi.rest.listing.max-limit`; a negative `offset` reads as 0 |
+| `POST /documentlibrary/documents` | Saves a file of one of the caller's **own** conversations: `{ "conversationId": "…", "storageRef": "…", "scope": "self", "title": "…" }`. `201` with the document. The file must be one uploaded to that conversation (as its attachment listing shows it), once; the conversation keeps reading it. `scope` is `self` (the conversation's agent; the default) or `global`, within `eddi.documents.library.allowed-scopes`; `team` is refused (`400`). The title is the request's or the file name — never the document's own |
+| `GET /documentlibrary/documents/{ref}` | One document, removed ones included |
+| `DELETE /documentlibrary/documents/{ref}` | **Removes softly**: hidden from listings and from the conversations that opened it, restorable; nothing is deleted. Removing a removed document returns it unchanged |
+| `POST /documentlibrary/documents/{ref}/restore` | Undoes a removal |
+| `GET /documentlibrary/documents/{ref}/content` | Downloads the document. A single `Range` (`bytes=a-b`, `a-`, `-n`) answers `206`; a range that starts past the end `416` with `Content-Range: bytes */<size>`; several ranges or a malformed header the whole document. A removed document is `404` until restored. A download is not an opening: retention does not restart |
+
+A document is shown as `{ ref, name, title, scope, team, agentId, mimeType, sizeBytes, pageCount, processingState, savedAt, lastAccessedAt, removedAt, expiresAt, contributedBy }` — never its owner key, a tenant or the reference of a derived view. `name` is the owner-qualified name the tools use (`mine/<slug>`); `processingState` is the newest background job's state or `none`; `expiresAt` is the last opening plus the retention (`null` for none). Empty fields are left out.
+
+**Not yours and not there look the same.** A document of another user, an unknown reference, a conversation that is not the caller's, and a caller without a library all answer `404` with one body (`{"error":"Not found","code":"NOT_FOUND"}`); the resource never answers `403`. Two checks come before it: a request without credentials answers `401` (authorization enabled), and a caller holding none of `eddi-admin`, `eddi-editor` and `eddi-user` answers `403` from the role check. A caller has a library only with a verified identity: with authorization disabled every path answers `404`, unless the operator set `eddi.documents.library.allow-self-asserted=true` and the request still names a principal.
+
+**Saving refuses** a file of a turn an input guardrail refused (`409`, `WITHHELD`), and a full library (`409`, `LIBRARY_FULL`, with the numbers). An administrator, whom the conversation guard admits to every conversation, still cannot move a user's file into their own library: the conversation must be the caller's. When the conversation or its files cannot be read, or the store cannot say whether the file belongs to a refused turn, the save answers `503` and moves nothing.
+
+**Downloads are always attachments.** Every content response — `200`, `206` and `416` — carries `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`, so an uploaded SVG or HTML file is never rendered on EDDI's origin. The bytes are streamed from the store; a client never gets a backend URL.
+
 ## Splitting a document across a group
 
 A group can turn the chapters of one PDF into one task each, handed out to its members in document order with
@@ -223,11 +244,12 @@ group's cost ceiling. See [Chapter tasks from one document](group-conversations.
 
 Open the LLM configuration and expand **Documents (PDF)** on the task:
 
-- **Handling** sets `structure`: *Off* or *On demand*.
+- **Handling** sets `structure`: *Off*, *On demand* or *Auto expand* ([AUTO_EXPAND](#auto_expand)).
+- **Form** sets `unitForm`: *Auto* or *Blocks* ([How a part reaches the model](#how-a-part-reaches-the-model)). There is no "native" value: *Auto* already sends a PDF of the pages to a model that reads PDFs.
 - **May hand files to delegates** sets `sharing.delegation`.
-- **Advanced** holds the split strategy, the four `split.*` numbers and the three `sharing.*` caps. Each empty number shows its built-in default as a hint.
+- **Advanced** holds the split strategy and the four `split.*` numbers; under **Images**, `images.mode` (*Embedded images*, or the deployment default — leaving it there takes no image unless the deployment sets `eddi.documents.defaults.images.mode`, in which case it inherits that) and the `images.maxPerUnit`, `images.maxEdgePx` and `images.minEdgePx` numbers; and the three `sharing.*` caps. Each empty number shows its built-in default as a hint. The Images group also says that an image taken with `extractDocumentImages` is not visible to the model in the same turn.
 
-Every control has a *Deployment default* state, and that state leaves the key out of the JSON. The default can then come from `eddi.documents.defaults.<path>`, so the Manager never writes a default value itself. A task you do not touch is saved exactly as it was stored. Keys the section does not show, such as the image keys, are kept as they are, and you edit them in the JSON tab.
+Every control has a *Deployment default* state, and that state leaves the key out of the JSON. The default can then come from `eddi.documents.defaults.<path>`, so the Manager never writes a default value itself. A task you do not touch is saved exactly as it was stored. Keys the section does not show — the `library.*` keys, and keys this version does not accept yet such as `images.pageRender` and `tables.image` — are kept as they are. Edit the ones already accepted in the JSON tab; leave the not-yet-accepted keys unset until a version that accepts them, because the server refuses the save.
 
 When the server refuses a save, for example with "… is not available in this version" or "… above the operator bound of …", the message appears next to the field it names. It also appears at the top of the section if the section has no control for that key.
 
