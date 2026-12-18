@@ -1245,7 +1245,7 @@ Edit the settings without rewriting the integration:
 The `PUT` is a JSON merge patch: a field left out keeps its stored value (so a partial update never falls back to a
 looser default), and an empty list clears it — `internalDomains` included; `{"enabled": false}` switches send-out
 off. A stale `expectedVersion` answers `409` with the current settings. Every change — here or in a whole-document save —
-is a new version of the integration and one `EMAIL_SEND_OUT_CHANGED` audit entry naming the changed fields and how
+is a new version of the integration. When the audit ledger accepts the write (it is best effort), one `EMAIL_SEND_OUT_CHANGED` audit entry names the changed fields and how
 many recipient patterns were added or removed, never a pattern. The MCP tools are `list_email_send_out` and
 `update_email_send_out`. Like every channel write, a conversation an email started can never change them: the path and
 the tool are on the [escalation guard](#a-mail-cannot-change-its-own-rules)'s lists. The Platform Operator can read

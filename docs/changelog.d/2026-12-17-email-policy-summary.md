@@ -16,8 +16,9 @@ built on top of `feat/email-mail-control`.
   the MCP tool `read_email_policy` (author tier, read-only, not guarded against email-started turns, like
   `list_email_roles`) answer `{version, mode, emailControl, effective, targets, summary}`. MCP tools: 137 → 138.
 - **Manager.** A read-only **Policy summary** section opens the Mail control tab (first in `MAIL_CONTROL_SECTIONS`),
-  grouped as who may write, roles, targets, replies and send-out, in all 11 locales. It reads the version the page
-  shows, so a sibling section's save refreshes it; it says it describes the stored version, not unapplied edits.
+  grouped as who may write, roles, targets, replies and send-out, in all 11 locales. It reads the current stored
+  version, not the version the page shows; a sibling section's save refreshes it, and it says it describes the stored
+  version, not unapplied edits.
 - **Operator** (revision 130): `GET …/email-policy` on the allow-list, and the Mail control sentence in the prompt
   names it. The `eddi-admin` skill tells an MCP client to answer "who can do what by mail" from `read_email_policy`.
 - **Docs:** [`email-integration.md`](../email-integration.md#policy-summary) (new section, parity table row),

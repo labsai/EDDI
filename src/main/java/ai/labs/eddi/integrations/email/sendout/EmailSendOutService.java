@@ -295,9 +295,9 @@ public class EmailSendOutService {
             ledger.complete(row.id(), row.claimToken(), State.SUPPRESSED, null, DAILY_CAP, clock.instant());
             return result("REFUSED", "This integration's send-out limit for today (" + sendOut.maxPerDay() + ") is reached; nothing was sent.");
         }
+        String provider;
         try {
-            String provider = transport.send(grant.integrationId(), settings, mail.mime(), decision.recipient());
-            ledger.complete(row.id(), row.claimToken(), State.SENT, provider, null, clock.instant());
+            provider = transport.send(grant.integrationId(), settings, mail.mime(), decision.recipient());
         } catch (MailSendException e) {
             ledger.complete(row.id(), row.claimToken(), State.FAILED, null, e.getCategory() + ": " + clip(e.getMessage()), clock.instant());
             LOGGER.warnf("Email integration %s: send-out %s failed: %s", sanitize(grant.integrationId()), row.id(), e.getCategory());
@@ -308,19 +308,42 @@ public class EmailSendOutService {
                     e.getClass().getSimpleName());
             return result("FAILED", "The mail could not be sent.");
         }
+        recordSent(grant.integrationId(), row, provider);
         LOGGER.infof("Email integration %s: send-out %s sent for conversation %s", sanitize(grant.integrationId()), row.id(),
                 sanitize(conversationId));
+        boolean copied = false;
         if (copy != null) {
             // The requester's copy: the same message, delivered to the one address the
             // engine adds. Its failure does not undo the send.
             try {
                 transport.send(grant.integrationId(), settings, mail.mime(), copy);
+                copied = true;
             } catch (MailSendException | RuntimeException e) {
                 LOGGER.warnf("Email integration %s: the requester's copy of send-out %s was not delivered", sanitize(grant.integrationId()),
                         row.id());
             }
         }
-        return result("SENT", copy == null ? "The mail was sent." : "The mail was sent; the requester got a copy.");
+        return result("SENT", copy == null
+                ? "The mail was sent."
+                : copied ? "The mail was sent; the requester got a copy." : "The mail was sent; the requester's copy could not be delivered.");
+    }
+
+    /**
+     * Writes the SENT state once the mail server accepted the mail. The mail is
+     * out, so a ledger failure here is retried once and never reported as a failed
+     * send: the caller is told it was sent, and the row is left for the expiry
+     * sweep.
+     */
+    private void recordSent(String integrationId, LedgerEntry row, String provider) {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                ledger.complete(row.id(), row.claimToken(), State.SENT, provider, null, clock.instant());
+                return;
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Email integration %s: send-out %s was sent but its ledger row could not be completed (attempt %d): %s",
+                        sanitize(integrationId), row.id(), attempt, e.getClass().getSimpleName());
+            }
+        }
     }
 
     /**

@@ -172,7 +172,7 @@ public final class EmailPolicySummary {
             targetPolicies.add(new TargetPolicy(target.getName(), target.getType() == null ? null : target.getType().name(),
                     group ? null : target.effectiveApprovalPolicy().json(), nonNull(target.getReadOnlyTools()),
                     nonNull(target.getAllowedSenders()), target.sendsOut(),
-                    target.getName() != null && target.getName().equals(defaultTarget)));
+                    target.getName() != null && target.getName().equalsIgnoreCase(defaultTarget)));
         }
 
         boolean rolesActive = control != null && control.isActive();
@@ -304,6 +304,9 @@ public final class EmailPolicySummary {
     private static void approvalOfRole(String role, String subject, RolePolicy policy, List<ChannelTarget> targets, List<Statement> out) {
         boolean anonymous = EmailSenderRoles.ROLE_ANONYMOUS.equals(role);
         Set<ApprovalPolicy> seen = new LinkedHashSet<>();
+        // An anonymous mail that reaches a target holding nothing back: the approval
+        // then depends on the target.
+        boolean ungatedTarget = false;
         for (ChannelTarget target : reachable(role, policy, targets)) {
             if (target.getType() == ChannelTarget.TargetType.GROUP) {
                 continue;
@@ -315,6 +318,7 @@ public final class EmailPolicySummary {
                 if (approval == ApprovalPolicy.FIRST_CONTACT) {
                     approval = ApprovalPolicy.EVERY_TURN;
                 } else if (approval != ApprovalPolicy.EVERY_TURN) {
+                    ungatedTarget = true;
                     continue;
                 }
             }
@@ -323,7 +327,7 @@ public final class EmailPolicySummary {
         if (seen.isEmpty()) {
             return;
         }
-        if (seen.size() > 1) {
+        if (seen.size() > 1 || ungatedTarget) {
             out.add(statement("roles.approvalMixed", Map.of("role", role),
                     subject + ": whether actions need approval depends on the target (see the targets)."));
             return;

@@ -70,7 +70,7 @@ public interface ApprovalBoundToolExecutor extends ToolExecutor {
                 allowed.add(request);
             }
         }
-        return changed ? new ToolApprovalGate.GateResult(gated, allowed, reasons) : result;
+        return changed ? new ToolApprovalGate.GateResult(gated, allowed, reasons, result.mandatoryByCallId()) : result;
     }
 
     /** Whether any of {@code executors} decides its own approvals. */

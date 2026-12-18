@@ -421,7 +421,17 @@ public class EmailInboundProcessor {
         // A send-out recipient's answer (email plan v3 §10.4) replaces only the
         // allowlist check: the loop, blocklist and authentication checks above and the
         // replay check below still apply.
-        SendOutAnswer answer = sendOutAnswer(ctx, parsed, sender, authenticated, now);
+        // The window is judged at the row's first receipt, not at this poll: an
+        // approval
+        // that releases the mail later must not expire an answer that arrived in time.
+        SendOutAnswer answer;
+        try {
+            answer = sendOutAnswer(ctx, parsed, sender, authenticated, row.createdAt());
+        } catch (RuntimeException e) {
+            // A failed lookup is not "no send-out": settling it as an ordinary refusal
+            // would lose a valid answer. The mail stays unmarked and is retried.
+            return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+        }
         // 6b. The reviewable checks (v3 plan §7): the allowlist and the authentication
         // requirement, both evaluated. The mail is held for a reviewer when every
         // failing one is set to review; otherwise refused exactly as before. Everything
@@ -1146,6 +1156,10 @@ public class EmailInboundProcessor {
      * its authenticated {@code From} is exactly that row's recipient, and it
      * arrives within {@code replyWindow} of the send. Anyone else carrying the
      * Message-ID — the requester answering all included — is an ordinary mail.
+     *
+     * @throws RuntimeException
+     *             when the ledger lookup fails: that is not "no match", and the
+     *             caller defers the mail
      */
     SendOutAnswer sendOutAnswer(IntegrationContext ctx, InboundMail mail, String sender, boolean authenticated, Instant now) {
         if (!authenticated || sender == null) {
@@ -1165,18 +1179,14 @@ public class EmailInboundProcessor {
             }
         }
         LedgerEntry root = null;
-        try {
-            for (String candidate : candidates) {
-                Optional<LedgerEntry> sent = ledger.findOutboundByMessageId(candidate);
-                if (sent.isPresent()) {
-                    if (sent.get().kind() == Kind.SENDOUT && ctx.integrationId().equals(sent.get().integrationId())) {
-                        root = sent.get();
-                    }
-                    break;
+        for (String candidate : candidates) {
+            Optional<LedgerEntry> sent = ledger.findOutboundByMessageId(candidate);
+            if (sent.isPresent()) {
+                if (sent.get().kind() == Kind.SENDOUT && ctx.integrationId().equals(sent.get().integrationId())) {
+                    root = sent.get();
                 }
+                break;
             }
-        } catch (RuntimeException e) {
-            return null;
         }
         if (root == null || root.state() != State.SENT || !sender.equals(root.recipient())
                 || root.createdAt().plus(sendOut.replyWindow()).isBefore(now)) {

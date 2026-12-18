@@ -234,6 +234,20 @@ describe("MailControlTab — each section saves through its own endpoint", () =>
     expect(saves[0]!.body.emailControl).toEqual(STORED.emailControl);
   });
 
+  it("gate settings: requireAuthentication the backend reads as off, in other spelling, leaves the box unticked", () => {
+    renderTab({ config: { ...STORED, platformConfig: { ...STORED.platformConfig, requireAuthentication: " FALSE " } } });
+    expect(screen.getByTestId("mail-control-gate-require-auth")).not.toBeChecked();
+    expect(screen.queryByTestId("mail-control-gate-apply")).not.toBeInTheDocument();
+  });
+
+  it("gate settings: a thread-participants mode in other spelling selects the option it means", () => {
+    renderTab({
+      config: { ...STORED, platformConfig: { ...STORED.platformConfig, mode: "conversation", threadParticipants: " ANYAUTHENTICATEDPARTICIPANT " } },
+    });
+    expect((screen.getByTestId("mail-control-gate-participants") as HTMLSelectElement).value).toBe("anyAuthenticatedParticipant");
+    expect(screen.queryByTestId("mail-control-gate-apply")).not.toBeInTheDocument();
+  });
+
   it("gate settings: an invalid cap is refused before anything is sent", async () => {
     const saves = captureWholeSaves();
     renderTab();

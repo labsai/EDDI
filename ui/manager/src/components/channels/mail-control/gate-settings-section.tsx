@@ -38,7 +38,12 @@ const GATE_DEFAULTS: Partial<Record<GateKey, string>> = {
   maxRepliesPerThreadPerHour: EMAIL_DEFAULTS.maxRepliesPerThreadPerHour,
 };
 function effective(values: GateValues, key: GateKey): string {
-  return values[key]?.trim() || GATE_DEFAULTS[key] || "";
+  const value = values[key]?.trim() || GATE_DEFAULTS[key] || "";
+  // The backend reads these two case-insensitively and trims them, so " FALSE " is off and
+  // "ANYAUTHENTICATEDREPLYRECIPIENT" is the mode the selector offers.
+  if (key === "requireAuthentication") return value.toLowerCase();
+  if (key === "threadParticipants") return EMAIL_THREAD_PARTICIPANTS.find((m) => m.toLowerCase() === value.toLowerCase()) ?? value;
+  return value;
 }
 
 interface Edit {
@@ -76,7 +81,7 @@ export function GateSettingsSection({ ctx }: { ctx: MailControlContext }) {
   useEffect(() => {
     onDirtyChange?.(editing);
   }, [editing, onDirtyChange]);
-  const requireAuthentication = conversation || (values.requireAuthentication || EMAIL_DEFAULTS.requireAuthentication) !== "false";
+  const requireAuthentication = conversation || effective(values, "requireAuthentication") !== "false";
   const labelClass = "text-xs font-medium";
   const hintClass = "text-[10px] text-muted-foreground";
 
@@ -144,7 +149,7 @@ export function GateSettingsSection({ ctx }: { ctx: MailControlContext }) {
               data-testid="mail-control-gate-participants"
               className="flex h-9 w-full rounded-lg border border-border bg-background px-3 text-sm disabled:opacity-60"
               disabled={!editable}
-              value={values.threadParticipants || EMAIL_DEFAULTS.threadParticipants}
+              value={effective(values, "threadParticipants")}
               onChange={(e) => set("threadParticipants", e.target.value)}
             >
               {EMAIL_THREAD_PARTICIPANTS.map((m) => (

@@ -6382,6 +6382,7 @@
     "otherSenders": "other authenticated senders"
   },
   "emailSendOut": {
+    "unappliedBlocksSave": "Apply or discard your changes to the send-out settings first: saving the channel would lose them.",
     "loading": "Loading the send-out settings…",
     "saved": "Send-out settings saved as version {{version}}.",
     "nothingChanged": "Nothing changed.",

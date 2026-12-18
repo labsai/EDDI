@@ -6382,6 +6382,7 @@
     "otherSenders": "其他经过身份验证的发件人"
   },
   "emailSendOut": {
+    "unappliedBlocksSave": "请先应用或放弃对外发信设置的更改:保存渠道会丢失这些更改。",
     "loading": "正在加载外发设置…",
     "saved": "外发设置已保存为版本 {{version}}。",
     "nothingChanged": "没有任何更改。",

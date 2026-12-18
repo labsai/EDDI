@@ -1090,6 +1090,21 @@ function emailRolesState(id: string) {
   return state;
 }
 
+// Send-out settings per email integration, kept across a save so a re-read returns what was written.
+const emailSendOutByIntegration = new Map<string, { version: number; sendOut: Record<string, unknown>; internalDomains: string[] }>();
+function emailSendOutState(id: string) {
+  let state = emailSendOutByIntegration.get(id);
+  if (!state) {
+    state = {
+      version: 1,
+      sendOut: { enabled: true, outboundRecipients: ["jane@customer-a.com"], approveInternal: "new" },
+      internalDomains: ["contoso.com"],
+    };
+    emailSendOutByIntegration.set(id, state);
+  }
+  return state;
+}
+
 export const handlers = [
   // The server-side update-check switch: on by default, like the real backend.
   http.get("*/administration/update-check", () =>
@@ -6038,26 +6053,33 @@ export const backupSyncHandlers = [
 
   // The send-out settings of an email integration (email plan v3 §10): read, and
   // a replace that writes the next version.
-  http.get("*/channelstore/channels/:id/email-send-out", () =>
-    HttpResponse.json({
-      version: 1,
-      sendOut: { enabled: true, outboundRecipients: ["jane@customer-a.com"], approveInternal: "new" },
-      internalDomains: ["contoso.com"],
-    }),
-  ),
+  http.get("*/channelstore/channels/:id/email-send-out", ({ params }) => {
+    const state = emailSendOutState(params.id as string);
+    return HttpResponse.json({ version: state.version, sendOut: state.sendOut, internalDomains: state.internalDomains });
+  }),
 
-  http.put("*/channelstore/channels/:id/email-send-out", async ({ request }) => {
+  http.put("*/channelstore/channels/:id/email-send-out", async ({ request, params }) => {
     const change = (await request.json()) as {
       expectedVersion: number;
       sendOut: Record<string, unknown> | null;
       internalDomains: string[] | null;
     };
+    const state = emailSendOutState(params.id as string);
+    if (change.expectedVersion !== state.version) {
+      // A stale writer: the real endpoint answers 409 with the current settings and keeps them.
+      return HttpResponse.json({ version: state.version, sendOut: state.sendOut, internalDomains: state.internalDomains }, { status: 409 });
+    }
+    const previousVersion = state.version;
+    // A merge patch: what the request omits keeps its stored value.
+    state.sendOut = { ...state.sendOut, ...(change.sendOut ?? {}) };
+    if (change.internalDomains) state.internalDomains = change.internalDomains;
+    state.version = previousVersion + 1;
     return HttpResponse.json({
-      previousVersion: change.expectedVersion,
-      version: change.expectedVersion + 1,
+      previousVersion,
+      version: state.version,
       changed: true,
-      sendOut: change.sendOut,
-      internalDomains: change.internalDomains ?? [],
+      sendOut: state.sendOut,
+      internalDomains: state.internalDomains,
       changes: ["sendOut.enabled"],
       warnings: [],
     });

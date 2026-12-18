@@ -186,6 +186,11 @@ public class ToolCacheService {
      *            {@code a2a}, …); null counts as built-in
      */
     public static boolean mayCache(String source, String dispatchName, String canonicalName, Map<String, String> toolCacheScopes) {
+        if ("email".equals(source)) {
+            // sendMail is never served from the cache, whatever toolCacheScopes names: a
+            // cached "sent" skips a real send.
+            return false;
+        }
         if (source == null || !SIDE_EFFECTING_SOURCES.contains(source)) {
             return true;
         }

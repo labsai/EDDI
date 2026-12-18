@@ -253,6 +253,19 @@ class EmailPolicySummaryTest {
     }
 
     @Test
+    @DisplayName("anonymous mail that reaches a held and an ungated target is told it depends on the target, never that every mail waits")
+    void anonymousWithAnUngatedTarget() {
+        Map<String, String> pc = trigger();
+        pc.put("requireAuthentication", "false");
+        var control = roles(List.of(new SenderRole("staff", List.of("*@contoso.com"))),
+                Map.of("staff", new RolePolicy(null, null, null, null, null)));
+        View view = EmailPolicySummary.of(1, integration(pc, control, agent("desk", ApprovalPolicy.EVERY_TURN), agent("faq", ApprovalPolicy.NONE)));
+
+        only(view, "roles.approvalMixed", "role", "anonymous");
+        assertFalse(find(view, "roles.approvalEveryTurn", "role", "anonymous").isPresent());
+    }
+
+    @Test
     @DisplayName("held unauthenticated mail: a released one runs anonymously, so anonymous and a none target's read-only tools are named")
     void releasedAnonymousMail() {
         Map<String, String> pc = trigger();

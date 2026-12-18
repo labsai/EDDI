@@ -46,9 +46,9 @@ function isPowerful(policy: EmailRolePolicy | undefined): boolean {
  * changed the roles is not: sending the version the edit started from gets the
  * backend's 409, so another administrator's change is answered, never overwritten.
  */
-function expectedVersionFor(edit: { base: RolesDocument; baseVersion: number } | null, stored: RolesDocument | null, latest: number): number {
+function expectedVersionFor(edit: { conflictBase: RolesDocument; baseVersion: number } | null, stored: RolesDocument | null, latest: number): number {
   if (!edit || !stored) return latest;
-  return toText(edit.base) === toText(stored) ? latest : edit.baseVersion;
+  return toText(edit.conflictBase) === toText(stored) ? latest : edit.baseVersion;
 }
 
 export function EmailSenderRolesEditor({
@@ -72,7 +72,10 @@ export function EmailSenderRolesEditor({
   const mutation = useUpdateEmailRoles();
   // The edit and the stored roles it was made against, so a newer version
   // (another section's save, the reload after a 409) gets the edit re-applied.
-  const [edit, setEdit] = useState<{ text: string; base: RolesDocument; baseVersion: number } | null>(null);
+  // `base` is what the text is rebased from; `conflictBase` and `baseVersion` are what the first
+  // keystroke was made against and stay until a 409 reload is acknowledged: continued typing
+  // must not hide another administrator's change to the roles.
+  const [edit, setEdit] = useState<{ text: string; base: RolesDocument; conflictBase: RolesDocument; baseVersion: number } | null>(null);
   const [reason, setReason] = useState("");
   const storedDoc: RolesDocument | null = data ? { senderRoles: data.senderRoles, rolePolicies: data.rolePolicies } : null;
   const text = edit && storedDoc ? rebaseRoles(edit.text, edit.base, storedDoc) : null;
@@ -81,7 +84,11 @@ export function EmailSenderRolesEditor({
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
   const setText = (value: string | null) =>
-    setEdit(value === null || !storedDoc || !data ? null : { text: value, base: storedDoc, baseVersion: edit?.baseVersion ?? data.version });
+    setEdit(
+      value === null || !storedDoc || !data
+        ? null
+        : { text: value, base: storedDoc, conflictBase: edit?.conflictBase ?? storedDoc, baseVersion: edit?.baseVersion ?? data.version },
+    );
 
   if (isError && !data) {
     return (
@@ -135,7 +142,7 @@ export function EmailSenderRolesEditor({
         const reloaded = (await refetch()).data;
         if (reloaded) {
           const doc: RolesDocument = { senderRoles: reloaded.senderRoles, rolePolicies: reloaded.rolePolicies };
-          setEdit((prev) => (prev ? { text: rebaseRoles(prev.text, prev.base, doc), base: doc, baseVersion: reloaded.version } : prev));
+          setEdit((prev) => (prev ? { text: rebaseRoles(prev.text, prev.base, doc), base: doc, conflictBase: doc, baseVersion: reloaded.version } : prev));
         }
         return;
       }

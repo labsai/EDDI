@@ -69,6 +69,7 @@ export function EmailSendOutEditor({
   const maxInvalid = invalidMaxPerDay(current.maxPerDay);
 
   const apply = async () => {
+    const submitted = edit;
     try {
       const result = await mutation.mutateAsync({
         id: integrationId,
@@ -79,7 +80,8 @@ export function EmailSendOutEditor({
           reason: reason.trim() || undefined,
         },
       });
-      setDraft(null);
+      // Only the applied edit is cleared: a field typed while the request ran stays.
+      setEdit((now) => (now === submitted ? null : now));
       setReason("");
       if (result.changed) {
         toast.success(t("emailSendOut.saved", { version: result.version, defaultValue: "Send-out settings saved as version {{version}}." }));
@@ -235,7 +237,7 @@ export function EmailSendOutEditor({
                 <Button type="button" size="sm" data-testid="email-send-out-apply" disabled={disabled || mutation.isPending || maxInvalid} onClick={() => void apply()}>
                   {t("emailSendOut.apply", "Apply send-out changes")}
                 </Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => { setDraft(null); setReason(""); }}>
+                <Button type="button" size="sm" variant="ghost" disabled={mutation.isPending} onClick={() => { setDraft(null); setReason(""); }}>
                   {t("emailSendOut.discard", "Discard")}
                 </Button>
               </div>
