@@ -132,6 +132,10 @@ public final class DocumentCardStoreChecks {
         tick();
         assertTrue(writer.write(USER, document(REPORT, "report", null))); // opened in an untainted conversation
         assertEquals("email", taintOf(store, "mine/report"), "an untainted rewrite keeps the taint");
+        // A stale rewrite: one that read the card before the tainted write committed
+        // carries no origin, and the store itself still keeps the stored taint.
+        store.upsert(DocumentCardWriter.card(USER, document(REPORT, "report", null)));
+        assertEquals("email", taintOf(store, "mine/report"), "a card write with no origin never clears a stored taint");
         assertEquals(2, store.getEntriesByCategory(USER, "document").size());
 
         assertEquals(List.of("mine/minutes"),
@@ -162,6 +166,8 @@ public final class DocumentCardStoreChecks {
         store.deleteProperties(USER);
         assertEquals(2, store.getEntriesByCategory(USER, "document").size(), "the flat properties delete keeps the cards");
         assertEquals(3, store.countEntries(USER), "it deleted the global fact");
+        assertTrue(store.getByKey(USER, "colour").isEmpty(), "the global fact is the one deleted");
+        assertTrue(store.getByKey(USER, "diet").isPresent(), "the self-scoped fact remains");
 
         assertEquals(1, store.deleteAllExceptReserved(USER), "only the fact");
         assertEquals(2, store.getEntriesByCategory(USER, "document").size(), "delete-all-memories keeps the cards");

@@ -34,3 +34,10 @@ Every document saved to a user's personal library now gets a **memory card**: on
 - WP-5a.6 (operator text): what `{properties.document_library}` holds, that `library.memoryCard` / `library.maxCardsRecalled` exist, that card keys `doc:…` cannot be edited or deleted through memory endpoints, and that a `/v1` shared-key (self-asserted) user gets no cards; `live-keys.ts` gets the two keys.
 - A card can only be removed when the store's `AttachmentRootDeleted` names the user (`ownerUserId`); a root stored without its uploader would leave its card until the user's memories are erased.
 - `restore` writes the card from the library entry, which records no origin: a card a mail-started turn wrote comes back untainted after remove + restore, unless the restoring request is tainted. Recording the origin on the library entry is for the package that adds the REST restore (WP-5a.5).
+### Review follow-up
+
+- **Global cards record their writer.** `DocumentCardWriter.card/write` take the acting agent (the library's save and open pass `Caller.agentId()`; restore passes none) and store it as `lastWriterAgentId`, with `sourceAgentId` still null for a global card, so a peer-verifying reader on another agent is no longer shown a global card the first agent wrote.
+- **A card write never clears a stored taint, in the store.** Both stores keep the stored `origin` when an entry of category `document` arrives with none (Mongo omits the `$set`; PostgreSQL `COALESCE`s on conflict), so a clean rewrite that read the card before a mail-started write committed cannot overwrite it. Every other write keeps its overwrite semantics.
+- **Recall count follows the tool assembly.** `DocumentCardWriter.cardsRecalled` resolves a task without a `documents` block against the operator defaults, as `LibraryToolsProvider` does.
+- **`rememberFact` checks the trimmed key** for the card prefix and the engine prefix, so a key padded with U+0000 cannot reach a card.
+- `ReservedPrincipalsTest` classifies `doc:` as a derived memory key, not a principal.

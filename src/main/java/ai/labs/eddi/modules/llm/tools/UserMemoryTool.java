@@ -213,10 +213,10 @@ public class UserMemoryTool {
         // The engine's own conversation properties (the rolling summary and its step
         // marker): a memory under such a key would replace them in every conversation
         // of this user (A6).
-        if (IUserMemoryStore.isEngineKey(key)) {
+        if (IUserMemoryStore.isEngineKey(key.trim())) {
             return ENGINE_KEY_REFUSAL.formatted(IUserMemoryStore.ENGINE_KEY_PREFIX);
         }
-        if (UserMemoryWriteRules.isDocumentCardKey(key)) {
+        if (UserMemoryWriteRules.isDocumentCardKey(key.trim())) {
             return DOCUMENT_CARD_REFUSAL.formatted(UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
         }
 
@@ -464,7 +464,7 @@ public class UserMemoryTool {
         if (IUserMemoryStore.isReservedKey(key.trim())) {
             return RESERVED_KEY_REFUSAL.formatted(IUserMemoryStore.RESERVED_KEY_PREFIX);
         }
-        if (UserMemoryWriteRules.isDocumentCardKey(key)) {
+        if (UserMemoryWriteRules.isDocumentCardKey(key.trim())) {
             return DOCUMENT_CARD_REFUSAL.formatted(UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
         }
 

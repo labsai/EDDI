@@ -180,6 +180,17 @@ public class DocumentCardWriter {
 
     /** The card of a library document, as user memory stores it. */
     public static UserMemoryEntry card(String userId, LibraryEntry entry) {
+        return card(userId, entry, null);
+    }
+
+    /**
+     * The card, recording {@code writerAgentId} (the agent whose save or open
+     * produced it, {@code null} for a user or administrator action) as its last
+     * writer, so a reader that requires peer verification is not shown a card
+     * another agent wrote - a global card included, whose {@code sourceAgentId}
+     * stays null.
+     */
+    public static UserMemoryEntry card(String userId, LibraryEntry entry, String writerAgentId) {
         Map<String, Object> value = cardValue(entry);
         if (value == null) {
             return null;
@@ -189,7 +200,7 @@ public class DocumentCardWriter {
         Visibility visibility = entry.agentScope() != null ? Visibility.self : Visibility.global;
         Instant now = Instant.now();
         return new UserMemoryEntry(null, userId, cardKey(entry.ownerKey(), entry.storageRef()), value, UserMemoryWriteRules.DOCUMENT_CATEGORY,
-                visibility, entry.agentScope(), List.of(), null, false, 0, now, now);
+                visibility, entry.agentScope(), List.of(), null, false, 0, now, now, null, null, List.of(), writerAgentId, null);
     }
 
     private static int jsonLength(Map<String, Object> value) {
@@ -208,7 +219,7 @@ public class DocumentCardWriter {
      * (a card that is tainted already stays tainted).
      */
     public boolean write(String userId, LibraryEntry entry) {
-        return write(userId, entry, null);
+        return write(userId, entry, null, null);
     }
 
     /**
@@ -224,12 +235,20 @@ public class DocumentCardWriter {
      * @return whether a card was written
      */
     public boolean write(String userId, LibraryEntry entry, String origin) {
+        return write(userId, entry, origin, null);
+    }
+
+    /**
+     * {@link #write(String, LibraryEntry, String)} recording {@code writerAgentId}
+     * as the card's last writer.
+     */
+    public boolean write(String userId, LibraryEntry entry, String origin, String writerAgentId) {
         IUserMemoryStore store = store();
         if (store == null || userId == null || userId.isBlank() || entry == null || entry.storageRef() == null || entry.ownerKey() == null) {
             return false;
         }
         try {
-            UserMemoryEntry card = card(userId, entry);
+            UserMemoryEntry card = card(userId, entry, writerAgentId);
             String violation = card == null
                     ? "the card does not fit " + MAX_VALUE_CHARS + " characters"
                     : UserMemoryWriteRules.validateServerWrite(card);
@@ -299,7 +318,10 @@ public class DocumentCardWriter {
         }
         int recalled = 0;
         for (LlmConfiguration.Task task : configuration.tasks()) {
-            if (task == null || task.getDocuments() == null) {
+            // A task without a documents block still gets the library tools when the
+            // operator's defaults enable them (LibraryToolsProvider resolves it the
+            // same way), so its recall counts too.
+            if (task == null) {
                 continue;
             }
             try {

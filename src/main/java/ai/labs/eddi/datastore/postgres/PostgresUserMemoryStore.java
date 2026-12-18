@@ -433,7 +433,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                         source_conversation_id = EXCLUDED.source_conversation_id,
                         conflicted = EXCLUDED.conflicted, assessment = EXCLUDED.assessment,
                         superseded_by = EXCLUDED.superseded_by, source_entry_ids = EXCLUDED.source_entry_ids,
-                        last_writer_agent_id = EXCLUDED.last_writer_agent_id, origin = EXCLUDED.origin,
+                        last_writer_agent_id = EXCLUDED.last_writer_agent_id,
+                        origin = CASE WHEN EXCLUDED.category = 'document'
+                            THEN COALESCE(EXCLUDED.origin, usermemories.origin) ELSE EXCLUDED.origin END,
                         updated_at = CURRENT_TIMESTAMP
                     RETURNING id
                     """;
@@ -448,7 +450,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                         source_conversation_id = EXCLUDED.source_conversation_id,
                         conflicted = EXCLUDED.conflicted, assessment = EXCLUDED.assessment,
                         superseded_by = EXCLUDED.superseded_by, source_entry_ids = EXCLUDED.source_entry_ids,
-                        last_writer_agent_id = EXCLUDED.last_writer_agent_id, origin = EXCLUDED.origin,
+                        last_writer_agent_id = EXCLUDED.last_writer_agent_id,
+                        origin = CASE WHEN EXCLUDED.category = 'document'
+                            THEN COALESCE(EXCLUDED.origin, usermemories.origin) ELSE EXCLUDED.origin END,
                         updated_at = CURRENT_TIMESTAMP
                     RETURNING id
                     """;

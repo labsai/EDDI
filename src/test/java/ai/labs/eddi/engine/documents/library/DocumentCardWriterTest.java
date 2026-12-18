@@ -201,6 +201,18 @@ class DocumentCardWriterTest {
         }
 
         @Test
+        @DisplayName("a global card records the agent that wrote it, so a verifying reader on another agent is not shown it")
+        void globalCardWriter() throws Exception {
+            writer.write("alice", doc(1, null), null, AGENT);
+            assertEquals(List.of("mine/doc-1"),
+                    DocumentCardWriter.recall(memory.store, "alice", AGENT, true, 5).stream().map(c -> c.get("name")).toList());
+            assertEquals(List.of(), DocumentCardWriter.recall(memory.store, "alice", OTHER_AGENT, true, 5));
+            assertEquals(List.of("mine/doc-1"),
+                    DocumentCardWriter.recall(memory.store, "alice", OTHER_AGENT, false, 5).stream().map(c -> c.get("name")).toList());
+            assertEquals(null, DocumentCardWriter.card("alice", doc(1, null), AGENT).sourceAgentId(), "visibility is unchanged");
+        }
+
+        @Test
         @DisplayName("only the card fields pass, as strings and numbers: whatever else a stored value holds is dropped")
         void shape() throws Exception {
             memory.store.upsert(new UserMemoryEntry(null, "alice", "doc:00000000000000bb",
@@ -389,6 +401,15 @@ class DocumentCardWriterTest {
             assertEquals(0, DocumentCardWriter.cardsRecalled(llm("{\"library\":{\"enabled\":false}}"), settings));
             assertEquals(0, DocumentCardWriter.cardsRecalled(llm("{}"), settings));
             assertEquals(0, DocumentCardWriter.cardsRecalled("not an llm config", settings));
+        }
+
+        @Test
+        @DisplayName("a task without a documents block counts when the operator defaults enable the library")
+        void operatorDefaults() {
+            var defaults = DocumentSettings.of(Map.of("library.enabled", "true"), DocumentBounds.none());
+            var config = new LlmConfiguration(List.of(new LlmConfiguration.Task()));
+            assertEquals(5, DocumentCardWriter.cardsRecalled(config, defaults));
+            assertEquals(0, DocumentCardWriter.cardsRecalled(config, DocumentSettings.none()));
         }
 
         @Test

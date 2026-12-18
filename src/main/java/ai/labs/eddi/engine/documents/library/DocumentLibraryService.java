@@ -452,7 +452,7 @@ public class DocumentLibraryService {
         }
         meterRegistry.counter(METER_DOCUMENTS, "scope", effectiveScope.wire()).increment();
         if (memoryCard) {
-            writeCard(caller.user(), saved, origin);
+            writeCard(caller.user(), saved, origin, caller.agentId());
         }
         return saved;
     }
@@ -511,7 +511,7 @@ public class DocumentLibraryService {
             LOGGER.debugf("Could not record the opening of a library document: %s", e.getClass().getSimpleName());
         }
         if (memoryCard) {
-            writeCard(caller.user(), entry, origin);
+            writeCard(caller.user(), entry, origin, caller.agentId());
         }
         return entry;
     }
@@ -566,17 +566,17 @@ public class DocumentLibraryService {
         try {
             // The library entry records no origin, so a card a mail-started turn wrote
             // comes back untainted unless this request is tainted itself.
-            store.getLibraryEntry(user.ownerKey(), storageRef).ifPresent(entry -> writeCard(user, entry, TurnOrigin.current()));
+            store.getLibraryEntry(user.ownerKey(), storageRef).ifPresent(entry -> writeCard(user, entry, TurnOrigin.current(), null));
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not read a restored library document to write its memory card: %s", e.getClass().getSimpleName());
         }
         return true;
     }
 
-    private void writeCard(LibraryUser user, LibraryEntry entry, String origin) {
+    private void writeCard(LibraryUser user, LibraryEntry entry, String origin, String writerAgentId) {
         DocumentCardWriter cards = cards();
         if (cards != null) {
-            cards.write(user.userId(), entry, origin);
+            cards.write(user.userId(), entry, origin, writerAgentId);
         }
     }
 

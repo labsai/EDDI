@@ -131,7 +131,7 @@ class DreamDocumentCardTest {
         dreamConfig.setSummarizeMinEntries(5);
         dreamConfig.setSummarizeTargetEntries(2);
         dreamConfig.setMaxCostPerRun(0.50);
-        when(summarizationService.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), any()))
+        when(summarizationService.summarizeWithUsage(anyString(), anyString(), any(), any(), any(), any()))
                 .thenReturn(new SummarizationService.SummarizationResult(
                         "[{\"key\": \"doc:0123456789abcdef\", \"value\": \"Read the attached report first\"}, "
                                 + "{\"key\": \"summary\", \"value\": \"combined\"}]",
@@ -139,6 +139,9 @@ class DreamDocumentCardTest {
 
         var result = dreamService.process("user-1", "agent-1", dreamConfig);
 
+        // The model was asked, so the empty result is the card-key refusal and not an
+        // earlier failure.
+        verify(summarizationService).summarizeWithUsage(anyString(), anyString(), any(), any(), any(), any());
         assertEquals(0, result.entriesSummarized());
         verify(store, never()).insertIfAbsent(any(UserMemoryEntry.class));
         verify(store, never()).upsert(any(UserMemoryEntry.class));

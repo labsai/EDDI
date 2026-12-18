@@ -362,13 +362,21 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
                 ? Updates.setOnInsert(FIELD_SOURCE_AGENT_ID, entry.sourceAgentId())
                 : Updates.set(FIELD_SOURCE_AGENT_ID, entry.sourceAgentId());
 
+        // A document card (written only by the library) never clears a stored taint: a
+        // card write with no origin leaves the field as it is, atomically, so a clean
+        // rewrite that read the card before a mail-started one committed cannot
+        // overwrite that taint. Every other write keeps its overwrite semantics.
+        Bson originUpdate = entry.origin() == null && UserMemoryWriteRules.DOCUMENT_CATEGORY.equals(entry.category())
+                ? Updates.combine()
+                : Updates.set(FIELD_ORIGIN, entry.origin());
+
         return Updates.combine(Updates.set(FIELD_VALUE, entry.value()), Updates.set(FIELD_CATEGORY, entry.category()),
                 Updates.set(FIELD_VISIBILITY, entry.visibility().name()), sourceAgentUpdate,
                 Updates.set(FIELD_LAST_WRITER_AGENT_ID, writerOf(entry)),
                 Updates.set(FIELD_GROUP_IDS, entry.groupIds()), Updates.set(FIELD_SOURCE_CONVERSATION_ID, entry.sourceConversationId()),
                 Updates.set(FIELD_CONFLICTED, entry.conflicted()), Updates.set(FIELD_ASSESSMENT, entry.assessment().name()),
                 Updates.set(FIELD_SUPERSEDED_BY, entry.supersededBy()), Updates.set(FIELD_SOURCE_ENTRY_IDS, entry.sourceEntryIds()),
-                Updates.set(FIELD_ORIGIN, entry.origin()),
+                originUpdate,
                 Updates.set(FIELD_UPDATED_AT, now.toString()), Updates.setOnInsert(FIELD_USER_ID, entry.userId()),
                 Updates.setOnInsert(FIELD_KEY, entry.key()),
                 Updates.setOnInsert(FIELD_CREATED_AT, now.toString()), Updates.setOnInsert(FIELD_ACCESS_COUNT, 0));
