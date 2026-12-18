@@ -332,14 +332,23 @@ export function ChannelDetailPage() {
   const isApprover = hasAdminRole || hasApproverRole;
   // An administrator may change every integration, so the Mail control tab never
   // waits for (or depends on) the descriptor's level for one.
-  const mailAccess = hasAdminRole
+  const freshMailAccess = hasAdminRole
     ? { canView: true, canEdit: true, isApprover }
     : { canView: access.canView, canEdit: access.canEdit, isApprover };
-  const mailAccessState: "known" | "loading" | "unknown" = mailAccess.canView
+  const freshMailAccessState: "known" | "loading" | "unknown" = freshMailAccess.canView
     ? "known"
     : descriptorsLoading || (!descriptorsFailed && (channelDescriptors === undefined || workspacesEnforced === undefined))
       ? "loading"
       : "unknown";
+  // The descriptor lookup is keyed by the integration's name and restarts while a new version
+  // loads. The access last known for this integration stands meanwhile: dropping it would unmount
+  // the sections and lose another section's unapplied edit.
+  const lastMailAccess = useRef<{ id: string | undefined; access: typeof freshMailAccess } | null>(null);
+  if (freshMailAccessState === "known") lastMailAccess.current = { id, access: freshMailAccess };
+  const lastKnown = lastMailAccess.current;
+  const keptMailAccess = freshMailAccessState === "loading" && lastKnown !== null && lastKnown.id === id ? lastKnown.access : null;
+  const mailAccess = keptMailAccess ?? freshMailAccess;
+  const mailAccessState: "known" | "loading" | "unknown" = keptMailAccess ? "known" : freshMailAccessState;
   // The Mail control tab of a saved email integration (email plan v3 §11). Kept in
   // the URL, and carried along whenever a save moves the page to a new version.
   const tab: ChannelTab = searchParams.get("tab") === "mail-control" ? "mail-control" : "settings";
@@ -691,7 +700,7 @@ export function ChannelDetailPage() {
   }
   // Only a saved email integration has the Mail control tab: its sections read
   // and write the stored integration.
-  const showTabs = isEmail && shown?.config.channelType === "email" && !!id;
+  const showTabs = isEmail && shown?.config.channelType?.toLowerCase() === "email" && !!id;
   const selectTab = (next: ChannelTab, focus = false) => {
     const params = new URLSearchParams(searchParams);
     if (next === "mail-control") {
@@ -701,7 +710,10 @@ export function ChannelDetailPage() {
     setSearchParams(params, { replace: true });
     if (focus) document.getElementById(`channel-tab-${next}`)?.focus();
   };
-  const mailControlRendered = showTabs && !!id && !!shown && (mailControlMounted || tab === "mail-control");
+  // Kept mounted while the draft's type is switched away from email and back, so a section's
+  // unapplied edits (queued sender entries, a role edit) survive; hidden meanwhile.
+  const shownIsEmail = !!id && !!shown && shown.config.channelType?.toLowerCase() === "email";
+  const mailControlRendered = shownIsEmail && (mailControlMounted || tab === "mail-control");
   const tabList = (
     <div role="tablist" aria-label={t("mailControl.views", "Integration views")} className="flex gap-1 border-b border-border">
       {(
@@ -836,7 +848,7 @@ export function ChannelDetailPage() {
       {showTabs && tabList}
 
       {mailControlRendered && id && shown && (
-        <div role="tabpanel" id="channel-panel-mail-control" aria-labelledby="channel-tab-mail-control" hidden={tab !== "mail-control"}>
+        <div role="tabpanel" id="channel-panel-mail-control" aria-labelledby="channel-tab-mail-control" hidden={!showTabs || tab !== "mail-control"}>
           <MailControlTab
             key={id}
             ctx={{
@@ -904,7 +916,7 @@ export function ChannelDetailPage() {
             platformConfig={draft.platformConfig}
             onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)}
             senderLists={
-              id && config?.channelType === "email" ? (
+              id && config?.channelType?.toLowerCase() === "email" ? (
                 // Sender lists, roles and send-out are applied on their own, in the Mail control tab.
                 <p className="text-xs text-muted-foreground sm:col-span-2" data-testid="email-mail-control-pointer">
                   {t("mailControl.pointer", "Sender lists, roles, approvals and send-out are in the Mail control tab.")}{" "}

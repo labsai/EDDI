@@ -6533,6 +6533,7 @@
           "open": "Qualquer remetente pode escrever: a lista de permitidos está vazia.",
           "allowlistHeld": "Só remetentes da lista de permitidos chegam a um agente; e-mails de remetentes desconhecidos ficam retidos para revisão.",
           "heldUnlessUnauthenticated": "O e-mail de um remetente desconhecido que também falha na autenticação é descartado, não retido: não há nada a libertar.",
+          "releasedAnonymously": "Um e-mail não autenticado de um remetente desconhecido é retido; depois de libertado, corre de forma anónima apenas com as ferramentas só de leitura do destino.",
           "allowlistDropped": "Só remetentes da lista de permitidos chegam a um agente; e-mails de remetentes desconhecidos são descartados.",
           "blocklist": "E-mails de remetentes da lista de bloqueio são sempre descartados.",
           "unauthenticatedHeld": "Um e-mail cujo remetente não pode ser autenticado (DKIM com alinhamento DMARC) fica retido para revisão; libertado, é processado de forma anónima só com as ferramentas só de leitura do destino.",
@@ -6576,6 +6577,7 @@
         "sendOut": {
           "off": "Nenhum e-mail sai para terceiros.",
           "unreachable": "O envio a terceiros está ligado, mas nenhum papel o pode pedir ou nenhum destino é de envio, por isso nada é enviado.",
+          "repliesToEarlier": "Uma resposta autenticada a um e-mail enviado antes, dentro do prazo de resposta, continua a chegar a uma conversa separada sem ferramentas e aguarda aprovação antes de o agente correr.",
           "on": "Os agentes de envio só podem escrever para endereços da lista de destinatários, a pedido de {{roles}}; cada envio fora dos domínios internos é aprovado por uma pessoa.",
           "internalEvery": "Cada envio interno também é aprovado.",
           "internalNever": "Os envios internos não precisam de aprovação.",

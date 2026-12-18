@@ -6004,52 +6004,54 @@ export const backupSyncHandlers = [
 
   // The policy of an email integration in plain words (email plan v3 §11): what
   // EmailPolicySummary derives from the stored version — codes, params, English text.
-  http.get("*/channelstore/channels/:id/email-policy", () =>
-    HttpResponse.json({
-      version: 4,
+  http.get("*/channelstore/channels/:id/email-policy", ({ params }) => {
+    // Built from the same per-integration state the roles and send-out mocks keep, and the
+    // targets of the mock integration, so a save elsewhere in the tab changes what is read here.
+    const roles = emailRolesState(params.id as string);
+    const sendOut = emailSendOutState(params.id as string);
+    const on = sendOut.sendOut.enabled === true && Array.isArray(sendOut.sendOut.outboundRecipients) && sendOut.sendOut.outboundRecipients.length > 0;
+    const statements = [
+      { code: "senders.allowlistDropped", params: {}, text: "Only senders on the allowlist reach an agent; mail from unknown senders is dropped." },
+      { code: "senders.unauthenticatedDropped", params: {}, text: "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is dropped." },
+      ...roles.senderRoles.map((r) => ({
+        code: "roles.reachOnly",
+        params: { role: r.role, targets: ["intake"] },
+        text: `Role ${r.role} can reach only intake.`,
+      })),
+      { code: "roles.unrestricted", params: { role: "default" }, text: "Other authenticated senders (role default) can reach every target, with the agent's own tools." },
+      { code: "replies.none", params: {}, text: "Trigger mode: EDDI never replies to the sender." },
+      on
+        ? { code: "sendOut.on", params: { roles: [] }, text: "Send-out agents may mail only addresses on the outbound recipient list." }
+        : { code: "sendOut.off", params: {}, text: "No mail goes to third parties." },
+    ];
+    return HttpResponse.json({
+      version: Math.max(roles.version, sendOut.version),
       mode: "trigger",
-      emailControl: { senderRoles: [{ role: "customer", senders: ["*@customer-a.com"] }], rolePolicies: { customer: { targets: ["support"] } } },
+      emailControl: { senderRoles: roles.senderRoles, rolePolicies: roles.rolePolicies, sendOut: sendOut.sendOut, internalDomains: sendOut.internalDomains },
       effective: {
         requireAuthentication: true,
-        senderAllowlist: ["bob@partner.com"],
+        senderAllowlist: ["*@supplier-a.example"],
         senderBlocklist: [],
         notAllowlisted: "drop",
         unauthenticated: "drop",
-        rolesActive: true,
+        rolesActive: roles.senderRoles.length > 0,
         replyReview: "never",
         sendOut: {
-          enabled: false,
-          outboundRecipients: [],
-          approveInternal: "new",
+          enabled: sendOut.sendOut.enabled === true,
+          outboundRecipients: sendOut.sendOut.outboundRecipients ?? [],
+          approveInternal: sendOut.sendOut.approveInternal ?? "new",
           maxPerDay: 20,
           copyRequester: true,
           allowReplies: false,
           replyWindow: "P14D",
-          internalDomains: [],
-          reachable: false,
+          internalDomains: sendOut.internalDomains,
+          reachable: on,
         },
       },
-      targets: [
-        { name: "support", type: "AGENT", approvalPolicy: "actions", readOnlyTools: ["kb_search"], allowedSenders: [], sendOutTarget: false, defaultTarget: true },
-        { name: "team", type: "GROUP", readOnlyTools: [], allowedSenders: [], sendOutTarget: false, defaultTarget: false },
-      ],
-      summary: {
-        text: "Only senders on the allowlist reach an agent; mail from unknown senders is dropped.",
-        statements: [
-          { code: "senders.allowlistDropped", params: {}, text: "Only senders on the allowlist reach an agent; mail from unknown senders is dropped." },
-          { code: "senders.unauthenticatedDropped", params: {}, text: "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is dropped." },
-          { code: "roles.reachOnly", params: { role: "customer", targets: ["support"] }, text: "Role customer can reach only support." },
-          { code: "roles.approvalActions", params: { role: "customer" }, text: "Role customer: their actions need approval." },
-          { code: "roles.unrestricted", params: { role: "default" }, text: "Other authenticated senders (role default) can reach every target, with the agent's own tools." },
-          { code: "targets.approvalActions", params: { target: "support" }, text: "support: every action waits for approval, except read-only tools." },
-          { code: "targets.readOnlyTools", params: { target: "support", tools: ["kb_search"] }, text: "support: read-only tools that run without asking: kb_search." },
-          { code: "targets.group", params: { target: "team" }, text: "team is a group: a group turn never runs a tool that needs approval." },
-          { code: "replies.none", params: {}, text: "Trigger mode: EDDI never replies to the sender." },
-          { code: "sendOut.off", params: {}, text: "No mail goes to third parties." },
-        ],
-      },
-    }),
-  ),
+      targets: [{ name: "intake", type: "AGENT", approvalPolicy: "none", readOnlyTools: [], allowedSenders: [], sendOutTarget: false, defaultTarget: true }],
+      summary: { text: statements.map((x) => x.text).join(" "), statements },
+    });
+  }),
 
   // The send-out settings of an email integration (email plan v3 §10): read, and
   // a replace that writes the next version.

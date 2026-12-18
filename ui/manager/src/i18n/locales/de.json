@@ -6478,6 +6478,7 @@
           "open": "Jeder Absender darf schreiben: die Positivliste ist leer.",
           "allowlistHeld": "Nur Absender auf der Positivliste erreichen einen Agenten; Mail von unbekannten Absendern wird zur Prüfung zurückgehalten.",
           "heldUnlessUnauthenticated": "Mail eines unbekannten Absenders, die zusätzlich die Authentifizierung nicht besteht, wird verworfen statt zurückgehalten: Es gibt nichts freizugeben.",
+          "releasedAnonymously": "Eine nicht authentifizierte Mail eines unbekannten Absenders wird zurückgehalten; nach der Freigabe läuft sie anonym und nur mit den schreibgeschützten Werkzeugen des Ziels.",
           "allowlistDropped": "Nur Absender auf der Positivliste erreichen einen Agenten; Mail von unbekannten Absendern wird verworfen.",
           "blocklist": "Mail von Absendern auf der Sperrliste wird immer verworfen.",
           "unauthenticatedHeld": "Mail, deren Absender sich nicht authentifizieren lässt (DKIM mit DMARC-Ausrichtung), wird zur Prüfung zurückgehalten; freigegeben läuft sie anonym, nur mit den Nur-Lese-Werkzeugen des Ziels.",
@@ -6521,6 +6522,7 @@
         "sendOut": {
           "off": "Keine Mail geht an Dritte.",
           "unreachable": "Der Versand an Dritte ist an, aber keine Rolle darf ihn anfordern oder kein Ziel ist ein Versandziel, daher wird nichts gesendet.",
+          "repliesToEarlier": "Eine authentifizierte Antwort auf eine früher gesendete Mail erreicht innerhalb des Antwortfensters weiterhin eine eigene Konversation ohne Werkzeuge und wartet auf Freigabe, bevor der Agent läuft.",
           "on": "Versand-Agenten dürfen nur Adressen der Empfängerliste anschreiben, auf Bitte von {{roles}}; jeder Versand außerhalb der internen Domains wird von einer Person freigegeben.",
           "internalEvery": "Auch jeder interne Versand wird freigegeben.",
           "internalNever": "Interne Sendungen brauchen keine Freigabe.",

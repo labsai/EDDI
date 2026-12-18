@@ -219,11 +219,19 @@ public final class EmailPolicySummary {
         if (!effective.senderBlocklist().isEmpty()) {
             out.add(statement("senders.blocklist", Map.of(), "Mail from senders on the blocklist is always dropped."));
         }
-        if (HELD.equals(effective.notAllowlisted()) && DROPPED.equals(effective.unauthenticated())) {
+        if (!effective.senderAllowlist().isEmpty() && HELD.equals(effective.notAllowlisted()) && DROPPED.equals(effective.unauthenticated())) {
             // Both checks are evaluated and a mail is held only when every check it fails
             // is set to review.
             out.add(statement("senders.heldUnlessUnauthenticated", Map.of(),
                     "Mail from an unknown sender that also fails authentication is dropped, not held: there is nothing to release."));
+        }
+        if (!effective.senderAllowlist().isEmpty() && HELD.equals(effective.notAllowlisted())
+                && RUNS_ANONYMOUSLY.equals(effective.unauthenticated())) {
+            // Mail that fails the allowlist is held whatever its authentication; a reviewer
+            // who releases an unauthenticated one
+            // gives it the anonymous run, restricted to the target's read-only tools.
+            out.add(statement("senders.releasedAnonymously", Map.of(),
+                    "An unauthenticated mail from an unknown sender is held; released, it runs anonymously with only the target's read-only tools."));
         }
         switch (effective.unauthenticated()) {
             case HELD -> out.add(statement("senders.unauthenticatedHeld", Map.of(),
@@ -315,6 +323,9 @@ public final class EmailPolicySummary {
         boolean ungatedTarget = false;
         for (ChannelTarget target : reachable(role, policy, targets)) {
             if (target.getType() == ChannelTarget.TargetType.GROUP) {
+                // A new group turn has no email approval gate: a reachable group is an ungated
+                // path.
+                ungatedTarget = true;
                 continue;
             }
             ApprovalPolicy approval = target.effectiveApprovalPolicy();
@@ -333,7 +344,7 @@ public final class EmailPolicySummary {
         if (seen.isEmpty()) {
             return;
         }
-        if (seen.size() > 1 || ungatedTarget) {
+        if (seen.size() > 1 || (ungatedTarget && !seen.isEmpty())) {
             out.add(statement("roles.approvalMixed", Map.of("role", role),
                     subject + ": whether actions need approval depends on the target (see the targets)."));
             return;
@@ -408,6 +419,13 @@ public final class EmailPolicySummary {
         if (!sendOut.reachable()) {
             out.add(statement("sendOut.unreachable", Map.of(),
                     "Send-out is on, but no role may ask for it or no target is a send-out target, so nothing is sent."));
+            // An answer to a send-out made earlier is matched to its row, whatever the
+            // roles allow now.
+            if (sendOut.allowReplies()) {
+                out.add(statement("sendOut.repliesToEarlier", Map.of(),
+                        "An authenticated answer to a mail sent earlier, within the reply window, still reaches a separate conversation "
+                                + "without tools and waits for approval before the agent runs."));
+            }
             return;
         }
         List<String> askers = rolesAllowingSendOut(control, targets);
@@ -472,6 +490,11 @@ public final class EmailPolicySummary {
         List<ChannelTarget> reachable = new ArrayList<>();
         for (ChannelTarget target : targets) {
             if (target == null || (ceiling && target.getType() == ChannelTarget.TargetType.GROUP)) {
+                continue;
+            }
+            if (EmailSenderRoles.ROLE_ANONYMOUS.equals(role) && !nonNull(target.getAllowedSenders()).isEmpty()) {
+                // allowedSenders refuses every sender it does not match, and every
+                // unauthenticated one.
                 continue;
             }
             String name = String.valueOf(target.getName()).strip();
@@ -543,7 +566,9 @@ public final class EmailPolicySummary {
      * is written.
      */
     private static String isoDuration(Duration duration) {
-        return !duration.isZero() && duration.toSeconds() % 86_400 == 0 ? "P" + duration.toDays() + "D" : duration.toString();
+        return !duration.isZero() && duration.getNano() == 0 && duration.toSeconds() % 86_400 == 0
+                ? "P" + duration.toDays() + "D"
+                : duration.toString();
     }
 
     private static List<String> nonNull(List<String> list) {

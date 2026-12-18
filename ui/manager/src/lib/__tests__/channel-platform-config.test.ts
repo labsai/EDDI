@@ -89,6 +89,16 @@ describe("adoptStoredVersion — the approval gate is applied on its own", () =>
     expect(merged.targets[0]).toMatchObject({ triggers: ["help"], approvalPolicy: "everyTurn", readOnlyTools: ["kb_search"] });
   });
 
+  it("takes the stored send-out flag too: a Settings save must not turn a revoked grant back on", () => {
+    const base = config([target({ sendOutTarget: true })]);
+    const draft = config([target({ sendOutTarget: true, triggers: ["help"] })]);
+    const stored = config([target({ sendOutTarget: false })]);
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]!.sendOutTarget).toBe(false);
+  });
+
   it("keeps the policy a new target was created with", () => {
     const base = config([target()]);
     const draft = config([target(), target({ name: "fresh", targetId: "a2", approvalPolicy: "actions" })]);

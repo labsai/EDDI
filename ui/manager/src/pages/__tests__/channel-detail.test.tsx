@@ -526,6 +526,14 @@ describe("ChannelDetailPage — email integration", () => {
     expect(screen.getByTestId("email-platform-fields")).not.toBeVisible();
   });
 
+  it("a stored channel type spelled EMAIL still gets the Mail control tab and its pointer", async () => {
+    installHandlers(http.get("*/channelstore/channels/:id", () => HttpResponse.json({ ...emailChannel, channelType: "EMAIL" })));
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1);
+    expect(await screen.findByTestId("email-mail-control-pointer")).toBeInTheDocument();
+    expect(screen.getByTestId("channel-tab-mail-control")).toBeInTheDocument();
+  });
+
   it("opens on the Mail control tab from a ?tab=mail-control link", async () => {
     useEmailChannel();
     renderPage("/manage/channels/mail1?version=1&tab=mail-control", <ChannelDetailPage />, "/manage/channels/:id");

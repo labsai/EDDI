@@ -88,7 +88,7 @@ export function emptiesSenderAllowlist(
 }
 
 /** The fields of an email target the Mail control tab's approval section writes. */
-const APPROVAL_FIELDS = ["approvalPolicy", "readOnlyTools", "rejectedReply"] as const;
+const APPROVAL_FIELDS = ["approvalPolicy", "readOnlyTools", "rejectedReply", "sendOutTarget"] as const;
 
 /**
  * The user's targets with, for every target the store already holds (same name,

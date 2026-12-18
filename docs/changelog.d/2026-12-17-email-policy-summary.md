@@ -48,3 +48,5 @@ built on top of `feat/email-mail-control`.
   `prompt-lineage.test.ts` requires for 130.
 
 **Review follow-up (2026-12-18).** The summary adds `senders.heldUnlessUnauthenticated` when unknown senders are held but unauthenticated mail is dropped (a mail failing both is dropped, so nothing is held); the approval editor identifies a target by name, type and agent; and an adopted new version keeps the stored approval fields of targets the store already holds.
+
+The second review round added: the summary reports a reachable group as an ungated path, leaves anonymous mail out of targets with `allowedSenders`, describes the release path of unauthenticated mail held for an unknown sender, keeps reply handling for earlier send-outs when no role may send, and no longer rounds a fractional reply window to `P0D`; the page keeps its Mail control tab (and queued sender entries) mounted across a type switch, keeps the last known access while descriptors reload, and matches the email type case-insensitively.

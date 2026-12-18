@@ -6533,6 +6533,7 @@
           "open": "Tout expéditeur peut écrire : la liste d'autorisation est vide.",
           "allowlistHeld": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont retenus pour examen.",
           "heldUnlessUnauthenticated": "Le courrier d'un expéditeur inconnu qui échoue aussi à l'authentification est supprimé, non retenu : il n'y a rien à libérer.",
+          "releasedAnonymously": "Un courrier non authentifié d'un expéditeur inconnu est retenu ; une fois libéré, il s'exécute anonymement avec les seuls outils en lecture seule de la cible.",
           "allowlistDropped": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont écartés.",
           "blocklist": "Les e-mails des expéditeurs de la liste de blocage sont toujours écartés.",
           "unauthenticatedHeld": "Un e-mail dont l'expéditeur ne peut être authentifié (DKIM avec alignement DMARC) est retenu pour examen ; une fois libéré, il est traité anonymement avec les seuls outils en lecture seule de la cible.",
@@ -6576,6 +6577,7 @@
         "sendOut": {
           "off": "Aucun e-mail ne part vers des tiers.",
           "unreachable": "L'envoi à des tiers est activé, mais aucun rôle ne peut le demander ou aucune cible n'est une cible d'envoi : rien n'est envoyé.",
+          "repliesToEarlier": "Une réponse authentifiée à un courrier envoyé plus tôt atteint, dans le délai de réponse, une conversation distincte sans outils et attend une approbation avant l'exécution de l'agent.",
           "on": "Les agents d'envoi ne peuvent écrire qu'aux adresses de la liste des destinataires, à la demande de {{roles}} ; chaque envoi hors des domaines internes est approuvé par une personne.",
           "internalEvery": "Chaque envoi interne est aussi approuvé.",
           "internalNever": "Les envois internes ne nécessitent aucune approbation.",

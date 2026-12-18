@@ -253,7 +253,9 @@ class EmailPolicySummaryTest {
         assertEquals(List.of("desk"), only(view, "roles.reachOnly", "role", "anonymous").params().get("targets"));
         only(view, "roles.reachAll", "role", "staff");
         only(view, "roles.approvalEveryTurn", "role", "anonymous");
-        only(view, "roles.approvalFirstContact", "role", "staff");
+        // staff also reach the group, which has no email approval gate: the approval
+        // depends on the target.
+        only(view, "roles.approvalMixed", "role", "staff");
     }
 
     @Test
@@ -267,6 +269,46 @@ class EmailPolicySummaryTest {
 
         only(view, "roles.approvalMixed", "role", "anonymous");
         assertFalse(find(view, "roles.approvalEveryTurn", "role", "anonymous").isPresent());
+    }
+
+    @Test
+    @DisplayName("a reachable group is an ungated path: the approval of a role then depends on the target")
+    void groupIsAnUngatedPath() {
+        var group = new ChannelTarget();
+        group.setName("team");
+        group.setType(ChannelTarget.TargetType.GROUP);
+        group.setTargetId("group-1");
+        var control = roles(List.of(new SenderRole("staff", List.of("*@contoso.com"))),
+                Map.of("staff", new RolePolicy(null, null, null, null, null)));
+
+        View view = EmailPolicySummary.of(1, integration(conversation(), control, agent("desk", ApprovalPolicy.EVERY_TURN), group));
+
+        only(view, "roles.approvalMixed", "role", "staff");
+    }
+
+    @Test
+    @DisplayName("anonymous mail never reaches a target with allowedSenders; an empty allowlist holds nothing; a fractional reply window is not P0D")
+    void anonymousAllowedSendersEmptyAllowlistAndWindow() {
+        Map<String, String> pc = trigger();
+        pc.put("requireAuthentication", "false");
+        var restricted = agent("desk", ApprovalPolicy.EVERY_TURN);
+        restricted.setAllowedSenders(List.of("boss@contoso.com"));
+        var control = roles(List.of(new SenderRole("staff", List.of("*@contoso.com"))),
+                Map.of("staff", new RolePolicy(null, null, null, null, null)));
+        View view = EmailPolicySummary.of(1, integration(pc, control, restricted, agent("faq", ApprovalPolicy.NONE)));
+        assertEquals(List.of("faq"), only(view, "roles.reachOnly", "role", "anonymous").params().get("targets"));
+
+        Map<String, String> review = trigger();
+        var onRefused = new EmailControl(null, new OnRefused("review", null, null), null);
+        View emptyList = EmailPolicySummary.of(1, integration(review, onRefused, agent("desk", null)));
+        assertFalse(codes(emptyList).contains("senders.heldUnlessUnauthenticated"), codes(emptyList).toString());
+
+        var fractional = new EmailControl(List.of(new SenderRole("staff", List.of("*@contoso.com"))),
+                Map.of("staff", new RolePolicy(null, null, null, true, null)),
+                new SendOut(true, List.of("*@a.com"), null, null, null, null, null, "PT0.5S"), null);
+        var clerk = agent("clerk", ApprovalPolicy.ACTIONS);
+        clerk.setSendOutTarget(true);
+        assertEquals("PT0.5S", EmailPolicySummary.of(1, integration(conversation(), fractional, clerk)).effective().sendOut().replyWindow());
     }
 
     @Test
@@ -346,6 +388,7 @@ class EmailPolicySummaryTest {
             View noRole = EmailPolicySummary.of(1, integration(conversation(), control(true, false, null), clerk()));
             assertTrue(codes(noRole).contains("sendOut.unreachable"), codes(noRole).toString());
             assertFalse(noRole.effective().sendOut().reachable());
+            assertTrue(codes(noRole).contains("sendOut.repliesToEarlier"), "an earlier send-out's answer still arrives: " + codes(noRole));
 
             View noTarget = EmailPolicySummary.of(1, integration(conversation(), control(true, true, null), agent("desk", null)));
             assertTrue(codes(noTarget).contains("sendOut.unreachable"), codes(noTarget).toString());
