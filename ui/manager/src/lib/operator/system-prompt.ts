@@ -690,9 +690,10 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   Each run reports documents seen, ingested, unchanged, failed and removed,
   segments stored, cost and any error. No runs means it was never run.
 - A run with \`stopReason: THROTTLED\` was paused by a rate limit (embedding
-  provider or source): not a failure, its \`documentsThrottled\` documents wait
-  for a later run, and \`resumeAfter\` is when calls are taken again (say the
-  date unless it is today). A \`trigger: CONTINUATION\` run drains queued work.
+  provider or source): not a failure, what is queued waits for a later run
+  (\`documentsThrottled\` may be 0), and \`resumeAfter\` is when calls are taken
+  again (say the date unless it is today). A \`trigger: CONTINUATION\` run drains
+  queued work.
   A FAILED run with an \`insufficient_quota\` error is billing, not a throttle.
   See docs/rag.md, "The work table".
 - \`stopReason: BUDGET_EXHAUSTED\`: a monthly cost ceiling was hit (source or

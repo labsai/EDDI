@@ -40,3 +40,17 @@ now say that the drain does not start after a throttled listing.
 Unrelated to this change: on Windows `PdfWindowReaderReadDeadlineTest.preScanInsideTheReadDeadline` (from
 main) failed once in a full ingestion run and passed twice on its own. Its 1 ns read deadline depends on
 the clock having moved, so the test is timing-sensitive.
+
+**Second review round.**
+- **The outcome follows a budget stop.** A source could meet the cost ceiling on a document handed over
+  inline and then have its next listing page throttled. Such a run reported outcome `THROTTLED` with
+  stop reason `BUDGET_EXHAUSTED`. The outcome now ignores the throttle once the stop reason is a budget
+  stop, in the same order `afterDrain` uses. Test: `budgetStopWinsOverALaterListingThrottle`. Mutation
+  check: the guard removed is killed.
+- **Operator prompt.** After a throttled listing `documentsThrottled` is 0 while the queued documents
+  wait, so the THROTTLED line now says "what is queued waits for a later run (`documentsThrottled`
+  may be 0)". Revision 131 keeps its number with a new fingerprint (not pushed yet).
+- **Not changed (follow-up).** A drain that reaches `maxSegmentsPerRun` still reports the listing's
+  stop reason, and the continuation is withdrawn, so the rest waits for the next scheduled run. This
+  predates Phase F: main's drain never mapped it. `afterDrain` also cannot tell whether the budget was
+  reached on the last queued document, with nothing left.
