@@ -29,6 +29,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiPredicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -227,7 +229,7 @@ class DelegateToGroupToolTest {
     void timeoutReturnsIdAndStatus() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch finished = new CountDownLatch(1);
-        java.util.concurrent.atomic.AtomicBoolean interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+        AtomicBoolean interrupted = new AtomicBoolean();
         launcher.behaviour = () -> {
             try {
                 release.await();
@@ -246,7 +248,7 @@ class DelegateToGroupToolTest {
         } finally {
             release.countDown();
         }
-        assertTrue(finished.await(5, java.util.concurrent.TimeUnit.SECONDS), "the worker keeps running and completes after the wait gave up");
+        assertTrue(finished.await(5, TimeUnit.SECONDS), "the worker keeps running and completes after the wait gave up");
         assertFalse(interrupted.get(), "the worker was not interrupted by the timeout");
     }
 

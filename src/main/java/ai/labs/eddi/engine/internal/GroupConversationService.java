@@ -3274,6 +3274,11 @@ public class GroupConversationService implements IGroupConversationService, User
         return guard.principalMayUse(agentId, principal, caller != null && caller.isAdminActingAs(principal));
     }
 
+    private GroupConversation createGroupConversation(String groupId, String question, String userId, int depth)
+            throws IResourceStore.ResourceStoreException, GroupDiscussionException {
+        return createGroupConversation(groupId, question, userId, depth, false);
+    }
+
     private GroupConversation createGroupConversation(String groupId, String question, String userId, int depth, boolean delegated)
             throws IResourceStore.ResourceStoreException, GroupDiscussionException {
 
