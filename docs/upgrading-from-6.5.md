@@ -561,3 +561,25 @@ Error: Could not create the Java Virtual Machine.
 
 With the `Recreate` strategy the old pod is already gone when that happens. Set both variables, with the minimum not
 above the maximum. `GC_TIME_RATIO` alone is safe. See [Garbage collector](kubernetes.md#garbage-collector).
+
+### Audit checkpoints: switch them on only after every node runs 6.8
+
+`eddi.audit.checkpoints.enabled` (off by default, see [Checkpoints](audit-ledger.md#checkpoints)) stores
+a system schedule named `audit-checkpoints`. It has **no agent**. A node older than 6.8 that shares the
+schedule store does not know the schedule: it can claim the row, send it down the ordinary conversation
+path, where the missing agent is refused, and, after `eddi.schedule.max-retries` failures, dead-letter it.
+
+- **Rollout order.** Finish the rolling upgrade so that no pre-6.8 node is left, then set
+  `eddi.audit.checkpoints.enabled=true`. Enabling it while old nodes still run only costs
+  checkpoints until the row is requeued; it does not touch the ledger.
+- **A dead-lettered row heals itself at startup.** When a 6.8 node starts with checkpoints enabled and
+  finds the row dead-lettered, it requeues it. Without a restart, requeue it from the schedule API
+  (`/schedulestore/schedules/{id}/retry`) or the Manager.
+- **Rolling back, or setting `enabled=false`, does not remove the row.** It stays in storage. Delete the
+  `audit-checkpoints` schedule before pointing a pre-6.8 node at the store, or that node can claim it as
+  described above.
+- **Only the server's own row counts.** A stored schedule that merely carries the metadata key
+  `auditCheckpointType` (any editor could save arbitrary metadata before 6.8) is an ordinary schedule: it
+  is not run as the checkpoint job and not adopted at startup. A schedule that holds the reserved name
+  `audit-checkpoints` without being the server's row blocks creation: EDDI logs a warning and writes no
+  checkpoints until you rename or delete it.
