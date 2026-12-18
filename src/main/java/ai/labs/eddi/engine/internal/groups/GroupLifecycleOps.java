@@ -229,6 +229,11 @@ public class GroupLifecycleOps {
         return conversationStore.read(groupConversationId);
     }
 
+    public GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return conversationStore.readFromPrimary(groupConversationId);
+    }
+
     public void deleteGroupConversation(String groupConversationId)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException {
         // Serialize against an in-flight follow-up/continue/close on the same
@@ -589,8 +594,22 @@ public class GroupLifecycleOps {
                         "Cannot continue: conversation is not in COMPLETED state (current: %s)".formatted(gc.getState()));
             }
 
-            // Re-read after CAS
-            gc = conversationStore.read(groupConversationId);
+            // Re-read after CAS. The CAS already committed IN_PROGRESS and nothing else
+            // has changed yet, so a failed read hands the discussion back as COMPLETED:
+            // left alone it would stay IN_PROGRESS with no leg running, and every retry
+            // would be refused until startup crash recovery.
+            try {
+                gc = conversationStore.read(groupConversationId);
+            } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException | RuntimeException e) {
+                try {
+                    conversationStore.compareAndSetState(groupConversationId, GroupConversationState.IN_PROGRESS,
+                            GroupConversationState.COMPLETED);
+                } catch (Exception recoveryEx) {
+                    LOGGER.warnf("Failed to restore COMPLETED state after a failed re-read for %s: %s",
+                            LogSanitizer.sanitize(groupConversationId), recoveryEx.getMessage());
+                }
+                throw e;
+            }
             // A continuation from a tainted turn taints the discussion for good (email
             // plan v3 §5.3); every member turn of this round reads it from gc.
             gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));

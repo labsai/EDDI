@@ -43,6 +43,7 @@ class DecisionOutcomeTest {
     void channelMapping() {
         assertEquals(HitlChannel.SLACK, HitlChannel.of("slack:U1", HitlChannel.MANAGER), "a decider prefix wins over the header");
         assertEquals(HitlChannel.MCP, HitlChannel.of("mcp:alice", null));
+        assertEquals(HitlChannel.DISCORD, HitlChannel.of("discord:222222222222222222", HitlChannel.MANAGER));
         assertEquals(HitlChannel.TIMEOUT, HitlChannel.of("system:timeout", null));
         assertEquals(HitlChannel.SYSTEM, HitlChannel.of("system:no-progress", null));
         assertEquals(HitlChannel.MANAGER, HitlChannel.of("alice", HitlChannel.MANAGER));
