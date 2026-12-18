@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -202,7 +203,7 @@ public final class EmbeddedFileFixtures {
                     raw[i] = (byte) 0xFF;
                 }
             } else {
-                raw = java.util.Arrays.copyOf(raw, raw.length / 2);
+                raw = Arrays.copyOf(raw, raw.length / 2);
             }
             COSStream stream = document.getDocument().createCOSStream();
             stream.setItem(COSName.FILTER, COSName.FLATE_DECODE);
