@@ -51,6 +51,10 @@ public final class DocumentBounds {
     /** The designer path {@link #MAX_SHARED_PER_DISCUSSION_PROPERTY} bounds. */
     public static final String MAX_SHARED_PER_DISCUSSION_PATH = "attachmentConfig.maxSharedPerDiscussion";
     // --- end WP-3.4 ---
+    // --- WP-5a.3: memory cards ---
+    /** Bound on {@code library.maxCardsRecalled}; built-in 5. */
+    public static final String MAX_CARDS_RECALLED_PROPERTY = "eddi.documents.library.max-cards-recalled";
+    // --- end WP-5a.3 ---
 
     /**
      * Designer path → the operator property that bounds it. <b>Append-only</b>:
@@ -63,8 +67,11 @@ public final class DocumentBounds {
             Map.entry("sharing.maxSharesPerTurn", MAX_SHARES_PER_TURN_PROPERTY), Map.entry("sharing.maxDepth", MAX_DEPTH_PROPERTY),
             // --- end WP-1.2 ---
             // --- WP-3.4: shareWithGroup ---
-            Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, MAX_SHARED_PER_DISCUSSION_PROPERTY)
-    // --- end WP-3.4 ---
+            Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, MAX_SHARED_PER_DISCUSSION_PROPERTY),
+            // --- end WP-3.4 ---
+            // --- WP-5a.3: memory cards ---
+            Map.entry("library.maxCardsRecalled", MAX_CARDS_RECALLED_PROPERTY)
+    // --- end WP-5a.3 ---
     );
 
     /**
@@ -77,8 +84,11 @@ public final class DocumentBounds {
             Map.entry("sharing.maxFilesPerShare", "5"), Map.entry("sharing.maxSharesPerTurn", "10"), Map.entry("sharing.maxDepth", "3"),
             // --- end WP-1.2 ---
             // --- WP-3.4: shareWithGroup ---
-            Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, "20")
-    // --- end WP-3.4 ---
+            Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, "20"),
+            // --- end WP-3.4 ---
+            // --- WP-5a.3: memory cards ---
+            Map.entry("library.maxCardsRecalled", "5")
+    // --- end WP-5a.3 ---
     );
 
     private static final Logger LOGGER = Logger.getLogger(DocumentBounds.class);
@@ -164,6 +174,9 @@ public final class DocumentBounds {
             // --- WP-3.4 ---
             case MAX_SHARED_PER_DISCUSSION_PROPERTY -> config.getOptionalValue(MAX_SHARED_PER_DISCUSSION_PROPERTY, String.class);
             // --- end WP-3.4 ---
+            // --- WP-5a.3 ---
+            case MAX_CARDS_RECALLED_PROPERTY -> config.getOptionalValue(MAX_CARDS_RECALLED_PROPERTY, String.class);
+            // --- end WP-5a.3 ---
             default -> Optional.empty();
         };
     }

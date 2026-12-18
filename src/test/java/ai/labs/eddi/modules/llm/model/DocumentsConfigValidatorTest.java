@@ -172,8 +172,7 @@ class DocumentsConfigValidatorTest {
         assertTrue(DocumentsConfigValidator.LIVE_KEYS
                 .containsAll(Set.of("library.enabled", "library.promote", "library.scopes=self", "library.scopes=global")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
-        for (String notYet : List.of("library.scopes", "library.scopes=team", "library.teams", "library.memoryCard", "library.maxCardsRecalled",
-                "library.retentionDays")) {
+        for (String notYet : List.of("library.scopes", "library.scopes=team", "library.teams", "library.retentionDays")) {
             assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains(notYet), notYet);
         }
         assertDoesNotThrow(() -> DocumentsConfigValidator
@@ -182,12 +181,23 @@ class DocumentsConfigValidatorTest {
         var team = assertThrows(IllegalArgumentException.class,
                 () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"scopes\":[\"self\",\"team\"]}}"), PATH));
         assertEquals(PATH + ".library.scopes is not available in this version", team.getMessage());
-        var card = assertThrows(IllegalArgumentException.class,
-                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"memoryCard\":false}}"), PATH));
-        assertEquals(PATH + ".library.memoryCard is not available in this version", card.getMessage());
+        var retention = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":30}}"), PATH));
+        assertEquals(PATH + ".library.retentionDays is not available in this version", retention.getMessage());
         var promote = assertThrows(IllegalArgumentException.class,
                 () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"ALWAYS\"}}"), PATH));
         assertTrue(promote.getMessage().contains("unknown value 'ALWAYS' (known: NEVER, TOOL)"), promote.getMessage());
+    }
+
+    @Test
+    @DisplayName("WP-5a.3 makes library.memoryCard and library.maxCardsRecalled live; maxCardsRecalled is bounded (built-in 5)")
+    void memoryCardKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("library.memoryCard", "library.maxCardsRecalled")));
+        assertDoesNotThrow(() -> DocumentsConfigValidator
+                .validate(parse("{\"library\":{\"enabled\":true,\"memoryCard\":false,\"maxCardsRecalled\":3}}"), PATH));
+        var tooMany = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"maxCardsRecalled\":6}}"), PATH));
+        assertTrue(tooMany.getMessage().contains("library.maxCardsRecalled"), tooMany.getMessage());
     }
 
     @Nested
