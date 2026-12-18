@@ -166,14 +166,21 @@ cannot.
   `eddi.microsoft.graph.max-retry-wait`; past that the poll fails and backs off. At most
   `eddi.microsoft.graph.max-concurrent-per-key` (3) requests per mailbox run at once on a node — Graph allows 4 per app
   per mailbox [[M10]](#sources); replies sent from another node add to that, and Graph's own `429` is the backstop.
-- A reply's MIME must name exactly its one recipient (To, no Cc, no Bcc), because Graph delivers to the MIME headers;
-  anything else is refused before it is sent. EDDI caps the base64 body at 4 MB, the per-request size Graph's
+- A reply's MIME must name exactly its envelope — the sender, plus the allowed `Cc` recipients under
+  `replyAudience: thread` — in `To`, `Cc` and `Bcc`, each once, because Graph delivers to the MIME headers; anything
+  else is refused before it is sent. EDDI caps the base64 body at 4 MB, the per-request size Graph's
   attachment guidance keeps to; replies are plain text, far below it [[M19]](#sources).
 - Replies are sent *as* `mailbox` with `address` as their From. When `mailbox` is set and `address` is not that
   mailbox's own address (an alias without send-as, another mailbox), Exchange refuses the send (`403`) and the reply is
   retried until `eddi.email.outbound.max-attempts`, then failed — keep `address` the mailbox's primary address.
 - A `sendMail` that times out is retried, like an SMTP submission that loses its connection after `DATA`: Graph may
   have accepted the first attempt, so the recipient can get the reply twice (same Message-ID).
+- [Held mail](email-integration.md#held-mail-review-instead-of-drop) is moved to the `Held` sibling of the move folder
+  (`move:EDDI Processed` → `EDDI/Held`), created if missing, like the processed folder. A release or a preview reads
+  the mail by its immutable Graph id; only when that copy is gone, carries another Message-ID or does not hash as the
+  held mail does it search by Message-ID — polled, processed and Held folder, at most 8 copies fetched — and take the
+  copy that hashes as the held one. A second mail with the same Message-ID is never taken for it: the release
+  compares the hash again and refuses a mismatch.
 - A poll stopped inside a delta page keeps that page's link and short keys of the messages already settled from it; the
   next poll lists the page again and skips exactly those, so a page that comes back in another order loses nothing.
 - Every request carries `User-Agent: ISV|<company>|EDDI/<version>` (`eddi.microsoft.graph.user-agent-company`).
@@ -187,7 +194,8 @@ above follows Microsoft's documentation and is covered by unit tests over docume
 | G2 | Order and completeness of message delta with `changeType=created` and a `receivedDateTime` filter (Microsoft: order is not guaranteed; a filtered delta returns at most 5,000 messages) [[M12]](#sources) | Mail could be skipped or replayed |
 | G3 | Which of the documented reset signals (`410`, a 40X with `syncStateNotFound` [[M18]](#sources)) message delta actually returns, and how soon an Outlook token expires (Microsoft: it depends on the token cache size) | Whether the restart path is ever taken |
 | G4 | Does `$filter=internetMessageId eq '…'` find a moved message (stranded-turn recovery)? | Recovery of a mail whose turn never ran |
-| G5 | Does Exchange keep EDDI's `Message-ID`, `In-Reply-To` and `References` on a MIME `sendMail`, and deliver only to the MIME's `To`? [[M13]](#sources) | Threading of replies, and the one-recipient guarantee |
+| G5 | Does Exchange keep EDDI's `Message-ID`, `In-Reply-To` and `References` on a MIME `sendMail`, and deliver only to the MIME's `To` and `Cc`? [[M13]](#sources) | Threading of replies, and the exact-envelope guarantee |
+| G6 | Does `$value` return the same bytes for a message after it was moved to the Held folder as when it was held (Exchange generates the MIME on request, see G1)? | A release compares the hash of those bytes with the one taken when the mail was held; different bytes refuse every release |
 
 ## Google Workspace
 

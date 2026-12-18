@@ -110,6 +110,29 @@ integration (outside agent grants). Operator revision 130
 (129 is claimed by another branch). The prompt lineage keeps every line of `main`'s list and adds this branch's,
 and is marked through revision 130 (the generator, run in this shallow clone, found no line the union lacked); dashboard panels 501 and 502.
 
+### Held mail over Graph (2026-12-18)
+
+`main`'s held-mail review first reached a Graph session only through the `MailboxSession` defaults: held mail went to
+the processed folder, and the release lookup ignored the approved hash when choosing among mails with one Message-ID
+(fail-closed — the release compares the hash itself — but a release could be refused). `GraphMailTransport` now
+overrides both. `markHeld` moves held mail to `EmailChannelSettings.heldFolder()` (`move:EDDI Processed` → `EDDI/Held`),
+created if missing and cached per session like the processed folder. `findByMessageId` (both forms) reads the mail by
+its immutable Graph id when the ledger's `graph:<id>` source ref names one, and takes that copy only when its
+`Message-ID` header is the one asked for; a hashed source ref is never fetched as an id, and an id Graph refuses
+(`404`, `400`) falls back to the search. The search covers the polled, processed and Held folder, stops once the copy
+asked for is in hand, fetches at most 8 exact matches (as IMAP) and reports `INCOMPLETE` rather than "absent" when that
+budget ran out; among copies it takes the one hashing as the held mail (`FoundMessage.choose`), so two mails with one
+Message-ID are not confused. Tests in `GraphMailTransportTest.HeldMail`, mutation-checked.
+`docs/email-providers.md` describes it and adds G6 (whether `$value` returns the same bytes after the move — if not,
+every release is refused on the hash); its reply bullet now names the exact envelope instead of one recipient.
+
+### Known flaky test (not this branch's)
+
+`ui/manager/src/components/channels/__tests__/email-self-test.test.tsx` › "keeps asking after the expiry time passed,
+so the server's last word ends the wait" (`main`'s test, unchanged here) fails when the machine is loaded — during
+parallel Maven or mutation runs, in every multi-file vitest run of that session — and passed alone 5 of 5 times on an
+idle machine. Left as it is.
+
 ### Not verified (no Exchange Online tenant was available)
 
 Designed defensively and covered by unit tests over response shapes written from the Microsoft Learn pages, **not**
@@ -126,14 +149,10 @@ recordings of a real tenant:
 4. **`findByMessageId`** on a moved message (`internetMessageId` filter).
 5. **Message-ID / In-Reply-To / References preservation and recipient semantics** of MIME `sendMail`.
 6. Whether the `$select` on a delta request is honoured together with `changeType` and `$filter`.
+7. **Whether `$value` is stable across a move** to the Held folder: a release compares its hash with the one taken when
+   the mail was held.
 
 ### Next
 
-A live run against a Microsoft 365 test mailbox settles 1–6 before the transport is called verified. Graph change
+A live run against a Microsoft 365 test mailbox settles 1–7 before the transport is called verified. Graph change
 notifications and the Outlook-3 send tools stay out of scope (plan §16).
-
-`main`'s held-mail review reaches a Graph session only through the `MailboxSession` defaults: `markHeld` moves held
-mail to the processed folder (no Held folder over Graph yet), and the release lookup ignores the approved hash when
-choosing among mails with one Message-ID. The release still compares the hash itself and refuses a mismatch, so this
-fails closed — a release can be refused, never let a different mail through. Overriding both in `GraphMailTransport`
-is the follow-up.

@@ -22,9 +22,11 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,11 +40,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -457,6 +461,192 @@ class GraphMailTransportTest {
             when(graph.getBytes(any(), anyString(), anyLong())).thenThrow(new GraphException(GraphException.Kind.TOO_LARGE, "big", null));
             var message = session.messagesAfter(session.startCursor(), 1).entries().getFirst().message();
             assertEquals(MailboxException.Category.TOO_LARGE, assertThrows(MailboxException.class, () -> message.fetchRaw(10)).getCategory());
+        }
+    }
+
+    @Nested
+    class HeldMail {
+        private static final String ROOT_FILTER = "/users/support%40example.com/mailFolders?$filter=";
+        private static final String INBOX_SEARCH = "/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages?$filter=";
+
+        private static byte[] mail(String messageId, String body) {
+            return ("Message-ID: " + messageId + "\r\nFrom: alice@example.org\r\nSubject: hi\r\n\r\n" + body + "\r\n")
+                    .getBytes(StandardCharsets.UTF_8);
+        }
+
+        private static String sha(byte[] raw) throws Exception {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw));
+        }
+
+        private static String hit(String id, String messageId) {
+            return "{\"id\":\"" + id + "\",\"internetMessageId\":\"" + messageId + "\",\"receivedDateTime\":\"2026-12-03T10:01:00Z\"}";
+        }
+
+        private void bytes(String id, byte[] raw) throws Exception {
+            when(graph.getBytes(any(), eq("/users/support%40example.com/messages/" + id + "/$value"), anyLong())).thenReturn(raw);
+        }
+
+        /** The processed folder at the root, {@code EDDI/Held} under {@code EDDI}. */
+        private void folders() throws Exception {
+            when(graph.getJson(any(), startsWith(ROOT_FILTER))).thenReturn(
+                    json("{\"value\":[{\"id\":\"processed\",\"displayName\":\"EDDI Processed\"},{\"id\":\"eddi\",\"displayName\":\"EDDI\"}]}"));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/eddi/childFolders?$filter=")))
+                    .thenReturn(json("{\"value\":[{\"id\":\"held\",\"displayName\":\"Held\"}]}"));
+        }
+
+        private void search(String folderPath, String... hits) throws Exception {
+            when(graph.getJson(any(), startsWith(folderPath))).thenReturn(json("{\"value\":[" + String.join(",", hits) + "]}"));
+        }
+
+        @Test
+        void heldMailMovesToTheHeldFolderCreatedOnceAndProcessedMailStaysApart() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("m1", "2026-12-03T10:01:00Z"), item("m2", "2026-12-03T10:02:00Z"),
+                            item("m3", "2026-12-03T10:03:00Z")));
+            when(graph.getJson(any(), startsWith(ROOT_FILTER))).thenReturn(json("{\"value\":[]}"));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/eddi/childFolders?$filter=")))
+                    .thenReturn(json("{\"value\":[]}"));
+            when(graph.postJson(any(), eq("/users/support%40example.com/mailFolders"), eq(Map.of("displayName", "EDDI"))))
+                    .thenReturn(json("{\"id\":\"eddi\"}"));
+            when(graph.postJson(any(), eq("/users/support%40example.com/mailFolders/eddi/childFolders"), eq(Map.of("displayName", "Held"))))
+                    .thenReturn(json("{\"id\":\"held-id\"}"));
+            when(graph.postJson(any(), eq("/users/support%40example.com/mailFolders"), eq(Map.of("displayName", "EDDI Processed"))))
+                    .thenReturn(json("{\"id\":\"processed-id\"}"));
+            Batch batch = session.messagesAfter(session.startCursor(), 10);
+
+            assertEquals(MailTransport.MarkResult.MOVED, session.markHeld(batch.entries().get(0).message(), settings));
+            assertEquals(MailTransport.MarkResult.MOVED, session.markHeld(batch.entries().get(1).message(), settings));
+            assertEquals(MailTransport.MarkResult.MOVED, session.markProcessed(batch.entries().get(2).message(), settings));
+
+            verify(graph, times(1)).postJson(any(), eq("/users/support%40example.com/mailFolders/eddi/childFolders"),
+                    eq(Map.of("displayName", "Held")));
+            verify(graph).postJson(any(), eq("/users/support%40example.com/messages/m1/move"), eq(Map.of("destinationId", "held-id")));
+            verify(graph).postJson(any(), eq("/users/support%40example.com/messages/m2/move"), eq(Map.of("destinationId", "held-id")));
+            verify(graph).postJson(any(), eq("/users/support%40example.com/messages/m3/move"), eq(Map.of("destinationId", "processed-id")));
+        }
+
+        @Test
+        void aHeldFolderThatCannotBeCreatedFailsAsFolder() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("m1", "2026-12-03T10:01:00Z")));
+            when(graph.getJson(any(), startsWith(ROOT_FILTER))).thenReturn(json("{\"value\":[]}"));
+            when(graph.postJson(any(), anyString(), any())).thenReturn(json("{}"));
+            var message = session.messagesAfter(session.startCursor(), 1).entries().getFirst().message();
+            assertEquals(MailboxException.Category.FOLDER,
+                    assertThrows(MailboxException.class, () -> session.markHeld(message, settings)).getCategory());
+            verify(graph, never()).postJson(any(), eq("/users/support%40example.com/messages/m1/move"), any());
+        }
+
+        @Test
+        void aReleaseFindsTheMessageByItsGraphIdWithoutSearching() throws Exception {
+            MailboxSession session = open();
+            byte[] approved = mail("<dup@example.com>", "approved");
+            bytes("held1", approved);
+            Optional<MailTransport.FoundMessage> found = session.findByMessageId("<dup@example.com>", settings, 5000, "graph:held1", sha(approved));
+            assertEquals("graph:held1", found.orElseThrow().sourceRef());
+            assertArrayEquals(approved, found.get().raw());
+            verify(graph, never()).getJson(any(), contains("/messages?$filter="));
+        }
+
+        @Test
+        void aGraphIdWhoseMailCarriesAnotherMessageIdIsNotTaken() throws Exception {
+            MailboxSession session = open();
+            folders();
+            bytes("held1", mail("<other@example.com>", "other"));
+            byte[] inbox = mail("<dup@example.com>", "inbox");
+            search(INBOX_SEARCH, hit("x", "<dup@example.com>"));
+            search("/users/support%40example.com/mailFolders/processed/messages?$filter=");
+            search("/users/support%40example.com/mailFolders/held/messages?$filter=");
+            bytes("x", inbox);
+            Optional<MailTransport.FoundMessage> found = session.findByMessageId("<dup@example.com>", settings, 5000, "graph:held1", null);
+            assertEquals("graph:x", found.orElseThrow().sourceRef());
+        }
+
+        @Test
+        void aGraphIdThatIsGoneOrRefusedFallsBackToTheMessageIdSearch() throws Exception {
+            MailboxSession session = open();
+            byte[] inbox = mail("<dup@example.com>", "inbox");
+            search(INBOX_SEARCH, hit("y", "<dup@example.com>"));
+            bytes("y", inbox);
+            when(graph.getBytes(any(), eq("/users/support%40example.com/messages/gone/$value"), anyLong()))
+                    .thenThrow(new GraphException(GraphException.Kind.NOT_FOUND, 404, null, null, "gone", null));
+            when(graph.getBytes(any(), eq("/users/support%40example.com/messages/bad/$value"), anyLong()))
+                    .thenThrow(new GraphException(GraphException.Kind.BAD_REQUEST, 400, null, null, "malformed id", null));
+            assertEquals("graph:y", session.findByMessageId("<dup@example.com>", settings, 5000, "graph:gone", sha(inbox)).orElseThrow().sourceRef());
+            assertEquals("graph:y", session.findByMessageId("<dup@example.com>", settings, 5000, "graph:bad", sha(inbox)).orElseThrow().sourceRef());
+        }
+
+        @Test
+        void aCopyFetchedByIdIsNotFetchedAgainWhenTheSearchListsIt() throws Exception {
+            MailboxSession session = open();
+            bytes("held1", mail("<dup@example.com>", "changed"));
+            search(INBOX_SEARCH, hit("held1", "<dup@example.com>"));
+            session.findByMessageId("<dup@example.com>", settings, 5000, "graph:held1", sha(mail("<dup@example.com>", "approved")));
+            verify(graph, times(1)).getBytes(any(), eq("/users/support%40example.com/messages/held1/$value"), anyLong());
+        }
+
+        @Test
+        void aHashedSourceRefIsNeverFetchedAsAnId() throws Exception {
+            MailboxSession session = open();
+            byte[] inbox = mail("<dup@example.com>", "inbox");
+            search(INBOX_SEARCH, hit("y", "<dup@example.com>"));
+            bytes("y", inbox);
+            session.findByMessageId("<dup@example.com>", settings, 5000, "graph:sha256:abc", sha(inbox));
+            verify(graph, never()).getBytes(any(), contains("sha256"), anyLong());
+        }
+
+        @Test
+        void twoMailsWithOneMessageIdAreToldApartByTheirHash() throws Exception {
+            MailboxSession session = open();
+            byte[] first = mail("<dup@example.com>", "first");
+            byte[] second = mail("<dup@example.com>", "second");
+            search(INBOX_SEARCH, hit("a", "<dup@example.com>"), hit("b", "<DUP@example.com>"));
+            bytes("a", first);
+            bytes("b", second);
+            assertEquals("graph:b", session.findByMessageId("<dup@example.com>", settings, 5000, null, sha(second)).orElseThrow().sourceRef());
+            assertEquals("graph:a", session.findByMessageId("<dup@example.com>", settings, 5000, null, sha(first)).orElseThrow().sourceRef());
+            assertEquals("graph:a", session.findByMessageId("<dup@example.com>", settings, 5000, null, null).orElseThrow().sourceRef());
+        }
+
+        @Test
+        void theApprovedMailInTheHeldFolderIsNotShadowedByATwinInTheInbox() throws Exception {
+            MailboxSession session = open();
+            folders();
+            byte[] twin = mail("<dup@example.com>", "twin");
+            byte[] approved = mail("<dup@example.com>", "approved");
+            search(INBOX_SEARCH, hit("twin", "<dup@example.com>"));
+            search("/users/support%40example.com/mailFolders/processed/messages?$filter=");
+            search("/users/support%40example.com/mailFolders/held/messages?$filter=", hit("approved", "<dup@example.com>"));
+            bytes("twin", twin);
+            bytes("approved", approved);
+            Optional<MailTransport.FoundMessage> found = session.findByMessageId("<dup@example.com>", settings, 5000, null, sha(approved));
+            assertEquals("graph:approved", found.orElseThrow().sourceRef());
+            assertArrayEquals(approved, found.get().raw());
+        }
+
+        @Test
+        void tooManyCopiesWithoutTheApprovedOneIsIncompleteNotAbsent() throws Exception {
+            MailboxSession session = open();
+            folders();
+            String[] hits = new String[GraphMailTransport.MAX_EXACT_HITS_FETCHED + 1];
+            for (int i = 0; i < hits.length; i++) {
+                hits[i] = hit("c" + i, "<dup@example.com>");
+            }
+            search(INBOX_SEARCH, hits);
+            when(graph.getBytes(any(), anyString(), anyLong())).thenReturn(mail("<dup@example.com>", "copy"));
+            MailboxException e = assertThrows(MailboxException.class,
+                    () -> session.findByMessageId("<dup@example.com>", settings, 5000, null, sha(mail("<dup@example.com>", "approved"))));
+            assertEquals(MailboxException.Category.INCOMPLETE, e.getCategory());
+            verify(graph, times(GraphMailTransport.MAX_EXACT_HITS_FETCHED)).getBytes(any(), anyString(), anyLong());
+        }
+
+        @Test
+        void namesMessageIdReadsTheHeaderExactly() {
+            assertTrue(GraphMailTransport.namesMessageId(mail("<A@example.com>", "x"), "<a@example.com>"));
+            assertFalse(GraphMailTransport.namesMessageId(mail("<evil<a@example.com>>", "x"), "<a@example.com>"));
+            assertFalse(GraphMailTransport.namesMessageId("Subject: none\r\n\r\nx".getBytes(StandardCharsets.UTF_8), "<a@example.com>"));
         }
     }
 

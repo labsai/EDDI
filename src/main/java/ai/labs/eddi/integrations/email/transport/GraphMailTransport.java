@@ -388,6 +388,7 @@ public class GraphMailTransport implements MailTransport {
         private final EmailChannelSettings settings;
         private final String folderId;
         private String moveTargetId;
+        private String heldTargetId;
 
         GraphMailboxSession(String integrationId, EmailChannelSettings settings, String folderId) {
             this.integrationId = integrationId;
@@ -523,66 +524,255 @@ public class GraphMailTransport implements MailTransport {
             if (!markSettings.movesProcessed()) {
                 return MarkResult.NOTHING;
             }
+            if (moveTargetId == null) {
+                moveTargetId = createdFolder(markSettings, markSettings.moveToFolder());
+            }
+            return move(message, markSettings, moveTargetId, "Moving a processed message");
+        }
+
+        /**
+         * Held for review (email channel v3 plan §7.2): moved to the Held folder
+         * ({@link EmailChannelSettings#heldFolder()}, created when missing) rather than
+         * the processed one, so a reviewer sees what waits and a release finds it
+         * there.
+         */
+        @Override
+        public MarkResult markHeld(MailboxMessage message, EmailChannelSettings markSettings) throws MailboxException {
+            if (!markSettings.movesProcessed()) {
+                return MarkResult.NOTHING;
+            }
+            if (heldTargetId == null) {
+                heldTargetId = createdFolder(markSettings, markSettings.heldFolder());
+            }
+            return move(message, markSettings, heldTargetId, "Moving a held message");
+        }
+
+        private String createdFolder(EmailChannelSettings markSettings, String name) throws MailboxException {
+            try {
+                return resolveFolder(markSettings, name, true)
+                        .orElseThrow(() -> new MailboxException(MailboxException.Category.FOLDER, "The folder '" + name + "' could not be created.",
+                                null));
+            } catch (GraphException e) {
+                throw mailboxFailure(e, MailboxException.Category.FOLDER, "Creating the folder '" + name + "'");
+            }
+        }
+
+        private MarkResult move(MailboxMessage message, EmailChannelSettings markSettings, String targetId, String what) throws MailboxException {
             String id = ((GraphMessage) message).listed.id();
             try {
-                if (moveTargetId == null) {
-                    moveTargetId = resolveFolder(markSettings, markSettings.moveToFolder(), true).orElseThrow(() -> new MailboxException(
-                            MailboxException.Category.FOLDER, "The folder '" + markSettings.moveToFolder() + "' could not be created.", null));
-                }
                 graph.postJson(call(markSettings, "mail.move"), mailboxPath(markSettings) + "/messages/" + GraphClient.segment(id) + "/move",
-                        Map.of("destinationId", moveTargetId));
+                        Map.of("destinationId", targetId));
                 return MarkResult.MOVED;
             } catch (GraphException e) {
-                throw mailboxFailure(e, MailboxException.Category.FETCH, "Moving a processed message");
+                throw mailboxFailure(e, MailboxException.Category.FETCH, what);
             }
         }
 
         @Override
         public Optional<FoundMessage> findByMessageId(String messageId, EmailChannelSettings findSettings, long maxBytes) throws MailboxException {
+            return findByMessageId(messageId, findSettings, maxBytes, null, null);
+        }
+
+        /**
+         * The message a release or a retry asks for. First by its Graph id, when
+         * {@code preferredSourceRef} carries one: ids are immutable, so the mail is
+         * found wherever it was moved, and only if its Message-ID is the one asked for.
+         * Else (or when that copy does not hash to {@code expectedSha256}) by
+         * Message-ID in the polled folder, then the processed and the Held folder,
+         * stopping once the copy asked for is in hand. A Message-ID is the sender's to
+         * choose, so several mails can carry it: {@link FoundMessage#choose} takes the
+         * one hashing to {@code expectedSha256}, else the one at
+         * {@code preferredSourceRef}, else the first, and the caller compares the hash
+         * again.
+         */
+        @Override
+        public Optional<FoundMessage> findByMessageId(String messageId, EmailChannelSettings findSettings, long maxBytes, String preferredSourceRef,
+                                                      String expectedSha256)
+                throws MailboxException {
             if (messageId == null || messageId.isBlank()) {
                 return Optional.empty();
             }
+            Search search = new Search(messageId.strip(), maxBytes, preferredSourceRef, expectedSha256);
             try {
-                Optional<FoundMessage> found = search(folderId, messageId, maxBytes);
-                if (found.isPresent() || !findSettings.movesProcessed()) {
-                    return found;
+                search.byGraphId();
+                if (!search.settled()) {
+                    search.inFolder(folderId);
                 }
-                Optional<String> moved = moveTargetId != null
-                        ? Optional.of(moveTargetId)
-                        : resolveFolder(findSettings, findSettings.moveToFolder(), false);
-                return moved.isEmpty() ? Optional.empty() : search(moved.get(), messageId, maxBytes);
+                if (!search.settled() && findSettings.movesProcessed()) {
+                    for (String name : new LinkedHashSet<>(List.of(findSettings.moveToFolder(), findSettings.heldFolder()))) {
+                        Optional<String> id = knownFolder(findSettings, name);
+                        if (id.isPresent()) {
+                            search.inFolder(id.get());
+                        }
+                        if (search.settled()) {
+                            break;
+                        }
+                    }
+                }
             } catch (GraphException e) {
                 throw mailboxFailure(e, MailboxException.Category.FETCH, "Searching the mailbox");
             }
+            if (search.truncated && !search.settled()) {
+                // The fetch budget ran out before the copy asked for was seen: that says
+                // nothing about whether it exists, so it is not reported as absent.
+                throw new MailboxException(MailboxException.Category.INCOMPLETE,
+                        "The search for the message stopped at " + MAX_EXACT_HITS_FETCHED + " copies of its Message-ID.", null);
+            }
+            Optional<FoundMessage> chosen = FoundMessage.choose(search.candidates, preferredSourceRef, expectedSha256);
+            if (chosen.isEmpty() && search.oversized != null) {
+                // Nothing else matched: the oversized one may be the mail asked for.
+                throw search.oversized;
+            }
+            return chosen;
         }
 
-        /** {@code internetMessageId eq '<id>'}, then an exact comparison. */
-        private Optional<FoundMessage> search(String inFolder, String messageId, long maxBytes) throws GraphException, MailboxException {
-            String filter = "internetMessageId eq '" + messageId.strip().replace("'", "''") + "'";
-            JsonNode body = graph.getJson(call(settings, "mail.find"), mailboxPath(settings) + "/mailFolders/" + GraphClient.segment(inFolder)
-                    + "/messages?$filter=" + GraphClient.query(filter) + "&$select=id,internetMessageId,receivedDateTime&$top=5");
-            for (JsonNode item : body == null ? List.<JsonNode>of() : iterable(body.path("value"))) {
-                String candidate = text(item, "internetMessageId");
-                if (candidate == null || !candidate.strip().equalsIgnoreCase(messageId.strip())) {
-                    continue;
+        /** The processed or Held folder's id, never creating it. */
+        private Optional<String> knownFolder(EmailChannelSettings findSettings, String name) throws GraphException {
+            if (name.equals(findSettings.moveToFolder()) && moveTargetId != null) {
+                return Optional.of(moveTargetId);
+            }
+            if (name.equals(findSettings.heldFolder()) && heldTargetId != null) {
+                return Optional.of(heldTargetId);
+            }
+            return resolveFolder(findSettings, name, false);
+        }
+
+        /** One lookup's candidates and its fetch budget. */
+        private final class Search {
+            private final String messageId;
+            private final long maxBytes;
+            private final String preferredSourceRef;
+            private final String expectedSha256;
+            final List<FoundMessage> candidates = new ArrayList<>();
+            MailboxException oversized;
+            boolean truncated;
+            private int fetched;
+
+            Search(String messageId, long maxBytes, String preferredSourceRef, String expectedSha256) {
+                this.messageId = messageId;
+                this.maxBytes = maxBytes;
+                this.preferredSourceRef = preferredSourceRef;
+                this.expectedSha256 = expectedSha256;
+            }
+
+            /** Whether the copy asked for is among the candidates. */
+            boolean settled() {
+                return expectedSha256 != null
+                        ? candidates.stream().anyMatch(c -> expectedSha256.equalsIgnoreCase(c.sha256()))
+                        : !candidates.isEmpty()
+                                && (preferredSourceRef == null || candidates.stream().anyMatch(c -> preferredSourceRef.equals(c.sourceRef())));
+            }
+
+            /**
+             * {@code graph:<id>} names the message itself; a hashed ref
+             * ({@code graph:sha256:…}) or another transport's does not.
+             */
+            void byGraphId() throws GraphException {
+                if (preferredSourceRef == null || !preferredSourceRef.startsWith("graph:") || preferredSourceRef.startsWith("graph:sha256:")) {
+                    return;
                 }
-                GraphMessage message = new GraphMessage(settings,
-                        new Listed(text(item, "id"), candidate, instant(text(item, "receivedDateTime"))));
+                String id = preferredSourceRef.substring("graph:".length());
+                if (id.isBlank()) {
+                    return;
+                }
                 try {
-                    return Optional.of(new FoundMessage(message.fetchRaw(maxBytes), message.internalDate(), message.sourceRef()));
-                } catch (MailboxException e) {
-                    if (e.getCategory() != MailboxException.Category.GONE) {
+                    fetch(new Listed(id, null, null), true);
+                } catch (GraphException e) {
+                    if (e.kind() != GraphException.Kind.BAD_REQUEST) {
                         throw e;
                     }
-                    // Deleted between the search and the fetch: as if not found.
+                    // An id Graph no longer accepts: the Message-ID search below decides.
                 }
             }
-            return Optional.empty();
+
+            /** {@code internetMessageId eq '<id>'}, then an exact comparison. */
+            void inFolder(String inFolder) throws GraphException, MailboxException {
+                String filter = "internetMessageId eq '" + messageId.replace("'", "''") + "'";
+                JsonNode body = graph.getJson(call(settings, "mail.find"), mailboxPath(settings) + "/mailFolders/" + GraphClient.segment(inFolder)
+                        + "/messages?$filter=" + GraphClient.query(filter) + "&$select=id,internetMessageId,receivedDateTime&$top="
+                        + (MAX_EXACT_HITS_FETCHED + 1));
+                for (JsonNode item : body == null ? List.<JsonNode>of() : iterable(body.path("value"))) {
+                    String candidate = text(item, "internetMessageId");
+                    String id = text(item, "id");
+                    if (id == null || candidate == null || !candidate.strip().equalsIgnoreCase(messageId)) {
+                        continue;
+                    }
+                    if (candidates.stream().anyMatch(c -> sourceRefOf(id).equals(c.sourceRef()))) {
+                        continue;
+                    }
+                    if (fetched >= MAX_EXACT_HITS_FETCHED) {
+                        truncated = true;
+                        return;
+                    }
+                    if (fetch(new Listed(id, candidate, instant(text(item, "receivedDateTime"))), false) && settled()) {
+                        return;
+                    }
+                }
+                if (body != null && text(body, "@odata.nextLink") != null && !settled()) {
+                    // More copies than one page holds; the budget would have run out anyway.
+                    truncated = true;
+                }
+            }
+
+            /**
+             * Fetches one message into the candidates; false when it is gone, too large or
+             * (looked up by id) carries another Message-ID.
+             */
+            private boolean fetch(Listed listed, boolean checkMessageId) throws GraphException {
+                GraphMessage message = new GraphMessage(settings, listed);
+                fetched++;
+                byte[] raw;
+                try {
+                    raw = message.fetchRaw(maxBytes);
+                } catch (MailboxException e) {
+                    if (e.getCategory() == MailboxException.Category.TOO_LARGE) {
+                        // An oversized twin must not hide an in-limit candidate: keep looking.
+                        if (oversized == null) {
+                            oversized = e;
+                        }
+                        return false;
+                    }
+                    if (e.getCategory() == MailboxException.Category.GONE) {
+                        // Deleted (or never in this mailbox): as if not found.
+                        return false;
+                    }
+                    if (e.getCause() instanceof GraphException graphFailure) {
+                        throw graphFailure;
+                    }
+                    throw new GraphException(GraphException.Kind.TRANSPORT, e.getMessage(), e);
+                }
+                if (checkMessageId && !namesMessageId(raw, messageId)) {
+                    return false;
+                }
+                candidates.add(new FoundMessage(raw, listed.received(), message.sourceRef()));
+                return true;
+            }
         }
 
         @Override
         public void close() {
             // Nothing is held open between requests.
+        }
+    }
+
+    /** Most exact Message-ID matches one lookup fetches (as the IMAP transport). */
+    static final int MAX_EXACT_HITS_FETCHED = 8;
+
+    /** Whether the MIME's {@code Message-ID} header is {@code messageId}. */
+    static boolean namesMessageId(byte[] raw, String messageId) {
+        try {
+            String[] values = new InternetHeaders(new ByteArrayInputStream(raw)).getHeader("Message-ID");
+            if (values == null) {
+                return false;
+            }
+            for (String value : values) {
+                if (value != null && value.strip().equalsIgnoreCase(messageId)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (MessagingException e) {
+            return false;
         }
     }
 
