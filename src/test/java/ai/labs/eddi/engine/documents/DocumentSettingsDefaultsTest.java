@@ -5,15 +5,28 @@
 package ai.labs.eddi.engine.documents;
 
 import ai.labs.eddi.engine.attachments.DerivedCaps;
+import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
+import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
+import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
+import ai.labs.eddi.utils.LogCaptureSupport;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -117,6 +130,112 @@ class DocumentSettingsDefaultsTest {
         }
     }
 
+    @Test
+    @DisplayName("a mistyped bound is reported once, not on every read; a new mistake is reported again")
+    void aBadBoundWarnsOnce() {
+        String property = "eddi.documents.sharing.max-shares-per-turn";
+        System.setProperty(property, "a-few");
+        try {
+            var first = LogCaptureSupport.captureRecordsOf(DocumentBounds.class, () -> {
+                DocumentBounds.current();
+                DocumentBounds.current();
+                DocumentBounds.current();
+            });
+            assertEquals(1, first.stream().filter(record -> record.message().contains(property)).count(), first.toString());
+
+            System.setProperty(property, "several");
+            var changed = LogCaptureSupport.captureRecordsOf(DocumentBounds.class, DocumentBounds::current);
+            assertEquals(1, changed.stream().filter(record -> record.message().contains(property)).count(), changed.toString());
+        } finally {
+            System.clearProperty(property);
+        }
+    }
+
+    // --- WP-4b.1 ---
+
+    @Test
+    @DisplayName("daily document spend: no ceiling by default, buckets kept 35 days")
+    void spendLimits() {
+        var expected = new DocumentSpendLimits(OptionalDouble.empty(), OptionalDouble.empty(), 35);
+        assertEquals(expected, DocumentSettings.none().spendLimits());
+        assertEquals(expected, new DocumentSettings().spendLimits(), "no ceiling set in the test configuration");
+        assertEquals("eddi.documents.spend.max-per-user-per-day-usd", DocumentSpendLimits.MAX_PER_USER_PER_DAY);
+        assertEquals("eddi.documents.spend.max-per-team-per-day-usd", DocumentSpendLimits.MAX_PER_TEAM_PER_DAY);
+        assertEquals("eddi.documents.spend.retention-days", DocumentSpendLimits.RETENTION_DAYS);
+    }
+
+    @Test
+    @DisplayName("daily document spend: explicit settings with null bounds ignore the deployment's properties")
+    void explicitSettingsWithNullBoundsReturnBuiltInSpendLimits() {
+        String property = DocumentSpendLimits.RETENTION_DAYS;
+        String before = System.getProperty(property);
+        System.setProperty(property, "7");
+        try {
+            var expected = new DocumentSpendLimits(OptionalDouble.empty(), OptionalDouble.empty(), 35);
+            assertEquals(expected, DocumentSettings.of(Map.of(), null).spendLimits());
+            assertEquals(7, new DocumentSettings().spendLimits().retentionDays(), "the CDI instance reads the deployment");
+        } finally {
+            if (before == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, before);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("daily document spend: a malformed retention falls back to 35 days and leaves the ceilings alone; a malformed ceiling still throws")
+    void aMalformedRetentionDoesNotTouchTheCeilings() {
+        var config = new SmallRyeConfigBuilder().withDefaultValue(DocumentSpendLimits.RETENTION_DAYS, "35d")
+                .withDefaultValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, "2.5").build();
+        var limits = DocumentSettings.spendLimits(config);
+        assertEquals(OptionalDouble.of(2.5), limits.maxPerUserPerDayUsd());
+        assertEquals(35, limits.retentionDays());
+        assertEquals(10, DocumentSettings.spendLimits(
+                new SmallRyeConfigBuilder().withDefaultValue(DocumentSpendLimits.RETENTION_DAYS, "10").build()).retentionDays());
+
+        var badCeiling = new SmallRyeConfigBuilder().withDefaultValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, "two dollars").build();
+        assertThrows(RuntimeException.class, () -> DocumentSettings.spendLimits(badCeiling));
+    }
+
+    @Test
+    @DisplayName("daily document spend: a negative ceiling means none, 0 is a ceiling, retention is at least one day")
+    void spendLimitsNormalised() {
+        var limits = new DocumentSpendLimits(OptionalDouble.of(-1.0), OptionalDouble.of(0.0), 0);
+        assertTrue(limits.maxPerUserPerDayUsd().isEmpty());
+        assertEquals(OptionalDouble.of(0.0), limits.maxPerTeamPerDayUsd());
+        assertEquals(1, limits.retentionDays());
+        assertTrue(new DocumentSpendLimits(OptionalDouble.of(Double.NaN), null, 35).maxPerUserPerDayUsd().isEmpty());
+    }
+
+    // --- WP-4.2 ---
+
+    @Test
+    @DisplayName("windowed reading: 50 pages per window, 90 seconds each, from the deployment's configuration")
+    void windows() {
+        assertEquals(50, DocumentSettings.none().windowPages());
+        assertEquals(Duration.ofSeconds(90), DocumentSettings.none().windowDeadline());
+        assertEquals(50, new DocumentSettings().windowPages(), "application.properties sets the default");
+        assertEquals(Duration.ofSeconds(90), new DocumentSettings().windowDeadline());
+    }
+
+    @Test
+    @DisplayName("windowed reading: a whole read may take 600 seconds, from the deployment's configuration")
+    void readDeadline() {
+        assertEquals(Duration.ofSeconds(600), DocumentSettings.none().readDeadline());
+        assertEquals(PdfWindowReader.DEFAULT_READ_DEADLINE, DocumentSettings.none().readDeadline());
+        var cdi = new DocumentSettings();
+        assertEquals(Duration.ofSeconds(600), cdi.readDeadline(), "application.properties sets the default");
+        try {
+            System.setProperty("eddi.documents.structure.read-deadline-seconds", "7200");
+            assertEquals(Duration.ofHours(2), cdi.readDeadline());
+            System.setProperty("eddi.documents.structure.read-deadline-seconds", "0");
+            assertEquals(PdfWindowReader.DEFAULT_READ_DEADLINE, cdi.readDeadline(), "below 1: the default");
+        } finally {
+            System.clearProperty("eddi.documents.structure.read-deadline-seconds");
+        }
+    }
+
     // --- WP-2b.2a ---
 
     @Test
@@ -138,6 +257,80 @@ class DocumentSettingsDefaultsTest {
             assertEquals(40_000_000L, cdi.imagesMaxPixels());
         } finally {
             System.clearProperty(DocumentSettings.IMAGES_MAX_PIXELS);
+        }
+    }
+
+    // --- WP-5a.1 ---
+
+    @Test
+    @DisplayName("library store limits: the design's defaults, from the deployment's configuration")
+    void libraryLimits() {
+        var expected = new LibraryStoreSupport.Limits(50, 2_147_483_648L, 365, 1000);
+        assertEquals(expected, DocumentSettings.none().libraryLimits());
+        assertEquals(expected, new DocumentSettings().libraryLimits(), "no property set in the test configuration");
+    }
+
+    // --- WP-5a.2 ---
+
+    @Test
+    @DisplayName("library tools: self-asserted ids refused, all scopes offered, 3 changes and 5 opens per turn")
+    void libraryTools() {
+        for (DocumentSettings settings : List.of(DocumentSettings.none(), new DocumentSettings())) {
+            assertFalse(settings.libraryAllowSelfAsserted());
+            assertEquals(List.of("self", "global", "team"), settings.libraryAllowedScopes());
+            assertEquals(3, settings.libraryMaxChangesPerTurn());
+            assertEquals(5, settings.libraryMaxOpensPerTurn());
+        }
+    }
+
+    @Test
+    @DisplayName("library tools: the properties are read; a bad cap falls back to its default")
+    void libraryToolsProperties() {
+        System.setProperty(LibraryIdentity.ALLOW_SELF_ASSERTED, "TRUE");
+        System.setProperty(DocumentSettings.LIBRARY_ALLOWED_SCOPES, " Self ,  ");
+        System.setProperty(DocumentSettings.LIBRARY_MAX_CHANGES_PER_TURN, "1");
+        System.setProperty(DocumentSettings.LIBRARY_MAX_OPENS_PER_TURN, "lots");
+        try {
+            var settings = new DocumentSettings();
+            assertTrue(settings.libraryAllowSelfAsserted());
+            assertEquals(List.of("self"), settings.libraryAllowedScopes());
+            assertEquals(1, settings.libraryMaxChangesPerTurn());
+            assertEquals(5, settings.libraryMaxOpensPerTurn());
+            assertFalse(DocumentSettings.none().libraryAllowSelfAsserted(), "explicit settings keep the defaults");
+        } finally {
+            System.clearProperty(LibraryIdentity.ALLOW_SELF_ASSERTED);
+            System.clearProperty(DocumentSettings.LIBRARY_ALLOWED_SCOPES);
+            System.clearProperty(DocumentSettings.LIBRARY_MAX_CHANGES_PER_TURN);
+            System.clearProperty(DocumentSettings.LIBRARY_MAX_OPENS_PER_TURN);
+        }
+    }
+
+    // --- WP-4.3a ---
+
+    @Test
+    @DisplayName("document jobs: 2 / 1 / 2 running, 3 / 50 queued, 3 attempts, stale after 300 s")
+    void jobLimits() {
+        var expected = new DocumentJobLimits(2, 1, 2, 3, 50, 3, Duration.ofSeconds(300));
+        assertEquals(expected, DocumentJobLimits.defaults());
+        assertEquals(expected, DocumentSettings.none().jobLimits());
+        assertEquals(expected, new DocumentSettings().jobLimits(), "no property set in the test configuration");
+        assertEquals("eddi.documents.processing.max-concurrent", DocumentJobLimits.MAX_CONCURRENT);
+        assertEquals("eddi.documents.processing.heartbeat-stale-seconds", DocumentJobLimits.HEARTBEAT_STALE_SECONDS);
+    }
+
+    @Test
+    @DisplayName("document jobs: a limit below its minimum reads as the minimum; staleness is at least 30 s")
+    void jobLimitsNormalised() {
+        var limits = new DocumentJobLimits(0, -1, 0, 0, 0, 0, Duration.ofSeconds(1));
+        assertEquals(new DocumentJobLimits(1, 1, 1, 1, 1, 1, Duration.ofSeconds(30)), limits);
+        assertEquals(Duration.ofSeconds(300), new DocumentJobLimits(1, 1, 1, 1, 1, 1, null).heartbeatStale());
+        // the sweeper scans only QUEUE_SCAN queued jobs, so the queue is capped there
+        assertEquals(IDocumentJobStore.QUEUE_SCAN, new DocumentJobLimits(1, 1, 1, 1, 5_000_000, 1, null).maxQueued());
+        System.setProperty(DocumentJobLimits.MAX_CONCURRENT, "4");
+        try {
+            assertEquals(4, new DocumentSettings().jobLimits().maxConcurrent());
+        } finally {
+            System.clearProperty(DocumentJobLimits.MAX_CONCURRENT);
         }
     }
 }

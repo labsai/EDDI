@@ -19,6 +19,7 @@ import static org.mockito.Mockito.mock;
  * The archive retention job binds the default org before it calls the
  * {@code @OrgBound} export resource.
  */
+@SharedWorkingDirTmp
 class ExportArchiveRetentionJobTest {
 
     @Test

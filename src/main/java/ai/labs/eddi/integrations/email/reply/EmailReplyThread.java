@@ -66,13 +66,7 @@ public final class EmailReplyThread {
         if (outputs == null || step < 0 || step >= outputs.size()) {
             return "";
         }
-        int from = 0;
-        for (int i = step - 1; i >= 0; i--) {
-            if (mailOf(outputs.get(i)) != null) {
-                from = i + 1;
-                break;
-            }
-        }
+        int from = replyStart(outputs, step);
         List<String> parts = new ArrayList<>();
         for (int i = from; i <= step; i++) {
             String text = textOf(outputs.get(i));
@@ -81,6 +75,20 @@ public final class EmailReplyThread {
             }
         }
         return String.join("\n\n", parts);
+    }
+
+    /**
+     * The first output {@link #replyText} joins for the mail of step {@code step}:
+     * the one after the previous mail's step, or 0. The outputs from there up to
+     * {@code step} are what the reply to that mail is made of.
+     */
+    public static int replyStart(List<? extends Map<String, Object>> outputs, int step) {
+        for (int i = Math.min(step, outputs.size()) - 1; i >= 0; i--) {
+            if (mailOf(outputs.get(i)) != null) {
+                return i + 1;
+            }
+        }
+        return 0;
     }
 
     /**

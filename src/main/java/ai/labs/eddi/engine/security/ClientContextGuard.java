@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.api.IConversationService.InputTooLargeException;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -12,6 +14,10 @@ import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.lang.reflect.Array;
+import java.util.ArrayDeque;
+import java.util.Collection;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +44,20 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * An operator with a legitimate reason to let clients set one of these keys can
  * list it in {@code eddi.conversation.client-context.permitted-reserved-keys};
  * the default permits none. See {@code docs/passing-context-information.md}.
+ * <p>
+ * Two more rules apply to client context here:
+ * <ul>
+ * <li>An {@code output*} entry of type {@code object} is the shape
+ * {@code OutputGenerationTask} stores as the agent's reply
+ * ({@link #isContextReply(String, Context)}). Only the engine writes that — an
+ * httpcall's {@code postResponse} stores it straight into the step — so a
+ * client entry of that shape is removed like a reserved key, and can be
+ * permitted the same way, as {@code output}. A string-typed {@code output*}
+ * entry stays: it is only a template variable.</li>
+ * <li>Each entry, and all of them together, have a size limit
+ * ({@link #requireWithinLimits(Map)}), refused with the {@code 413} a too-long
+ * input gets.</li>
+ * </ul>
  */
 @Singleton
 public class ClientContextGuard {
@@ -96,6 +116,18 @@ public class ClientContextGuard {
      * tools, so only EDDI may set it.
      */
     public static final String KEY_EMAIL_APPROVAL = EmailApprovalGate.CONTEXT_KEY;
+    /**
+     * Written by the email channel: the tool ceiling of the sender's role
+     * ({@link TurnToolCeiling}). Like the taint, a client could only restrict
+     * itself with it.
+     */
+    public static final String KEY_TOOL_CEILING = TurnToolCeiling.CONTEXT_KEY;
+
+    /**
+     * Written by the email channel on a mail turn whose reply waits for review
+     * ({@link EmailReplyReview}). Only EDDI decides which replies are reviewed.
+     */
+    public static final String KEY_EMAIL_REPLY_REVIEW = EmailReplyReview.CONTEXT_KEY;
 
     /**
      * Every context key only EDDI itself may set. Case-sensitive names; every
@@ -107,16 +139,50 @@ public class ClientContextGuard {
     public static final Set<String> RESERVED_KEYS = Set.of(KEY_GROUP_ID, KEY_GROUP_CONVERSATION_ID, KEY_GROUP_DEPTH,
             KEY_GROUP_TRANSCRIPT, KEY_DYNAMIC_AGENT_CONFIG, KEY_DYNAMIC_CREATED_AGENT_IDS, KEY_DELEGATION_DEPTH, KEY_SELF_CONTINUATION,
             KEY_DELEGATION_MAX_COST, KEY_SCHEDULE_FIRE_ID, KEY_SCHEDULE_MAX_COST_PER_FIRE, KEY_TURN_ORIGIN, KEY_ATTACHMENT_SHARE_DEPTH,
-            KEY_EMAIL_APPROVAL);
+            KEY_EMAIL_APPROVAL, KEY_TOOL_CEILING, KEY_EMAIL_REPLY_REVIEW);
+
+    /**
+     * Prefix of the context entries {@code OutputGenerationTask} turns into the
+     * agent's output when they are of type {@code object}. Not in
+     * {@link #RESERVED_KEYS}: only that shape is removed from client context, see
+     * {@link #isContextReply(String, Context)}.
+     */
+    public static final String KEY_OUTPUT = "output";
+
+    /** Default of {@code eddi.conversation.client-context.max-entry-chars}. */
+    public static final int DEFAULT_MAX_ENTRY_CHARS = 200_000;
+    /** Default of {@code eddi.conversation.client-context.max-total-chars}. */
+    public static final int DEFAULT_MAX_TOTAL_CHARS = 500_000;
+    /** Default of {@code eddi.conversation.client-context.max-entries}. */
+    public static final int DEFAULT_MAX_ENTRIES = 100;
 
     private final Set<String> permittedReservedKeys;
+    private final int maxEntryChars;
+    private final int maxTotalChars;
+    private final int maxEntries;
+
+    /** The configured key permissions with the default size limits. */
+    public ClientContextGuard(Optional<List<String>> permitted) {
+        this(permitted, DEFAULT_MAX_ENTRY_CHARS, DEFAULT_MAX_TOTAL_CHARS, DEFAULT_MAX_ENTRIES);
+    }
+
+    /** The given character limits with the default entry count. */
+    public ClientContextGuard(Optional<List<String>> permitted, int maxEntryChars, int maxTotalChars) {
+        this(permitted, maxEntryChars, maxTotalChars, DEFAULT_MAX_ENTRIES);
+    }
 
     @Inject
     public ClientContextGuard(
-            @ConfigProperty(name = "eddi.conversation.client-context.permitted-reserved-keys") Optional<List<String>> permitted) {
+            @ConfigProperty(name = "eddi.conversation.client-context.permitted-reserved-keys") Optional<List<String>> permitted,
+            @ConfigProperty(name = "eddi.conversation.client-context.max-entry-chars", defaultValue = "200000") int maxEntryChars,
+            @ConfigProperty(name = "eddi.conversation.client-context.max-total-chars", defaultValue = "500000") int maxTotalChars,
+            @ConfigProperty(name = "eddi.conversation.client-context.max-entries", defaultValue = "100") int maxEntries) {
+        this.maxEntryChars = maxEntryChars;
+        this.maxTotalChars = maxTotalChars;
+        this.maxEntries = maxEntries;
         this.permittedReservedKeys = permitted.orElse(List.of()).stream()
                 .map(String::trim)
-                .filter(RESERVED_KEYS::contains)
+                .filter(key -> RESERVED_KEYS.contains(key) || KEY_OUTPUT.equals(key))
                 .collect(Collectors.toUnmodifiableSet());
         if (!permittedReservedKeys.isEmpty()) {
             LOGGER.warnf("Clients may set the engine-reserved context key(s) %s "
@@ -169,8 +235,8 @@ public class ClientContextGuard {
             return context;
         }
         boolean anyReserved = false;
-        for (String key : context.keySet()) {
-            if (isRejected(key)) {
+        for (var entry : context.entrySet()) {
+            if (isRejected(entry.getKey(), entry.getValue())) {
                 anyReserved = true;
                 break;
             }
@@ -180,7 +246,7 @@ public class ClientContextGuard {
         }
         Map<String, Context> filtered = new LinkedHashMap<>();
         for (var entry : context.entrySet()) {
-            if (isRejected(entry.getKey())) {
+            if (isRejected(entry.getKey(), entry.getValue())) {
                 LOGGER.debugf("Dropped client-supplied context key '%s': it is reserved for values EDDI sets itself",
                         sanitize(entry.getKey()));
                 continue;
@@ -205,7 +271,21 @@ public class ClientContextGuard {
         return inputData;
     }
 
-    private boolean isRejected(String key) {
+    /**
+     * Whether a context entry is one {@code OutputGenerationTask} stores as the
+     * agent's output: a key starting with {@value #KEY_OUTPUT} and a value of type
+     * {@code object}. The task decides with this same method, so what is removed
+     * from client context and what becomes a reply cannot drift apart.
+     *
+     * @param key
+     *            the context key as the client named it, without the
+     *            {@code context:} prefix of its step datum
+     */
+    public static boolean isContextReply(String key, Context context) {
+        return key != null && key.startsWith(KEY_OUTPUT) && context != null && context.getType() == Context.ContextType.object;
+    }
+
+    private boolean isRejected(String key, Context context) {
         if (key == null) {
             return false;
         }
@@ -214,6 +294,193 @@ public class ClientContextGuard {
                 return true;
             }
         }
+        return isContextReply(key, context) && !permittedReservedKeys.contains(KEY_OUTPUT);
+    }
+
+    /**
+     * Refuses client context that is too large: more entries than
+     * {@code eddi.conversation.client-context.max-entries}, one entry whose value
+     * is longer than {@code eddi.conversation.client-context.max-entry-chars}, or
+     * all entries — keys and values — together longer than
+     * {@code eddi.conversation.client-context.max-total-chars} (a non-positive
+     * value disables that limit). The refusal is the {@link InputTooLargeException}
+     * a too-long input gets, so every surface answers it with the same {@code 413}.
+     * <p>
+     * Context is stored with the turn and returned with the conversation, so
+     * without a bound one request could grow the conversation document by as much
+     * as the HTTP body limit allows. The entry count matters as much as the
+     * characters: every entry is stored as a datum of its own, twice, so 120,000
+     * empty entries (432,012 characters) made a turn larger than a MongoDB document
+     * may be, and it was lost. Length is counted in characters of the value as the
+     * client sent it — strings, numbers and map keys, at any depth — and counting
+     * stops once a limit is passed, so an oversized value is not walked to its end.
+     * The inline {@code data} of an {@code attachment_*} entry does not count: it
+     * is base64 bounded by the HTTP body limit and the attachment limits, and it is
+     * removed before the turn is stored.
+     * <p>
+     * For client entry points only. EDDI's own callers (group members, schedules,
+     * integrations) put large values into context on purpose — a group transcript,
+     * an inbound mail — and reach {@code IConversationService} without this check.
+     */
+    public void requireWithinLimits(Map<String, Context> context) {
+        if (context == null || context.isEmpty()) {
+            return;
+        }
+        if (maxEntries > 0 && context.size() > maxEntries) {
+            throw new InputTooLargeException("Context has " + context.size() + " entries; this deployment accepts at most " + maxEntries
+                    + " per turn (eddi.conversation.client-context.max-entries).", context.size(), maxEntries);
+        }
+        if (maxEntryChars <= 0 && maxTotalChars <= 0) {
+            return;
+        }
+        long total = 0;
+        for (var entry : context.entrySet()) {
+            String key = entry.getKey();
+            Context value = entry.getValue();
+            long keyLength = key != null ? key.length() : 0;
+            long budget = maxEntryChars > 0 ? maxEntryChars : Long.MAX_VALUE;
+            if (maxTotalChars > 0) {
+                budget = Math.min(budget, maxTotalChars - total - keyLength);
+            }
+            long valueLength = value != null ? length(value.getValue(), isAttachment(key), Math.max(budget, 0)) : 0;
+            if (maxEntryChars > 0 && valueLength > maxEntryChars) {
+                throw new InputTooLargeException("Context entry '" + sanitize(key) + "' is longer than " + maxEntryChars
+                        + " characters; this deployment accepts at most " + maxEntryChars
+                        + " per entry (eddi.conversation.client-context.max-entry-chars).", saturated(valueLength), maxEntryChars);
+            }
+            total += keyLength + valueLength;
+            if (maxTotalChars > 0 && total > maxTotalChars) {
+                throw new InputTooLargeException("Context is longer than " + maxTotalChars
+                        + " characters in all; this deployment accepts at most " + maxTotalChars
+                        + " per turn (eddi.conversation.client-context.max-total-chars).", saturated(total), maxTotalChars);
+            }
+        }
+    }
+
+    /**
+     * Whether a context entry's key, or any map key inside its value at any depth,
+     * holds a NUL character (U+0000). On MongoDB such a key is a BSON field name,
+     * which cannot hold one: the turn ran and its write then failed. Values are not
+     * looked at; they are stored (PostgreSQL stores U+FFFD in place of the
+     * character). Walked iteratively, like {@link #length}.
+     */
+    public static boolean containsNulKey(String key, Object value) {
+        if (key != null && key.indexOf('\0') >= 0) {
+            return true;
+        }
+        Deque<Object> pending = new ArrayDeque<>();
+        if (value != null) {
+            pending.push(value);
+        }
+        while (!pending.isEmpty()) {
+            Object item = pending.pop();
+            if (item instanceof Map<?, ?> map) {
+                for (var entry : map.entrySet()) {
+                    if (entry.getKey() != null && String.valueOf(entry.getKey()).indexOf('\0') >= 0) {
+                        return true;
+                    }
+                    if (entry.getValue() != null) {
+                        pending.push(entry.getValue());
+                    }
+                }
+            } else if (item instanceof Collection<?> collection) {
+                for (Object element : collection) {
+                    if (element != null) {
+                        pending.push(element);
+                    }
+                }
+            } else if (item.getClass().isArray() && !item.getClass().getComponentType().isPrimitive()) {
+                for (Object element : (Object[]) item) {
+                    if (element != null) {
+                        pending.push(element);
+                    }
+                }
+            }
+        }
         return false;
+    }
+
+    private static boolean isAttachment(String key) {
+        return key != null && key.startsWith(AttachmentContextExtractor.ATTACHMENT_PREFIX);
+    }
+
+    private static int saturated(long value) {
+        return value > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) value;
+    }
+
+    /**
+     * What one list element or map entry counts on top of its own characters. Every
+     * element is stored with its own framing — in BSON a type byte, an index key
+     * and a length; in JSON quotes and a separator — so an empty string or an empty
+     * list weighs about a dozen stored bytes while spelling nothing. Counted as one
+     * character, 500,000 empty elements fit the total limit and made a turn of more
+     * than 12 MB (branch review B-d1); counted at this weight, a value can hold at
+     * most about 31,000 of them.
+     */
+    static final int ELEMENT_WEIGHT = 16;
+
+    /**
+     * Characters in {@code root}, plus {@link #ELEMENT_WEIGHT} per list element and
+     * map entry, counted iteratively — nesting costs heap, not stack — and only
+     * until {@code budget} is passed.
+     *
+     * @param skipInlineData
+     *            leave out the {@code data} field of a top-level map: the inline
+     *            payload of an attachment entry
+     */
+    static long length(Object root, boolean skipInlineData, long budget) {
+        long length = 0;
+        Deque<Object> pending = new ArrayDeque<>();
+        if (root instanceof Map<?, ?> top && skipInlineData) {
+            for (var entry : top.entrySet()) {
+                length += ELEMENT_WEIGHT + String.valueOf(entry.getKey()).length();
+                if (!AttachmentContextExtractor.FIELD_DATA.equals(entry.getKey()) && entry.getValue() != null) {
+                    pending.push(entry.getValue());
+                }
+            }
+        } else if (root != null) {
+            pending.push(root);
+        }
+        // Every map entry and every element also counts ELEMENT_WEIGHT, what storing it
+        // costs, so a value made of a million empty strings is not free; and a
+        // container
+        // stops queueing its children once the budget is passed.
+        while (!pending.isEmpty() && length <= budget) {
+            Object item = pending.pop();
+            if (item instanceof CharSequence text) {
+                length += text.length();
+            } else if (item instanceof Map<?, ?> map) {
+                for (var entry : map.entrySet()) {
+                    if (length > budget) {
+                        break;
+                    }
+                    length += ELEMENT_WEIGHT + String.valueOf(entry.getKey()).length();
+                    if (entry.getValue() != null) {
+                        pending.push(entry.getValue());
+                    }
+                }
+            } else if (item instanceof Collection<?> collection) {
+                for (Object element : collection) {
+                    if (length > budget) {
+                        break;
+                    }
+                    length += ELEMENT_WEIGHT;
+                    if (element != null) {
+                        pending.push(element);
+                    }
+                }
+            } else if (item.getClass().isArray()) {
+                for (int i = 0, n = Array.getLength(item); i < n && length <= budget; i++) {
+                    length += ELEMENT_WEIGHT;
+                    Object element = Array.get(item, i);
+                    if (element != null) {
+                        pending.push(element);
+                    }
+                }
+            } else {
+                length += String.valueOf(item).length();
+            }
+        }
+        return length;
     }
 }

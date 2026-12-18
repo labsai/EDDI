@@ -10,6 +10,8 @@ import com.fasterxml.jackson.core.JsonParser;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -78,6 +80,11 @@ public final class SecretRedactionFilter {
      * Ordered list of redaction patterns. Each pattern has a compiled regex and a
      * replacement strategy.
      */
+    // ADDING A PATTERN: every pattern a pass searches free text with is also listed
+    // in PATTERNS (end of this class) and needs an anchor in ANCHORS. Without the
+    // anchor the fast path in redact() skips it; SecretRedactionFilterFastPathTest
+    // fails if a listed pattern matches a string the gate leaves closed.
+    //
     // Quantifiers below are POSSESSIVE (++, *+, {n,}+) to eliminate ReDoS
     // backtracking. This is behavior-preserving here: every quantified class is
     // followed by a literal that is NOT a member of the class (a '.', '}', a quote,
@@ -611,6 +618,19 @@ public final class SecretRedactionFilter {
      * name-bound rules would rewrite ordinary sentences.
      */
     public static String redactCredentialShapes(String text) {
+        if (text == null || text.isEmpty() || !containsAnchor(text)) {
+            // Its passes are a subset of redact()'s, so the argument at ANCHORS
+            // holds for them unchanged.
+            return text;
+        }
+        return redactCredentialShapesFull(text);
+    }
+
+    /**
+     * {@link #redactCredentialShapes} without the anchor pre-scan — the reference
+     * the equivalence test compares the fast path against.
+     */
+    static String redactCredentialShapesFull(String text) {
         if (text == null || text.isEmpty()) {
             return text;
         }
@@ -691,6 +711,281 @@ public final class SecretRedactionFilter {
     }
 
     /**
+     * What at least one pass of {@link #redactFull} needs in order to match
+     * anything: a literal, and for the credential WORDS also what must follow it.
+     * {@link #redact} runs every pass when ANY anchor occurs, and returns its input
+     * unchanged when none does.
+     * <p>
+     * Why that is exact and not an approximation: every pass returns its input
+     * unchanged (an equal string) when its pattern finds no match, so when no pass
+     * matches the original, each pass hands the next one the original again, and by
+     * induction the pipeline is the identity. It is therefore enough that every
+     * possible match of each pass, read on the ORIGINAL input, contains an anchor
+     * occurrence — the literal at some position, with its follow condition true
+     * just after it. Each follow condition below is implied by the pattern text
+     * that follows the word in every pattern that uses it, so it can only open the
+     * gate more often than a match would, never less. One line per pass:
+     * <ul>
+     * <li>{@code redactDigestCredentials} — {@code DIGEST_SCHEME}:
+     * {@code authorization["']?+\s*+[:=]}, which satisfies
+     * {@link Follow#SEPARATOR};
+     * <li>{@code sk-ant-} and {@code sk-} rules — both contain {@code sk-};
+     * <li>bearer rule — {@code bearer\s++[A-Za-z0-9\-_.+/=]{20,}+}:
+     * {@link Follow#BEARER_VALUE};
+     * <li>Google key — {@code AIza}; xAI — {@code xai-}; Groq — {@code gsk_};
+     * <li>GitHub classic — {@code gh[pousr]_}, spelled out as its five literals;
+     * GitHub fine-grained — {@code github_pat_};
+     * <li>Slack — {@code xox}; AWS — {@code AKIA} or {@code ASIA}; bare JWT —
+     * {@code eyJ};
+     * <li>scheme rule — {@code authorization["']?+\s*+[:=]}, then the scheme word,
+     * so {@code authorization} with {@link Follow#SEPARATOR} (its {@code basic},
+     * {@code bearer} and {@code token} come after that and need no anchor of their
+     * own);
+     * <li>APIM rule — {@code subscription-key["']?+\s*+[:=]}:
+     * {@link Follow#SEPARATOR};
+     * <li>{@code redactConnectionStringPasswords} —
+     * {@code (?:mongodb(?:\+srv)?+|postgres(?:ql)?+|mysql|rediss?+|amqps?+)://}:
+     * the scheme word, then {@code ://} directly or after its optional suffix
+     * ({@link Follow#SCHEME});
+     * <li>{@code redactQuotedValues} — {@code QUOTED_VALUE_START}: the name
+     * alternation {@code api[_-]?key|token|secret|password|authorization} (spelled
+     * out as seven literals), then {@code (?:\\*+["'])?+\s*+[=:]} —
+     * {@link Follow#SEPARATOR}. It computes nothing it returns before its first
+     * match, and returns the message itself when there is none;
+     * <li>first {@link #RULES} rule — the same names, then
+     * {@code (?:\\{7}|\\{3}|\\)?+["']\s*+:} — {@link Follow#SEPARATOR};
+     * <li>second {@link #RULES} rule — the same names, then
+     * {@code (?:\\*+["'])?+\s*+[=:]} — {@link Follow#SEPARATOR};
+     * <li>{@code redactCookieValues} — {@code COOKIE_HEADER}:
+     * {@code (set-)?+cookie(?:\\*+["'])?+\s*+[:=]} — {@code cookie} with
+     * {@link Follow#SEPARATOR} (the optional {@code set-} only precedes it);
+     * <li>{@code redactBareBasicCredentials} — {@code BARE_BASIC}:
+     * {@code basic\s++[A-Za-z0-9+/]{8,}+} — {@link Follow#BASIC_VALUE}.
+     * </ul>
+     * No other use of these words reaches free text: {@code CREDENTIAL_FIELD_NAME}
+     * backs {@link #isCredentialFieldName} only, {@link #maskCredentialValue} scans
+     * nothing, and the {@code Bearer\s} of {@code notAlreadyRedacted} and
+     * {@code FULLY_REDACTED_VALUE} only ever narrows a match that already exists.
+     * <p>
+     * Whitespace is what {@code \s} means in these patterns, which compile without
+     * {@code UNICODE_CHARACTER_CLASS}: space, tab, line feed, vertical tab, form
+     * feed, carriage return — {@link #isRegexSpace}.
+     * <p>
+     * Case: the {@code (?i)} patterns compile without {@code UNICODE_CASE}, and
+     * Java then folds ASCII letters only — no non-ASCII character (the Kelvin sign,
+     * a dotted or dotless I, a long s) matches an ASCII letter. Their anchors are
+     * written lower-case and compared with A–Z folded to a–z and nothing else
+     * folded; {@code '_'} and {@code '-'} are compared as they are. The anchors of
+     * patterns without {@code (?i)} are compared exactly. Folding more would only
+     * open the gate more often, never miss.
+     * <p>
+     * Cost stays linear: a follow check reads a run of backslashes, quotes and
+     * whitespace (which no anchor starts with, so the next anchor's own check
+     * begins after it) or a bounded count of value characters (20 or 8).
+     */
+    private static final List<Anchor> ANCHORS = List.of(
+            // case-insensitive: the (?i) patterns
+            new Anchor("authorization", true, Follow.SEPARATOR),
+            new Anchor("token", true, Follow.SEPARATOR),
+            new Anchor("secret", true, Follow.SEPARATOR),
+            new Anchor("password", true, Follow.SEPARATOR),
+            new Anchor("apikey", true, Follow.SEPARATOR),
+            new Anchor("api_key", true, Follow.SEPARATOR),
+            new Anchor("api-key", true, Follow.SEPARATOR),
+            new Anchor("bearer", true, Follow.BEARER_VALUE),
+            new Anchor("basic", true, Follow.BASIC_VALUE),
+            new Anchor("cookie", true, Follow.SEPARATOR),
+            new Anchor("subscription-key", true, Follow.SEPARATOR),
+            new Anchor("mongodb", true, Follow.SCHEME, "+srv"),
+            new Anchor("postgres", true, Follow.SCHEME, "ql"),
+            new Anchor("mysql", true, Follow.SCHEME, ""),
+            new Anchor("redis", true, Follow.SCHEME, "s"),
+            new Anchor("amqp", true, Follow.SCHEME, "s"),
+            // case-sensitive: the shape rules without (?i)
+            new Anchor("sk-", false),
+            new Anchor("AIza", false),
+            new Anchor("xai-", false),
+            new Anchor("gsk_", false),
+            new Anchor("ghp_", false),
+            new Anchor("gho_", false),
+            new Anchor("ghu_", false),
+            new Anchor("ghs_", false),
+            new Anchor("ghr_", false),
+            new Anchor("github_pat_", false),
+            new Anchor("xox", false),
+            new Anchor("AKIA", false),
+            new Anchor("ASIA", false),
+            new Anchor("eyJ", false));
+
+    /**
+     * {@link #ANCHORS} indexed by the ASCII character an occurrence can start with:
+     * a case-insensitive anchor under both cases of its first letter.
+     */
+    private static final Anchor[][] ANCHORS_BY_FIRST_CHAR = indexAnchors();
+
+    private static Anchor[][] indexAnchors() {
+        Anchor[][] index = new Anchor[128][0];
+        for (Anchor anchor : ANCHORS) {
+            char first = anchor.literal().charAt(0);
+            add(index, first, anchor);
+            if (anchor.ignoreCase() && first >= 'a' && first <= 'z') {
+                add(index, (char) (first - ('a' - 'A')), anchor);
+            }
+        }
+        return index;
+    }
+
+    private static void add(Anchor[][] index, char c, Anchor anchor) {
+        Anchor[] old = index[c];
+        Anchor[] grown = Arrays.copyOf(old, old.length + 1);
+        grown[old.length] = anchor;
+        index[c] = grown;
+    }
+
+    /**
+     * Whether any of {@link #ANCHORS} occurs in the text. One forward pass that
+     * allocates nothing: at each ASCII position only the anchors starting with that
+     * character are compared, each at most its own (short, fixed) length.
+     */
+    static boolean containsAnchor(String text) {
+        int length = text.length();
+        for (int i = 0; i < length; i++) {
+            char c = text.charAt(i);
+            if (c >= 128) {
+                continue;
+            }
+            for (Anchor anchor : ANCHORS_BY_FIRST_CHAR[c]) {
+                if (anchor.occursAt(text, i)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** What must follow an anchor's literal for any pass to be able to match. */
+    private enum Follow {
+        /** Nothing: the literal alone. */
+        NONE,
+        /**
+         * Any backslashes, at most one quote, any whitespace, then {@code =} or
+         * {@code :} — implied by {@code (?:\\*+["'])?+\s*+[=:]}, by
+         * {@code (?:\\{7}|\\{3}|\\)?+["']\s*+:} and by {@code ["']?+\s*+[:=]}. The
+         * quote is taken when present, as each of those possessive groups takes it.
+         */
+        SEPARATOR,
+        /** {@code \s++} then 20 of {@code [A-Za-z0-9\-_.+/=]}. */
+        BEARER_VALUE,
+        /** {@code \s++} then 8 of {@code [A-Za-z0-9+/]}. */
+        BASIC_VALUE,
+        /** {@code ://}, directly or after the anchor's optional suffix. */
+        SCHEME
+    }
+
+    private record Anchor(String literal, boolean ignoreCase, Follow follow, String suffix) {
+
+        Anchor(String literal, boolean ignoreCase) {
+            this(literal, ignoreCase, Follow.NONE, "");
+        }
+
+        Anchor(String literal, boolean ignoreCase, Follow follow) {
+            this(literal, ignoreCase, follow, "");
+        }
+
+        /** The first character is already known to match. */
+        boolean occursAt(String text, int at) {
+            int length = literal.length();
+            if (!regionMatches(text, at + 1, literal, 1, ignoreCase)) {
+                return false;
+            }
+            int after = at + length;
+            return switch (follow) {
+                case NONE -> true;
+                case SEPARATOR -> separatorFollows(text, after);
+                case BEARER_VALUE -> valueFollows(text, after, 20, true);
+                case BASIC_VALUE -> valueFollows(text, after, 8, false);
+                case SCHEME -> regionMatches(text, after, "://", 0, false)
+                        || (!suffix.isEmpty() && regionMatches(text, after, suffix, 0, true)
+                                && regionMatches(text, after + suffix.length(), "://", 0, false));
+            };
+        }
+    }
+
+    /**
+     * Whether {@code literal} from {@code from} on occurs at {@code at}; with
+     * {@code ignoreCase} the text's A–Z are folded (the literal is lower-case).
+     */
+    private static boolean regionMatches(String text, int at, String literal, int from, boolean ignoreCase) {
+        int count = literal.length() - from;
+        if (at + count > text.length()) {
+            return false;
+        }
+        for (int k = 0; k < count; k++) {
+            char c = text.charAt(at + k);
+            if (ignoreCase && c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != literal.charAt(from + k)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * {@link Follow#SEPARATOR}: backslashes, an optional quote, whitespace, [=:].
+     */
+    private static boolean separatorFollows(String text, int at) {
+        int length = text.length();
+        int i = at;
+        while (i < length && text.charAt(i) == '\\') {
+            i++;
+        }
+        if (i < length && (text.charAt(i) == '"' || text.charAt(i) == '\'')) {
+            i++;
+        }
+        while (i < length && isRegexSpace(text.charAt(i))) {
+            i++;
+        }
+        return i < length && (text.charAt(i) == '=' || text.charAt(i) == ':');
+    }
+
+    /**
+     * At least one whitespace, then {@code count} value characters: the bearer
+     * class ({@code [A-Za-z0-9\-_.+/=]}) or the Basic class
+     * ({@code [A-Za-z0-9+/]}).
+     */
+    private static boolean valueFollows(String text, int at, int count, boolean bearerClass) {
+        int length = text.length();
+        int i = at;
+        while (i < length && isRegexSpace(text.charAt(i))) {
+            i++;
+        }
+        if (i == at) {
+            return false;
+        }
+        for (int k = 0; k < count; k++, i++) {
+            if (i >= length) {
+                return false;
+            }
+            char c = text.charAt(i);
+            boolean base = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/';
+            if (!base && !(bearerClass && (c == '-' || c == '_' || c == '.' || c == '='))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Regex {@code \s} without {@code UNICODE_CHARACTER_CLASS}: space, tab, line
+     * feed, vertical tab, form feed, carriage return.
+     */
+    static boolean isRegexSpace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
+    }
+
+    /**
      * Redact potential secret values from a log message.
      *
      * @param message
@@ -698,6 +993,18 @@ public final class SecretRedactionFilter {
      * @return the message with secrets replaced by {@code <REDACTED>}
      */
     public static String redact(String message) {
+        if (message == null || message.isEmpty() || !containsAnchor(message)) {
+            // No pass can match without one of its anchors: see ANCHORS.
+            return message;
+        }
+        return redactFull(message);
+    }
+
+    /**
+     * Every pass of {@link #redact}, without the anchor pre-scan. The slow path,
+     * and the reference the equivalence test compares the fast path against.
+     */
+    static String redactFull(String message) {
         if (message == null || message.isEmpty()) {
             return message;
         }
@@ -1242,6 +1549,30 @@ public final class SecretRedactionFilter {
             return value;
         }
         return REDACTED;
+    }
+
+    /**
+     * Every pattern a pass of {@link #redactFull} or
+     * {@link #redactCredentialShapesFull} searches free text with. A new pattern
+     * must be added here AND be given an anchor in {@link #ANCHORS}: the
+     * equivalence test asserts that no pattern in this list finds a match in a
+     * string for which {@link #containsAnchor} is false, which is what catches a
+     * pattern added without one.
+     * <p>
+     * Not listed, because each is applied only to a span a listed pattern has
+     * already matched: {@code SEPARATOR_AHEAD}, {@code FULLY_REDACTED_VALUE} and
+     * the {@code SecretReference} pattern behind {@link #isExempt}. Nor is
+     * {@code CREDENTIAL_FIELD_NAME}, which only {@link #isCredentialFieldName}
+     * uses. Declared last so every pattern it lists is initialised before it.
+     */
+    static final List<Pattern> PATTERNS = listPatterns();
+
+    private static List<Pattern> listPatterns() {
+        List<Pattern> patterns = new ArrayList<>();
+        SHAPE_RULES.forEach(rule -> patterns.add(rule.pattern()));
+        RULES.forEach(rule -> patterns.add(rule.pattern()));
+        patterns.addAll(List.of(QUOTED_VALUE_START, CONNECTION_STRING_PASSWORD, COOKIE_HEADER, DIGEST_SCHEME, BARE_BASIC));
+        return List.copyOf(patterns);
     }
 
     private record RedactionRule(Pattern pattern, String replacement) {

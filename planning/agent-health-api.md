@@ -249,7 +249,8 @@ What the H2b backend does where this contract leaves room, and its answers to §
   interactive traffic in the period (or none at all) is `support` and counts `api`, `v1`, `mcp`, `email`, `slack`; an
   agent driven only by schedules, webhooks, A2A, groups or delegation is `task` and counts every origin but
   `agent-test`. `preset` and the effective `origins` are in the response.
-- **§11.6 Version compare — confirmed:** a version without turns gets a side with empty values (all `value: null`),
+- **§11.6 Version compare — confirmed:** a version without turns gets a side with empty values (rates `value: null`; the count measures `sessions`,
+  `engagedSessions` and `distinctUsers` `value: 0` with `n: 0` while the window is inside the turn-row retention),
   never a 5xx. An unknown *agent* is `404`.
 - **§11.8 Check states — confirmed:** `PASS`, `FAIL`, `UNKNOWN`.
 - **§11.1 Resolution breakdown — unchanged until H3:** the four keys are present with `value: null, n: 0`.
@@ -409,7 +410,7 @@ shape above; the UI should know about them.
   `{measureId: {green, red, higherIsBetter}}` — the §1 `Thresholds` shape. **Deviation:** `description` is an addition.
 - **Report links (§9).** `POST` body `{expiresInDays (1–90, default 30), sections (default all but quality), period
   ("7d" | "30d" | "90d", default "30d")}` — **deviation: `period` is an addition**. `201` answers `{id, url, path, expiresAt,
-  sections, period}` — **`path` is an addition** (`/manage/health-report/<token>`; `url` is it on the request's base,
+  sections, period}` — **`path` is an addition** (`/manage/health-report#<token>`, the token in the fragment; `url` is it on the request's base,
   not on `eddi.self.base-url`, EDDI's own and often internal address). `quality` without the ratings right is `403` (not 400). At most 20 live links per
   agent (`400` beyond). §11.2 confirmed: `GET …/reports` returns a **bare array** of `{id, expiresAt, sections, period,
   createdAt, createdBy}`, live links only. `DELETE …/reports/{id}` is `204`, `404` for an unknown id. **Addition:**
@@ -446,10 +447,14 @@ shape above; the UI should know about them.
   Vert.x response, replacing the deployment-wide header rather than adding a second), `X-Robots-Tag: noindex`. The token
   is scrubbed from trace spans (`url.path` and friends become `/health/reports/{token}`); proxy access logs are the
   deployment's to mask.
-- **UI route for the owner report: `/manage/health-report/<token>`.** The Manager is already served without sign-in under
-  `/manage/*` (static-assets permit); its router must render this route without starting the Keycloak login, and read
-  the report from `GET /health/reports/{token}` without an `Authorization` header. **Not built yet**: the page and the
-  link screens follow in a later PR; until then the docs and the operator say "REST only for now".
+- **UI route for the owner report: `/manage/health-report#<token>`** — **decision (2026-12-03): the token is the URL
+  fragment**, never a path segment, so the page request, its referrer and the identity provider never carry it (the
+  page's own read, `GET /health/reports/{token}`, does, as before).
+  The Manager is served without sign-in under `/manage/*` (static-assets permit); the data router declares this route
+  (and `/manage/health-report/*`) beside the catch-all, outside `AppProviders`, so it never starts the Keycloak login;
+  the page reads the report once from `GET /health/reports/{token}` without credentials. EDDI serves the page shell with
+  `Referrer-Policy: no-referrer` (replacing the deployment-wide value) and `X-Robots-Tag: noindex`
+  (`RestManagerResource`). The link screens (create, list, revoke) follow in a later PR; until then links are REST only.
 - **HEALTH alerts (plan §6.4).** `source: "HEALTH"`, `condition: {healthTriggers: ["STATUS_CHANGE" | "BURN_RATE" |
   "CRITICAL_TREND"], healthStatuses?: ["WATCH" | "NEEDS_ATTENTION"]}`. Evaluated after each rollup pass over a 7-day window;
   burn-rate windows are **whole UTC days** (long = last 3 days, short = today; 2× the error budget in both, each with

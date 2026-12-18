@@ -92,7 +92,8 @@ final class McpToolTiers {
                 "create_resource", "delete_resource", "apply_agent_changes", "list_agent_resources", "list_agent_triggers",
                 "create_agent_trigger", "update_agent_trigger", "delete_agent_trigger", "list_channel_integrations",
                 "read_channel_integration", "create_channel_integration", "update_channel_integration",
-                "delete_channel_integration", "list_email_senders", "update_email_senders", "run_email_self_test",
+                "delete_channel_integration", "list_email_senders", "update_email_senders", "list_email_roles", "update_email_roles",
+                "run_email_self_test",
                 // McpGroupTools: group configuration, templates and the team backlog
                 "list_groups", "read_group", "create_group", "update_group", "delete_group", "add_team_task",
                 "list_team_backlog", "list_group_templates", "create_group_from_template",
@@ -152,6 +153,11 @@ final class McpToolTiers {
         // the sampled-audit count. No oversight write is ever a tool
         put(tiers, McpRoles.OVERSIGHT, "summarize_approvals", "list_autonomy_recommendations", "get_autonomy_state",
                 "count_pending_audit_samples");
+
+        // Held email (McpAdminTools): the held-mail endpoints of the channel store.
+        // Whether this caller reviews this integration is checked by the REST resource
+        // after this gate
+        put(tiers, McpRoles.HELD_MAIL, "list_held_email", "decide_held_email");
 
         // Team budget reads (McpTeamBudgetTools)
         put(tiers, McpRoles.BUDGET_READ, "read_team_budget", "list_team_budgets");

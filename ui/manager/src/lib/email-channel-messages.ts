@@ -6,6 +6,7 @@ import {
   EMAIL_MAX_AI_DISCLOSURE_CHARS,
   EMAIL_MAX_FROM_NAME_CHARS,
   EMAIL_MAX_OWNER_ADDRESSES,
+  EMAIL_MAX_REPLY_RECIPIENT_PATTERNS,
   EMAIL_MAX_REPLY_TEMPLATE_CHARS,
   EMAIL_MAX_TEMPLATE_CHARS,
   type EmailControlProblem,
@@ -149,6 +150,30 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
       });
     case "maxRepliesPerThreadPerHour":
       return t("emailChannel.problem.maxRepliesPerThreadPerHour", "The reply limit must be a whole number from 1 to 1000.");
+    case "replyAudienceNeedsAddressed":
+      return t(
+        "emailChannel.problem.replyAudienceNeedsAddressed",
+        "Replying to the thread needs Act on: only mail that addresses {{productName}} — it must not answer a whole thread it was only copied on.",
+      );
+    case "replyAllowedRecipientsRequired":
+      return t("emailChannel.problem.replyAllowedRecipientsRequired", "Name who may be copied on a reply, e.g. *@example.com: only those recipients are.");
+    case "replyAllowedRecipientsInvalid":
+      return t("emailChannel.problem.replyAllowedRecipientsInvalid", {
+        max: EMAIL_MAX_REPLY_RECIPIENT_PATTERNS,
+        defaultValue: "At most {{max}} entries, each user@domain, *@domain or *@*.domain (not *@*).",
+      });
+    case "listAddressesInvalid":
+      return t("emailChannel.problem.listAddressesInvalid", {
+        max: EMAIL_MAX_REPLY_RECIPIENT_PATTERNS,
+        defaultValue: "At most {{max}} entries, each user@domain, *@domain or *@*.domain.",
+      });
+    case "maxReplyRecipients":
+      return t("emailChannel.problem.maxReplyRecipients", "The copy limit must be a whole number from 1 to 50.");
+    case "replyAudienceIdentityMode":
+      return t(
+        "emailChannel.problem.replyAudienceIdentityMode",
+        "With replies to the thread, every conversation runs as the thread's own identity: set Identity back to one per sender.",
+      );
     case "aliasesTooMany":
       return t("emailChannel.problem.aliasesTooMany", {
         max: EMAIL_MAX_ALIASES,
@@ -204,6 +229,11 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.honorReplyTo",
         "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
       );
+    case "email.reply-audience-thread":
+      return t(
+        "emailChannel.warning.replyAudienceThread",
+        "Saved. Replies are copied to the thread's allowed recipients: whatever the agent looks up reaches them too, and this integration keeps no long-term memory per person.",
+      );
     case "email.allowlist-emptied":
       return t(
         "emailChannel.warning.allowlistEmptied",
@@ -219,10 +249,20 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.approvalPolicyNone",
         "Saved, but a target whose agent can act has no approval policy: mail runs its tools under the agent's own tool approvals only. Consider \"Approve every action\".",
       );
+    case "email.reply-review-no-internal-domains":
+      return t(
+        "emailChannel.warning.replyReviewNoInternalDomains",
+        "Saved. Reply review is set to external replies, but no internal domain is listed: every reply waits for review.",
+      );
     case "email.rule-calls-refused":
       return t(
         "emailChannel.warning.ruleCallsRefused",
         "Saved. A target with an approval policy has rule-driven HTTP or MCP calls: a mail turn refuses them unless Read-only tools names them.",
+      );
+    case "email.anonymous-tools":
+      return t(
+        "emailChannel.warning.anonymousTools",
+        "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools.",
       );
     case "email.read-only-everything":
       return t(

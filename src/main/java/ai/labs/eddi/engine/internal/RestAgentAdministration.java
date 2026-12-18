@@ -440,6 +440,11 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             try {
                 Status outcome = checkDeploymentStatus(environment, agentId, version);
                 boolean deployedNow = EnumSet.of(NOT_FOUND, ERROR).contains(outcome);
+                // Read before this deploy records anything: a production version the
+                // deployment store already lists as deployed was live for users, and this
+                // node merely had not loaded it, so it is no change on the agent's chart.
+                boolean markerWorthy = deployedNow && environment == Deployment.Environment.production
+                        && !recordedDeployed(environment, agentId, version);
                 if (deployedNow) {
                     var reported = new AtomicReference<Status>();
                     agentFactory.deployAgent(environment, agentId, version, status -> {
@@ -461,17 +466,26 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                     // regardless told every waiter the agent was up and re-enabled its
                     // schedules, which then failed on every fire.
                     outcome = reported.get() != null ? reported.get() : checkDeploymentStatus(environment, agentId, version);
+                } else if (outcome == READY && Boolean.TRUE.equals(autoDeploy)) {
+                    // Already served on this node, by a deploy with autoDeploy=false or by
+                    // a conversation that needed this version. Nothing recorded it then,
+                    // and "deployed again after a restart" is what autoDeploy=true promises:
+                    // without the record the agent is gone after the next restart and no
+                    // other node deploys it. The write is an upsert, so repeating it is safe.
+                    deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentInfo.DeploymentStatus.deployed);
                 }
 
                 if (outcome == READY) {
                     deploymentListener.onDeploymentEvent(new DeploymentEvent(agentId, version, environment, READY));
-                    if (deployedNow && healthMarkers != null && healthMarkers.isResolvable()) {
-                        // A change marker for Agent Health charts; a redeploy of an agent that
-                        // was already READY changed nothing and records nothing.
+                    if (markerWorthy && healthMarkers != null && healthMarkers.isResolvable()) {
+                        // A change marker for Agent Health charts, for production only: an
+                        // agent-test run deploys to test on every node after every restart.
+                        // A redeploy of an agent that was already READY, or already recorded
+                        // deployed, changed nothing and records nothing.
                         healthMarkers.get().deployed(agentId, version, environment.toString());
                     }
                     // Lifecycle hook: re-enable the schedules the undeploy switched off.
-                    enableSchedulesForAgent(agentId);
+                    enableSchedulesForAgent(environment, agentId);
                 } else if (outcome != IN_PROGRESS) {
                     log.warnf("Deployment of agent %s v%s finished %s — not announcing READY and leaving its schedules as they are",
                             sanitize(agentId), version, outcome);
@@ -961,7 +975,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 // Lifecycle hook: auto-disable the agent's schedules once no version of
                 // it is left to run them — see undeployAgent.
                 if (disableSchedules) {
-                    disableSchedulesForAgent(agentId);
+                    disableSchedulesForAgent(environment, agentId);
                 }
             } catch (Exception e) {
                 log.error(e.getLocalizedMessage(), e);
@@ -1157,12 +1171,19 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      * used to re-enable every disabled schedule of the agent on every deploy,
      * including a no-op redeploy, so a schedule a user had deliberately switched
      * off (or one disabled because its creator lost access) came back on its own.
+     * <p>
+     * Only the schedules that fire in {@code environment}: a deploy to {@code test}
+     * says nothing about whether {@code production} can run its schedules again.
+     * And never a one-shot that has already fired: it finished while the agent was
+     * away and kept the undeploy's reason, so re-arming it would run it a second
+     * time.
      */
-    private void enableSchedulesForAgent(String agentId) {
+    private void enableSchedulesForAgent(Deployment.Environment environment, String agentId) {
         try {
             var schedules = scheduleStore.readSchedulesByAgentId(agentId);
             for (var schedule : schedules) {
-                if (!schedule.isEnabled() && ScheduleConfiguration.DISABLED_BY_UNDEPLOY.equals(schedule.getDisabledReason())) {
+                if (!schedule.isEnabled() && ScheduleConfiguration.DISABLED_BY_UNDEPLOY.equals(schedule.getDisabledReason())
+                        && firesIn(schedule, environment) && !isSpentOneShot(schedule)) {
                     var nextFire = schedule.getNextFire() != null ? schedule.getNextFire() : Instant.now();
                     scheduleStore.setScheduleEnabled(schedule.getId(), true, nextFire);
                     log.infof("[SCHEDULE] Auto-enabled schedule '%s' (id=%s) on Agent %s deploy", sanitize(schedule.getName()),
@@ -1182,12 +1203,15 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      * the agent is away is re-armed until it is back (SchedulePollerService).
      * Disabling one here and re-enabling it on redeploy used to fire it at once,
      * ahead of its due time.
+     * <p>
+     * Only the schedules that fire in {@code environment}, the one the agent just
+     * left: its schedules for an environment it is still deployed in keep running.
      */
-    private void disableSchedulesForAgent(String agentId) {
+    private void disableSchedulesForAgent(Deployment.Environment environment, String agentId) {
         try {
             var schedules = scheduleStore.readSchedulesByAgentId(agentId);
             for (var schedule : schedules) {
-                if (schedule.isEnabled() && !HitlSchedules.isHitlTimeout(schedule.getMetadata())) {
+                if (schedule.isEnabled() && !HitlSchedules.isHitlTimeout(schedule.getMetadata()) && firesIn(schedule, environment)) {
                     scheduleStore.setScheduleEnabled(schedule.getId(), false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
                     log.infof("[SCHEDULE] Auto-disabled schedule '%s' (id=%s) on Agent %s undeploy", sanitize(schedule.getName()),
                             sanitize(schedule.getId()), sanitize(agentId));
@@ -1196,5 +1220,19 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         } catch (Exception e) {
             log.warnf(e, "[SCHEDULE] Failed to auto-disable schedules for Agent %s (non-fatal)", sanitize(agentId));
         }
+    }
+
+    /** Whether the schedule fires in {@code environment} (none set: production). */
+    private static boolean firesIn(ScheduleConfiguration schedule, Deployment.Environment environment) {
+        return ScheduleConfiguration.resolveEnvironment(schedule.getEnvironment()) == environment;
+    }
+
+    /**
+     * A one-shot that has run: completing it cleared {@code nextFire} and left
+     * {@code lastFired}. A recurring schedule always has a next fire, and a
+     * schedule that never fired has no last one.
+     */
+    private static boolean isSpentOneShot(ScheduleConfiguration schedule) {
+        return schedule.getNextFire() == null && schedule.getLastFired() != null;
     }
 }

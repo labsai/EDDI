@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import io.quarkus.runtime.StartupEvent;
@@ -52,12 +53,20 @@ public class HealthRollupSchedule {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:HealthRollupSchedule.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         ensure();
     }
 
     /** Retries {@link #ensure} until one attempt has succeeded; then a no-op. */
     @Scheduled(every = "1m", delayed = "1m", identity = "health-rollup-schedule-reconcile", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void reconcile() {
+        OrgJobs.run("job:HealthRollupSchedule.reconcile", () -> reconcileBound());
+    }
+
+    private void reconcileBound() {
         if (!ensured) {
             ensure();
         }
@@ -99,6 +108,13 @@ public class HealthRollupSchedule {
                     schedule.setHeartbeatIntervalSeconds(seconds);
                     scheduleStore.updateSchedule(schedule.getId(), schedule);
                     LOGGER.infof("Updated the %s system schedule to every %ds", HealthSchedules.SCHEDULE_NAME, seconds);
+                }
+                if (!schedule.isEnabled() || schedule.getFireStatus() == ScheduleConfiguration.FireStatus.DEAD_LETTERED) {
+                    // Dead-lettered by an earlier version's retry ladder, or switched off:
+                    // nothing would roll up daily rows again until someone retried it by hand.
+                    scheduleStore.setScheduleEnabled(schedule.getId(), true, Instant.now().plusSeconds(Math.min(seconds, 60)));
+                    LOGGER.warnf("Re-armed the %s system schedule, which was %s", HealthSchedules.SCHEDULE_NAME,
+                            schedule.isEnabled() ? "dead-lettered" : "disabled");
                 }
                 ensured = true;
                 return;

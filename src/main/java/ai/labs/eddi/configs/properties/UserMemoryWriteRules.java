@@ -42,6 +42,11 @@ public final class UserMemoryWriteRules {
      * properties API).
      */
     public static final List<String> CATEGORIES = List.of("preference", "fact", "context", "legacy", "property");
+    /**
+     * Longest accepted {@code origin}, in characters: the width of the PostgreSQL
+     * {@code origin} column, so that both stores take the same values.
+     */
+    public static final int MAX_ORIGIN_LENGTH = 32;
 
     private static final Set<String> CATEGORY_SET = Set.copyOf(CATEGORIES);
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -81,7 +86,39 @@ public final class UserMemoryWriteRules {
         if (valueLength(entry.value()) > MAX_VALUE_CHARS) {
             return "value must not exceed " + MAX_VALUE_CHARS + " characters";
         }
+        if (entry.origin() != null && entry.origin().length() > MAX_ORIGIN_LENGTH) {
+            return "origin must not exceed " + MAX_ORIGIN_LENGTH + " characters";
+        }
         return null;
+    }
+
+    /**
+     * The origin an external write stores ({@link UserMemoryEntry#origin}). The
+     * taint is provenance, so the request body alone does not decide it:
+     * <ul>
+     * <li>a tainted request (a mail-started turn calling EDDI's API) stores its
+     * taint, whatever the body says;</li>
+     * <li>an administrator's untainted write stores the body's origin: a body that
+     * echoes what it read keeps the taint, one without it clears it;</li>
+     * <li>anyone else's untainted write keeps the origin of the entry it replaces
+     * (none for a new entry): an ordinary user can neither set the taint nor clear
+     * it by writing over the value.</li>
+     * </ul>
+     *
+     * @param writerTaint
+     *            the request's taint ({@code TurnOrigin.current()}), or null
+     * @param requested
+     *            the origin the body names, or null
+     * @param administrator
+     *            whether the caller holds {@code eddi-admin}
+     * @param replaced
+     *            the origin of the entry the write replaces, or null
+     */
+    public static String originOfWrite(String writerTaint, String requested, boolean administrator, String replaced) {
+        if (writerTaint != null) {
+            return writerTaint;
+        }
+        return administrator ? requested : replaced;
     }
 
     /**
@@ -107,7 +144,7 @@ public final class UserMemoryWriteRules {
                 statement.category() != null ? statement.category() : "fact", statement.visibility(), statement.sourceAgentId(),
                 statement.groupIds(), statement.sourceConversationId(), false, statement.accessCount(), statement.createdAt(),
                 statement.updatedAt(), UserMemoryEntry.Assessment.ACCEPTED, null, List.of(),
-                statement.lastWriterAgentId() != null ? statement.lastWriterAgentId() : statement.sourceAgentId());
+                statement.lastWriterAgentId() != null ? statement.lastWriterAgentId() : statement.sourceAgentId(), statement.origin());
     }
 
     private static int valueLength(Object value) {

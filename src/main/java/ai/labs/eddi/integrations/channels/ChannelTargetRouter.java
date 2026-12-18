@@ -748,6 +748,16 @@ public class ChannelTargetRouter {
     }
 
     /**
+     * Whether no new-style integration of {@code channelType} is configured at all,
+     * from the router's cached index: a caller that can only act through one checks
+     * this before reading anything else.
+     */
+    public boolean hasNoIntegrations(String channelType) {
+        refreshIfNeeded();
+        return integrationsOf(channelType).isEmpty();
+    }
+
+    /**
      * Every configured signing identity of a channel type: each new-style
      * integration's name with its secret, then each legacy connector's secret with
      * a {@code null} name. Used to find which app signed an event whose channel

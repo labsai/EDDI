@@ -213,7 +213,7 @@ class AgentTestServiceTest {
         doAnswer(i -> {
             bound.complete(OrgContext.current());
             return null;
-        }).when(runner).run(any(AgentTestRun.class), any(AgentTestSuite.class));
+        }).when(runner).run(any(AgentTestRun.class), any(AgentTestSuite.class), any(RunAuthority.class));
 
         OrgContext.callAs(OrgId.DEFAULT, () -> service.startRun(SUITE_ID, 3, AGENT_ID, 7, false));
 

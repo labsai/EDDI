@@ -531,6 +531,11 @@ class HealthLateWriteWindowTest {
         }
 
         @Override
+        public void rolledUpFrom(HealthDirtyDay entry, Instant rolledFrom) {
+            // This fake judges earliestPending on markedAt; nothing to move.
+        }
+
+        @Override
         public synchronized int defer(HealthDirtyDay entry, Instant now) {
             String key = entry.agentId() + "|" + entry.day();
             HealthDirtyDay current = entries.get(key);

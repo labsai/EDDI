@@ -5,12 +5,16 @@
 package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
+import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.mail.InboundMail;
 import ai.labs.eddi.engine.mail.MailAuthentication;
 import ai.labs.eddi.engine.mail.MailSendException;
@@ -64,6 +68,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -73,6 +78,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -104,6 +110,19 @@ class EmailConversationModeTest {
     List<byte[]> sentMime;
     AtomicInteger counter;
     Map<String, List<ConversationOutput>> outputs;
+    EmailReplySender replySender;
+    EmailIntegrationDirectory directory;
+
+    /**
+     * What the directory reads as the integration's current settings (the reply
+     * sender decides under them).
+     */
+    void currentSettings(Map<String, String> extra) {
+        var configuration = configuration(extra);
+        when(directory.find(INTEGRATION))
+                .thenReturn(
+                        Optional.of(new EmailIntegration(INTEGRATION, configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+    }
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -164,24 +183,26 @@ class EmailConversationModeTest {
                 return "250 ok";
             }
         };
-        EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
-        var configuration = configuration(Map.of());
-        when(directory.find(INTEGRATION))
-                .thenReturn(
-                        Optional.of(new EmailIntegration(INTEGRATION, configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
-        processor = processor(new EmailReplySender(ledger, suppressions, directory, conversations, transport,
+        directory = mock(EmailIntegrationDirectory.class);
+        currentSettings(Map.of());
+        replySender = new EmailReplySender(ledger, suppressions, directory, conversations, transport,
                 new EmailReplyComposer(new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build())),
                 mock(EmailOwnerNotifier.class), mock(Instance.class), mock(GdprPseudonymizer.class), new SimpleMeterRegistry(), Runnable::run,
-                Duration.ofDays(30), 3, Duration.ofMinutes(1)));
+                Duration.ofDays(30), 3, Duration.ofMinutes(1));
+        processor = processor(replySender);
     }
 
     /**
      * The processor as CDI builds it: every collaborator through the constructor.
      */
-    @SuppressWarnings("unchecked")
     EmailInboundProcessor processor(EmailReplySender replies) {
+        return processor(replies, mock(IGroupConversationService.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    EmailInboundProcessor processor(EmailReplySender replies, IGroupConversationService groups) {
         return new EmailInboundProcessor(ledger, stateStore, new MimeMessageParser(new HtmlToMarkdownConverter()), authenticator, conversations,
-                mock(IGroupConversationService.class), new EmailInboundProcessorTest.FakeUserConversations(),
+                groups, new EmailInboundProcessorTest.FakeUserConversations(),
                 new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build()), mock(Instance.class),
                 mock(EmailOwnerNotifier.class),
                 replies, mock(Instance.class), mock(GdprPseudonymizer.class), new SimpleMeterRegistry(), Duration.ofMinutes(30), Duration.ofDays(30));
@@ -307,9 +328,26 @@ class EmailConversationModeTest {
     }
 
     @Test
+    @DisplayName("an address that was sent only the pause notice may not continue the thread; one sent the continuation may")
+    void pauseNoticeDoesNotAuthorize() {
+        Instant start = Instant.now().minus(Duration.ofDays(1));
+        ledger.put(new LedgerEntry("first", INTEGRATION, Kind.TRIGGER, Direction.IN, "<first@supplier.com>", "conv-pause", "imap:INBOX:1:0",
+                "in:first", ALICE, State.DONE, 1, null, null, null, null, start, start, start.plus(Duration.ofDays(30))));
+        ledger.put(new LedgerEntry("notice", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.n@contoso.com>", "conv-pause", "first|pause|p-1",
+                "reply:notice", "carol@supplier.com", State.SENT, 1, start, null, null, null, start, start, start.plus(Duration.ofDays(30))));
+        ledger.put(new LedgerEntry("resume", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.r@contoso.com>", "conv-pause", "first|resume|d-1",
+                "reply:resume", "dave@supplier.com", State.SENT, 1, start, null, null, null, start, start, start.plus(Duration.ofDays(30))));
+        var any = context(Map.of("honorReplyTo", "true", "threadParticipants", "anyAuthenticatedParticipant")).settings();
+
+        assertFalse(processor.participantOf("conv-pause", any, "carol@supplier.com"), "the notice says the turn waits, nothing more");
+        assertTrue(processor.participantOf("conv-pause", any, "dave@supplier.com"), "sent the continuation");
+    }
+
+    @Test
     @DisplayName("anyAuthenticatedParticipant admits an address EDDI's reply went to (honorReplyTo), and still nobody else")
     void participants() throws Exception {
         Map<String, String> extra = Map.of("honorReplyTo", "true", "threadParticipants", "anyAuthenticatedParticipant");
+        currentSettings(extra);
         EmailTestMail first = EmailTestMail.mail().header("Reply-To: carol@supplier.com");
         processor.process(context(extra), first.polled(1), Instant.now());
         complete(0, "Noted.");
@@ -405,6 +443,65 @@ class EmailConversationModeTest {
 
         assertEquals(0.4, stateStore.read(INTEGRATION).orElseThrow().spentUsd(), 1e-9, "the turn's cost counts against the day");
         assertEquals(State.TURN_SUBMITTED, inbound(mail).state(), "the sweep rebuilds the reply");
+    }
+
+    /**
+     * o31-1: the pause notice used to come only from the pause-committed event,
+     * which fires once and swallows a store error; the row was then closed DONE,
+     * and the stranded sweep, which only looks at TURN_SUBMITTED rows, never
+     * rebuilt it.
+     */
+    @Test
+    @DisplayName("a paused turn writes its pause notice on completion; if that fails the row stays for the stranded sweep")
+    void pausedTurnNoticeOnCompletion() throws Exception {
+        EmailReplySender sender = mock(EmailReplySender.class);
+        when(sender.ensureFor(any(), any(), any(), any())).thenThrow(new IllegalStateException("store failover")).thenReturn(true);
+        processor = processor(sender);
+        EmailTestMail first = EmailTestMail.mail();
+        processor.process(context(Map.of()), first.polled(1), Instant.now());
+
+        var paused = new SimpleConversationMemorySnapshot();
+        paused.setConversationState(ConversationState.AWAITING_HUMAN);
+        handlers.get(0).onComplete(paused);
+
+        assertEquals(State.TURN_SUBMITTED, inbound(first).state(), "the stranded sweep rebuilds the notice");
+        verify(sender, never()).onTurnCompleted(any(), any(), any(), any(), any(), any());
+
+        EmailTestMail second = EmailTestMail.mail();
+        processor.process(context(Map.of()), second.polled(2), Instant.now());
+        handlers.get(1).onComplete(paused);
+
+        assertEquals(State.DONE, inbound(second).state());
+        verify(sender, times(2)).ensureFor(any(), any(), eq(paused), any());
+    }
+
+    @Test
+    @DisplayName("a turn that ran to its end with nothing to send answered nothing: its row is no contact for firstContact")
+    void silentTurnIsNoContact() throws Exception {
+        EmailTestMail mail = EmailTestMail.mail();
+        assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+        // Neither CONVERSATION_START nor the turn said anything.
+        outputs.get(sayConversations.get(0)).clear();
+
+        complete(0, "");
+
+        assertTrue(sent.isEmpty());
+        LedgerEntry row = inbound(mail);
+        assertEquals(State.DONE, row.state());
+        assertEquals(EmailApprovalNotes.NO_REPLY, row.lastError());
+        assertTrue(EmailApprovalNotes.NOT_A_CONTACT.contains(row.lastError()), "no answer reached the sender");
+    }
+
+    @Test
+    @DisplayName("a turn whose reply is queued is an answered contact")
+    void answeredTurnIsContact() throws Exception {
+        EmailTestMail mail = EmailTestMail.mail();
+        assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+
+        complete(0, "Your order ships tomorrow.");
+
+        assertEquals(1, sent.size());
+        assertNull(inbound(mail).lastError());
     }
 
     @Test
@@ -504,5 +601,76 @@ class EmailConversationModeTest {
                 + "\r\n")
                 .getBytes(StandardCharsets.US_ASCII);
         return new EmailTestMail.Polled(uid, raw, messageId, Instant.now(), false);
+    }
+
+    /** A mail's row as the processor leaves it while the turn runs. */
+    private LedgerEntry submittedRow(String id, String conversationId) {
+        Instant at = Instant.now();
+        var row = new LedgerEntry(id, INTEGRATION, Kind.TRIGGER, Direction.IN, "<" + id + "@supplier.com>", conversationId, "imap:INBOX:1:1",
+                "in:" + id, ALICE, State.TURN_SUBMITTED, 1, at.plusSeconds(1800), null, null, null, at, at, at.plus(Duration.ofDays(30)));
+        ledger.put(row);
+        return row;
+    }
+
+    private static SimpleConversationMemorySnapshot paused() {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        return snapshot;
+    }
+
+    @Test
+    @DisplayName("a paused turn whose reviewed reply was queued while its row was being closed ends an answered contact, not awaiting_human")
+    void reviewApprovedWhileClosingIsContact() {
+        EmailReplySender replies = mock(EmailReplySender.class);
+        // Not yet when the callback looks; queued by the time its note is written.
+        when(replies.answered(any(), any(), any())).thenReturn(false, true);
+        LedgerEntry row = submittedRow("race", "conv-race");
+
+        processor(replies).completed(context(Map.of()), row, "conv-race", paused(), 0.0, false);
+
+        LedgerEntry closed = ledger.findById("race").orElseThrow();
+        assertEquals(State.DONE, closed.state());
+        assertNull(closed.lastError(), "the reply is on its way: a contact");
+    }
+
+    @Test
+    @DisplayName("the note a finished turn closes its row with")
+    void completionNotes() {
+        assertEquals("awaiting_human", EmailInboundProcessor.completionNote(false, ConversationState.AWAITING_HUMAN, false, true));
+        assertNull(EmailInboundProcessor.completionNote(false, ConversationState.AWAITING_HUMAN, true, true), "its reviewed reply is queued");
+        assertEquals("awaiting_human", EmailInboundProcessor.completionNote(false, ConversationState.AWAITING_HUMAN, true, false),
+                "trigger mode: a paused turn is no contact");
+        assertEquals(EmailApprovalNotes.NO_REPLY, EmailInboundProcessor.completionNote(false, ConversationState.READY, false, true));
+        assertNull(EmailInboundProcessor.completionNote(false, ConversationState.READY, false, false), "trigger mode: a turn that ran");
+        assertEquals("turn_failed", EmailInboundProcessor.completionNote(false, ConversationState.ERROR, true, true));
+        assertEquals("turn_skipped", EmailInboundProcessor.completionNote(true, ConversationState.READY, true, true));
+    }
+
+    @Test
+    @DisplayName("a GROUP target under reply review: the row notes that no reply was sent, also when the discussion ended before the row closed")
+    void groupUnderReviewNotedWhateverTheOrder() throws Exception {
+        var group = EmailInboundProcessorTest.target("team", "group-1");
+        group.setType(ChannelTarget.TargetType.GROUP);
+        Map<String, String> pc = new HashMap<>(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"));
+        var configuration = EmailInboundProcessorTest.integration(pc, group);
+        configuration.setEmailControl(new EmailControl(null, EmailControl.ReplyReview.ALWAYS, null));
+        var ctx = new IntegrationContext(INTEGRATION, configuration, EmailChannelSettings.from(configuration), Set.of());
+        IGroupConversationService groups = mock(IGroupConversationService.class);
+        when(groups.startAndDiscussAsync(anyString(), anyString(), anyString(), any())).thenAnswer(invocation -> {
+            // The discussion ends before startAndDiscussAsync returns.
+            IGroupConversationService.GroupDiscussionEventListener listener = invocation.getArgument(3);
+            listener.onGroupComplete(new GroupConversationEventSink.GroupCompleteEvent(GroupConversation.GroupConversationState.COMPLETED,
+                    "The group's answer."));
+            var discussion = new GroupConversation();
+            discussion.setId("gc-1");
+            return discussion;
+        });
+        EmailTestMail mail = EmailTestMail.mail();
+
+        processor(replySender, groups).process(ctx, mail.polled(1), Instant.now());
+
+        assertTrue(sent.isEmpty(), "no synthesis is sent");
+        assertEquals(EmailApprovalNotes.REPLY_REVIEW_UNSUPPORTED, inbound(mail).lastError());
+        assertTrue(EmailApprovalNotes.NOT_A_CONTACT.contains(inbound(mail).lastError()));
     }
 }

@@ -5,7 +5,9 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.org.OrgPropagation;
@@ -1070,6 +1072,14 @@ public class SchedulePollerService {
             rearmHitlTimeout(schedule);
             return;
         }
+        if (AuditCheckpointSchedules.isServerOwned(schedule)) {
+            rearmAuditCheckpoint(schedule);
+            return;
+        }
+        if (HealthSchedules.isRollup(schedule.getMetadata())) {
+            rearmHealthRollup(schedule);
+            return;
+        }
         int newFailCount = schedule.getFailCount() + 1;
         if (newFailCount >= maxRetries) {
             // Dead-letter
@@ -1109,6 +1119,41 @@ public class SchedulePollerService {
         fireFailedCounter.increment();
         LOGGER.warnf("[SCHEDULE] HITL approval timeout '%s' (id=%s) could not be applied yet — re-armed for %s",
                 schedule.getName(), schedule.getId(), retryAt);
+    }
+
+    /**
+     * A lapsed claim or failed fire of the audit checkpoint heartbeat goes back to
+     * PENDING at a fixed interval and is never dead-lettered, whatever the
+     * {@code max-retries} count says. A run that ignored the watchdog interrupt
+     * reports nothing, and each lapse would otherwise count toward the dead letter:
+     * the heartbeat would stop for good, with nobody told, and entries would go
+     * uncovered until someone re-enabled it ({@link AuditCheckpointSchedules}).
+     */
+    private void rearmAuditCheckpoint(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+        Instant retryAt = Instant.now().plusSeconds(Math.max(1L, (long) backoffBaseSeconds));
+        scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
+        fireFailedCounter.increment();
+        LOGGER.warnf("[SCHEDULE] Audit checkpoint heartbeat (id=%s) did not report an outcome — re-armed for %s, never dead-lettered",
+                schedule.getId(), retryAt);
+    }
+
+    /**
+     * A failed Agent Health rollup pass is re-armed at its next heartbeat, not
+     * retried toward a dead letter. Its failures are the queue's, not the
+     * schedule's (a health store briefly unavailable, a pass past the fire
+     * timeout), and every pass starts again from the queue; dead-lettering it after
+     * five in a row stopped all daily rows until an administrator retried the
+     * system schedule by hand, restarts included. Every attempt stays visible as a
+     * FAILED fire log.
+     */
+    private void rearmHealthRollup(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+        long seconds = schedule.getHeartbeatIntervalSeconds() != null && schedule.getHeartbeatIntervalSeconds() > 0
+                ? schedule.getHeartbeatIntervalSeconds()
+                : 300L;
+        Instant retryAt = Instant.now().plusSeconds(seconds);
+        scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
+        fireFailedCounter.increment();
+        LOGGER.warnf("[SCHEDULE] Agent Health rollup pass failed (schedule %s) — re-armed for %s", schedule.getId(), retryAt);
     }
 
     private ZoneId resolveTimeZone(String timeZone) {

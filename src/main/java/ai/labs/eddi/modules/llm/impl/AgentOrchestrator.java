@@ -25,8 +25,11 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.EgressGate;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -35,6 +38,8 @@ import ai.labs.eddi.engine.memory.MemorySnapshotService;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
@@ -46,6 +51,8 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.modules.llm.guardrails.ToolResultGuardrail;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
+import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
+import ai.labs.eddi.modules.llm.tools.impl.DiscoverToolsTool;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
@@ -77,6 +84,7 @@ import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * Executes the tool-calling agent loop against a ChatModel.
@@ -313,6 +321,32 @@ class AgentOrchestrator implements IAgentOrchestrator {
     volatile DocumentSettings documentSettings;
 
     /**
+     * The one rule for files leaving the deployment (A2A peers' {@code files}).
+     * Field-injected for the same reason as the stores above; null under direct
+     * construction, where no A2A tool takes files.
+     */
+    @Inject
+    volatile EgressGate egressGate;
+
+    /**
+     * The structure of stored PDFs, for {@code describeDocument} and
+     * {@code readDocumentUnit} ({@link DocumentToolsProvider}). Field-injected for
+     * the same reason as the stores above; null under direct construction, where
+     * the document tools are never assembled.
+     */
+    @Inject
+    volatile DocumentStructureService documentStructureService;
+
+    /**
+     * The personal document library, for the library tools
+     * ({@link LibraryToolsProvider}). Field-injected for the same reason as the
+     * stores above; null under direct construction, where the library tools are
+     * never assembled.
+     */
+    @Inject
+    volatile DocumentLibraryService documentLibraryService;
+
+    /**
      * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
      * so a share is capped at it; non-positive means no cap, as for the turn. The
      * initializer is the built-in default for direct construction, where nothing
@@ -388,6 +422,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile StandaloneDynamicAgents standaloneDynamicAgents;
+
+    /**
+     * Lets {@code create_sub_agent} refuse up front what the LLM store would refuse
+     * from the turn's caller. Field-injected for the same reason as the fields
+     * above; null under direct construction, where nothing is refused.
+     */
+    @Inject
+    volatile LlmProviderAuthorPolicy llmProviderAuthorPolicy;
 
     /**
      * Re-applies a task's input guardrails to the earlier turns the recall tool
@@ -763,8 +805,11 @@ class AgentOrchestrator implements IAgentOrchestrator {
             requestBuilder.maxOutputTokens(maxOutputTokens);
         }
         ChatRequest request = requestBuilder.build();
+        // The turn's cancel flag: a cancelled turn starts no further re-ask attempt and
+        // waits out no backoff.
+        BooleanSupplier cancelled = memory != null ? memory::isCancelled : null;
         ChatResponse response = AgentExecutionHelper.executeWithRetry(() -> toolChoiceGuard.chat(chatModel, request), task,
-                "Agent final-answer re-ask");
+                "Agent final-answer re-ask", new long[1], null, cancelled);
         // A tool request is never executed here (that is the point): an answer that
         // asks for one is simply an unusable reply.
         AiMessage answer = response.aiMessage();
@@ -942,7 +987,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // Phase 1 — the object-producing sources, in the order collectAllBuiltInTools
         // adds its share of them: the nine plain beans, then user memory and
         // conversation recall, then the dynamic-agent block, then the group-task,
-        // team-handoff and artifact sources, then readAttachment (the optional
+        // team-handoff and artifact sources, then the document tools, the library tools
+        // and readAttachment
+        // (the optional
         // agent-ops provider is appended after it). That late position is why
         // AttachmentToolsProvider exists separately from ContextualToolsProvider. Every
         // one is a provider now, so a single
@@ -952,7 +999,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
                 new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
-                new AttachmentToolsProvider(contextual)));
+                documentToolsProvider(), libraryToolsProvider(), new AttachmentToolsProvider(contextual)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);
         }
@@ -1004,14 +1051,51 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // reply tool alike, so the live loop and the resume classify with the same
         // rules.
         var mandatoryRules = merger.mandatoryApprovalRules();
+        Set<String> ceiling = TurnToolCeiling.current();
         if (externalLazy) {
-            return withAnswerTool(LazyToolCatalog.complete(assembled, phaseOneNames, lazyBuiltins, task).withMandatoryApprovalRules(mandatoryRules),
+            return withAnswerTool(withinToolCeiling(
+                    LazyToolCatalog.complete(assembled, phaseOneNames, lazyBuiltins, task).withMandatoryApprovalRules(mandatoryRules), ceiling),
                     task);
         }
         var setup = new ToolSetup(new ArrayList<>(assembled.specs()), new HashMap<>(assembled.executors()),
                 new HashMap<>(assembled.toolSources()), builtInSpecs, assembled.toolCanonicalNames(),
                 assembled.toolEndpoints(), assembled.toolRequestResolvers(), null, mandatoryRules);
-        return withAnswerTool(setup, task);
+        return withAnswerTool(withinToolCeiling(setup, ceiling), task);
+    }
+
+    /**
+     * The setup under an email sender role's tool ceiling (email plan v3 §9): the
+     * model is offered only the tools the ceiling permits, so it never plans around
+     * a tool that would be refused. {@code ToolExecutionService} still refuses at
+     * run time; this only hides. LAZY loading is switched off under a ceiling: the
+     * {@code discover_tools} meta-tool is dropped and the permitted tools are
+     * offered directly (a role's list is short), so the meta-tool needs no
+     * exemption from the ceiling and cannot advertise hidden tools.
+     */
+    static ToolSetup withinToolCeiling(ToolSetup setup, Set<String> ceiling) {
+        if (ceiling == null || setup == null) {
+            return setup;
+        }
+        List<ToolSpecification> specs = new ArrayList<>();
+        for (ToolSpecification spec : setup.toolSpecs()) {
+            if (!DiscoverToolsTool.NAME.equals(spec.name()) && TurnToolCeiling.permits(ceiling, spec.name())) {
+                specs.add(spec);
+            }
+        }
+        Set<String> kept = new HashSet<>();
+        specs.forEach(spec -> kept.add(spec.name()));
+        Map<String, ToolExecutor> executors = copyOf(setup.toolExecutors());
+        executors.keySet().retainAll(kept);
+        Map<String, String> sources = copyOf(setup.toolSources());
+        sources.keySet().retainAll(kept);
+        Map<String, String> canonicalNames = copyOf(setup.toolCanonicalNames());
+        canonicalNames.keySet().retainAll(kept);
+        Map<String, String> endpoints = copyOf(setup.toolEndpoints());
+        endpoints.keySet().retainAll(kept);
+        Map<String, ToolRequestResolver> resolvers = copyOf(setup.toolRequestResolvers());
+        resolvers.keySet().retainAll(kept);
+        return new ToolSetup(specs, executors, sources, List.of(), canonicalNames, endpoints, resolvers, setup.answerTool(),
+                setup.mandatoryApprovalRules());
     }
 
     /**
@@ -1087,12 +1171,12 @@ class AgentOrchestrator implements IAgentOrchestrator {
 
     /**
      * A2A tool discovery, extracted to {@link A2AToolsProvider} (R2 step 2).
-     * Constructed per call for symmetry with the other per-call providers; its one
-     * dependency is constructor-injected, so this could be hoisted if it ever
-     * mattered.
+     * Constructed per call, and it must stay so: it remembers which of this turn's
+     * tools take files, so its mandatory-approval rules answer for exactly the
+     * tools it offered.
      */
     private A2AToolsProvider a2aToolsProvider() {
-        return new A2AToolsProvider(a2aToolProviderManager);
+        return new A2AToolsProvider(a2aToolProviderManager, egressGate);
     }
 
     /** @see ToolLoopRunner#executeWithTools */
@@ -1222,7 +1306,10 @@ class AgentOrchestrator implements IAgentOrchestrator {
             // it is part of attachment support, added here and in
             // collectAllBuiltInTools whenever the conversation actually has files.
             // See the note there for why neither the switch nor the whitelist gates
-            // it.
+            // it. The document tools are part of the same support and come just
+            // before it, as in buildToolSetup.
+            documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
+            libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
             addReadAttachmentToolIfEnabled(tools, memory);
             return tools;
         }
@@ -1309,6 +1396,11 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // 6.2.0, so every whitelist written before then omits it by construction;
         // honouring that omission would leave attachment recall broken for every
         // existing whitelisted agent.
+        //
+        // The document tools (documents.structure) are part of the same support and
+        // come just before it, as in buildToolSetup, and so do the library tools.
+        documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
+        libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
         addReadAttachmentToolIfEnabled(tools, memory);
 
         return tools;
@@ -1369,6 +1461,23 @@ class AgentOrchestrator implements IAgentOrchestrator {
         return new ContextualToolsProvider(userMemoryStore, attachmentStore, attachmentTextExtractor, liveDiscussionRegistry, guardrailService);
     }
 
+    /**
+     * {@code describeDocument} / {@code readDocumentUnit}. Constructed per call for
+     * the same reason as {@link #contextualToolsProvider()}: its collaborators are
+     * field-injected.
+     */
+    private DocumentToolsProvider documentToolsProvider() {
+        return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings);
+    }
+
+    /**
+     * The library tools ({@code documents.library.enabled} and a verified user).
+     * Constructed per call for the same reason as {@link #documentToolsProvider()}.
+     */
+    private LibraryToolsProvider libraryToolsProvider() {
+        return new LibraryToolsProvider(attachmentStore, documentLibraryService, documentSettings);
+    }
+
     // Kept as declared delegators (not inlined) — each has two call sites in
     // collectAllBuiltInTools' whitelist/no-whitelist branches. Logic extracted to
     // ContextualToolsProvider (R2 step 2).
@@ -1407,9 +1516,54 @@ class AgentOrchestrator implements IAgentOrchestrator {
                         : null,
                 new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn))
                 .withDescriptorStore(documentDescriptorStore)
-                .withChangeContext(configChangeContext);
+                .withChangeContext(configChangeContext)
+                .withAuthoringCheck(subAgentAuthoringCheck(llmProviderAuthorPolicy, identityContext));
         provider.standaloneAgents = standaloneDynamicAgents;
         return provider;
+    }
+
+    /**
+     * The author check {@code create_sub_agent} applies before setup, or
+     * {@code null} without a policy. Asked when the tool runs, as the identity
+     * whose token {@code LoopbackCallerAuthFilter} would forward to the LLM store
+     * then — on a replayed approved call, the approver.
+     */
+    static CreateSubAgentTool.AuthoringCheck subAgentAuthoringCheck(LlmProviderAuthorPolicy policy, CallerIdentityContext identityContext) {
+        if (policy == null) {
+            return null;
+        }
+        return new CreateSubAgentTool.AuthoringCheck() {
+            @Override
+            public boolean refusesProvider(String provider) {
+                return policy.refusesNewProvider(provider, forwardedCallerIsAdmin(identityContext));
+            }
+
+            @Override
+            public boolean refusesContentLogging() {
+                return policy.refusesNewContentLogging(forwardedCallerIsAdmin(identityContext));
+            }
+        };
+    }
+
+    /**
+     * Whether the credential a loopback write would carry now is an
+     * administrator's: the bound caller's when it has a token, else the current
+     * request's, as {@code LoopbackCallerAuthFilter} picks it.
+     */
+    static boolean forwardedCallerIsAdmin(CallerIdentityContext identityContext) {
+        if (identityContext == null) {
+            return false;
+        }
+        try {
+            CallerIdentity bound = identityContext.current();
+            if (bound != null && bound.hasToken()) {
+                return bound.admin();
+            }
+            CallerIdentity captured = identityContext.capture();
+            return captured != null && captured.hasToken() && captured.admin();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     // Kept as declared delegators (not inlined) since tests reference them by

@@ -74,7 +74,8 @@ class OrgEntryPointBindingTest {
      * The platform-plane entry points. Adding one here is a decision: the class
      * then runs without an org binding.
      */
-    private static final List<String> PLATFORM_PLANE = List.of("McpDocResources", "McpDocTools", "McpVersionTools", "RestBuildInfo",
+    private static final List<String> PLATFORM_PLANE = List.of("McpDocResources", "McpDocTools", "McpVersionTools", "RestAuditCheckpoints",
+            "RestBuildInfo",
             "RestClusterAdmin", "RestCoordinatorAdmin", "RestDocs", "RestTenantQuota", "RestUpdateCheck");
 
     private record Source(String name, String text) {
@@ -213,10 +214,11 @@ class OrgEntryPointBindingTest {
                 }
             }
         }
-        // the counts as of package 5b: a pattern that stops seeing some of them fails
+        // the counts after the merge with main: a pattern that stops seeing some of
+        // them fails
         // here
-        assertTrue(scheduled >= 23, "the scan found only " + scheduled + " @Scheduled methods; the pattern is probably broken");
-        assertTrue(startup >= 27, "the scan found only " + startup + " StartupEvent observers; the pattern is probably broken");
+        assertTrue(scheduled >= 32, "the scan found only " + scheduled + " @Scheduled methods; the pattern is probably broken");
+        assertTrue(startup >= 37, "the scan found only " + startup + " StartupEvent observers; the pattern is probably broken");
         assertTrue(unbound.isEmpty(), "Start each @Scheduled method and StartupEvent observer with OrgJobs.run(\"job:…\" or "
                 + "\"startup:…\", …): a background thread has no request to bind an org from (plan §7.4): " + unbound);
     }

@@ -138,8 +138,9 @@ public class WebScraperTool {
      * candidate, which makes them quadratic in it.
      */
     private static final Pattern POSITIONAL_PSEUDO = Pattern
-            .compile("(?i):(nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-of-type|last-of-type|only-of-type|only-child|eq|lt|gt)"
-                    + "(?![\\w-])");
+            .compile(
+                    "(?i):(nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-of-type|last-of-type|only-of-type|only-child|first-child|last-child|eq|lt|gt)"
+                            + "(?![\\w-])");
 
     /**
      * Ceiling on {@link #siblingScanWork} for a selector with a positional pseudo:
@@ -149,6 +150,43 @@ public class WebScraperTool {
      * above.
      */
     static final long MAX_POSITIONAL_SCAN_WORK = 50_000_000L;
+
+    /**
+     * Ceiling on {@link #hasScanWork} times the number of {@code :has()} in the
+     * selector: about a second and a half of subtree walking (measured at roughly
+     * 30 ns a pair). A long article is a few hundred thousand pairs and a large
+     * shop page a few million; five megabytes of elements nested as deep as jsoup
+     * keeps them (about 510 levels) is 500 million, which one {@code :has()} walks
+     * for some fifteen seconds on a parser worker no timeout can stop.
+     */
+    static final long MAX_HAS_SCAN_WORK = 50_000_000L;
+
+    /**
+     * Ceiling on {@link #hasTextWork} times the number of {@code :containsOwn()}
+     * and {@code :containsWholeOwnText()} in a selector that has a {@code :has()}:
+     * those predicates copy an element's own text, and {@code :has()} repeats them
+     * for every ancestor's walk. A few characters of copying a nanosecond or two
+     * each, so about a second; an ordinary page is a few million.
+     */
+    static final long MAX_HAS_TEXT_WORK = 400_000_000L;
+
+    /**
+     * Marks a page refused by the {@link #MAX_HAS_SCAN_WORK} check; compared by
+     * identity.
+     */
+    private static final Elements TOO_DEEP_FOR_HAS = new Elements();
+
+    /** The predicates that copy an element's own text. */
+    private static final Pattern OWN_TEXT_PREDICATE = Pattern.compile(":(containsOwn|containsWholeOwnText)(?![\\w-])");
+
+    /**
+     * What may not stand inside the argument of {@code :has()} besides a positional
+     * pseudo: another {@code :has()}, or a pseudo that walks a subtree's text.
+     * Matched in the selector's syntax only (see {@link #syntaxOf}); the names are
+     * case-sensitive, as jsoup's are.
+     */
+    private static final Pattern SUBTREE_WALK_IN_HAS = Pattern
+            .compile(":(has\\(|contains(?![\\w-])|containsWholeText(?![\\w-])|containsData(?![\\w-]))");
 
     private final OutboundHttp http;
     private final HtmlToMarkdownConverter htmlToMarkdownConverter;
@@ -301,10 +339,22 @@ public class WebScraperTool {
 
             FetchedPage page = fetchUrl(url);
             boolean positional = usesPositionalPseudo(cssSelector);
+            int hasCount = countHas(cssSelector);
+            int ownTextPredicates = hasCount > 0 ? countOwnTextPredicates(cssSelector) : 0;
             Elements elements = parseBounded(() -> {
                 Document doc = Jsoup.parse(page.html(), page.baseUri());
+                if (hasCount > 0 && hasCount * hasScanWork(doc) > MAX_HAS_SCAN_WORK) {
+                    return TOO_DEEP_FOR_HAS;
+                }
+                if (hasCount > 0 && ownTextPredicates > 0 && ownTextPredicates * hasTextWork(doc) > MAX_HAS_TEXT_WORK) {
+                    return TOO_DEEP_FOR_HAS;
+                }
                 return positional && siblingScanWork(doc) > MAX_POSITIONAL_SCAN_WORK ? null : doc.select(cssSelector);
             });
+            if (elements == TOO_DEEP_FOR_HAS) {
+                return "Error: this page is too large and too deeply nested for :has(). Select the inner element directly "
+                        + "(e.g. 'td.price' instead of 'tr:has(td.price)') or select by tag, class or attribute.";
+            }
             if (elements == null) {
                 return "Error: this page is too wide for positional selectors (:eq, :lt, :gt, :nth-*, :*-of-type, :only-child). "
                         + "Select by tag, class or attribute instead.";
@@ -371,6 +421,74 @@ public class WebScraperTool {
             }
         }
         return work;
+    }
+
+    /**
+     * What one {@code :has()} costs on {@code doc}: the number of (element,
+     * descendant node) pairs, which is the sum over every node of its depth. jsoup
+     * evaluates {@code :has} by walking the candidate's whole subtree and testing
+     * the argument on each descendant, and keeps nothing between candidates. One
+     * linear pass, stopped once it is past the ceiling; package-private for tests.
+     */
+    static long hasScanWork(Document doc) {
+        long[] work = {0};
+        NodeTraversor.filter(new NodeFilter() {
+            @Override
+            public FilterResult head(Node node, int depth) {
+                // Every node counts, comments and text included: :has() walks them all.
+                work[0] += depth;
+                return work[0] > MAX_HAS_SCAN_WORK ? FilterResult.STOP : FilterResult.CONTINUE;
+            }
+
+            @Override
+            public FilterResult tail(Node node, int depth) {
+                return FilterResult.CONTINUE;
+            }
+        }, doc);
+        return work[0];
+    }
+
+    /**
+     * What the own-text predicates cost under one {@code :has()} on {@code doc}:
+     * for each text node, its length once for every ancestor whose walk reaches it,
+     * which is its depth. One linear pass, stopped once it is past the ceiling;
+     * package-private for tests.
+     */
+    static long hasTextWork(Document doc) {
+        long[] work = {0};
+        NodeTraversor.filter(new NodeFilter() {
+            @Override
+            public FilterResult head(Node node, int depth) {
+                if (node instanceof TextNode text) {
+                    work[0] += (long) depth * text.getWholeText().length();
+                }
+                return work[0] > MAX_HAS_TEXT_WORK ? FilterResult.STOP : FilterResult.CONTINUE;
+            }
+
+            @Override
+            public FilterResult tail(Node node, int depth) {
+                return FilterResult.CONTINUE;
+            }
+        }, doc);
+        return work[0];
+    }
+
+    /**
+     * How many {@code :containsOwn()} and {@code :containsWholeOwnText()} the
+     * selector holds, counted in its syntax. A selector that cannot be read counts
+     * as one. Package-private for tests.
+     */
+    static int countOwnTextPredicates(String selector) {
+        String syntax = syntaxOf(selector);
+        if (syntax == null) {
+            return 1;
+        }
+        int count = 0;
+        var matcher = OWN_TEXT_PREDICATE.matcher(syntax);
+        while (matcher.find()) {
+            count++;
+        }
+        return count;
     }
 
     /** Whether an ancestor of {@code element} is already in the result. */
@@ -475,7 +593,140 @@ public class WebScraperTool {
             return "Error: sibling combinators ('~' and '+') are not supported. Select the parent and its children instead "
                     + "(e.g. 'ul > li' or 'li:eq(2)').";
         }
+        // :has() walks the candidate's whole subtree and tests its argument on every
+        // descendant, with nothing remembered between candidates. An argument that
+        // walks a subtree again multiplies that: each nested :has() adds a power of
+        // the nesting depth (four levels on 200 nested elements ran 49 seconds, on
+        // 500 over an hour) - again CPU work no timeout interrupts.
+        if (hasWalksInsideHas(cssSelector)) {
+            return "Error: inside :has() only tag, class, id and attribute selectors are supported - no nested :has(), "
+                    + "no :contains() and no positional pseudo (:eq, :nth-*, :first-of-type ...). Use one :has() with a plain "
+                    + "argument in the last part of the selector (nothing after it but ':' pseudos), or select by the text "
+                    + "directly (e.g. 'tr:contains(Total)' instead of 'tr:has(td:contains(Total))', 'tr:has(td.price) td' "
+                    + "becomes 'td.price').";
+        }
         return null;
+    }
+
+    /**
+     * Whether the argument of a {@code :has()} holds something that walks a subtree
+     * or the siblings itself: another {@code :has()} at any depth (inside
+     * {@code :not()} or {@code :is()} too), {@code :contains()} or
+     * {@code :containsWholeText()}, or a positional pseudo. An unterminated span or
+     * an unbalanced {@code :has(} fails closed. Package-private for tests.
+     */
+    static boolean hasWalksInsideHas(String selector) {
+        String syntax = syntaxOf(selector);
+        if (syntax == null) {
+            return true;
+        }
+        int from = 0;
+        while (true) {
+            int has = syntax.indexOf(":has(", from);
+            if (has < 0) {
+                return false;
+            }
+            int open = has + ":has".length();
+            int end = skipBalanced(syntax, open, '(', ')');
+            if (end < 0) {
+                return true;
+            }
+            String argument = syntax.substring(open + 1, end - 1);
+            if (SUBTREE_WALK_IN_HAS.matcher(argument).find() || POSITIONAL_PSEUDO.matcher(argument).find()
+                    || combinatorFollows(syntax, end)) {
+                return true;
+            }
+            from = end;
+        }
+    }
+
+    /**
+     * Whether a combinator follows position {@code from} within the same selector,
+     * at the level of the {@code :has()} or of any pseudo it sits in. A
+     * {@code :has()} left of a combinator is evaluated again for every candidate it
+     * is the ancestor or parent of, with nothing kept in between:
+     * {@code *:has(zzz) > p} on 20,000 paragraphs ran 13 seconds, growing with the
+     * square of the page's width. Wrapping it changes nothing, so the scan goes on
+     * past the {@code )} of an enclosing {@code :not()} or {@code :is()}: in
+     * {@code *:not(:has(zzz)) > p} the combinator follows the wrapper. Another
+     * alternative of an enclosing pseudo (after a {@code ,} inside it) is skipped;
+     * a {@code ,} at the top level ends the selector.
+     */
+    private static boolean combinatorFollows(String syntax, int from) {
+        int depth = 0;
+        for (int i = 0; i < from; i++) {
+            char c = syntax.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')' && depth > 0) {
+                depth--;
+            }
+        }
+        // The level the :has() or a pseudo enclosing it sits at; it drops as the scan
+        // leaves enclosing pseudos.
+        int level = depth;
+        // While skipping another alternative of an enclosing pseudo: the depth to
+        // return to, or -1.
+        int skipTo = -1;
+        char previous = from > 0 ? syntax.charAt(from - 1) : 0;
+        for (int i = from; i < syntax.length(); i++) {
+            char c = syntax.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                if (depth == 0) {
+                    return false;
+                }
+                depth--;
+                if (skipTo >= 0 && depth == skipTo) {
+                    skipTo = -1;
+                }
+                level = Math.min(level, depth);
+            } else if (skipTo >= 0) {
+                continue;
+            } else if (c == ',' && depth == 0) {
+                return false;
+            } else if (c == ',' && depth == level) {
+                // The rest of this argument list is another alternative, not what
+                // follows the :has(); the scan resumes after the list closes.
+                skipTo = depth - 1;
+                continue;
+            } else if (depth == level && (c == '>' || c == '~' || c == '+')) {
+                return true;
+            } else if (depth == level && Character.isWhitespace(c)) {
+                // A descendant combinator: whitespace between two parts of a compound
+                // chain, not around a ',' or ')' or another combinator.
+                int next = i;
+                while (next < syntax.length() && Character.isWhitespace(syntax.charAt(next))) {
+                    next++;
+                }
+                if (next < syntax.length() && previous != 0 && ",)>~+(".indexOf(syntax.charAt(next)) < 0 && ",(>~+".indexOf(previous) < 0) {
+                    return true;
+                }
+                i = next - 1;
+                continue;
+            }
+            previous = c;
+        }
+        return false;
+    }
+
+    /**
+     * How many {@code :has()} the selector evaluates; {@code 0} when it has none.
+     * Counted in its syntax only, so the text {@code :has(} inside
+     * {@code :contains(...)} is not one. A selector that cannot be read counts as
+     * one. Package-private for tests.
+     */
+    static int countHas(String selector) {
+        String syntax = syntaxOf(selector);
+        if (syntax == null) {
+            return 1;
+        }
+        int count = 0;
+        for (int at = syntax.indexOf(":has("); at >= 0; at = syntax.indexOf(":has(", at + 1)) {
+            count++;
+        }
+        return count;
     }
 
     /**
@@ -521,6 +772,21 @@ public class WebScraperTool {
      * positional). Package-private for tests.
      */
     static boolean usesPositionalPseudo(String selector) {
+        String syntax = syntaxOf(selector);
+        return syntax == null || POSITIONAL_PSEUDO.matcher(syntax).find();
+    }
+
+    /** Stands for a skipped literal span in {@link #syntaxOf}. */
+    private static final char SKIPPED_SPAN = '\u0001';
+
+    /**
+     * {@code selector} with every span jsoup reads as a literal - a quoted string,
+     * an attribute selector, the argument of a text or index pseudo - replaced by
+     * one {@link #SKIPPED_SPAN}, so that what is left is selector syntax only:
+     * every pseudo name in it is one jsoup evaluates, and every parenthesis one
+     * that nests selectors. {@code null} when such a span is unterminated.
+     */
+    private static String syntaxOf(String selector) {
         StringBuilder syntax = new StringBuilder(selector.length());
         int i = 0;
         int n = selector.length();
@@ -539,12 +805,16 @@ public class WebScraperTool {
                 continue;
             }
             if (next < 0) {
-                return true;
+                return null;
             }
-            syntax.append(' ');
+            // Not a space: a skipped span is part of its compound selector
+            // (div:has(a)[data-x].card), and a space would read as a descendant
+            // combinator. A control character is neither whitespace, a word
+            // character nor a combinator to any check made on the syntax.
+            syntax.append(SKIPPED_SPAN);
             i = next;
         }
-        return POSITIONAL_PSEUDO.matcher(syntax).find();
+        return syntax.toString();
     }
 
     /**

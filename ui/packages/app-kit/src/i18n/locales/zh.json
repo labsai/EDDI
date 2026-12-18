@@ -323,15 +323,15 @@
     "runOnNoCodes": "空的“运行状态码”列表不匹配任何状态码，因此此指令永远不会运行。",
     "useDefaultCodes": "使用默认值",
     "httpCodeFilterDefaults": "留空的字段使用其中显示的默认状态码。",
-    "scopeSecretUnsupported": "（此处不会存入保险库）",
-    "scopeSecretWarning": "此指令中的 secret 作用域不会存入保险库：该值以明文存储。请选择其他作用域，并将凭据保存在密钥保险库中。",
     "skipNone": "无——不跳过任何状态码",
     "runSkipConflict": "{{codes}} 也在跳过列表中，因此此指令永远不会针对它运行。",
     "httpCodeFilterSkipSet": "“运行状态码”留空时使用 200、201；“跳过状态码”留空时不跳过任何状态码。",
     "useDefaultSkipCodes": "使用默认跳过列表",
     "scope": "作用域",
     "retryIdempotency": "{{method}} 不是幂等的：重试的请求可能已被处理（重复的订单、扣款或消息）。仅当端点会忽略重复请求（例如通过幂等键）时才启用重试。",
-    "bodyEscapeHelp": "除非服务器设置为转义，否则值会按原样插入，因此包含引号的值可能跳出 JSON 字符串。若要自行转义，请用 json:serialize 包裹并且不要在外面加引号，例如 {json:serialize(memory.current.input)}。"
+    "bodyEscapeHelp": "除非服务器设置为转义，否则值会按原样插入，因此包含引号的值可能跳出 JSON 字符串。若要自行转义，请用 json:serialize 包裹并且不要在外面加引号，例如 {json:serialize(memory.current.input)}。",
+    "scopeSecretHint": "已存入保险库：该属性保存的是 ${vault:…} 引用，绝不是值本身。只有文本值可以存入保险库；如果未配置保险库，本轮会失败。",
+    "scopeSecretToObjectPath": "存入保险库的值不能同时写入路径：请清空“目标对象路径”，否则本轮会失败。"
   },
   "llmEditor": {
     "unknownType": "{{type}}（自定义）"
@@ -353,6 +353,7 @@
     "valuePlaceholder": "输入 Secret 值…",
     "store": "存储 Secret",
     "storeSuccess": "Secret \"{{key}}\" 已存储",
+    "storeGrantWarning": "密钥“{{key}}”已保存 — 请检查其授权",
     "descriptionLabel": "描述（可选）",
     "allowedHosts": "允许的目标",
     "allowedHostsAdd": "添加允许的主机",
@@ -483,7 +484,6 @@
     "cost": "成本",
     "copy": "复制提示词",
     "copied": "已复制!",
-    "replay": "重播此轮次",
     "toolCalls": "工具调用",
     "step": "步骤",
     "roleSystem": "系统提示词",
@@ -492,7 +492,9 @@
     "roleTool": "工具结果",
     "collapse": "折叠",
     "showMore": "显示更多",
-    "temperature": "温度"
+    "temperature": "温度",
+    "rerunLast": "重新运行最后一轮",
+    "rerunOnlyLast": "只能重新运行最后一轮。"
   },
   "groups": {
     "closeConfirmDescription": "关闭将永久结束所有成员对话并清理所有临时智能体。无法再进行跟进或继续。此操作无法撤销。",

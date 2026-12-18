@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
@@ -13,6 +14,7 @@ import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
+import com.mongodb.client.model.InsertManyOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.Updates;
@@ -26,10 +28,14 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -47,6 +53,9 @@ import java.util.regex.Pattern;
  * {@code now}, so the second one's filter no longer matches. A TTL index on
  * {@code expiresAt} backs up the explicit retention sweep.
  * <p>
+ * Reply recipients live in {@value #RECIPIENTS_COLLECTION}, one document per
+ * {@code (row, address)} (that pair is its {@code _id}), with the same TTL.
+ *
  * The indexes that arrived after ledgers already held rows
  * ({@link #LATE_INDEXES}) are built off the constructor, on a virtual thread,
  * like the PostgreSQL ledger's late indexes: the ledger is usable at once, and
@@ -85,6 +94,12 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     static final String F_CONTENT_HASH = "contentHash";
     /** OUT rows: whether the message left S/MIME-signed; absent when not known. */
     static final String F_SIGNED = "signed";
+    /** Inbound rows held for review: the authentication verdict when held. */
+    static final String F_AUTH_VERDICT = "authVerdict";
+    /** Inbound rows held for review: where the review stands. */
+    static final String F_REVIEW = "review";
+    /** Inbound rows held for review: when they were held. */
+    static final String F_HELD_AT = "heldAt";
 
     private static final Logger LOGGER = Logger.getLogger(MongoEmailMessageLedger.class);
 
@@ -93,14 +108,19 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
 
     /**
      * Indexes added after ledgers already held rows, built in the background (see
-     * the class comment): the per-thread reply cap and the mail log.
+     * the class comment): the per-thread reply cap, the mail log and the held-mail
+     * queue.
      */
     static final List<LateIndex> LATE_INDEXES = List.of(
             new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_THREAD), Indexes.ascending(F_KIND),
                     Indexes.ascending(F_CREATED)), "idx_email_ledger_thread"),
             new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.descending(F_CREATED), Indexes.descending(F_ID)),
                     "idx_email_ledger_integration_created"),
-            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_APPROVAL), Indexes.ascending(F_NEXT)), "idx_email_ledger_approval", true));
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_APPROVAL), Indexes.ascending(F_NEXT)), "idx_email_ledger_approval", true),
+            // Held mail (v3 phase C3): the held queue and the daily caps, by hold time
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_STATE), Indexes.ascending(F_CREATED)),
+                    "idx_email_ledger_held"),
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_HELD_AT)), "idx_email_ledger_held_at", true));
 
     /**
      * @param sparse
@@ -119,7 +139,14 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         void sleep(long millis) throws InterruptedException;
     }
 
+    static final String RECIPIENTS_COLLECTION = "email_reply_recipients";
+    static final String R_ROW = "rowId";
+    static final String R_ADDRESS = "address";
+    static final String R_ROLE = "role";
+    static final String R_POSITION = "position";
+
     private final MongoCollection<Document> rows;
+    private final MongoCollection<Document> recipients;
 
     @Inject
     public MongoEmailMessageLedger(MongoDatabase database) {
@@ -147,6 +174,13 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         rows.createIndex(Indexes.compoundIndex(Indexes.ascending(F_CONVERSATION), Indexes.ascending(F_KIND), Indexes.ascending(F_CREATED)),
                 new IndexOptions().name("idx_email_ledger_conversation"));
         rows.createIndex(Indexes.ascending(F_EXPIRES), new IndexOptions().name("idx_email_ledger_ttl").expireAfter(0L, TimeUnit.SECONDS));
+        this.recipients = database.getCollection(RECIPIENTS_COLLECTION);
+        recipients.createIndex(Indexes.ascending(R_ROW), new IndexOptions().name("idx_email_reply_recipients_row"));
+        recipients.createIndex(Indexes.compoundIndex(Indexes.ascending(F_CONVERSATION), Indexes.ascending(R_ADDRESS)),
+                new IndexOptions().name("idx_email_reply_recipients_conversation"));
+        recipients.createIndex(Indexes.ascending(R_ADDRESS), new IndexOptions().name("idx_email_reply_recipients_address"));
+        recipients.createIndex(Indexes.ascending(F_EXPIRES),
+                new IndexOptions().name("idx_email_reply_recipients_ttl").expireAfter(0L, TimeUnit.SECONDS));
         MongoCollection<Document> collection = rows;
         try {
             indexBuildLauncher.accept(() -> buildLateIndexesWithRetries(collection, Thread::sleep));
@@ -285,6 +319,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public long deleteExpired(Instant now) {
+        recipients.deleteMany(Filters.lte(F_EXPIRES, Date.from(now)));
         return rows.deleteMany(Filters.lte(F_EXPIRES, Date.from(now))).getDeletedCount();
     }
 
@@ -332,11 +367,63 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     public List<LedgerEntry> findDueResubmissions(String integrationId, Instant now, int limit) {
         List<LedgerEntry> result = new ArrayList<>();
         for (Document document : rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_STATE, State.RECEIVED.name()),
-                Filters.eq(F_KIND, Kind.TRIGGER.name()), Filters.ne(F_CONVERSATION, null), Filters.lte(F_NEXT, Date.from(now))))
+                Filters.eq(F_KIND, Kind.TRIGGER.name()),
+                Filters.or(Filters.ne(F_CONVERSATION, null), Filters.regex(F_REVIEW, "^" + Pattern.quote(EmailReviewState.RELEASED))),
+                Filters.lte(F_NEXT, Date.from(now))))
                 .sort(Sorts.ascending(F_NEXT)).limit(limit)) {
             result.add(toEntry(document));
         }
         return result;
+    }
+
+    @Override
+    public boolean transitionReview(String id, State from, State to, String review, String authVerdict, String contentHash, Instant nextAttemptAt,
+                                    String lastError, Instant expiresAt, Instant now) {
+        List<Bson> updates = new ArrayList<>();
+        updates.add(Updates.set(F_STATE, to.name()));
+        updates.add(Updates.set(F_REVIEW, IEmailMessageLedger.cap(review, MAX_REVIEW)));
+        updates.add(Updates.set(F_NEXT, date(nextAttemptAt)));
+        updates.add(Updates.set(F_ERROR, IEmailMessageLedger.cap(lastError, MAX_LAST_ERROR)));
+        updates.add(Updates.set(F_UPDATED, Date.from(now)));
+        if (authVerdict != null) {
+            updates.add(Updates.set(F_AUTH_VERDICT, IEmailMessageLedger.cap(authVerdict, MAX_AUTH_VERDICT)));
+        }
+        if (contentHash != null) {
+            updates.add(Updates.set(F_CONTENT_HASH, contentHash));
+        }
+        if (to == State.HELD) {
+            updates.add(Updates.set(F_HELD_AT, Date.from(now)));
+        }
+        if (expiresAt != null) {
+            updates.add(Updates.max(F_EXPIRES, Date.from(expiresAt)));
+        }
+        return rows.updateOne(Filters.and(Filters.eq(F_ID, id), Filters.eq(F_STATE, from.name())), Updates.combine(updates))
+                .getModifiedCount() == 1;
+    }
+
+    @Override
+    public List<LedgerEntry> findHeld(String integrationId, int limit) {
+        List<LedgerEntry> result = new ArrayList<>();
+        for (Document document : rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_STATE, State.HELD.name()),
+                Filters.eq(F_KIND, Kind.TRIGGER.name()))).sort(Sorts.ascending(F_CREATED, F_ID)).limit(limit)) {
+            result.add(toEntry(document));
+        }
+        return result;
+    }
+
+    @Override
+    public long countHeldSince(String integrationId, String senderDomain, Boolean aligned, Instant since) {
+        List<Bson> filters = new ArrayList<>(List.of(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_KIND, Kind.TRIGGER.name()),
+                Filters.gte(F_HELD_AT, Date.from(since))));
+        if (Boolean.TRUE.equals(aligned)) {
+            filters.add(Filters.eq(F_AUTH_VERDICT, EmailReviewState.ALIGNED_PASS));
+            if (senderDomain != null) {
+                filters.add(Filters.regex(F_RECIPIENT, "@" + Pattern.quote(senderDomain) + "$"));
+            }
+        } else if (Boolean.FALSE.equals(aligned)) {
+            filters.add(Filters.ne(F_AUTH_VERDICT, EmailReviewState.ALIGNED_PASS));
+        }
+        return rows.countDocuments(Filters.and(filters));
     }
 
     @Override
@@ -380,9 +467,125 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public boolean hasSentReply(String conversationId, String recipient) {
-        return rows.find(Filters.and(Filters.eq(F_CONVERSATION, conversationId), Filters.eq(F_KIND, Kind.REPLY.name()),
-                Filters.eq(F_DIRECTION, Direction.OUT.name()), Filters.eq(F_STATE, State.SENT.name()), Filters.eq(F_RECIPIENT, recipient)))
-                .first() != null;
+        return rows.find(sentRepliesTo(conversationId, recipient)).first() != null;
+    }
+
+    @Override
+    public long countSentReplies(String conversationId) {
+        return rows.countDocuments(sentReplies(conversationId));
+    }
+
+    @Override
+    public long countSentRepliesTo(String conversationId, String recipient) {
+        return rows.countDocuments(sentRepliesTo(conversationId, recipient));
+    }
+
+    @Override
+    public Set<String> turnMailIds(String conversationId) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (Document found : rows.find(Filters.and(Filters.eq(F_CONVERSATION, conversationId), Filters.eq(F_KIND, Kind.TRIGGER.name()),
+                Filters.eq(F_DIRECTION, Direction.IN.name()), Filters.in(F_STATE, State.TURN_SUBMITTED.name(), State.DONE.name())))
+                .projection(new Document(F_ID, 1))) {
+            ids.add(found.getString(F_ID));
+        }
+        return ids;
+    }
+
+    @Override
+    public Set<String> answeredMailIdsSentTo(String conversationId, String recipient) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (Document found : rows.find(sentRepliesTo(conversationId, recipient)).projection(new Document(F_SOURCE, 1))) {
+            ids.add(IEmailMessageLedger.inboundIdOf(found.getString(F_SOURCE)));
+        }
+        return ids;
+    }
+
+    private static Bson sentReplies(String conversationId) {
+        return Filters.and(Filters.eq(F_CONVERSATION, conversationId), Filters.eq(F_KIND, Kind.REPLY.name()),
+                Filters.eq(F_DIRECTION, Direction.OUT.name()), Filters.eq(F_STATE, State.SENT.name()),
+                // A pause notice is a status notice, not the content a continuation exposes.
+                Filters.not(Filters.regex(F_SOURCE, "^[^|]*\\|pause\\|")));
+    }
+
+    /**
+     * The SENT replies of a conversation to {@code recipient}: its {@code To}, or a
+     * {@code Cc} the child store holds. Every copy entry of that address in that
+     * conversation is read — one per reply it was copied on, so bounded by the
+     * conversation's replies — and none is left out of the count.
+     */
+    private Bson sentRepliesTo(String conversationId, String recipient) {
+        List<String> rowIds = new ArrayList<>();
+        for (Document copied : recipients.find(Filters.and(Filters.eq(F_CONVERSATION, conversationId), Filters.eq(R_ADDRESS, recipient),
+                Filters.eq(R_ROLE, RecipientRole.CC.name()))).projection(new Document(R_ROW, 1))) {
+            rowIds.add(copied.getString(R_ROW));
+        }
+        Bson to = Filters.eq(F_RECIPIENT, recipient);
+        return Filters.and(sentReplies(conversationId), rowIds.isEmpty() ? to : Filters.or(to, Filters.in(F_ID, rowIds)));
+    }
+
+    @Override
+    public void addReplyRecipients(List<ReplyRecipient> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        List<Document> documents = new ArrayList<>();
+        for (int i = 0; i < entries.size(); i++) {
+            ReplyRecipient entry = entries.get(i);
+            documents.add(new Document(F_ID, entry.rowId() + "\n" + entry.address()).append(R_ROW, entry.rowId())
+                    .append(F_INTEGRATION, entry.integrationId()).append(F_CONVERSATION, entry.conversationId()).append(R_ADDRESS, entry.address())
+                    .append(R_ROLE, entry.role().name()).append(R_POSITION, i).append(F_CREATED, Date.from(entry.createdAt()))
+                    .append(F_EXPIRES, Date.from(entry.expiresAt())));
+        }
+        try {
+            recipients.insertMany(documents, new InsertManyOptions().ordered(false));
+        } catch (MongoBulkWriteException e) {
+            // A recipient already recorded (a retried enqueue) is kept once; anything
+            // else is a real failure.
+            // (an unacknowledged write is one too: the caller schedules delivery next).
+            if (e.getWriteConcernError() != null || e.getWriteErrors().stream().anyMatch(error -> error.getCode() != DUPLICATE_KEY_ERROR_CODE)) {
+                throw e;
+            }
+        }
+    }
+
+    @Override
+    public List<ReplyRecipient> findReplyRecipients(String rowId) {
+        List<Document> found = new ArrayList<>();
+        recipients.find(Filters.eq(R_ROW, rowId)).into(found);
+        found.sort(Comparator.comparing((Document d) -> RecipientRole.CC.name().equals(d.getString(R_ROLE)))
+                .thenComparing(d -> d.getInteger(R_POSITION, 0)));
+        return found.stream().map(MongoEmailMessageLedger::toRecipient).toList();
+    }
+
+    @Override
+    public long removeReplyRecipients(String rowId, Collection<String> addresses) {
+        if (addresses == null || addresses.isEmpty()) {
+            return 0;
+        }
+        return recipients.deleteMany(Filters.and(Filters.eq(R_ROW, rowId), Filters.in(R_ADDRESS, addresses))).getDeletedCount();
+    }
+
+    @Override
+    public long markReplyRecipientBounced(String rowId, String address) {
+        return recipients
+                .updateOne(Filters.and(Filters.eq(R_ROW, rowId), Filters.eq(R_ADDRESS, address), Filters.eq(R_ROLE, RecipientRole.CC.name())),
+                        Updates.set(R_ROLE, RecipientRole.BOUNCED.name()))
+                .getModifiedCount();
+    }
+
+    @Override
+    public List<ReplyRecipient> findReplyRecipientsByAddress(String address) {
+        List<ReplyRecipient> result = new ArrayList<>();
+        for (Document document : recipients.find(Filters.eq(R_ADDRESS, address))) {
+            result.add(toRecipient(document));
+        }
+        return result;
+    }
+
+    private static ReplyRecipient toRecipient(Document document) {
+        return new ReplyRecipient(document.getString(R_ROW), document.getString(F_INTEGRATION), document.getString(F_CONVERSATION),
+                document.getString(R_ADDRESS), RecipientRole.valueOf(document.getString(R_ROLE)), instant(document.getDate(F_CREATED)),
+                instant(document.getDate(F_EXPIRES)));
     }
 
     @Override
@@ -411,6 +614,14 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public long deleteByRecipient(String recipient) {
+        List<String> rowIds = new ArrayList<>();
+        for (Document document : rows.find(Filters.eq(F_RECIPIENT, recipient)).projection(new Document(F_ID, 1))) {
+            rowIds.add(document.getString(F_ID));
+        }
+        if (!rowIds.isEmpty()) {
+            recipients.deleteMany(Filters.in(R_ROW, rowIds));
+        }
+        recipients.deleteMany(Filters.eq(R_ADDRESS, recipient));
         return rows.deleteMany(Filters.eq(F_RECIPIENT, recipient)).getDeletedCount();
     }
 
@@ -486,7 +697,8 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
                 .append(F_CREATED, date(entry.createdAt())).append(F_UPDATED, date(entry.updatedAt())).append(F_EXPIRES, date(entry.expiresAt()))
                 .append(F_THREAD, entry.threadKey())
                 .append(F_APPROVAL, IEmailMessageLedger.cap(entry.approvalState(), MAX_APPROVAL_STATE)).append(F_CONTENT_HASH, entry.contentHash())
-                .append(F_SIGNED, entry.signed());
+                .append(F_SIGNED, entry.signed()).append(F_AUTH_VERDICT, IEmailMessageLedger.cap(entry.authVerdict(), MAX_AUTH_VERDICT))
+                .append(F_REVIEW, IEmailMessageLedger.cap(entry.review(), MAX_REVIEW)).append(F_HELD_AT, date(entry.heldAt()));
     }
 
     static LedgerEntry toEntry(Document document) {
@@ -497,7 +709,8 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
                 State.valueOf(document.getString(F_STATE)), attempts == null ? 0 : attempts, instant(document.getDate(F_NEXT)),
                 document.getString(F_CLAIM), document.getString(F_PROVIDER), document.getString(F_ERROR), instant(document.getDate(F_CREATED)),
                 instant(document.getDate(F_UPDATED)), instant(document.getDate(F_EXPIRES)), document.getString(F_THREAD),
-                document.getString(F_APPROVAL), document.getString(F_CONTENT_HASH), document.getBoolean(F_SIGNED));
+                document.getString(F_APPROVAL), document.getString(F_CONTENT_HASH), document.getBoolean(F_SIGNED), document.getString(F_AUTH_VERDICT),
+                document.getString(F_REVIEW), instant(document.getDate(F_HELD_AT)));
     }
 
     private static Date date(Instant instant) {

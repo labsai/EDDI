@@ -253,8 +253,13 @@ public class ConversationPurgeService {
         // cancellation audit, and invalidates the cached AWAITING_HUMAN state
         // (which getConversationState would otherwise keep serving for a
         // nonexistent conversation until TTL).
+        // Every conversation that is not ended yet goes through endConversation, not
+        // only a paused one: it is what signals a turn still running (on this node or
+        // the one holding the lease), so that turn stops instead of carrying on after
+        // the delete.
         try {
-            if (conversationMemoryStore.getConversationState(conversationId) == ConversationState.AWAITING_HUMAN) {
+            ConversationState state = conversationMemoryStore.getConversationState(conversationId);
+            if (state != null && state != ConversationState.ENDED) {
                 // G4: attribute the pause-terminating end (no request principal here,
                 // and this also runs from scheduled cleanup).
                 conversationService.endConversation(conversationId, "system:admin-end");
@@ -283,6 +288,11 @@ public class ConversationPurgeService {
             throw new ResourceStoreException("Could not end conversation " + conversationId
                     + " before deleting it; nothing was deleted. Retry once the conversation store accepts writes.", e);
         }
+
+        // From here no checkpoint is written for the conversation, and one that is
+        // being
+        // written is waited for, so the deletes below are the last word on them.
+        CheckpointWriteFence.sealAndDrain(conversationId);
 
         // Before anything else is deleted: the conversation's tombstone, the drain
         // barrier of the async writers on every node, and the delete and verification
@@ -329,6 +339,11 @@ public class ConversationPurgeService {
         }
         conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
         conversationDescriptorStore.deleteAllDescriptor(conversationId);
+        // Once more, after the snapshot: a write that had started before the seal above
+        // was waited for, but the conversation's turn may be running on another node,
+        // where only its cancel signal stops it. Best effort — nothing is left to retry
+        // the delete by.
+        deleteCheckpoints(conversationId);
         if (!guarded) {
             // A guarded delete erased them through the erasure guard already
             // (HealthErasureWriter); an agent-test conversation's are deleted here.

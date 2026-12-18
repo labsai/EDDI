@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AlertTriangle, Bot, Globe, Info, Loader2, Server, X } from "lucide-react";
@@ -9,12 +9,16 @@ import { Badge } from "@eddi/ui";
 import { AgentPicker } from "@eddi/app-kit/components/shared/agent-picker";
 import { ChipInput } from "@eddi/app-kit/components/shared/chip-input";
 import { useAgentDescriptors, groupAgentsByName } from "@eddi/app-kit/hooks/use-agents";
+import { useQueryClient } from "@tanstack/react-query";
 import {
+  secretKeys,
   useSecretGrantImpact,
   useUpdateSecretGrant,
 } from "@eddi/app-kit/hooks/use-secrets";
 import {
   ALL_AGENTS,
+  findSecret,
+  grantConflictOf,
   grantsAllAgents,
   validateAllowedHost,
   type AllowedHostProblem,
@@ -32,6 +36,13 @@ interface EditGrantDialogProps {
 /** How many agents to pull in just to put names on the IDs in the list. */
 const NAME_LOOKUP_LIMIT = 200;
 
+/** The same host allow-list: what it permits, whatever the order. */
+function sameHosts(a: readonly string[], b: readonly string[]): boolean {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((host) => right.has(host));
+}
+
 /**
  * Edit which agents may use a vault secret — the `allowedAgents` grant.
  *
@@ -47,11 +58,11 @@ const NAME_LOOKUP_LIMIT = 200;
  *
  * ## Narrowing is the dangerous direction
  *
- * The grant is checked when an agent is *deployed*, not when a secret is resolved.
- * So removing an agent breaks nothing today and refuses its next deployment,
- * possibly weeks later, on a restart nobody connects to this dialog. The backend's
- * dry run names those agents and this dialog refuses to save until the operator
- * has ticked that they have seen them.
+ * The grant is checked whenever a secret is resolved, not only when an agent is
+ * deployed (EDDI #1179). So removing an agent cuts it off at its next turn that
+ * needs the secret, and refuses its next deployment. The backend's dry run names
+ * those agents and this dialog refuses to save until the operator has ticked that
+ * they have seen them.
  */
 export function EditGrantDialog({ secret, onClose }: EditGrantDialogProps) {
   const { t } = useTranslation();
@@ -93,6 +104,19 @@ function GrantEditor({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
+
+  /* The grant this edit starts from, sent with the save as
+   * `expectedAllowedAgents`: the backend then refuses (409) a save made over a
+   * grant someone changed meanwhile, instead of putting back an agent they
+   * revoked, or dropping one they appended. */
+  const [baseline, setBaseline] = useState<string[]>(() => secret.allowedAgents);
+  /* The grant as it is stored now, after a save was refused for being stale. */
+  const [conflict, setConflict] = useState<string[] | null>(null);
+  /* True when the refused grant write came after the host list was already
+   * written (the backend writes the hosts first), so the conflict message must
+   * not claim that nothing was saved. */
+  const [conflictHostsSaved, setConflictHostsSaved] = useState(false);
 
   /* The two halves of one decision: the wildcard, or a specific list. Kept as
    * separate state rather than as `["*"]` inside the list so that switching to
@@ -109,8 +133,22 @@ function GrantEditor({
   /* Where the secret may be sent. Independent of the agent grant: an agent that
    * may use the key can still be configured to send it anywhere, which is what
    * this list stops. Empty means unrestricted, exactly as on the backend. */
-  const storedHosts = useMemo(() => secret.allowedHosts ?? [], [secret.allowedHosts]);
+  // As the edit started: a refetched row must not move it under the operator's edit.
+  const [storedHosts, setStoredHosts] = useState<string[]>(() => secret.allowedHosts ?? []);
   const [hosts, setHosts] = useState<string[]>(storedHosts);
+  /* The hosts as they are stored now, when a save that changes them found
+   * them changed since the edit started (see `handleSave`). */
+  const [hostConflict, setHostConflict] = useState<string[] | null>(null);
+  const [checkingHosts, setCheckingHosts] = useState(false);
+  /* Set once the operator cancels or the dialog unmounts, so a save still waiting
+   * on the host check (below) does not write after the edit was abandoned. */
+  const abandonedRef = useRef(false);
+  useEffect(() => {
+    abandonedRef.current = false;
+    return () => {
+      abandonedRef.current = true;
+    };
+  }, []);
   const [pendingHost, setPendingHost] = useState("");
   const [hostProblem, setHostProblem] = useState<AllowedHostProblem | null>(null);
   const hostErrorId = useId();
@@ -227,7 +265,7 @@ function GrantEditor({
     (!needsAcknowledgement || acknowledged) &&
     (!hostsTightened || hostsAcknowledged);
 
-  const handleSave = useCallback(() => {
+  const handleSave = useCallback(async () => {
     if (emptyList) return;
     // Text still in the box counts — a host typed and not yet committed must not
     // be dropped by a click on Save. Refused if it would not pass the backend.
@@ -237,9 +275,31 @@ function GrantEditor({
       return;
     }
     const finalHosts = commitPending(hosts, pendingHost.toLowerCase());
-    const hostsChanged =
-      finalHosts.length !== storedHosts.length ||
-      finalHosts.some((host, i) => host !== storedHosts[i]);
+    const hostsChanged = !sameHosts(finalHosts, storedHosts);
+    if (hostsChanged) {
+      // The backend checks the agent list (`expectedAllowedAgents`) but writes
+      // the host list whenever it is sent, so the whole list built from what
+      // the dialog opened with would put back a host another admin removed
+      // meanwhile. Read what is stored now and stop if it moved.
+      let current: SecretMetadata | null;
+      setCheckingHosts(true);
+      try {
+        current = await findSecret(secret.tenantId, secret.keyName);
+      } catch (err) {
+        toast.error(getErrorMessage(err));
+        return;
+      } finally {
+        setCheckingHosts(false);
+      }
+      // Cancelled (or closed) while the check was running: write nothing.
+      if (abandonedRef.current) return;
+      const currentHosts = current?.allowedHosts ?? [];
+      if (current && !sameHosts(currentHosts, storedHosts)) {
+        setHostConflict(currentHosts);
+        void queryClient.invalidateQueries({ queryKey: secretKeys.list(secret.tenantId) });
+        return;
+      }
+    }
     updateMut.mutate(
       {
         tenantId: secret.tenantId,
@@ -253,6 +313,7 @@ function GrantEditor({
         // Only when changed, like the description: the backend writes the list
         // whenever the field is present, and `[]` lifts the restriction.
         allowedHosts: hostsChanged ? finalHosts : undefined,
+        expectedAllowedAgents: baseline,
       },
       {
         onSuccess: () => {
@@ -264,10 +325,49 @@ function GrantEditor({
           );
           onClose();
         },
-        onError: (err) => toast.error(getErrorMessage(err)),
+        onError: (err) => {
+          const stale = grantConflictOf(err);
+          if (stale) {
+            // The grant was not written. Show what it is now and let the
+            // operator decide again from there, rather than retrying blindly.
+            // When the host list was part of the request it may already be
+            // committed (the backend writes it first); adopt it as the stored
+            // list so a retry compares against what is really there.
+            setConflict(stale.allowedAgents);
+            setConflictHostsSaved(hostsChanged);
+            if (hostsChanged) {
+              setStoredHosts(finalHosts);
+              setHosts(finalHosts);
+              setPendingHost("");
+            }
+            void queryClient.invalidateQueries({ queryKey: secretKeys.list(secret.tenantId) });
+            return;
+          }
+          toast.error(getErrorMessage(err));
+        },
       },
     );
-  }, [secret, emptyList, proposed, description, hosts, pendingHost, storedHosts, updateMut, onClose, t]);
+  }, [secret, emptyList, proposed, description, hosts, pendingHost, storedHosts, updateMut, onClose, t, baseline, queryClient]);
+
+  /** Start the host list again from what is stored now. */
+  const startFromCurrentHosts = useCallback(() => {
+    if (!hostConflict) return;
+    setStoredHosts(hostConflict);
+    setHosts(hostConflict);
+    setPendingHost("");
+    setHostProblem(null);
+    setHostConflict(null);
+  }, [hostConflict]);
+
+  /** Start the edit again from the grant as it is stored now. */
+  const startFromCurrent = useCallback(() => {
+    if (!conflict) return;
+    setBaseline(conflict);
+    setAllAgents(grantsAllAgents(conflict));
+    setAgents(grantsAllAgents(conflict) ? [] : conflict.filter((agent) => agent !== ALL_AGENTS));
+    setConflict(null);
+    setConflictHostsSaved(false);
+  }, [conflict]);
 
   return (
     <div className="space-y-4 p-5">
@@ -589,7 +689,7 @@ function GrantEditor({
           <p className="ps-6 text-xs text-warning">
             {t(
               "secrets.grantLosingAccessBody",
-              "They keep running for now — the grant is checked when an agent is deployed, not when a secret is used — but their next deployment will be refused.",
+              "In enforce mode (the default) they lose access — on this server at once, on other cluster nodes as the change reaches them — because the grant is checked whenever a secret is used, not only when an agent is deployed: their next turn that needs it fails, and so does their next deployment. In warn mode this is only logged.",
             )}
           </p>
           <label className="flex items-start gap-2 ps-6 text-xs text-warning">
@@ -610,21 +710,69 @@ function GrantEditor({
                   )
                 : t(
                     "secrets.grantAcknowledge",
-                    "I understand these agents will not deploy again until they are added back or their configuration stops using this secret.",
+                    "I understand that, with grant enforcement in enforce mode, these agents will not deploy again until they are added back or their configuration stops using this secret.",
                   )}
             </span>
           </label>
         </div>
       )}
 
+      {conflict && (
+        <div
+          role="alert"
+          className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs"
+          data-testid="grant-conflict"
+        >
+          <p>
+            {t(conflictHostsSaved ? "secrets.grantConflictHostsSaved" : "secrets.grantConflict", {
+              agents: grantsAllAgents(conflict)
+                ? t("secrets.grantConflictAllAgents", "every agent")
+                : conflict.map(label).join(", "),
+              defaultValue: conflictHostsSaved
+                ? "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}."
+                : "Someone changed who may use this key since you opened it, so nothing was saved. It is now granted to: {{agents}}.",
+            })}
+          </p>
+          <Button variant="outline" size="sm" onClick={startFromCurrent} data-testid="grant-conflict-reload">
+            {t("secrets.grantConflictReload", "Start again from the current grant")}
+          </Button>
+        </div>
+      )}
+
+      {hostConflict && (
+        <div
+          role="alert"
+          className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs"
+          data-testid="grant-hosts-conflict"
+        >
+          <p>
+            {t("secrets.grantHostsConflict", {
+              hosts: hostConflict.length ? hostConflict.join(", ") : t("secrets.grantHostsConflictAny", "any host"),
+              defaultValue:
+                "Someone changed where this key may be sent since you opened it, so nothing was saved. It may now be sent to: {{hosts}}.",
+            })}
+          </p>
+          <Button variant="outline" size="sm" onClick={startFromCurrentHosts} data-testid="grant-hosts-conflict-reload">
+            {t("secrets.grantHostsConflictReload", "Start again from the current hosts")}
+          </Button>
+        </div>
+      )}
+
       <div className="flex justify-end gap-2 pt-1">
-        <Button variant="ghost" onClick={onClose} data-testid="grant-cancel">
+        <Button
+          variant="ghost"
+          onClick={() => {
+            abandonedRef.current = true;
+            onClose();
+          }}
+          data-testid="grant-cancel"
+        >
           {t("common.cancel", "Cancel")}
         </Button>
         <Button
           variant="primary"
-          onClick={handleSave}
-          disabled={!canSave}
+          onClick={() => void handleSave()}
+          disabled={!canSave || conflict !== null || hostConflict !== null || checkingHosts}
           data-testid="grant-save"
         >
           {updateMut.isPending && (

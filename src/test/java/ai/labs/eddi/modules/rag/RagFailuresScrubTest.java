@@ -81,4 +81,15 @@ class RagFailuresScrubTest {
         assertTrue(RagFailures.endsRun(new RuntimeException("insert failed", new SQLException("relation does not exist", "42P01"))));
         assertFalse(RagFailures.endsRun(new IllegalStateException("one page was empty")));
     }
+
+    @Test
+    @DisplayName("a SQL error about one document (data exception, integrity violation) fails that document, not the run")
+    void documentSpecificSqlFailuresDoNotEndTheRun() {
+        assertFalse(RagFailures.endsRun(new RuntimeException("insert failed",
+                new SQLException("invalid byte sequence for encoding \"UTF8\": 0x00", "22021"))));
+        assertFalse(RagFailures.endsRun(new RuntimeException("insert failed", new SQLException("duplicate key", "23505"))));
+        assertTrue(RagFailures.endsRun(new RuntimeException("insert failed", new SQLException("connection refused", "08001"))));
+        assertTrue(RagFailures.endsRun(new RuntimeException("insert failed", new SQLException("permission denied", "42501"))));
+        assertTrue(RagFailures.endsRun(new RuntimeException("insert failed", new SQLException("no state"))));
+    }
 }

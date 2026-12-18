@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.cluster.admin;
 
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -52,6 +53,7 @@ import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.internal.ClusterConversationCoordinator;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.nats.client.Connection;
 import io.nats.client.JetStreamApiException;
@@ -1094,6 +1096,7 @@ public class ClusterAdminService implements ClusterStartable {
         }
 
         private void scheduleRenewal() {
+            // org-neutral: renews a replay claim in NATS KV
             CompletableFuture.runAsync(this::renew,
                     CompletableFuture.delayedExecutor(replayClaimRenewMillis, TimeUnit.MILLISECONDS, replayCompletions));
         }
@@ -1197,6 +1200,11 @@ public class ClusterAdminService implements ClusterStartable {
         context.put("replayOf", new Context(Context.ContextType.string, id));
         // A turn a mail influenced is replayed under the same taint.
         context = TurnOrigin.withOrigin(context, TurnOrigin.normalise(String.valueOf(entry.turn().get("origin"))));
+        // ... and under the same email sender role's tool ceiling.
+        Set<String> ceiling = TurnToolCeiling.fromValue(entry.turn().get("toolCeiling"));
+        if (ceiling != null) {
+            context.put(TurnToolCeiling.CONTEXT_KEY, TurnToolCeiling.toContext(ceiling));
+        }
         InputData input = new InputData(String.valueOf(entry.turn().get("input")), context);
         String key = replayIdempotencyKey(id);
         input.setIdempotencyKey(key);
@@ -1228,8 +1236,10 @@ public class ClusterAdminService implements ClusterStartable {
             return ReplaySubmission.done(
                     new ItemOutcome(id, "REJECTED", e.getClass().getSimpleName() + ": " + sanitize(String.valueOf(e.getMessage()))));
         }
+        // settling reads the replayed conversation: carry the org it was replayed under
+        OrgPropagation.Captured org = OrgPropagation.capture();
         answered.orTimeout(REPLAY_ANSWER_WAIT_SECONDS, TimeUnit.SECONDS).whenCompleteAsync(
-                (ran, failure) -> settleReplay(id, conversationId, key, revisionBefore, Boolean.TRUE.equals(ran), releaseClaim),
+                (ran, failure) -> org.run(() -> settleReplay(id, conversationId, key, revisionBefore, Boolean.TRUE.equals(ran), releaseClaim)),
                 replayCompletions);
         return new ReplaySubmission(new ItemOutcome(id, "REPLAYED", null), true);
     }

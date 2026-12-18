@@ -88,6 +88,40 @@ class ArtifactSchemaComplexityTest {
         assertRefused("{\"$ref\":\"#/$defs/%zz\"}", "not a valid JSON pointer");
     }
 
+    /**
+     * The doubling chain hidden behind percent-escaped slashes: decoded first, each
+     * "x%2Fn" reads as $defs/x/n — an empty decoy — while a validator that splits
+     * first reads the key "x/n", which doubles at every level. Refused, whatever
+     * the order the validator uses.
+     */
+    @Test
+    void aPercentEncodedSlashOrTildeIsRefused() throws Exception {
+        StringBuilder defs = new StringBuilder("\"x\":{");
+        for (int i = 0; i <= 12; i++) {
+            defs.append(i == 0 ? "" : ",").append('"').append(i).append("\":{}");
+        }
+        defs.append("},\"x/0\":{}");
+        for (int i = 1; i <= 12; i++) {
+            defs.append(",\"x/").append(i).append("\":{\"allOf\":[{\"$ref\":\"#/$defs/x%2F").append(i - 1)
+                    .append("\"},{\"$ref\":\"#/$defs/x%2F").append(i - 1).append("\"}]}");
+        }
+        assertRefused("{\"$defs\":{" + defs + "},\"$ref\":\"#/$defs/x%2F12\"}", "percent-encodes a '/' or '~'");
+        assertRefused("{\"$defs\":{\"a~b\":{}},\"$ref\":\"#/$defs/a%7Eb\"}", "percent-encodes a '/' or '~'");
+        // The escapes JSON Pointer itself defines mean the same to everyone.
+        assertNull(problem("{\"$defs\":{\"a/b\":{},\"c~d\":{}},\"allOf\":[{\"$ref\":\"#/$defs/a~1b\"},{\"$ref\":\"#/$defs/c~0d\"}]}"));
+    }
+
+    @Test
+    void anotherDialectOrANestedSchemaKeywordIsRefused() throws Exception {
+        assertRefused("{\"$schema\":\"http://json-schema.org/draft-04/schema#\",\"type\":\"object\"}", "2020-12");
+        assertRefused("{\"$defs\":{\"x\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"}}}", "2020-12");
+        assertNull(problem("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\"}"));
+        assertTrue(ArtifactSchemaComplexity.check(MAPPER.readTree("{\"$schema\":\"http://json-schema.org/draft-04/schema#\"}")).unsupported(),
+                "a dialect refusal is an unsupported construct, not a cost");
+        // A property NAMED "$schema" is a schema object, not the keyword.
+        assertNull(problem("{\"type\":\"object\",\"properties\":{\"$schema\":{\"type\":\"string\"}}}"));
+    }
+
     @Test
     void anchorsResolveAndAnUnknownAnchorIsRefused() throws Exception {
         assertNull(problem("{\"$defs\":{\"n\":{\"$anchor\":\"node\",\"type\":\"string\"}},\"$ref\":\"#node\"}"));
@@ -144,5 +178,19 @@ class ArtifactSchemaComplexityTest {
     @Test
     void anEmptyFragmentOfTheRootIdIsTheRoot() throws Exception {
         assertRefused("{\"$id\":\"https://example.com/a.json\",\"$ref\":\"https://example.com/a.json#\"}", "recurses endlessly");
+    }
+
+    @Test
+    void literalValuesAreNotDialectDeclarations() throws Exception {
+        // const, enum, examples and default hold instance data, not subschemas.
+        assertNull(problem("{\"const\":{\"$schema\":\"example\",\"$id\":\"x\",\"$anchor\":\"a\"}}"));
+        assertNull(problem("{\"enum\":[{\"$schema\":\"example\"}]}"));
+        assertNull(problem("{\"examples\":[{\"$schema\":\"example\"}],\"default\":{\"$id\":\"x\"}}"));
+        assertNull(problem("{\"properties\":{\"a\":{\"const\":{\"$schema\":\"example\"}}}}"));
+        // A property that happens to be called "const" is still a property: its schema
+        // is checked.
+        assertRefused("{\"properties\":{\"const\":{\"$schema\":\"https://json-schema.org/draft-07/schema#\"}}}", "2020-12");
+        // A real nested declaration is still refused.
+        assertRefused("{\"allOf\":[{\"$schema\":\"https://json-schema.org/draft-07/schema#\"}]}", "2020-12");
     }
 }

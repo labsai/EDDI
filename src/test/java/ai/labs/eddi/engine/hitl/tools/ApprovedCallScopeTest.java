@@ -92,6 +92,40 @@ class ApprovedCallScopeTest {
         })), "restored once the start turn is closed");
     }
 
+    /**
+     * A timeout's AUTO_APPROVE executes the call inside the scope, so it is
+     * restricted like any approved call, but it is nobody's approval: nothing that
+     * grants may answer true for it, on the worker thread either.
+     */
+    @Test
+    void anAutomatedApprovalRestrictsButGrantsNothing() throws Exception {
+        var protection = SelfUngatingGuard.Protection.ofAgent(AGENT);
+        assertTrue(ApprovedCallScope.run(protection, "conv-a", null, false, ApprovedCallScope::isActive), "still restricted");
+        assertThrows(IllegalArgumentException.class, () -> ApprovedCallScope.run(protection, "conv-a", null, false, () -> {
+            ApprovedCallScope.checkOutgoing("PUT", OWN_WRITE, null);
+            return null;
+        }));
+        assertFalse(ApprovedCallScope.run(protection, "conv-a", null, false, () -> ApprovedCallScope.isActiveFor("conv-a")));
+        assertFalse(ApprovedCallScope.run(protection, null, null, false, () -> ApprovedCallScope.isActiveFor("conv-a")),
+                "nor without a conversation");
+        assertFalse(ApprovedCallScope.run(protection, "conv-a", null, false, ApprovedCallScope::isApprovedByPerson));
+        assertFalse(ApprovedCallScope.run(protection, "conv-a", null, false,
+                () -> ApprovedCallScope.inConversation("conv-a", ApprovedCallScope::approvesHere)));
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var future = ApprovedCallScope.run(protection, "conv-a", null, false,
+                    () -> executor
+                            .submit(ApprovedCallScope.propagate(() -> ApprovedCallScope.isActive() && !ApprovedCallScope.isActiveFor("conv-a"))));
+            assertTrue(future.get(), "the worker thread sees the same binding");
+        } finally {
+            executor.shutdownNow();
+        }
+        // a person's approval is the default of every other overload
+        assertTrue(ApprovedCallScope.run(protection, "conv-a", () -> ApprovedCallScope.isActiveFor("conv-a")));
+        assertTrue(ApprovedCallScope.run(protection, "conv-a", ApprovedCallScope::isApprovedByPerson));
+        assertFalse(ApprovedCallScope.isApprovedByPerson(), "nothing bound");
+    }
+
     private static <T> T call(Callable<T> work) {
         try {
             return work.call();

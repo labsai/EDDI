@@ -203,6 +203,10 @@ function WorkforceBoard() {
 
   // ─── Data ──────────────────────────────────────────────────────
   const { data: conversations } = useGroupConversations(boardId ?? "");
+  // The caller's own sessions only, for adopting a running discussion after a
+  // reload: an administrator's unfiltered listing holds every user's sessions,
+  // and only the caller's own discussion is theirs to continue or stop.
+  const { data: ownConversations } = useGroupConversations(boardId ?? "", 20, 0, true);
   const { data: selectedConversation } = useGroupConversation(
     boardId ?? "",
     selectedConvId ?? "",
@@ -248,10 +252,10 @@ function WorkforceBoard() {
   // nothing is streaming in this tab, adopt the most recent still-running
   // discussion so a refresh mid-discussion keeps following it.
   useEffect(() => {
-    if (restoredRef.current || !conversations) return;
+    if (restoredRef.current || !ownConversations) return;
     restoredRef.current = true;
     if (selectedConvId || streamState.conversationId) return;
-    const ongoing = conversations
+    const ongoing = ownConversations
       .filter((c) => isActiveConversationState(c.state))
       .sort(
         (a, b) =>
@@ -259,7 +263,7 @@ function WorkforceBoard() {
           new Date(a.lastModified ?? a.created ?? 0).getTime(),
       )[0];
     if (ongoing) setSelectedConvId(ongoing.id);
-  }, [conversations, selectedConvId, streamState.conversationId, setSelectedConvId]);
+  }, [ownConversations, selectedConvId, streamState.conversationId, setSelectedConvId]);
 
   /*
    * These panels used to trap Tab, and were `aria-modal`. Both are gone with

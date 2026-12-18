@@ -7,9 +7,11 @@ package ai.labs.eddi.datastore.bootstrap;
 import ai.labs.eddi.datastore.mongo.MongoDriverInfoFactory;
 import ai.labs.eddi.datastore.mongo.PoolWaitListener;
 import ai.labs.eddi.datastore.mongo.codec.JacksonProvider;
+import ai.labs.eddi.datastore.mongo.codec.StoredDateDeserializer;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
@@ -36,6 +38,7 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Date;
 import java.util.concurrent.TimeUnit;
 import io.quarkus.arc.DefaultBean;
 
@@ -47,6 +50,19 @@ import static org.bson.codecs.configuration.CodecRegistries.*;
  * Annotated {@code @DefaultBean} so it yields to the PostgreSQL datastore layer
  * when the {@code postgres} profile is active. CDI lazy initialization ensures
  * {@code MongoDatabase} is never created if no active bean injects it.
+ * <p>
+ * <b>Every read goes to the replica-set primary</b>
+ * ({@link ReadPreference#primary()}), whatever the connection string says. The
+ * client used to read from the nearest member, and on a replica set with
+ * readable secondaries any read could land on a member that had not yet applied
+ * a write made a moment earlier: a conversation created a moment ago resolved
+ * as soft-deleted and was ended (HTTP 410), and the vault refused to start
+ * because its own salt upsert read back as absent. Dozens of stores had opted
+ * into primary reads one at a time; reading one's own writes is the rule in
+ * EDDI, not the exception, so it is the default. A read that may be stale and
+ * is worth taking off the primary names its read preference explicitly, and
+ * {@code MongoReadPreferenceGuardTest} requires that to be allow-listed with
+ * the reason.
  *
  * @author ginccc
  */
@@ -74,10 +90,7 @@ public class PersistenceModule {
     public MongoDatabase provideMongoDB(@ConfigProperty(name = "mongodb.connectionString") String connectionString,
                                         @ConfigProperty(name = "mongodb.database") String database,
                                         MeterRegistry meterRegistry) {
-        BsonFactory bsonFactory = new BsonFactory();
-        bsonFactory.enable(BsonParser.Feature.HONOR_DOCUMENT_LENGTH);
-
-        MongoClient client = MongoClients.create(buildMongoClientOptions(ReadPreference.nearest(), connectionString, bsonFactory, meterRegistry),
+        MongoClient client = MongoClients.create(buildMongoClientOptions(ReadPreference.primary(), connectionString, meterRegistry),
                 DRIVER_INFO);
         this.mongoClient = client;
 
@@ -109,16 +122,41 @@ public class PersistenceModule {
         }
     }
 
-    private MongoClientSettings buildMongoClientOptions(ReadPreference readPreference, String connectionString, BsonFactory bsonFactory,
-                                                        MeterRegistry meterRegistry) {
-
+    /**
+     * The mapper behind every Jackson-encoded MongoDB document: BSON via
+     * bson4jackson, dates written as ISO-8601 strings. Public so tests and
+     * benchmarks run against exactly this configuration instead of a copy of it.
+     */
+    public static ObjectMapper createBsonObjectMapper() {
+        BsonFactory bsonFactory = new BsonFactory();
+        bsonFactory.enable(BsonParser.Feature.HONOR_DOCUMENT_LENGTH);
         var objectMapper = new ObjectMapper(bsonFactory);
         objectMapper.registerModule(new JavaTimeModule());
         objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         new SerializationCustomizer(false).customize(objectMapper);
-        CodecRegistry codecRegistry = fromRegistries(MongoClientSettings.getDefaultCodecRegistry(),
+        objectMapper.registerModule(storedDateModule());
+        return objectMapper;
+    }
+
+    /**
+     * Reads the dates this mapper writes with a fixed-format fast path
+     * ({@link StoredDateDeserializer}); every other date form falls back to
+     * Jackson's own deserializer. Writing is unchanged.
+     */
+    public static SimpleModule storedDateModule() {
+        return new SimpleModule("eddi-stored-dates").addDeserializer(Date.class, new StoredDateDeserializer());
+    }
+
+    /** The client's codec registry around {@code bsonObjectMapper}. */
+    public static CodecRegistry createCodecRegistry(ObjectMapper bsonObjectMapper) {
+        return fromRegistries(MongoClientSettings.getDefaultCodecRegistry(),
                 fromCodecs(new URIStringCodec(), new RawBsonDocumentCodec()), fromProviders(new ValueCodecProvider(), new BsonValueCodecProvider(),
-                        new DocumentCodecProvider(), new IterableCodecProvider(), new MapCodecProvider(), new JacksonProvider(objectMapper)));
+                        new DocumentCodecProvider(), new IterableCodecProvider(), new MapCodecProvider(), new JacksonProvider(bsonObjectMapper)));
+    }
+
+    private MongoClientSettings buildMongoClientOptions(ReadPreference readPreference, String connectionString, MeterRegistry meterRegistry) {
+
+        CodecRegistry codecRegistry = createCodecRegistry(createBsonObjectMapper());
 
         ConnectionString parsedConnectionString = new ConnectionString(connectionString);
         return MongoClientSettings.builder().applyConnectionString(parsedConnectionString).codecRegistry(codecRegistry)

@@ -79,11 +79,22 @@ public interface MailTransport {
         MarkResult markProcessed(MailboxMessage message, EmailChannelSettings settings) throws MailboxException;
 
         /**
+         * Marks a message held for review (email channel v3 plan §7.2): as
+         * {@link #markProcessed}, except that with {@code move:<folder>} it moves to
+         * the Held folder ({@link EmailChannelSettings#heldFolder()}) instead. The
+         * cursor advances past it either way; a release finds it again by its
+         * Message-ID ({@link #findByMessageId}, which searches the Held folder too).
+         */
+        default MarkResult markHeld(MailboxMessage message, EmailChannelSettings settings) throws MailboxException {
+            return markProcessed(message, settings);
+        }
+
+        /**
          * Finds a message by its Message-ID in the polled folder or, when processed
-         * mail is moved, in that folder, and fetches it (at most {@code maxBytes}). How
-         * a mail whose turn never ran is submitted again: it was marked or moved
-         * already, so the cursor does not list it any more. Empty when it is in neither
-         * folder.
+         * mail is moved, in that folder or the Held folder, and fetches it (at most
+         * {@code maxBytes}). How a mail whose turn never ran is submitted again: it was
+         * marked or moved already, so the cursor does not list it any more. Empty when
+         * it is in neither folder.
          */
         default Optional<FoundMessage> findByMessageId(String messageId, EmailChannelSettings settings, long maxBytes) throws MailboxException {
             return Optional.empty();
@@ -124,6 +135,24 @@ public interface MailTransport {
     }
 
     /**
+     * Submits one rendered reply to every address of {@code envelopeRecipients} —
+     * its {@code To} first, then the {@code Cc} recipients a thread audience
+     * allowed (email v2 plan §9.5) — in one submission. A transport that only knows
+     * {@link #send(String, EmailChannelSettings, byte[], String)} takes a single
+     * recipient and refuses more, rather than silently dropping them.
+     */
+    default String send(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients) throws MailSendException {
+        if (envelopeRecipients == null || envelopeRecipients.isEmpty()) {
+            throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, "A reply needs a recipient.", null);
+        }
+        if (envelopeRecipients.size() > 1) {
+            throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, "Transport " + id() + " sends to one recipient only.",
+                    null);
+        }
+        return send(integrationId, settings, mime, envelopeRecipients.get(0));
+    }
+
+    /**
      * What a submission produced: the relay's answer, and whether the message left
      * S/MIME-signed ({@code emailControl.smime}).
      */
@@ -143,6 +172,22 @@ public interface MailTransport {
                     "smime_unavailable: transport " + id() + " cannot S/MIME-sign, and emailControl.smime.sign is required.", null);
         }
         return new Sent(send(integrationId, settings, mime, recipient), false);
+    }
+
+    /**
+     * {@link #send(String, EmailChannelSettings, byte[], List)}, reporting whether
+     * the message was signed. A transport that signs overrides this; the default is
+     * {@link #sendMail(String, EmailChannelSettings, byte[], String)}'s rule: it
+     * cannot sign, so under {@code emailControl.smime.sign: required} it sends
+     * nothing.
+     */
+    default Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, List<String> envelopeRecipients)
+            throws MailSendException {
+        if (settings != null && settings.smimeSign() == EmailControl.SignMode.REQUIRED) {
+            throw new MailSendException(MailSendException.Category.SIGNING, false,
+                    "smime_unavailable: transport " + id() + " cannot S/MIME-sign, and emailControl.smime.sign is required.", null);
+        }
+        return new Sent(send(integrationId, settings, mime, envelopeRecipients), false);
     }
 
     /**

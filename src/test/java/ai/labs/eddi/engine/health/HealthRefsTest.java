@@ -57,7 +57,10 @@ class HealthRefsTest {
 
         @ParameterizedTest
         @ValueSource(strings = {"email", "customerEmail", "e_mail", "phone_no", "mobileNumber", "ssn", "iban", "passport", "homeAddress",
-                "first_name", "lastName", "dateOfBirth", "zip_code", "creditCard", "customerIPAddress", "SSNValue", "IBANNumber"})
+                "first_name", "lastName", "dateOfBirth", "zip_code", "creditCard", "customerIPAddress", "SSNValue", "IBANNumber",
+                "customerName", "contactName", "name", "Name", "card", "account", "userId", "user_id", "customerNumber", "customer_no",
+                "accountNumber",
+                "account_number", "cardNo", "card_no"})
         @DisplayName("identifier-like names are refused without hashRefs")
         void identifiersRefused(String name) {
             BadRequestException e = assertThrows(BadRequestException.class, () -> HealthConfigValidator.validate(agent(List.of(name), false, null)));
@@ -74,8 +77,8 @@ class HealthRefsTest {
         @ParameterizedTest
         @ValueSource(strings = {"orderId", "ticketId", "order.id", "caseNumber", "addressable", "emailed_count", "telemetryId", "telecomId",
                 "orderID",
-                "SKUCode"})
-        @DisplayName("business object names pass — identifier words match whole words only")
+                "SKUCode", "productName", "planName", "fileName", "accountId", "accountType", "cardType", "giftCardId"})
+        @DisplayName("business object names pass — identifier words match whole words only, and name / card / account only alone")
         void businessNamesPass(String name) {
             // addressable / emailed / telemetry / telecom contain an identifier word, but
             // not as a whole word.

@@ -48,6 +48,25 @@ class StreamPolicyTest {
     }
 
     @Test
+    @DisplayName("idle limit: unset, providers silent while writing a tool call get 300 s, the others 30 s; a deployment setting or the task's wins")
+    void idleDefaultsPerProvider() {
+        var unset = new StreamingSettings(null, StreamingSettings.UNSET_IDLE_TIMEOUT);
+        StreamingSettings.override(unset);
+        try {
+            for (String silent : List.of("gemini", "gemini-vertex", "mistral", "ollama", "jlama")) {
+                assertEquals(300L, StreamPolicy.forTask(task(silent, Map.of()), 600, null).idleTimeoutSeconds(), silent);
+            }
+            assertEquals(30L, StreamPolicy.forTask(task("openai", Map.of()), 600, null).idleTimeoutSeconds());
+            assertEquals(30L, StreamPolicy.ofBackstop(600).idleTimeoutSeconds(), "no provider known: the general default");
+
+            StreamingSettings.override(new StreamingSettings(null, 45));
+            assertEquals(45L, StreamPolicy.forTask(task("gemini", Map.of()), 600, null).idleTimeoutSeconds(), "the deployment's setting wins");
+        } finally {
+            StreamingSettings.override(null);
+        }
+    }
+
+    @Test
     @DisplayName("providers that always report a finish reason are strict by default; the others lenient")
     void providerDefaults() {
         for (String strict : List.of("openai", "azure-openai", "anthropic", "bedrock", "gemini", "gemini-vertex", "mistral", "jlama")) {

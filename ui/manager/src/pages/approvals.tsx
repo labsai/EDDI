@@ -24,6 +24,7 @@ import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { RowActions, RowActionsGroup } from "@eddi/app-kit/components/ui/row-actions";
 import { Button } from "@eddi/ui";
 import { ApprovalCard } from "@/components/hitl/approval-card";
+import { HeldEmailSection } from "@/components/hitl/held-email-section";
 import { RequestPreview } from "@/components/operator/request-preview";
 import {
   usePendingApprovals,
@@ -39,7 +40,7 @@ import {
 import { useGroup, useGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
 import { useAgentDescriptors } from "@eddi/app-kit/hooks/use-agents";
 import { parseResourceUri } from "@eddi/app-kit/lib/api/agents";
-import { getGroupConversation, groupGroupsByName } from "@eddi/app-kit/lib/api/groups";
+import { groupGroupsByName, type GroupConversation } from "@eddi/app-kit/lib/api/groups";
 import { timeoutPolicyLabel } from "@eddi/app-kit/lib/hitl-labels";
 import { useCan, useHasRole } from "@eddi/app-kit/hooks/use-auth";
 import type {
@@ -50,7 +51,7 @@ import type {
   DecisionReview,
   PendingToolCallView,
 } from "@eddi/app-kit/lib/api/hitl";
-import { groupCancelResult } from "@eddi/app-kit/lib/api/hitl";
+import { getGroupApprovalStatus, groupCancelResult } from "@eddi/app-kit/lib/api/hitl";
 import { isPauseChanged, shownPauseOf, type ShownPause } from "@eddi/app-kit/lib/hitl-pause-binding";
 import { humanizeToolName } from "@eddi/app-kit/lib/tool-labels";
 
@@ -159,9 +160,19 @@ function ApprovalQueueRow({
     turnGroup?.members?.find((m) => m.agentId === item.pendingMemberId)?.displayName || null;
   // The paused discussion itself, fetched only while the review is open: what
   // phase it stopped in and what was just said is what a verdict is about.
+  //
+  // Read through `approval-status?detail=full`, not the conversation endpoint:
+  // that one is closed to a caller who holds only `eddi-approver` (and to any
+  // reviewer who is neither the discussion's owner nor an admin), which left
+  // the people this inbox exists for with "could not be loaded" and a disabled
+  // Approve. The status endpoint returns the same GroupConversation to an
+  // approver while the discussion awaits approval, and to its owner and admins.
   const groupConversation = useQuery({
-    queryKey: ["groupConversations", item.groupId, item.conversationId],
-    queryFn: () => getGroupConversation(item.groupId!, item.conversationId),
+    // Keyed by the pause (`pausedAt`), not only the conversation: a discussion
+    // that pauses again keeps its conversation id, and a cache entry shared
+    // across pauses would show the earlier phase under the later pause's verdict.
+    queryKey: ["groupConversations", item.groupId, item.conversationId, item.pausedAt, "approval-review"],
+    queryFn: () => getGroupApprovalStatus(item.groupId!, item.conversationId, "full"),
     enabled: expanded && isGroupDecision,
   });
   // Fetched only while expanded: pauseDetails (the per-call redacted arguments
@@ -514,7 +525,7 @@ const REVIEW_EXCERPT_CHARS = 280;
 const REVIEW_ENTRY_COUNT = 3;
 
 /** The phase a group paused in and the last things said — the context for a verdict. */
-function GroupReviewContext({ conversation }: { conversation: Awaited<ReturnType<typeof getGroupConversation>> }) {
+function GroupReviewContext({ conversation }: { conversation: GroupConversation }) {
   const { t } = useTranslation();
   const recent = (conversation.transcript ?? [])
     .filter((e) => e.type !== "QUESTION" && !!e.content)
@@ -1113,6 +1124,9 @@ export function ApprovalsPage() {
           </table>
         </div>
       )}
+
+      {/* Held mail (email channel v3 §7): its own kind, next to the pauses. */}
+      <HeldEmailSection />
 
       {/* Confirmation gate — no queue action fires on a single click. */}
       {confirmDialog && (

@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.modules.llm.impl.HttpCallToolsProvider;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -37,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
 import static java.lang.String.format;
 
@@ -89,7 +91,17 @@ public class ApiCallsTask implements ILifecycleTask {
         Map<String, Object> templateDataObjects = memoryItemConverter.convert(memory);
         List<String> actions = latestData.getResult();
 
+        // The tool ceiling of an email sender role (email plan v3 §9): a rule-driven
+        // call is a tool call too, so a call the role does not name is not sent. Read
+        // from the turn's bound principal, which carries the conversation's stored
+        // ceiling, as ToolExecutionService reads it.
+        Set<String> ceiling = TurnToolCeiling.current();
         for (var call : collectMatchingApiCalls(httpCallsConfig.getHttpCalls(), actions)) {
+            if (!TurnToolCeiling.permits(ceiling, call.getName())) {
+                LOGGER.warnf("Refused http call '%s' in conversation %s: the email sender role does not allow it",
+                        sanitize(call.getName()), sanitize(memory.getConversationId()));
+                continue;
+            }
             if (refusedByEmailGate(memory, currentStep, call)) {
                 continue;
             }
@@ -266,8 +278,11 @@ public class ApiCallsTask implements ILifecycleTask {
         }
         for (ApiCall call : httpCallsConfig.getHttpCalls()) {
             Request request = call.getRequest();
-            if (request == null || request.getBody() == null || request.getContentType() == null
-                    || !request.getContentType().toLowerCase(Locale.ROOT).contains("json")) {
+            // By the header as well: a Content-Type among the headers is what the wire
+            // carries, whatever contentType says (or leaves empty).
+            boolean jsonByContentType = request != null && request.getContentType() != null
+                    && request.getContentType().toLowerCase(Locale.ROOT).contains("json");
+            if (request == null || request.getBody() == null || !jsonByContentType && !ToolArgumentBodyEscaper.sendsJsonBody(request)) {
                 continue;
             }
             List<String> spliced = unescapedSplices(call);
@@ -302,7 +317,7 @@ public class ApiCallsTask implements ILifecycleTask {
      * JSON content type by the escaper's own predicate.
      */
     private static boolean escapesArguments(ApiCall call) {
-        return call.escapesToolArguments() && ToolArgumentBodyEscaper.isJsonContentType(call.getRequest().getContentType());
+        return call.escapesToolArguments() && ToolArgumentBodyEscaper.sendsJsonBody(call.getRequest());
     }
 
     /**
@@ -322,11 +337,19 @@ public class ApiCallsTask implements ILifecycleTask {
             return spliced.stream().map(Splice::expression).toList();
         }
         Set<String> declared = declaredArgumentNames(call);
+        // An LLM task's httpCallRag runs a call by name with the user's input bound
+        // as `userInput`, without the escaper and whatever the call declares. Whether
+        // a task names this call is not known here, so that one name keeps its
+        // warning even when it is a declared argument.
+        declared.remove(RAG_INPUT_NAME);
         return spliced.stream()
                 .filter(splice -> splice.scoped() || !ToolArgumentBodyEscaper.isArgumentExpression(splice.expression(), declared))
                 .map(Splice::expression)
                 .toList();
     }
+
+    /** The template-data key {@code LlmTask}'s httpCallRag binds the input as. */
+    static final String RAG_INPUT_NAME = "userInput";
 
     /**
      * The constructs of the call's body that read a tool argument outside a JSON

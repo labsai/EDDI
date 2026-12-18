@@ -124,7 +124,8 @@ public interface QuotaReservationContract {
     @Test
     default void aReservationsFilesCountTowardTheFileLimits() throws Exception {
         setQuotas(3, 0, 0, 0);
-        reserve(CONVERSATION, null, 0, 2);
+        reserve(CONVERSATION, null, 0, 1);
+        reserve(CONVERSATION, null, 0, 1);
         upload(CONVERSATION, null, 1);
 
         assertThrows(AttachmentQuotaExceededException.class, () -> upload(CONVERSATION, null, 1));
@@ -328,6 +329,8 @@ public interface QuotaReservationContract {
         assertThrows(IllegalArgumentException.class, () -> store().reserve(ownedBy(OTHER_CONVERSATION), CONVERSATION, null, 10, 1, TTL));
         assertThrows(IllegalArgumentException.class, () -> store().reserve(ownedBy(CONVERSATION), CONVERSATION, null, 10, 1,
                 QuotaReservation.MAX_TTL.plusMillis(1)));
+        // One reservation converts into one root, so it holds one file at most
+        assertThrows(IllegalArgumentException.class, () -> store().reserve(ownedBy(CONVERSATION), CONVERSATION, null, 10, 2, TTL));
         assertEquals(0, reservationRows());
     }
 

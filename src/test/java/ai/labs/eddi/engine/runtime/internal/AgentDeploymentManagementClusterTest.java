@@ -197,7 +197,7 @@ class AgentDeploymentManagementClusterTest {
     void onDemandDeployRunsInTheRequestersOrg() throws Exception {
         clustered(true);
         submitOffThread();
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         AtomicReference<Optional<OrgId>> bound = recordBindingOnDeploy();
 
         OrgContext.callAs(OrgId.DEFAULT,
@@ -224,7 +224,7 @@ class AgentDeploymentManagementClusterTest {
     @DisplayName("the deployment sweep binds as a background job")
     void theSweepBindsAsAJob() throws Exception {
         AtomicReference<Optional<OrgId>> bound = new AtomicReference<>();
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenAnswer(i -> {
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenAnswer(i -> {
             bound.set(OrgContext.current());
             return List.of();
         });
@@ -487,7 +487,7 @@ class AgentDeploymentManagementClusterTest {
         // strict read filtered on status in SQL (an unknown status is not 'deployed').
         // The unfiltered confirmation read reports it as skipped.
         when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
                 List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent1", 1, "PAUSED"))));
         sweepAt(t0.plusSeconds(10));

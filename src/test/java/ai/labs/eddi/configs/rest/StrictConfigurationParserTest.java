@@ -49,6 +49,12 @@ class StrictConfigurationParserTest {
     }
 
     @Test
+    @DisplayName("content after the first JSON value is rejected, not dropped")
+    void trailingContentIsRejected() {
+        assertThrows(Exception.class, () -> parser.parse("{} {\"setOnActions\":[]}", PropertySetterConfiguration.class));
+    }
+
+    @Test
     @DisplayName("rejectUnknownFields agrees with parse — one implementation, two entry points")
     void byteEntryPointAgrees() {
         assertThrows(BadRequestException.class,

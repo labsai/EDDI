@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.hitl.audit.HitlApprovalAudit;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.SuspendedGate;
 import ai.labs.eddi.engine.hitl.review.HitlDecisionRecords;
 import ai.labs.eddi.engine.hitl.review.HitlDecisionValidator;
 import ai.labs.eddi.engine.events.HitlResumeCompletedEvent;
@@ -63,6 +64,7 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
@@ -1647,7 +1649,9 @@ class ConversationHitlService {
             return work;
         }
         return principalContext.withPrincipal(
-                new ResolutionPrincipal(memory.getUserId(), memory.getResolutionProvenance(), memory.getOrigin()), work);
+                new ResolutionPrincipal(memory.getUserId(), memory.getResolutionProvenance(), memory.getOrigin(),
+                        memory.getToolCeiling()),
+                work);
     }
 
     /**
@@ -2114,6 +2118,11 @@ class ConversationHitlService {
      * null — read before the resume takes the candidate off the step.
      */
     static String ruleDraftOf(IConversationMemory memory) {
+        // A reply review's draft is the whole reply, which an edit replaces.
+        String reply = EmailReplyReview.draftOfMemory(memory);
+        if (reply != null) {
+            return reply;
+        }
         try {
             var step = memory.getCurrentStep();
             var stored = step != null ? step.getLatestData(HitlRevisionCandidate.STEP_KEY) : null;
@@ -2490,6 +2499,7 @@ class ConversationHitlService {
      * without them.
      */
     static void addHeldMailContext(IConversationMemory memory) {
+        addReplyReviewContext(memory);
         try {
             var step = memory.getCurrentStep();
             if (step == null || step.getData(EmailApprovalGate.PRE_RUN_MARKER) == null) {
@@ -2518,6 +2528,40 @@ class ConversationHitlService {
             memory.setHitlApprovalContext(RenderedApprovalContext.of(items, rendered != null && rendered.isTruncated()));
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not add the held mail to the approval context of %s: %s", sanitize(memory.getConversationId()),
+                    sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * A reply waiting for review (email plan v3 §8.2) is shown to its approver as
+     * the first item of the pause's approval context, credential shapes redacted —
+     * for every surface, also one that cannot show {@code editableAnswer}. The
+     * pause reason stays without it.
+     */
+    static void addReplyReviewContext(IConversationMemory memory) {
+        try {
+            String draft = EmailReplyReview.draftOfMemory(memory);
+            if (draft == null) {
+                return;
+            }
+            String redacted = SecretRedactionFilter.redact(draft);
+            boolean truncated = redacted.length() > MAX_HELD_MAIL_CONTEXT_CHARS;
+            if (truncated) {
+                int end = Character.isHighSurrogate(redacted.charAt(MAX_HELD_MAIL_CONTEXT_CHARS - 1))
+                        ? MAX_HELD_MAIL_CONTEXT_CHARS - 1
+                        : MAX_HELD_MAIL_CONTEXT_CHARS;
+                redacted = redacted.substring(0, end);
+            }
+            List<RenderedApprovalContext.Item> items = new ArrayList<>();
+            items.add(new RenderedApprovalContext.Item(EmailReplyReview.REPLY_LABEL, redacted, truncated, EmailReplyReview.REPLY_SOURCE, null,
+                    null));
+            RenderedApprovalContext rendered = memory.getHitlApprovalContext();
+            if (rendered != null && rendered.getItems() != null) {
+                items.addAll(rendered.getItems());
+            }
+            memory.setHitlApprovalContext(RenderedApprovalContext.of(items, rendered != null && rendered.isTruncated()));
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not add the reply under review to the approval context of %s: %s", sanitize(memory.getConversationId()),
                     sanitize(e.getMessage()));
         }
     }
@@ -2559,6 +2603,14 @@ class ConversationHitlService {
      * without an email gate is left as it is.
      */
     static void applyEmailGateTimeout(IConversationMemory memory, String expiry) {
+        // Reply review (email plan v3 §8.2) whatever the target's approvalPolicy, so
+        // also under "none": an expired review sends nothing, never the draft.
+        if (EmailReplyReview.pending(memory)) {
+            memory.setHitlTimeoutPolicy(HitlTimeoutPolicy.AUTO_REJECT);
+            memory.setHitlApprovalTimeout(expiry);
+            memory.setHitlPauseReason(EmailReplyReview.reasonOf(memory));
+            return;
+        }
         EmailApprovalGate.Policy gate = EmailApprovalGate.of(memory);
         if (gate == null) {
             return;
@@ -2718,6 +2770,13 @@ class ConversationHitlService {
         if (effectivePolicy == HitlTimeoutPolicy.AUTO_APPROVE && hasMandatoryCall(pendingBatch)) {
             effectivePolicy = HitlTimeoutPolicy.WAIT_INDEFINITELY;
         }
+        // The same for a call the gate held because its category is suspended (its
+        // gate reason says so): it waits for a person. Decided here, on the call,
+        // because a call takes its policy from the most specific rule that matches
+        // it, which need not be the suspension's own WAIT_INDEFINITELY rule.
+        if (effectivePolicy == HitlTimeoutPolicy.AUTO_APPROVE && hasSuspendedCall(pendingBatch)) {
+            effectivePolicy = HitlTimeoutPolicy.WAIT_INDEFINITELY;
+        }
         memory.setHitlTimeoutPolicy(effectivePolicy);
         memory.setHitlApprovalTimeout(effectiveTimeout);
     }
@@ -2729,6 +2788,22 @@ class ConversationHitlService {
         }
         for (PendingToolCallBatch.PendingToolCall call : batch.getCalls()) {
             if (call != null && call.isMandatory()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the batch holds a call that was gated because its category is
+     * suspended ({@code SuspendedGate}), as its gate reason records.
+     */
+    static boolean hasSuspendedCall(PendingToolCallBatch batch) {
+        if (batch == null || batch.getCalls() == null) {
+            return false;
+        }
+        for (PendingToolCallBatch.PendingToolCall call : batch.getCalls()) {
+            if (call != null && call.getGateReason() != null && call.getGateReason().startsWith(SuspendedGate.REASON_PREFIX)) {
                 return true;
             }
         }

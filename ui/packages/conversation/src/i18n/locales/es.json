@@ -130,5 +130,6 @@
   "conversation.send.notStoredTooLarge": "⚠️ El agente ejecutó este turno, pero no se pudo guardar su respuesta: la conversación está llena. Tu mensaje se queda arriba. Empieza una conversación nueva para continuar.",
   "conversation.send.notStoredRejected": "⚠️ El agente ejecutó este turno, pero no se pudo guardar su respuesta porque la conversación no aceptó sus datos. Enviarlo de nuevo no ayudará.",
   "conversation.send.notStoredConflict": "⚠️ El agente ejecutó este turno, pero no se pudo guardar su respuesta porque la conversación cambió entretanto. Recarga la conversación y vuelve a enviar tu mensaje.",
-  "conversation.send.conversationFull": "⚠️ Tu mensaje no se envió: esta conversación está llena. Empieza una conversación nueva para continuar."
+  "conversation.send.conversationFull": "⚠️ Tu mensaje no se envió: esta conversación está llena. Empieza una conversación nueva para continuar.",
+  "conversation.stop.discarded": "Este mensaje y la parte de la respuesta que había llegado no se guardaron: el turno se detuvo antes de terminar. Envíelo de nuevo o edítelo para continuar."
 }

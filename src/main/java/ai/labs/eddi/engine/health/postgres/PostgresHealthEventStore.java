@@ -10,6 +10,8 @@ import ai.labs.eddi.engine.health.IHealthEventStore;
 import ai.labs.eddi.engine.health.model.HealthEvent;
 import ai.labs.eddi.engine.health.model.HealthEventCount;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
+import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.integrations.email.ledger.PostgresLateIndexes;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -30,6 +32,8 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -67,12 +71,30 @@ public class PostgresHealthEventStore implements IHealthEventStore {
             )
             """;
 
-    static final String[] CREATE_INDEXES = {
-            "CREATE INDEX IF NOT EXISTS idx_health_events_pending ON health_events (received_at_ms, id) WHERE state = 'PENDING'",
-            "CREATE INDEX IF NOT EXISTS idx_health_events_agent_day ON health_events (agent_id, day)",
-            "CREATE INDEX IF NOT EXISTS idx_health_events_conversation ON health_events (conversation_id)",
-            "CREATE INDEX IF NOT EXISTS idx_health_events_user ON health_events (user_id)",
-            "CREATE INDEX IF NOT EXISTS idx_health_events_day ON health_events (day)"};
+    /** {@code {name, ddl}} of the indexes created with the table. */
+    static final String[][] CREATE_INDEXES = {
+            {"idx_health_events_pending",
+                    "CREATE INDEX IF NOT EXISTS idx_health_events_pending ON health_events (received_at_ms, id) WHERE state = 'PENDING'"},
+            {"idx_health_events_agent_day", "CREATE INDEX IF NOT EXISTS idx_health_events_agent_day ON health_events (agent_id, day)"},
+            {"idx_health_events_conversation", "CREATE INDEX IF NOT EXISTS idx_health_events_conversation ON health_events (conversation_id)"},
+            {"idx_health_events_user", "CREATE INDEX IF NOT EXISTS idx_health_events_user ON health_events (user_id)"},
+            {"idx_health_events_day", "CREATE INDEX IF NOT EXISTS idx_health_events_day ON health_events (day)"}};
+
+    /**
+     * Indexes added after the table could already hold rows, built
+     * {@code CONCURRENTLY} in the background ({@link PostgresLateIndexes}), so the
+     * build never blocks event ingest for the length of a plain
+     * {@code CREATE INDEX}. The per-agent cap counts an agent's pending events on
+     * every ingest; until the index exists that count scans the pending events.
+     */
+    public static final List<String[]> LATE_INDEXES = List.<String[]>of(
+            new String[]{"idx_health_events_pending_agent", "health_events (agent_id) WHERE state = 'PENDING'"});
+
+    /**
+     * First half of the advisory-lock key of a late index build (ASCII "hevt"); the
+     * second half is the index name's hash.
+     */
+    public static final int INDEX_LOCK_CLASS = 0x68657674;
 
     static final List<String> COLUMNS = List.of("id", "integration_id", "agent_id", "event_type", "ref", "ref_value", "conversation_id", "value",
             "at_ms", "received_at_ms", "day", "state", "matched_step", "agent_version", "origin", "user_id", "evidence", "matched_at_ms");
@@ -103,6 +125,14 @@ public class PostgresHealthEventStore implements IHealthEventStore {
 
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
+    private final AtomicBoolean lateIndexBuildStarted = new AtomicBoolean();
+
+    /**
+     * Where the late index build runs: a virtual thread. Replaced in tests
+     * ({@link #withIndexBuildLauncher}).
+     */
+    private volatile Consumer<Runnable> indexBuildLauncher = task -> Thread.ofVirtual().name("pg-health-events-index-build")
+            .start(OrgPropagation.wrap(task));
 
     @Inject
     public PostgresHealthEventStore(Instance<DataSource> dataSourceInstance) {
@@ -115,15 +145,38 @@ public class PostgresHealthEventStore implements IHealthEventStore {
         }
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresHealthEventStore", statement -> {
-                statement.execute(CREATE_TABLE);
-                for (String index : CREATE_INDEXES) {
-                    statement.execute(index);
+                Connection connection = statement.getConnection();
+                // Only what is missing: even CREATE INDEX IF NOT EXISTS asks for a SHARE lock
+                // before it finds the index, and that request queues behind another node's
+                // concurrent late build, with every insert queued behind it.
+                if (!PostgresLateIndexes.exists(connection, TABLE)) {
+                    statement.execute(CREATE_TABLE);
+                }
+                for (String[] index : CREATE_INDEXES) {
+                    if (!PostgresLateIndexes.hasIndex(connection, TABLE, index[0])) {
+                        statement.execute(index[1]);
+                    }
                 }
             });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new HealthStoreException("Could not create the " + TABLE + " schema", e);
         }
+        if (lateIndexBuildStarted.compareAndSet(false, true)) {
+            DataSource dataSource = dataSourceInstance.get();
+            indexBuildLauncher.accept(() -> PostgresLateIndexes.buildWithRetries(dataSource::getConnection, INDEX_LOCK_CLASS, LATE_INDEXES,
+                    "Agent Health event", "The per-agent pending-event cap scans the pending events until then"));
+        }
+    }
+
+    /**
+     * Runs the late index build with {@code launcher} instead of on a virtual
+     * thread — for tests, which build it synchronously ({@code Runnable::run}). Set
+     * before the first call.
+     */
+    public PostgresHealthEventStore withIndexBuildLauncher(Consumer<Runnable> launcher) {
+        this.indexBuildLauncher = launcher;
+        return this;
     }
 
     private Connection connection() throws SQLException {

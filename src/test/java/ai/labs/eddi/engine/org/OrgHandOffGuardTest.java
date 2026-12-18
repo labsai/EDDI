@@ -91,30 +91,23 @@ class OrgHandOffGuardTest {
      * deciding the hand-off needs no org (and then say so in the class instead).
      */
     private static final Set<String> NOT_YET_PROPAGATING = Set.of(
-            "A2AInFlightLimiter", "AgentDeploymentManagement", "AgentTestRunner", "AgentTestService",
-            "AlertDeliveryStage", "AlertDispatcher", "AlertEngine", "ApiCallsTask",
-            "AttachmentGrantBackfill", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader",
-            "BoundedFanOut", "BoundedHostResolver", "BoundedListingMcpTransport", "BoundedLogStore",
-            "CascadingModelExecutor", "ClusterActivityLog", "ClusterAdminService", "ClusterHitlRecovery",
-            "ClusterPresence", "ClusterWatcher", "ConversationHitlService", "ConversationMemoryStore",
-            "ConversationTitleService", "DrainBarrier", "EmailReplyComposer", "EmailReplySender",
-            "GroupApprovedResultActions", "GroupConversationService", "GroupHitlCoordinator", "GroupTieBreakPauses",
-            "GuardrailModelClient", "HealthOutcomeEvaluator", "HealthRollupService", "HealthTurnRecorder",
-            "HitlCrashRecoveryObserver", "HttpCallToolsProvider", "HttpClientModule", "JetStreamEventBus", "KnowledgeBaseReembedService",
-            "KvLeaseManager",
-            "LlmConfiguration", "LlmTask", "McpCallsTask", "McpToolProviderManager",
-            "MetricsScrapeRoute", "MongoEmailMessageLedger", "NatsClusterRpc", "NatsConnectionManager",
-            "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel", "OffloadingScheduler",
-            "OpenAiConversationBridge", "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook",
-            "PhaseExecutionEngine", "PostgresAuditStore", "PostgresConversationMemoryStore", "PostgresEmailMessageLedger",
-            "PostgresFieldIndexSwaps", "PostgresSubstringSearchIndexes", "ProgressLogger", "RagSourceIngestionService",
-            "RestAlertEvents", "RestApprovalAnalytics", "RestAttachmentUpload",
-            "RestClusterAdmin", "RestCoordinatorAdmin", "RestGroupConversation", "RestLogAdmin",
-            "RestRagIngestion", "RestTeamsWebhook", "RetryConfiguration", "SampledAuditRecorder",
-            "SchedulePollerService", "ServiceConvergenceJudge", "SlackEventHandler", "SlackInteractivityHandler",
-            "SseChannel", "SseStreams", "StreamingLegacyChatExecutor", "TaskForceEngine",
-            "TeamsActivityHandler", "ToolExecutionService", "ToolLoopRunner", "UnrestrictedSecretsCheck",
-            "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
+            "A2AInFlightLimiter", "AlertDeliveryStage", "AlertDispatcher", "AlertEngine", "ApiCallsTask",
+            "AttachmentGrantBackfill", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader", "BoundedFanOut",
+            "BoundedHostResolver", "BoundedListingMcpTransport", "BoundedLogStore", "ClusterActivityLog", "ClusterHitlRecovery",
+            "ClusterPresence", "ClusterWatcher", "ConversationMemoryStore", "DeploymentListener", "DrainBarrier",
+            "EmailReplyComposer", "EmailReplySender", "GroupApprovedResultActions", "HealthOutcomeEvaluator",
+            "HealthRollupService", "HealthTurnRecorder", "HitlCrashRecoveryObserver", "HttpCallToolsProvider", "HttpClientModule",
+            "JetStreamEventBus", "KnowledgeBaseReembedService", "KvLeaseManager", "LlmConfiguration", "LlmTask",
+            "McpToolProviderManager", "MetricsScrapeRoute", "MongoEmailMessageLedger", "NatsClusterRpc", "NatsConnectionManager",
+            "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel", "OffloadingScheduler", "OpenAiConversationBridge",
+            "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook", "PostgresAuditStore", "PostgresConversationMemoryStore",
+            "PostgresEmailMessageLedger", "PostgresFieldIndexSwaps", "PostgresSubstringSearchIndexes", "ProgressLogger",
+            "RestA2AEndpoint", "RestAgentEngineStreaming", "RestAgentHealth", "RestAlertEvents", "RestApprovalAnalytics",
+            "RestAttachmentUpload", "RestClusterAdmin", "RestConversationRatingAdmin", "RestCoordinatorAdmin",
+            "RestDocumentLibrary", "RestLogAdmin", "RestRagIngestion", "RestTeamsWebhook", "RestUserEvents", "RetryConfiguration",
+            "SampledAuditRecorder", "ServiceConvergenceJudge", "SseChannel", "SseStreams", "SseUserEventSink",
+            "StreamingLegacyChatExecutor", "TeamsActivityHandler", "ToolLoopRunner", "TurnIdempotencyService",
+            "UnrestrictedSecretsCheck", "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
 
     /**
      * True when the text hands work to another thread: a raw async API, or a call

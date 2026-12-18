@@ -6,6 +6,10 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService;
+import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSweeper;
 import ai.labs.eddi.engine.health.HealthRollupService;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomyMaintenanceService;
@@ -27,6 +31,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.integrations.email.EmailMailboxPoller;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -47,6 +52,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -88,6 +94,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * schedule's</li>
  * <li>{@code hitlAutonomyType=maintenance} — HITL oversight maintenance (sample
  * expiry, earned-autonomy evaluation, retention)</li>
+ * <li>{@code documentJobType=sweeper} — the document job sweeper: stale jobs
+ * re-queued, queued ones claimed ({@link DocumentJobSweeper})</li>
  * <li>{@code emailPoll=true} — a mailbox poll of an email channel
  * integration</li>
  * <li>{@code ragIngestion=true} — a crawl of a knowledge base's source</li>
@@ -141,7 +149,13 @@ public class ScheduleFireExecutor {
     HitlAutonomyMaintenanceService hitlAutonomyMaintenanceService;
 
     @Inject
+    AuditCheckpointService auditCheckpointService;
+
+    @Inject
     HealthRollupService healthRollupService;
+
+    @Inject
+    DocumentJobSweeper documentJobSweeper;
 
     @Inject
     ContinuationFireHandler continuationFireHandler;
@@ -314,6 +328,16 @@ public class ScheduleFireExecutor {
             // HITL oversight maintenance fast-path (sample expiry, earned-autonomy
             // evaluation, retention) — a system job like alert maintenance.
             return fireHitlAutonomyMaintenance(schedule, instanceId, attemptNumber);
+        }
+        if (AuditCheckpointSchedules.isServerOwned(schedule)) {
+            // Audit checkpoint fast-path — a system job like the two above.
+            return fireAuditCheckpoint(schedule, instanceId, attemptNumber);
+        }
+        if (DocumentJobSchedules.isSweeper(md)) {
+            // Document job sweeper fast-path — a system job like alert maintenance. The
+            // fire re-queues stale jobs, claims queued ones and hands them to the runner,
+            // then returns; the job records, not this fire, are what recovery rests on.
+            return fireDocumentJobSweep(schedule, instanceId, attemptNumber);
         }
         if (ConversationContinuations.isContinuationSchedule(md)) {
             // Self-continuation fast-path: the next turn of one conversation, armed by
@@ -549,6 +573,16 @@ public class ScheduleFireExecutor {
                 awaitingHuman = isAwaitingHuman(conversationId);
                 LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s): an earlier attempt's turn had already committed in conversation %s",
                         schedule.getName(), schedule.getId(), conversationId);
+            } else if (skipped.get() && snapshot != null && snapshot.getError() != null
+                    && TurnError.CEILING_REFRESH_FAILED.equals(snapshot.getError().code())) {
+                // The turn did not run: its tool authorization could not be refreshed, and
+                // the input was not consumed. The error says it is safe to retry, so the
+                // fire is FAILED (retried with the same key), not SKIPPED, which would
+                // move the schedule on to its next cadence and lose this occurrence.
+                status = ScheduleConfiguration.FireStatus.FAILED.name();
+                errorMessage = "The turn was not run: its tool authorization could not be refreshed; retried later";
+                LOGGER.warnf("[SCHEDULE] Fire of schedule '%s' (id=%s) was refused in conversation %s: tool authorization refresh failed; "
+                        + "retried later", schedule.getName(), schedule.getId(), conversationId);
             } else if (skipped.get() && ownsConversation && (state == ConversationState.IN_PROGRESS || state == ConversationState.ENDED)) {
                 // Nobody but this occurrence uses its own conversation, so busy there
                 // means an earlier attempt's turn is still running in it, and ended means
@@ -764,34 +798,66 @@ public class ScheduleFireExecutor {
      * ({@code creatorTeams}, {@code creatorAdmin}) so a share with one of their
      * teams still counts — asking about the bare principal, as
      * {@code principalMayUse(id, principal)} does, would disable every schedule on
-     * a team-shared agent. Team cadences, ingestion and HITL timeouts are governed
-     * by their group, knowledge base and conversation instead and never reach here;
-     * a schedule with no recorded creator or no access snapshot (older rows,
-     * internally minted ones) is left alone, as there is nobody to re-check. With
-     * workspaces off, everything is admitted, as everywhere else.
+     * a team-shared agent. A team cadence is checked the same way against its group
+     * (the resource id is the group from its metadata), since it runs the group's
+     * discussion as its creator. Ingestion and HITL timeouts are governed by their
+     * knowledge base and conversation instead and never reach here; a schedule with
+     * no recorded creator or no access snapshot (older rows, internally minted
+     * ones) is left alone, as there is nobody to re-check. With workspaces off,
+     * everything is admitted, as everywhere else.
      *
      * @return null when the check does not apply; otherwise ALLOWED, DENIED, or
      *         UNKNOWN when the descriptor store could not answer
      */
     ResourceAccessGuard.UseCheck creatorUseCheck(ScheduleConfiguration schedule) {
-        if (resourceAccessGuard == null || RagIngestionSchedules.isIngestionSchedule(schedule.getMetadata())
-                || TeamCadenceService.isTeamCadenceSchedule(schedule.getMetadata())) {
+        if (!creatorUseCheckApplies(schedule)) {
             return null;
         }
+        return resourceAccessGuard.checkPrincipalUse(creatorUseCheckResourceId(schedule), schedule.getCreatedBy(), currentCreatorTeams(schedule),
+                schedule.isCreatorAdmin());
+    }
+
+    /**
+     * The resource the creator is checked against: a team cadence runs its group's
+     * discussion as its creator, so it is checked against the group, as other
+     * schedules are checked against their agent.
+     */
+    private static String creatorUseCheckResourceId(ScheduleConfiguration schedule) {
+        return TeamCadenceService.isTeamCadenceSchedule(schedule.getMetadata())
+                ? cadenceGroupId(schedule)
+                : schedule.getAgentId();
+    }
+
+    /** Whether {@link #creatorUseCheck} judges this schedule at all. */
+    private boolean creatorUseCheckApplies(ScheduleConfiguration schedule) {
+        if (resourceAccessGuard == null || RagIngestionSchedules.isIngestionSchedule(schedule.getMetadata())) {
+            return false;
+        }
         String creator = schedule.getCreatedBy();
-        String agentId = schedule.getAgentId();
+        String agentId = creatorUseCheckResourceId(schedule);
         if (ScheduleOwnerScope.isShared(creator) || agentId == null || agentId.isBlank()) {
-            return null;
+            return false;
         }
         // No snapshot at all (null, as opposed to an empty list for "no teams") means
         // the row was created before the snapshot existed. Re-checking it with an
         // empty team set would refuse every schedule on a team-shared agent — and
         // every administrator's — on its first fire after an upgrade, so such a row
         // is left alone until it is next created afresh.
-        if (schedule.getCreatorTeams() == null) {
-            return null;
-        }
-        return resourceAccessGuard.checkPrincipalUse(agentId, creator, currentCreatorTeams(schedule), schedule.isCreatorAdmin());
+        return schedule.getCreatorTeams() != null;
+    }
+
+    /**
+     * Whether a continuation chain this fire's turn starts is an administrator's
+     * booking: the schedule's creator check applies and admits the fire by
+     * {@code creatorAdmin}. The turn runs with no caller in the conversation of the
+     * user the schedule runs as, so without this the chain's first continuation was
+     * re-checked against that user ({@code system:scheduler}, or whoever the
+     * schedule names) and stopped with {@code access_revoked} on an agent the
+     * schedule itself may fire on. A schedule a non-administrator created gains
+     * nothing: its chains stay re-checked against the conversation's owner.
+     */
+    boolean startedByAdminSchedule(ScheduleConfiguration schedule) {
+        return schedule.isCreatorAdmin() && creatorUseCheckApplies(schedule);
     }
 
     /**
@@ -838,8 +904,17 @@ public class ScheduleFireExecutor {
     }
 
     private static String revokedReason(ScheduleConfiguration schedule) {
-        return "The schedule's creator can no longer use agent " + schedule.getAgentId()
+        String target = TeamCadenceService.isTeamCadenceSchedule(schedule.getMetadata())
+                ? "group " + cadenceGroupId(schedule)
+                : "agent " + schedule.getAgentId();
+        return "The schedule's creator can no longer use " + target
                 + " (access was revoked or unshared) — the schedule was disabled; re-enable it once access is restored";
+    }
+
+    /** The group a team cadence schedule belongs to, from its metadata. */
+    private static String cadenceGroupId(ScheduleConfiguration schedule) {
+        Object groupId = schedule.getMetadata() == null ? null : schedule.getMetadata().get(TeamCadenceService.METADATA_GROUP_ID_KEY);
+        return groupId == null ? null : String.valueOf(groupId);
     }
 
     /**
@@ -976,18 +1051,28 @@ public class ScheduleFireExecutor {
             // than crawl: the fire runs with no caller and no access check of its own,
             // and the REST route to the same action requires EDIT on the knowledge
             // base. Thrown so the existing catch records it like any other failure.
-            String expectedName = RagIngestionSchedules.scheduleName(
-                    RagIngestionSchedules.ragConfigId(md), RagIngestionSchedules.sourceId(md));
+            boolean continuation = RagIngestionSchedules.isContinuation(md);
+            String expectedName = continuation
+                    ? RagIngestionSchedules.continuationName(RagIngestionSchedules.ragConfigId(md),
+                            RagIngestionSchedules.sourceId(md))
+                    : RagIngestionSchedules.scheduleName(RagIngestionSchedules.ragConfigId(md),
+                            RagIngestionSchedules.sourceId(md));
             if (schedule.getName() == null || !schedule.getName().equals(expectedName)) {
                 throw new IllegalStateException("This ingestion schedule's name does not match the knowledge "
                         + "base and source in its metadata");
             }
 
-            var report = ragSourceIngestionService.processScheduledFire(
-                    RagIngestionSchedules.ragConfigId(md),
-                    RagIngestionSchedules.ragConfigVersion(md),
-                    RagIngestionSchedules.sourceId(md),
-                    finished -> logFailedRun(schedule, instanceId, attemptNumber, startedAt, finished));
+            // A continuation drains the source's work table; the cron lists it.
+            var report = continuation
+                    ? ragSourceIngestionService.processContinuationFire(
+                            RagIngestionSchedules.ragConfigId(md),
+                            RagIngestionSchedules.sourceId(md),
+                            finished -> logFailedRun(schedule, instanceId, attemptNumber, startedAt, finished))
+                    : ragSourceIngestionService.processScheduledFire(
+                            RagIngestionSchedules.ragConfigId(md),
+                            RagIngestionSchedules.ragConfigVersion(md),
+                            RagIngestionSchedules.sourceId(md),
+                            finished -> logFailedRun(schedule, instanceId, attemptNumber, startedAt, finished));
             cost = report.costUsd();
             if (report.isSuccess() || isBenignOutcome(report)) {
                 // ALREADY_RUNNING and SKIPPED are outcomes, not failures. A run can
@@ -1004,6 +1089,15 @@ public class ScheduleFireExecutor {
                             schedule.getId(), report.message());
                     return logIngestionFire(schedule, instanceId, attemptNumber, startedAt, status, null, 0.0,
                             false);
+                }
+                if (report.outcome() == IngestionReport.Outcome.THROTTLED && report.runId() == null) {
+                    // Held back by the throttle gate: nothing ran and nothing failed. The
+                    // reason goes into the fire log's text, as an email poll's outage does,
+                    // so the fire log says why this fire did no work.
+                    LOGGER.infof("[SCHEDULE] Ingestion for schedule '%s' (id=%s) did not run: %s",
+                            schedule.getName(), schedule.getId(), report.message());
+                    return logIngestionFire(schedule, instanceId, attemptNumber, startedAt, status,
+                            report.message(), 0.0, false);
                 }
                 if (!report.isSuccess()) {
                     LOGGER.infof("[SCHEDULE] Ingestion for schedule '%s' (id=%s) did not run: %s",
@@ -1102,7 +1196,11 @@ public class ScheduleFireExecutor {
      */
     private static boolean isBenignOutcome(IngestionReport report) {
         var outcome = report.outcome();
-        return outcome == IngestionReport.Outcome.ALREADY_RUNNING || outcome == IngestionReport.Outcome.SKIPPED;
+        // THROTTLED: the embedding provider's quota stopped the run, which says
+        // nothing about the schedule. Not benign, every throttled run would add a
+        // FAILED row to the fire log (and a synchronous fire would count as failed).
+        return outcome == IngestionReport.Outcome.ALREADY_RUNNING || outcome == IngestionReport.Outcome.SKIPPED
+                || outcome == IngestionReport.Outcome.THROTTLED;
     }
 
     /**
@@ -1166,6 +1264,36 @@ public class ScheduleFireExecutor {
         return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "health rollup", interrupted);
     }
 
+    /**
+     * One pass of the document job sweeper. Like alert maintenance, a pass that did
+     * nothing writes no fire log.
+     */
+    private ScheduleFireLog fireDocumentJobSweep(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String status = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        String errorMessage = null;
+        boolean worthLogging;
+        try {
+            DocumentJobSweeper.Result result = documentJobSweeper.sweep();
+            worthLogging = !result.isEmpty();
+            if (worthLogging) {
+                LOGGER.debugf("[SCHEDULE] Document job sweep: failed=%d, requeued=%d, claimed=%d, finished=%d, cancelled=%d", result.failed(),
+                        result.requeued(), result.claimed(), result.finished(), result.cancelled());
+            }
+        } catch (Exception e) {
+            status = ScheduleConfiguration.FireStatus.FAILED.name();
+            errorMessage = failureMessage(e);
+            worthLogging = true;
+            LOGGER.warnf(e, "[SCHEDULE] Document job sweep failed (schedule %s)", schedule.getId());
+        }
+        boolean interrupted = Thread.interrupted();
+        if (!worthLogging) {
+            restoreInterrupt(interrupted);
+            return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
+        }
+        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "document job sweep", interrupted);
+    }
+
     private ScheduleFireLog fireHitlAutonomyMaintenance(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
         Instant startedAt = Instant.now();
         String status = ScheduleConfiguration.FireStatus.COMPLETED.name();
@@ -1184,6 +1312,26 @@ public class ScheduleFireExecutor {
         }
         return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "hitl oversight maintenance",
                 false);
+    }
+
+    /**
+     * One audit checkpoint run; a run that wrote nothing leaves no fire log. A
+     * failed run is logged FAILED but returned as completed, for the reason
+     * {@link AuditCheckpointSchedules} gives: it must never be dead-lettered.
+     */
+    private ScheduleFireLog fireAuditCheckpoint(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String completed = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        try {
+            if (auditCheckpointService.run(null).checkpoints() > 0) {
+                return recordFire(null, schedule, startedAt, completed, instanceId, null, null, attemptNumber, 0.0, "audit checkpoint", false);
+            }
+        } catch (Exception e) {
+            LOGGER.warnf(e, "[SCHEDULE] Audit checkpoint run failed (schedule %s); the next heartbeat retries", schedule.getId());
+            recordFire(null, schedule, startedAt, ScheduleConfiguration.FireStatus.FAILED.name(), instanceId, null, failureMessage(e), attemptNumber,
+                    0.0, "audit checkpoint", false);
+        }
+        return fireLogOf(null, schedule, startedAt, completed, instanceId, null, null, attemptNumber, 0.0);
     }
 
     /**
@@ -1511,8 +1659,16 @@ public class ScheduleFireExecutor {
                 context.put(EmailApprovalGate.CONTEXT_KEY, gate);
             }
         }
+        // ... and under the sender role's tool ceiling it was booked under (§9).
+        context = TurnToolCeiling.withCeiling(context, TurnToolCeiling.fromMetadata(schedule.getMetadata()));
 
-        var result = conversationService.startConversation(env, schedule.getAgentId(), userId, context);
+        // An administrator's schedule hands its authority to the startup turn too: a
+        // continuation CONVERSATION_START arms is booked as the administrator's, as the
+        // scheduled message's own is. Any other schedule starts as an
+        // ordinary booking.
+        var result = startedByAdminSchedule(schedule)
+                ? conversationService.startConversation(env, schedule.getAgentId(), userId, context, true)
+                : conversationService.startConversation(env, schedule.getAgentId(), userId, context);
 
         return result.conversationId();
     }
@@ -2088,6 +2244,7 @@ public class ScheduleFireExecutor {
 
     private InputData buildInputData(ScheduleConfiguration schedule) {
         InputData inputData = new InputData();
+        inputData.setStartedByAdminSchedule(startedByAdminSchedule(schedule));
 
         // For heartbeats, default message to "heartbeat" if unset
         String message = schedule.getMessage();
@@ -2122,19 +2279,16 @@ public class ScheduleFireExecutor {
         if (origin != null) {
             contextMap.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, origin));
         }
+        Set<String> ceiling = TurnToolCeiling.fromMetadata(schedule.getMetadata());
+        if (ceiling != null) {
+            contextMap.put(TurnToolCeiling.CONTEXT_KEY, TurnToolCeiling.toContext(ceiling));
+        }
 
         inputData.setContext(contextMap);
         return inputData;
     }
 
     private static Environment resolveEnvironment(String envStr) {
-        if (envStr == null || envStr.isBlank()) {
-            return Environment.production;
-        }
-        try {
-            return Environment.valueOf(envStr.toLowerCase());
-        } catch (IllegalArgumentException e) {
-            return Environment.production;
-        }
+        return ScheduleConfiguration.resolveEnvironment(envStr);
     }
 }

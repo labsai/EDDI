@@ -850,6 +850,46 @@ export const MOCK_OUTPUT_IMAGE = { type: "image", uri: "/eddi-icon.svg", alt: "E
 /** The reason the mocked failed turn reports. */
 export const MOCK_TASK_ERROR_TEXT = "Task 'eddi://ai.labs.llm' failed: `temperature` is deprecated for this model.";
 
+/**
+ * A knowledge base fed by a Google Shared Drive (`IngestionSource.TYPE_GOOGLE_DRIVE`),
+ * served for this one id so every other knowledge base keeps its web source. Its
+ * connection is the `google-drive-sa` service account in the connections mock.
+ */
+export const MOCK_GOOGLE_DRIVE_KB_ID = "6a1f2e3d4c5b6a7f8e9d0c1b";
+
+export const MOCK_GOOGLE_DRIVE_KB = {
+  name: "handbook",
+  storeNamespace: "id",
+  embeddingProvider: "ollama",
+  embeddingParameters: { model: "nomic-embed-text", baseUrl: "http://localhost:11434" },
+  storeType: "in-memory",
+  chunkStrategy: "recursive",
+  chunkSize: 512,
+  chunkOverlap: 64,
+  maxResults: 5,
+  minScore: 0.6,
+  sources: [
+    {
+      id: "src-drive-1",
+      name: "support-handbook",
+      type: "googleDrive",
+      enabled: true,
+      cron: null,
+      googleDrive: {
+        connection: "google-drive-sa",
+        sharedDriveId: "0AmockSharedDriveId",
+        folderIds: ["1mockHandbookFolder"],
+        includeSubfolders: true,
+        mimeTypes: ["google-docs", "google-sheets", "pdf"],
+        excludeNamePatterns: ["*DRAFT*"],
+        maxFiles: 2000,
+        maxFileBytes: 26214400,
+      },
+      settings: { tombstoneAfterMissedRuns: 2, maxSegmentsPerRun: 20000, timeBudgetMinutes: 10 },
+    },
+  ],
+};
+
 /** What the mocked ingestion status says for a `replace=true` ingestion. */
 /** The mock email integration, the only channel with a mail log. */
 export const MOCK_EMAIL_CHANNEL_ID = "ch-email";
@@ -1033,6 +1073,21 @@ function nextWeekday9amUtc(from: number = Date.now()): number {
   let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 9, 0, 0);
   while (t <= from || [0, 6].includes(new Date(t).getUTCDay())) t += 86_400_000;
   return t;
+}
+
+// Sender roles per email integration, kept across a save so a re-read returns what was written.
+const emailRolesByIntegration = new Map<string, { version: number; senderRoles: { role: string; senders: string[] }[]; rolePolicies: Record<string, unknown> }>();
+function emailRolesState(id: string) {
+  let state = emailRolesByIntegration.get(id);
+  if (!state) {
+    state = {
+      version: 1,
+      senderRoles: [{ role: "customer", senders: ["*@customer-a.com"] }],
+      rolePolicies: { customer: { targets: ["intake"], tools: ["kb_search"] } },
+    };
+    emailRolesByIntegration.set(id, state);
+  }
+  return state;
 }
 
 export const handlers = [
@@ -2621,6 +2676,12 @@ export const handlers = [
             truncationStrategy: "truncate",
             perToolLimits: { webscraper: 2000 },
           },
+          // PDF documents (EDDI 6.7+): only keys the backend accepts in this version.
+          documents: {
+            structure: "ON_DEMAND",
+            split: { strategy: "OUTLINE", maxUnits: 40 },
+            sharing: { delegation: true },
+          },
         },
       ],
     });
@@ -2902,10 +2963,13 @@ export const handlers = [
   }),
 
   // RAG Knowledge Base mock data (BEFORE generic handlers)
-  http.get("*/ragstore/rags/:id", ({ request }) => {
+  http.get("*/ragstore/rags/:id", ({ request, params }) => {
     const url = new URL(request.url);
     const includePrevious = url.searchParams.get("includePreviousVersions");
     if (isNotAnId(url.pathname) || includePrevious) return;
+    if (params.id === MOCK_GOOGLE_DRIVE_KB_ID) {
+      return HttpResponse.json(MOCK_GOOGLE_DRIVE_KB);
+    }
     return HttpResponse.json({
       name: "product-docs",
       embeddingProvider: "openai",
@@ -2998,11 +3062,51 @@ export const handlers = [
     ]);
   }),
 
+  // The source's work table by state, and the retry of its failed documents.
+  http.get("*/ragstore/rags/:id/sources/:sourceId/work", ({ params }) => {
+    return HttpResponse.json({
+      sourceId: params.sourceId,
+      queued: 0,
+      deferred: 0,
+      inFlight: 0,
+      done: 42,
+      failed: 0,
+      nextAttemptAt: null,
+    });
+  }),
+
+  http.post("*/ragstore/rags/:id/sources/:sourceId/retry-failed", ({ params }) => {
+    return HttpResponse.json({ sourceId: params.sourceId, requeued: 0 });
+  }),
+
   http.post("*/ragstore/rags/:id/sources/:sourceId/run", () => {
     return HttpResponse.json({ status: "started", sourceId: "src-1" }, { status: 202 });
   }),
 
-  http.post("*/ragstore/rags/:id/sources/:sourceId/preview", () => {
+  http.post("*/ragstore/rags/:id/sources/:sourceId/preview", ({ params }) => {
+    if (params.id === MOCK_GOOGLE_DRIVE_KB_ID) {
+      // A Drive preview lists without downloading, and describes the listing.
+      return HttpResponse.json({
+        runId: "preview",
+        sourceId: params.sourceId,
+        outcome: "PREVIEW",
+        documentsSeen: 12,
+        documentsIngested: 12,
+        documentsUnchanged: 0,
+        documentsSkipped: 3,
+        documentsFailed: 0,
+        documentsTombstoned: 0,
+        segmentsStored: 0,
+        costUsd: 0,
+        replaceUnsupported: false,
+        tombstoningSkipped: false,
+        stopReason: "COMPLETED",
+        message:
+          "Google Drive listing: 12 file(s) to read (8 google-docs, 1 google-sheets, 3 pdf), 2.4 MB in 3 stored " +
+          "file(s) — Google Docs, Sheets and Slides have no size before export; 4 folder(s), 6 API request(s). " +
+          "Skipped 3: 2 unsupported type (2 image/png); 1 excluded by name",
+      });
+    }
     return HttpResponse.json({
       runId: "preview",
       sourceId: "src-1",
@@ -5838,6 +5942,23 @@ export const backupSyncHandlers = [
     HttpResponse.json({ version: 1, allow: ["bob@partner.com"], block: [] }),
   ),
 
+  // Held mail (email plan v3 §7): an empty review queue by default; a test that
+  // needs held rows overrides these with server.use.
+  http.get("*/channelstore/channels/email-held", () => HttpResponse.json([])),
+  http.get("*/channelstore/channels/:id/email-held", ({ params }) =>
+    HttpResponse.json({ integrationId: params.id, integrationName: null, items: [], truncated: false }),
+  ),
+  http.get("*/channelstore/channels/:id/email-held/:rowId", () => HttpResponse.json({ error: "not held" }, { status: 404 })),
+  http.post("*/channelstore/channels/:id/email-held/:rowId/decision", async ({ params, request }) => {
+    const body = (await request.json()) as { decision: string };
+    return HttpResponse.json({
+      rowId: params.rowId,
+      decision: body.decision,
+      state: body.decision === "discard" ? "REFUSED" : "RECEIVED",
+      allowlistVersion: body.decision === "runAndAllow" ? 2 : null,
+      warnings: [],
+    });
+  }),
   http.post("*/channelstore/channels/:id/email-senders", async ({ request }) => {
     const change = (await request.json()) as {
       expectedVersion: number;
@@ -5855,6 +5976,41 @@ export const backupSyncHandlers = [
       added: [...(change.add?.allow ?? []).map((e) => `allow:${e}`), ...(change.add?.block ?? []).map((e) => `block:${e}`)],
       removed: [...(change.remove?.allow ?? []).map((e) => `allow:${e}`), ...(change.remove?.block ?? []).map((e) => `block:${e}`)],
       unchanged: [],
+      warnings: [],
+    });
+  }),
+
+  // The sender roles of an email integration (email plan v3 §9): read, and a
+  // replace that writes the next version.
+  http.get("*/channelstore/channels/:id/email-roles", ({ params }) => {
+    const state = emailRolesState(params.id as string);
+    return HttpResponse.json({ version: state.version, senderRoles: state.senderRoles, rolePolicies: state.rolePolicies });
+  }),
+
+  http.put("*/channelstore/channels/:id/email-roles", async ({ request, params }) => {
+    const change = (await request.json()) as {
+      expectedVersion: number;
+      senderRoles: { role: string; senders: string[] }[];
+      rolePolicies: Record<string, unknown>;
+    };
+    const state = emailRolesState(params.id as string);
+    if (change.expectedVersion !== state.version) {
+      // A stale writer: the real endpoint answers 409 with the current roles and keeps them.
+      return HttpResponse.json(
+        { version: state.version, senderRoles: state.senderRoles, rolePolicies: state.rolePolicies },
+        { status: 409 },
+      );
+    }
+    state.version = change.expectedVersion + 1;
+    state.senderRoles = change.senderRoles;
+    state.rolePolicies = change.rolePolicies;
+    return HttpResponse.json({
+      previousVersion: change.expectedVersion,
+      version: state.version,
+      changed: true,
+      senderRoles: change.senderRoles,
+      rolePolicies: change.rolePolicies,
+      changes: change.senderRoles.map((r) => `role~:${r.role}`),
       warnings: [],
     });
   }),
@@ -6008,9 +6164,17 @@ export const backupSyncHandlers = [
         defaultTargetName: "onboarding",
       },
     };
-    return HttpResponse.json(
-      configs[channelId] ?? configs["ch1"],
-    );
+    const config = configs[channelId] ?? configs["ch1"];
+    // Once a role PUT has written, the channel snapshot carries those roles (the real
+    // store keeps them in emailControl), so a page that adopts it still holds them.
+    const roles = emailRolesByIntegration.get(channelId);
+    if (roles) {
+      return HttpResponse.json({
+        ...config,
+        emailControl: { senderRoles: roles.senderRoles, rolePolicies: roles.rolePolicies },
+      });
+    }
+    return HttpResponse.json(config);
   }),
 
   http.post("*/channelstore/channels", () => {
@@ -6333,6 +6497,30 @@ const mockConnections: Record<string, Record<string, unknown>> = {
       passwordRef: "${vault:legacy-crm-password}",
     },
     baseUrlAllowlist: ["https://crm.internal.example.com:8443"],
+    timeoutMs: null,
+  },
+  // A Google service account: a signed JWT assertion, never a client secret. What
+  // a googleDrive ingestion source names (MOCK_GOOGLE_DRIVE_KB).
+  conn7: {
+    name: "google-drive-sa",
+    description: "Service account reading the support Shared Drive",
+    authType: "OAUTH2_JWT_BEARER",
+    binding: "SERVICE",
+    allowUnverifiedPrincipal: false,
+    oauth: {
+      authorizationUrl: null,
+      tokenUrl: "https://oauth2.googleapis.com/token",
+      clientId: null,
+      clientSecret: null,
+      privateKey: "${vault:google-drive-sa-key}",
+      scopes: ["https://www.googleapis.com/auth/drive.readonly"],
+      extraAuthParams: {},
+      usePkce: false,
+      clientAuthMethod: null,
+      discoveryUrl: null,
+    },
+    staticAuth: null,
+    baseUrlAllowlist: ["https://www.googleapis.com"],
     timeoutMs: null,
   },
   // EDDI stores nothing for this one: the calling system attaches each user's

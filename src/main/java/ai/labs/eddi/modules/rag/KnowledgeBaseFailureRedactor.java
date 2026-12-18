@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.rag.model.StoreParameters;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.memory.SecretValueScrubber;
 import ai.labs.eddi.secrets.ResolvedCredentials;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
@@ -336,7 +337,7 @@ public class KnowledgeBaseFailureRedactor {
             }
             for (String reference : VaultHostAllowlist.referencesIn(expanded.values())) {
                 try {
-                    String plaintext = secretResolver.resolveValue(reference);
+                    String plaintext = secretResolver.resolveValue(reference, REDACTION);
                     if (plaintext != null && !plaintext.equals(reference)) {
                         sort(plaintext, false, plaintexts, shortPlaintexts);
                     } else {
@@ -371,6 +372,13 @@ public class KnowledgeBaseFailureRedactor {
      * ordinary failures.
      */
     private static final Set<String> IDENTITY_PARAMETERS = Set.of("user", "userName");
+
+    /**
+     * Resolved only to scrub a knowledge base's failure, under the same rule as its
+     * ingestion and inspection: a secret not open to every agent stays a reference
+     * here, which counts as unresolvable and withholds the failure (fail closed).
+     */
+    private static final SecretAccess REDACTION = SecretAccess.withoutAgent("knowledge base failure redaction");
 
     /** The shortest credential value replaced everywhere it occurs. */
     static final int MIN_LITERAL_LENGTH = 8;

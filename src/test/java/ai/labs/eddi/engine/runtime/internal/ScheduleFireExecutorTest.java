@@ -5,8 +5,13 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
+import java.util.Set;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobStoreException;
+import ai.labs.eddi.engine.documents.job.DocumentJobSweeper;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -41,6 +46,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -197,6 +203,29 @@ class ScheduleFireExecutorTest {
         verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
     }
 
+    @Test
+    void documentJobSweepRunsAsASystemJobBeforeTheCreatorCheckAndLogsOnlyWhenItDidSomething() throws Exception {
+        DocumentJobSweeper sweeper = mock(DocumentJobSweeper.class);
+        setField(executor, "documentJobSweeper", sweeper);
+        var schedule = new ScheduleConfiguration();
+        schedule.setId("document-jobs");
+        schedule.setName(DocumentJobSchedules.SCHEDULE_NAME);
+        schedule.setMetadata(DocumentJobSchedules.sweeperMetadata());
+
+        when(sweeper.sweep()).thenReturn(new DocumentJobSweeper.Result(0, 0, 0, 0, 0));
+        ScheduleFireLog idle = executor.fire(schedule, "node-1", 1);
+        assertEquals(FireStatus.COMPLETED.name(), idle.status());
+        verify(scheduleStore, never()).logFire(any());
+
+        when(sweeper.sweep()).thenReturn(new DocumentJobSweeper.Result(0, 1, 2, 2, 0));
+        executor.fire(schedule, "node-1", 1);
+        verify(scheduleStore).logFire(any());
+
+        when(sweeper.sweep()).thenThrow(new DocumentJobStoreException("db down"));
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
     /**
      * The startup workflow of a conversation the fire starts runs under the fire's
      * allowance, and the turn gets only what is left of it — one budget, not two.
@@ -231,6 +260,32 @@ class ScheduleFireExecutorTest {
      * Email plan v3 §5.3: a check-back a mail-started turn booked fires into a
      * conversation that is just as tainted, the new one included.
      */
+    @Test
+    @SuppressWarnings("unchecked")
+    void fire_checkBackUnderACeiling_carriesTheCeilingIntoTheStartAndTheTurn() throws Exception {
+        // Email plan v3 §9: the ceiling a check-back was booked under holds in the
+        // conversation it starts and in the turn it submits.
+        var schedule = makeCronSchedule("sched-ceiling", "new");
+        schedule.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, TurnToolCeiling.CONTEXT_KEY, List.of("kb_search"))));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-ceiling", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        ArgumentCaptor<Map<String, Context>> startContext = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), startContext.capture());
+        assertEquals(Set.of("kb_search"), TurnToolCeiling.fromContext(startContext.getValue()));
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        assertEquals(Set.of("kb_search"), TurnToolCeiling.fromContext(input.getValue().getContext()));
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void fire_taintedCheckBack_carriesTheOriginIntoTheStartAndTheTurn() throws Exception {
@@ -404,6 +459,30 @@ class ScheduleFireExecutorTest {
         assertNotEquals(FireStatus.FAILED.name(), result.status(), "a dropped turn must not enter the retry/dead-letter machine");
         assertNotNull(result.errorMessage(), "a skipped fire must say why, or nothing distinguishes it from a green one");
         assertTrue(result.errorMessage().contains("skipped"), "the reason must name the skip: " + result.errorMessage());
+    }
+
+    /**
+     * A refusal because the tool-ceiling refresh failed ran nothing and consumed
+     * nothing, and is safe to retry: FAILED retries the occurrence, SKIPPED would
+     * move a persistent schedule on and lose it.
+     */
+    @Test
+    void fire_turnRefusedBecauseTheCeilingRefreshFailed_isFailedAndRetried() throws Exception {
+        var schedule = makeCronSchedule("sched-ceiling", "persistent");
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-ceiling", null));
+
+        var refused = new SimpleConversationMemorySnapshot();
+        refused.setConversationState(ConversationState.READY);
+        refused.setError(new TurnError(TurnError.CEILING_REFRESH_FAILED, true, null, "not run"));
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onSkipped(refused);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.FAILED.name(), result.status(), "the unconsumed input must be retried, not dropped");
     }
 
     /** The same, for a conversation already paused on a human approval. */
@@ -2323,6 +2402,85 @@ class ScheduleFireExecutorTest {
     }
 
     @Test
+    void fire_teamCadence_isCheckedAgainstItsGroup_andDisabledOnceTheCreatorLostIt() throws Exception {
+        var guard = mock(ResourceAccessGuard.class);
+        setField(executor, "resourceAccessGuard", guard);
+        var schedule = makeTeamCadenceSchedule("sched-cadence-revoked");
+        schedule.setCreatedBy("alice");
+        schedule.setCreatorTeams(List.of("team:support"));
+        when(guard.checkPrincipalUse("group-1", "alice", List.of("team:support"), false)).thenReturn(ResourceAccessGuard.UseCheck.DENIED);
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.FAILED.name(), result.status());
+        assertTrue(result.errorMessage().contains("can no longer use group group-1"), result.errorMessage());
+        verify(scheduleStore).setScheduleEnabled("sched-cadence-revoked", false, null, ScheduleConfiguration.DISABLED_ACCESS_REVOKED);
+        verify(teamCadenceService, never()).processScheduledFire(any(), any());
+    }
+
+    @Test
+    void adminCreatedSchedule_booksItsChainAsAnAdministrators_onlyWhereTheCreatorCheckApplies() {
+        var guard = mock(ResourceAccessGuard.class);
+        setField(executor, "resourceAccessGuard", guard);
+        var schedule = new ScheduleConfiguration();
+        schedule.setAgentId("agent-1");
+        schedule.setCreatedBy("alice");
+        schedule.setCreatorTeams(List.of());
+        schedule.setCreatorAdmin(true);
+
+        assertTrue(executor.startedByAdminSchedule(schedule));
+
+        // A schedule anybody else created gains nothing, system:scheduler's included.
+        schedule.setCreatorAdmin(false);
+        assertFalse(executor.startedByAdminSchedule(schedule));
+        // Nor does a row the creator check does not judge: no access snapshot, no
+        // recorded creator.
+        schedule.setCreatorAdmin(true);
+        schedule.setCreatorTeams(null);
+        assertFalse(executor.startedByAdminSchedule(schedule));
+        schedule.setCreatorTeams(List.of());
+        schedule.setCreatedBy(null);
+        assertFalse(executor.startedByAdminSchedule(schedule));
+        verifyNoInteractions(guard);
+    }
+
+    @Test
+    void fire_ofAnAdministratorsSchedule_tellsTheTurnSo_andNoOtherFireDoes() throws Exception {
+        var guard = mock(ResourceAccessGuard.class);
+        setField(executor, "resourceAccessGuard", guard);
+        when(guard.checkPrincipalUse(any(), any(), any(), anyBoolean())).thenReturn(ResourceAccessGuard.UseCheck.ALLOWED);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-admin", null));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any(), anyBoolean()))
+                .thenReturn(new IConversationService.ConversationResult("conv-admin", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        var admins = makeCronSchedule("sched-admin", "new");
+        admins.setCreatedBy("alice");
+        admins.setCreatorTeams(List.of());
+        admins.setCreatorAdmin(true);
+        executor.fire(admins, "instance-1", 1);
+        var editors = makeCronSchedule("sched-editor", "new");
+        editors.setCreatedBy("bob");
+        editors.setCreatorTeams(List.of());
+        executor.fire(editors, "instance-1", 1);
+
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService, times(2)).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        // the startup turn is told too, or a continuation it arms stays an ordinary
+        // booking
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), any(), eq(true));
+        verify(conversationService, times(1)).startConversation(any(), eq("agent-1"), eq("system:scheduler"), any());
+        assertTrue(input.getAllValues().get(0).isStartedByAdminSchedule(), "the administrator's schedule");
+        assertFalse(input.getAllValues().get(1).isStartedByAdminSchedule(), "anybody else's");
+    }
+
+    @Test
     void fire_creatorAccessCheck_skipsRowsWithoutAnAccessSnapshot_butChecksAnEmptyOne() {
         var guard = mock(ResourceAccessGuard.class);
         setField(executor, "resourceAccessGuard", guard);
@@ -2811,6 +2969,36 @@ class ScheduleFireExecutorTest {
     }
 
     @Test
+    void fire_ragIngestionContinuation_drainsInsteadOfListing() throws Exception {
+        var schedule = makeIngestionSchedule("rag-cont", "kb-1", 1, "src-1");
+        schedule.setName(RagIngestionSchedules.continuationName("kb-1", "src-1"));
+        schedule.setMetadata(RagIngestionSchedules.continuationMetadata("kb-1", "src-1"));
+        when(ragSourceIngestionService.processContinuationFire(eq("kb-1"), eq("src-1"), any()))
+                .thenReturn(new IngestionPipeline.IngestionReport("run-9", "src-1",
+                        IngestionPipeline.IngestionReport.Outcome.STARTED, 0, 0, 0, 0, 0, 0, 0, 0.0,
+                        false, false, null, Duration.ZERO, "Run run-9 started"));
+
+        var log = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.COMPLETED.name(), log.status());
+        verify(ragSourceIngestionService).processContinuationFire(eq("kb-1"), eq("src-1"), any());
+        verify(ragSourceIngestionService, never()).processScheduledFire(any(), any(), any(), any());
+    }
+
+    @Test
+    void fire_ragIngestionContinuation_underTheCronsNameIsRefused() throws Exception {
+        // Continuation metadata on a row named like the cron: not written by the
+        // pipeline, so it is refused rather than drained.
+        var schedule = makeIngestionSchedule("rag-forged", "kb-1", 1, "src-1");
+        schedule.setMetadata(RagIngestionSchedules.continuationMetadata("kb-1", "src-1"));
+
+        var log = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.FAILED.name(), log.status());
+        verify(ragSourceIngestionService, never()).processContinuationFire(any(), any(), any());
+    }
+
+    @Test
     void fire_ragIngestion_aStartedRunIsACompletedFire() throws Exception {
         // The fire starts the run on its own worker and returns, so the lease can
         // never cancel a crawl. What the run then does is in the source's run history.
@@ -2849,6 +3037,45 @@ class ScheduleFireExecutorTest {
         var failed = logged.getAllValues().stream()
                 .filter(log -> FireStatus.FAILED.name().equals(log.status())).findFirst().orElseThrow();
         assertTrue(failed.errorMessage().contains("site unreachable"), failed.errorMessage());
+    }
+
+    @Test
+    void fire_ragIngestion_aThrottledRunIsNotLoggedAsAFailedFire() throws Exception {
+        // The provider's quota stopped the run; nothing about the schedule failed.
+        var schedule = makeIngestionSchedule("rag-6", "kb-1", 1, "src-1");
+        when(ragSourceIngestionService.processScheduledFire(any(), any(), any(), any())).thenAnswer(invocation -> {
+            Consumer<IngestionPipeline.IngestionReport> onFinished = invocation.getArgument(3);
+            onFinished.accept(new IngestionPipeline.IngestionReport("run-9", "src-1",
+                    IngestionPipeline.IngestionReport.Outcome.THROTTLED, 3, 2, 0, 0, 0, 0, 8, 0.0,
+                    false, true, null, Duration.ZERO, null));
+            return new IngestionPipeline.IngestionReport("run-9", "src-1",
+                    IngestionPipeline.IngestionReport.Outcome.STARTED, 0, 0, 0, 0, 0, 0, 0, 0.0,
+                    false, false, null, Duration.ZERO, "Run run-9 started");
+        });
+
+        executor.fire(schedule, "instance-1", 1);
+
+        var logged = ArgumentCaptor.forClass(ScheduleFireLog.class);
+        verify(scheduleStore, times(1)).logFire(logged.capture());
+        assertEquals(FireStatus.COMPLETED.name(), logged.getValue().status());
+    }
+
+    @Test
+    void fire_ragIngestion_heldBackByTheThrottleGateIsACompletedFireThatSaysWhy() throws Exception {
+        // No run started: the last one was throttled and the provider is not taking
+        // calls yet. Not a failure, but the fire log has to say why nothing ran.
+        var schedule = makeIngestionSchedule("rag-7", "kb-1", 1, "src-1");
+        var until = Instant.parse("2026-11-22T08:00:00Z");
+        when(ragSourceIngestionService.processScheduledFire(any(), any(), any(), any()))
+                .thenReturn(IngestionPipeline.IngestionReport.heldBackByThrottle("src-1", until));
+
+        executor.fire(schedule, "instance-1", 1);
+
+        var logged = ArgumentCaptor.forClass(ScheduleFireLog.class);
+        verify(scheduleStore, times(1)).logFire(logged.capture());
+        assertEquals(FireStatus.COMPLETED.name(), logged.getValue().status());
+        assertTrue(logged.getValue().errorMessage().contains("2026-11-22T08:00:00Z"),
+                logged.getValue().errorMessage());
     }
 
     @Test

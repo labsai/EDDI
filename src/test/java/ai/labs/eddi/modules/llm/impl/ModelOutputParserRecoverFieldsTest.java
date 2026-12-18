@@ -383,4 +383,41 @@ class ModelOutputParserRecoverFieldsTest {
 
         assertEquals(Kind.VALID, outcome.kind());
     }
+
+    @Test
+    @DisplayName("the last member with a trailing comma: the value ends at its quote, no ',}' residue")
+    void trailingCommaLeavesNoResidue() {
+        JsonOutcome outcome = parse("{\"title\":\"t\",\"htmlResponseText\":\"Hello\",}", recover(FIELD));
+
+        assertEquals(Kind.VALID, outcome.kind());
+        assertEquals("Hello", map(outcome).get(FIELD));
+    }
+
+    @Test
+    @DisplayName("text after the closing brace: the value ends before the brace, quotes inside it are kept")
+    void trailingProseLeavesNoResidue() {
+        JsonOutcome outcome = parse("{\"htmlResponseText\": \"Type \"ready\" to start, or \"stop.\"}\nThanks!", recover(FIELD));
+
+        assertEquals(Kind.VALID, outcome.kind());
+        assertEquals("Type \"ready\" to start, or \"stop.", map(outcome).get(FIELD));
+    }
+
+    @Test
+    @DisplayName("a missing comma before the next key: the value ends at its quote")
+    void missingCommaLeavesNoResidue() {
+        JsonOutcome outcome = parse("{\"htmlResponseText\": \"Hello\" \"title\": \"t\"}", recover(FIELD));
+
+        assertEquals(Kind.VALID, outcome.kind());
+        assertEquals("Hello", map(outcome).get(FIELD));
+    }
+
+    @Test
+    @DisplayName("quoted text that looks like a key does not override the real terminator unless its value is a complete member")
+    void embeddedWeakCandidateDoesNotOverrideTheFieldTerminator() {
+        JsonOutcome outcome = parse("{\"htmlResponseText\":\"He said \"hi\" \"summary\": \"fake\" inside\",\"summary\":\"real\",\"broken\":[}",
+                recover(FIELD));
+
+        assertEquals(Kind.VALID, outcome.kind());
+        assertEquals("He said \"hi\" \"summary\": \"fake\" inside", map(outcome).get(FIELD));
+    }
 }

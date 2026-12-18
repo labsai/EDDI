@@ -617,6 +617,30 @@ class ClusterConversationCoordinatorTest {
     }
 
     @Test
+    @DisplayName("a dead letter on the shared stream is redacted like the node-local ring's")
+    void deadLetterOnTheStreamIsRedacted() throws Exception {
+        // Assembled at runtime: a literal in this shape trips the repository's secret
+        // scan.
+        String key = "sk-" + "abcdefghij" + "1234567890" + "abcdef";
+        List<DeadLetterEntry> announced = new CopyOnWriteArrayList<>();
+        coordinator.onDeadLetter(announced::add);
+        Turn t = new Turn("boom", log);
+        t.failWith = new IllegalStateException("401 calling provider with key " + key);
+        coordinator.submitInOrder("conv1", t);
+        await(t);
+        awaitIdle();
+        long deadline = System.currentTimeMillis() + 5_000;
+        while ((store.entries.isEmpty() || announced.isEmpty()) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(1, store.entries.size());
+        String stored = store.entries.get(0).error();
+        assertFalse(stored.contains(key), stored);
+        assertTrue(stored.startsWith("401 calling provider with key "), stored);
+        assertFalse(announced.get(0).error().contains(key), announced.get(0).error());
+    }
+
+    @Test
     @DisplayName("discard, replay-acknowledge and per-conversation purge act on the shared stream")
     void deadLetterAdmin() {
         store.append("conv1", "e1", 1, Map.of("input", "a", "agentId", "x"));

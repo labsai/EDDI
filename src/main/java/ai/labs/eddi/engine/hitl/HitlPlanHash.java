@@ -163,6 +163,21 @@ public final class HitlPlanHash {
      *         holds no pause
      */
     public static String commit(IConversationMemory memory) {
+        return memory == null ? null : commit(memory, memory.getConversationId());
+    }
+
+    /**
+     * {@link #commit(IConversationMemory)} for a memory that does not know its
+     * conversation id yet: the memory of a CONVERSATION_START turn gets its id from
+     * the first store, and the hash covers the id. A pause hashed without it can
+     * never be decided, because every later check re-derives the hash from the
+     * loaded conversation, which has the id. So a start-turn pause is committed
+     * again with the id the store returned, and stored again.
+     *
+     * @param conversationId
+     *            the id the conversation is stored under
+     */
+    public static String commit(IConversationMemory memory, String conversationId) {
         if (memory == null) {
             return null;
         }
@@ -172,7 +187,7 @@ public final class HitlPlanHash {
             if (toolPause && (batch.getPlanNonce() == null || batch.getPlanNonce().isBlank())) {
                 batch.setPlanNonce(newNonce());
             }
-            String planHash = forPause(memory);
+            String planHash = forPause(memory, conversationId);
             memory.setHitlPlanHash(planHash);
             if (toolPause) {
                 batch.setPlanHash(planHash);
@@ -218,14 +233,22 @@ public final class HitlPlanHash {
      * actions. Null when the memory holds no pause.
      */
     public static String forPause(IConversationMemory memory) {
+        return memory == null ? null : forPause(memory, memory.getConversationId());
+    }
+
+    /**
+     * {@link #forPause(IConversationMemory)} with the conversation id given by the
+     * caller, see {@link #commit(IConversationMemory, String)}.
+     */
+    public static String forPause(IConversationMemory memory, String conversationId) {
         if (memory == null || memory.getHitlPausedAt() == null) {
             return null;
         }
         String pauseId = HitlDecision.pauseIdOf(memory.getHitlPausedAt());
         if ("TOOL_CALL".equals(memory.getHitlPauseType())) {
-            return forToolBatch(memory.getConversationId(), memory.getAgentId(), memory.getAgentVersion(), memory.getHitlPendingToolCalls());
+            return forToolBatch(conversationId, memory.getAgentId(), memory.getAgentVersion(), memory.getHitlPendingToolCalls());
         }
-        return forRulePause(memory.getConversationId(), memory.getAgentId(), memory.getAgentVersion(), pauseId,
+        return forRulePause(conversationId, memory.getAgentId(), memory.getAgentVersion(), pauseId,
                 memory.getHitlPausedWorkflowId(), memory.getHitlPausedAbsoluteTaskIndex(), currentActions(memory));
     }
 

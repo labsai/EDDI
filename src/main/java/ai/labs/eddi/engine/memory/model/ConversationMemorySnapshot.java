@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory.model;
 
+import java.util.Set;
 import ai.labs.eddi.datastore.serialization.Id;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
@@ -169,6 +170,12 @@ public class ConversationMemorySnapshot {
      * in documents written before it existed.
      */
     private Map<String, Object> emailApprovalGate;
+
+    /**
+     * The tool ceiling ({@code TurnToolCeiling}) of the conversation, or
+     * {@code null} for none. Absent in documents written before it existed.
+     */
+    private Set<String> toolCeiling;
     private Deployment.Environment environment;
     private ConversationState conversationState;
     /**
@@ -657,6 +664,14 @@ public class ConversationMemorySnapshot {
 
     public void setEmailApprovalGate(Map<String, Object> emailApprovalGate) {
         this.emailApprovalGate = emailApprovalGate;
+    }
+
+    public Set<String> getToolCeiling() {
+        return toolCeiling;
+    }
+
+    public void setToolCeiling(Set<String> toolCeiling) {
+        this.toolCeiling = toolCeiling;
     }
 
     public Deployment.Environment getEnvironment() {

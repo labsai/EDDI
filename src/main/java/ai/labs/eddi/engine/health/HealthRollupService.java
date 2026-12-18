@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.health;
 import ai.labs.eddi.engine.health.model.HealthDirtyDay;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import jakarta.annotation.PreDestroy;
+import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -118,6 +119,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * the timeout and the schedule's lease. The evaluation's own thread bounds only
  * the wait for the outcome evaluation.
  */
+// @Startup: the constructor registers the cluster-wide backlog gauges. Without
+// it the bean (injected only into ScheduleFireExecutor) was created on a node's
+// first rollup pass, so nodes that never won the schedule's claim had no such
+// series.
+@Startup
 @ApplicationScoped
 public class HealthRollupService {
 
@@ -437,10 +443,14 @@ public class HealthRollupService {
                         dirtyStore.clear(entry);
                         skipped++;
                     } else {
+                        Instant rolledFrom = clock.instant();
                         OptionalInt stored = rollUp(entry.agentId(), entry.day());
                         if (stored.isPresent()) {
                             rows += stored.getAsInt();
-                            dirtyStore.clear(entry);
+                            if (!dirtyStore.clear(entry)) {
+                                // Marked again during the rollup: still dirty, but only since it began.
+                                restartDirtySince(entry, rolledFrom);
+                            }
                             days++;
                         } else if (expired(entry.day())) {
                             // Its turn rows expired while it was read: nothing was stored.
@@ -579,6 +589,19 @@ public class HealthRollupService {
         Instant reserved = drainStarted.plus(drainMinBudget);
         Instant deadline = reserved.isAfter(budgeted) ? reserved : budgeted;
         return deadline.isAfter(bound) ? bound : deadline;
+    }
+
+    /**
+     * The day was rolled up but marked again meanwhile, so its entry stays. Its
+     * {@code dirtySince} moves up to this rollup's start; a failure here only
+     * leaves the day looking behind for longer and is not a failed rollup.
+     */
+    private void restartDirtySince(HealthDirtyDay entry, Instant rolledFrom) {
+        try {
+            dirtyStore.rolledUpFrom(entry, rolledFrom);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not move dirtySince of agent %s, day %s: %s", sanitize(entry.agentId()), entry.day(), sanitize(e.getMessage()));
+        }
     }
 
     /**

@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.model.ConnectionReference;
@@ -424,6 +425,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                             // A retry, after an attempt that was sent and may have taken effect
                             // (its response is in the template data the retry renders). That
                             // attempt's outcome stands; the retry is reported as not sent.
+                            ToolArgumentBodyEscaper.countRefusal(refused);
                             LOGGER.warnf("ApiCall (%s): retry %d not sent, its arguments were refused: %s", LogSanitizer.sanitize(call.getName()),
                                     amountOfExecutions, LogSanitizer.sanitize(refused.getMessage()));
                             result.putAll(sentResult);
@@ -1944,6 +1946,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 preview || ApprovedCallScope.isActiveFor(conversationIdOf(templateDataObjects)));
         if (escalation.isPresent()) {
             throw new IllegalArgumentException(escalation.get());
+        }
+        // A sender role's tool ceiling does not cross an HTTP hop (only the origin
+        // does):
+        // a request that starts or runs another conversation would run it with none.
+        // The resolved request is judged, not the name of the call that sends it.
+        Optional<String> ceilingRefusal = TurnToolCeiling.refuseRequest(method.name(), targetUri);
+        if (ceilingRefusal.isPresent()) {
+            throw new IllegalArgumentException(ceilingRefusal.get());
         }
         IRequest request = httpClient.newRequest(targetUri, method);
         // Bound the call in time and in size. Without these an httpcall can occupy the

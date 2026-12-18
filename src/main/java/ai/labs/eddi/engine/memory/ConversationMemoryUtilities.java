@@ -109,6 +109,7 @@ public class ConversationMemoryUtilities {
         snapshot.setResolutionProvenance(conversationMemory.getResolutionProvenance());
         snapshot.setOrigin(conversationMemory.getOrigin());
         snapshot.setEmailApprovalGate(conversationMemory.getEmailApprovalGate());
+        snapshot.setToolCeiling(conversationMemory.getToolCeiling());
 
         if (conversationMemory.getConversationId() != null) {
             snapshot.setConversationId(conversationMemory.getConversationId());
@@ -192,6 +193,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setResolutionProvenance(snapshot.getResolutionProvenance());
         conversationMemory.setOrigin(snapshot.getOrigin());
         conversationMemory.setEmailApprovalGate(snapshot.getEmailApprovalGate());
+        conversationMemory.setToolCeiling(snapshot.getToolCeiling());
         conversationMemory.setHitlPausedWorkflowId(snapshot.getHitlPausedWorkflowId());
         conversationMemory.setHitlPausedAbsoluteTaskIndex(snapshot.getHitlPausedAbsoluteTaskIndex());
         conversationMemory.setHitlPausedAt(snapshot.getHitlPausedAt());
@@ -388,7 +390,7 @@ public class ConversationMemoryUtilities {
         // prompt, history, tool results) — resume machinery, like a tool pause's
         // transcript, which never reaches this view either.
         return key.startsWith("audit:") || key.contains(":trace:") || key.endsWith("Error")
-                || key.equals(HitlRevisionCandidate.STEP_KEY);
+                || key.equals(HitlRevisionCandidate.STEP_KEY) || key.equals(MemoryKeys.RERUN_FAILED_TASKS.key());
     }
 
     /**

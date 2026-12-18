@@ -346,6 +346,80 @@ class InstallerReleaseRefTest {
     }
 
     /**
+     * Port-conflict detection: a listener on a host port belongs to this project
+     * when one of its containers binds that HOST port, on any address. Docker's
+     * {@code publish} filter is not used (Docker documents it as matching the
+     * container-side port), so the stub answers it the documented way and only the
+     * bindings say which host port a container holds.
+     */
+    @Test
+    @DisplayName("install.sh: a port belongs to this project when one of its containers binds that host port")
+    void shellPortOwnershipReadsTheHostBinding() throws Exception {
+        Path bash = locateBash();
+        assumeTrue(bash != null, "bash is not available");
+        String sh = Files.readString(INSTALL_SH, StandardCharsets.UTF_8).replace("\r\n", "\n");
+        int start = sh.indexOf("\nport_owned_by_project() {");
+        assertTrue(start >= 0, "install.sh no longer declares port_owned_by_project");
+        String function = sh.substring(start + 1, sh.indexOf("\n}\n", start + 1) + 3);
+        Path dir = sandbox("port-owned");
+        Files.writeString(dir.resolve("driver.sh"), """
+                set -euo pipefail
+                compose_project_name() { echo eddi; }
+                docker() {
+                  case "$1" in
+                    ps)
+                      # Docker's documented publish filter: the CONTAINER port (8080).
+                      for arg in "$@"; do
+                        case "$arg" in publish=8080) ;; publish=*) return 0 ;; esac
+                      done
+                      echo 0a1b2c ;;
+                    port) printf '8080/tcp -> 0.0.0.0:8180\\n8080/tcp -> [::]:8180\\n' ;;
+                  esac
+                }
+                """ + function + """
+                for p in 8180 8080 9000; do
+                  if port_owned_by_project "$p"; then echo "P$p=owned"; else echo "P$p=free"; fi
+                done
+                """, StandardCharsets.UTF_8);
+        Run run = execute(bash, ". '" + slashed(dir.resolve("driver.sh")) + "'", dir, null);
+        assertEquals(0, run.exit(), run.toString());
+        assertTrue(run.output().contains("P8180=owned"), "the project's Keycloak holds host port 8180: " + run);
+        assertTrue(run.output().contains("P8080=free"), "8080 is Keycloak's container port, not a host port: " + run);
+        assertTrue(run.output().contains("P9000=free"), run.toString());
+    }
+
+    @Test
+    @DisplayName("install.ps1 counts a host port as this project's on any address, never by the container port")
+    void powerShellPortOwnershipReadsTheHostBinding() throws Exception {
+        Path pwsh = locateOnPath(WINDOWS ? "pwsh.exe" : "pwsh");
+        assumeTrue(pwsh != null, "pwsh is not on PATH; CI's ubuntu-latest runner has it");
+        String ps1 = Files.readString(INSTALL_PS1, StandardCharsets.UTF_8).replace("\r\n", "\n");
+        Path dir = sandbox("host-port-binding");
+        Files.writeString(dir.resolve("driver.ps1"), "$ErrorActionPreference = 'Stop'\n"
+                + psFunction(ps1, "function Test-HostPortBinding(")
+                + """
+                        "ANY=$(Test-HostPortBinding -PortLines @('8080/tcp -> 0.0.0.0:8180') -Port 8180)"
+                        "IPV6=$(Test-HostPortBinding -PortLines @('8080/tcp -> [::]:8180') -Port 8180)"
+                        "LOOPBACK=$(Test-HostPortBinding -PortLines @('8080/tcp -> 127.0.0.1:8180') -Port 8180)"
+                        "CONTAINER_PORT_ONLY=$(Test-HostPortBinding -PortLines @('8180/tcp -> 0.0.0.0:9000') -Port 8180)"
+                        "OTHER_PORT=$(Test-HostPortBinding -PortLines @('8080/tcp -> 0.0.0.0:18180') -Port 8180)"
+                        "NONE=$(Test-HostPortBinding -PortLines @() -Port 8180)"
+                        """,
+                StandardCharsets.UTF_8);
+        ProcessBuilder builder = new ProcessBuilder(pwsh.toString(), "-NoProfile", "-NonInteractive", "-File",
+                dir.resolve("driver.ps1").toString());
+        builder.redirectErrorStream(true);
+        Run run = finish(builder.start(), null);
+        assertEquals(0, run.exit(), run.toString());
+        for (String owned : List.of("ANY", "IPV6", "LOOPBACK")) {
+            assertTrue(run.output().contains(owned + "=True"), owned + " must count: " + run);
+        }
+        for (String free : List.of("CONTAINER_PORT_ONLY", "OTHER_PORT", "NONE")) {
+            assertTrue(run.output().contains(free + "=False"), free + " must not count: " + run);
+        }
+    }
+
+    /**
      * Local Keycloak / Grafana requests carry admin credentials. With HTTP_PROXY
      * set and NO_PROXY=localhost (which does not cover the literal 127.0.0.1), a
      * plain Invoke-RestMethod would hand them to the proxy; Invoke-LocalRestMethod

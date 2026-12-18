@@ -163,4 +163,24 @@ public interface IApprovalDecisionStore {
      * @return rows changed
      */
     long eraseUser(String userId, String pseudonym);
+
+    /**
+     * Settled rows decided by exactly {@code decidedBy}, whoever owns the
+     * conversation. For the forms a decision made through a channel records its
+     * decider in ({@code mcp:<principal>}, {@code slack:<slackUserId>}), which
+     * {@link #readByUser} does not match under the user's own id. Pending rows are
+     * left out, as there.
+     */
+    List<ApprovalDecision> readByDecider(String decidedBy, int limit);
+
+    /**
+     * Gives the rows decided by exactly {@code decidedBy} the pseudonym as their
+     * decider and touches nothing else: unlike {@link #eraseUser}, the conversation
+     * owner stays, since {@code decidedBy} here is a channel's form of the decider,
+     * not a user id an owner is recorded under. Pending rows too, with their
+     * settlement version raised, as {@link #eraseUser} does.
+     *
+     * @return rows changed
+     */
+    long eraseDecider(String decidedBy, String pseudonym);
 }

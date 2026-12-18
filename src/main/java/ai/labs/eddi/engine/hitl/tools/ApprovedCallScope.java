@@ -30,6 +30,13 @@ import java.util.function.Supplier;
  * {@code /agents/<own conversation>} just as it can at the agent's own
  * configuration.
  * <p>
+ * The binding also says whether a <b>person</b> approved the call. An automated
+ * decision ({@code system:timeout} under {@code AUTO_APPROVE}) executes the
+ * call here too, so everything that <em>restricts</em> an approved execution
+ * still applies to it ({@link #isActive}, {@link #checkOutgoing}); but nothing
+ * that an approval <em>grants</em> does ({@link #isActiveFor},
+ * {@link #approvesHere}, {@link #isApprovedByPerson}): nobody saw that call.
+ * <p>
  * A {@link ThreadLocal}: {@link #propagate} carries it onto the thread a tool
  * call is run on (ToolExecutionService runs tools on a timeout executor).
  */
@@ -37,9 +44,10 @@ public final class ApprovedCallScope {
 
     /**
      * What an approved execution is held to: the agent's protection and its
-     * conversation.
+     * conversation, and whether a person (not a timeout or another automated
+     * decider) approved it.
      */
-    private record Binding(Protection protection, String conversationId, MandatoryApprovalAttribution attribution) {
+    private record Binding(Protection protection, String conversationId, MandatoryApprovalAttribution attribution, boolean byPerson) {
     }
 
     private static final ThreadLocal<Binding> ACTING_AGENT = new ThreadLocal<>();
@@ -106,8 +114,20 @@ public final class ApprovedCallScope {
      * no mandatory rule gated.
      */
     public static <T> T run(Protection protection, String conversationId, MandatoryApprovalAttribution attribution, Supplier<T> work) {
+        return run(protection, conversationId, attribution, true, work);
+    }
+
+    /**
+     * As {@link #run(Protection, String, MandatoryApprovalAttribution, Supplier)},
+     * stating whether a person approved the call. With {@code byPerson} false (a
+     * timeout's {@code AUTO_APPROVE}) the execution is restricted like any approved
+     * one, but the approval grants nothing: {@link #isActiveFor},
+     * {@link #approvesHere} and {@link #isApprovedByPerson} answer false.
+     */
+    public static <T> T run(Protection protection, String conversationId, MandatoryApprovalAttribution attribution, boolean byPerson,
+                            Supplier<T> work) {
         Binding previous = ACTING_AGENT.get();
-        ACTING_AGENT.set(new Binding(protection == null ? Protection.ofAgent(null) : protection, conversationId, attribution));
+        ACTING_AGENT.set(new Binding(protection == null ? Protection.ofAgent(null) : protection, conversationId, attribution, byPerson));
         try {
             return work.get();
         } finally {
@@ -147,12 +167,23 @@ public final class ApprovedCallScope {
     }
 
     /**
-     * Whether an approved call is executing on this thread — of any conversation.
-     * Right where it restricts ({@link #checkOutgoing}); never use it to grant:
-     * that is {@link #isActiveFor} or {@link #approvesHere}.
+     * Whether an approved call is executing on this thread — of any conversation,
+     * approved by a person or by an automated decider. Right where it restricts
+     * ({@link #checkOutgoing}); never use it to grant: that is
+     * {@link #isActiveFor}, {@link #approvesHere} or {@link #isApprovedByPerson}.
      */
     public static boolean isActive() {
         return ACTING_AGENT.get() != null;
+    }
+
+    /**
+     * Whether a call that a <b>person</b> approved is executing on this thread — of
+     * any conversation. The granting counterpart of {@link #isActive}, for a check
+     * that knows no conversation; where one is known, use {@link #isActiveFor}.
+     */
+    public static boolean isApprovedByPerson() {
+        Binding binding = ACTING_AGENT.get();
+        return binding != null && binding.byPerson();
     }
 
     /**
@@ -213,8 +244,8 @@ public final class ApprovedCallScope {
 
     /**
      * Whether a request sent from this thread may state that a person approved it
-     * ({@code X-Eddi-Approved-Call}, the MCP {@code approvedCall} meta): an
-     * approved call is executing, and the tool call running here
+     * ({@code X-Eddi-Approved-Call}, the MCP {@code approvedCall} meta): a call a
+     * person approved is executing, and the tool call running here
      * ({@link #inConversation}) belongs to the conversation the approval was made
      * in. A conversation that the approved call started or continued inline runs
      * its own tool calls on this thread too, and the approval of the outer call
@@ -224,7 +255,7 @@ public final class ApprovedCallScope {
     public static boolean approvesHere() {
         Binding binding = ACTING_AGENT.get();
         Executing executing = EXECUTING_CONVERSATION.get();
-        return binding != null && (binding.conversationId() == null
+        return binding != null && binding.byPerson() && (binding.conversationId() == null
                 || binding.conversationId().equals(executing == null ? null : executing.conversationId()));
     }
 
@@ -239,14 +270,16 @@ public final class ApprovedCallScope {
     }
 
     /**
-     * Whether an approved call of conversation {@code conversationId} is executing
-     * on this thread: a binding made for another conversation does not count, so
-     * the approval of one call never extends to a turn that call happens to run on
-     * the same thread. A binding without a conversation counts for any.
+     * Whether a call of conversation {@code conversationId} that a person approved
+     * is executing on this thread: an automated decider's approval does not count,
+     * and neither does a binding made for another conversation, so the approval of
+     * one call never extends to a turn that call happens to run on the same thread.
+     * A binding without a conversation counts for any.
      */
     public static boolean isActiveFor(String conversationId) {
         Binding binding = ACTING_AGENT.get();
-        return binding != null && (binding.conversationId() == null || binding.conversationId().equals(conversationId));
+        return binding != null && binding.byPerson()
+                && (binding.conversationId() == null || binding.conversationId().equals(conversationId));
     }
 
     /**
