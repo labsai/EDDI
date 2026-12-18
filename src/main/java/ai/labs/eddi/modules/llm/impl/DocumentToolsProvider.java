@@ -125,13 +125,14 @@ class DocumentToolsProvider implements ToolSourceProvider {
                 TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + taskId), maxReads);
         tools.add(documentTools);
         // extractDocumentImages exists only for a task that takes images from
-        // documents: without images.mode the blocks hold no image to extract.
-        if (effective.images() != null && effective.images().mode() != null) {
+        // documents: without images.mode, pageRender or tables.image the blocks hold
+        // no image to extract.
+        if (DocumentForwardPlanner.withImages(effective)) {
             int maxExtractions = settings != null
                     ? settings.toolsMaxImageExtractionsPerTurn()
                     : DocumentSettings.DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
             tools.add(new DocumentImageTools(memory, attachmentStore, structureService, documentTools, split, effective.images(),
-                    TurnCounter.onStep(memory, DocumentImageTools.KEY_EXTRACTIONS_PREFIX + taskId), maxExtractions));
+                    effective.tables(), TurnCounter.onStep(memory, DocumentImageTools.KEY_EXTRACTIONS_PREFIX + taskId), maxExtractions));
         }
     }
 

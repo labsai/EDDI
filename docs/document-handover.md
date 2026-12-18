@@ -2,7 +2,7 @@
 
 An agent can work with a PDF chapter by chapter: see how the file is structured, read one chapter, and hand exactly that chapter to another agent. EDDI calls a chapter-like slice of whole pages a **unit** (`u1`, `u2`, a sub-unit `u3.1`).
 
-This page covers what is available in this version: the `documents.structure` switch, how a PDF is cut into units (`documents.split`), the document tools, how a unit reaches a model (as a PDF of its pages, as its text, or as text and figures in reading order), `AUTO_EXPAND`, and how a unit or a figure travels through [delegation](langchain.md#handing-files-to-a-delegated-agent). Everything is **off by default**: an agent that configures nothing behaves exactly as before.
+This page covers what is available in this version: the `documents.structure` switch, how a PDF is cut into units (`documents.split`), the document tools, how a unit reaches a model (as a PDF of its pages, as its text, or as text and figures in reading order), [rendered pages, figures and tables](#rendered-pages-figures-and-tables), `AUTO_EXPAND`, and how a unit or a figure travels through [delegation](langchain.md#handing-files-to-a-delegated-agent). Everything is **off by default**: an agent that configures nothing behaves exactly as before.
 
 ## Turning it on
 
@@ -83,7 +83,7 @@ Returns the text of one unit, or of a page range: `unit` is an id from `describe
 
 ### `extractDocumentImages(file, unitOrPages)`
 
-Only with `images.mode` set ([Images in a document's parts](langchain.md#images-in-a-documents-parts)); without it the tool is not assembled. Takes the figures of one unit (`u3`) or page range (`p4-9`), stores each as a derived `IMAGE` file of the PDF, and **records each as a file of the conversation**:
+Only with `images.mode` set, or `images.pageRender` or `tables.image` other than `NEVER` ([Images in a document's parts](langchain.md#images-in-a-documents-parts)); without them the tool is not assembled. Takes the figures of one unit (`u3`) or page range (`p4-9`), stores each as a derived `IMAGE` file of the PDF, and **records each as a file of the conversation**:
 
 ```
 Unit u2 of 'report.pdf', pages 3–4.
@@ -105,7 +105,7 @@ A part of a PDF (a `pages`/`unit` selector, from a client, a `readDocumentUnit` 
 |---|---|
 | `unitForm: BLOCKS` | Text and figures in reading order, whatever the model reads |
 | The model reads PDFs and a PDF of the pages fits the per-file limit and what is left of the request's budget | A header, then a PDF of only those pages |
-| Otherwise, with `images.mode` set | Text and figures in reading order |
+| Otherwise, with `images.mode` set, or `images.pageRender` or `tables.image` other than `NEVER` | Text and figures in reading order |
 | Otherwise | A header, then those pages' text |
 
 **Text and figures in reading order** is one user message whose contents alternate text and images the way the pages show them:
@@ -134,6 +134,30 @@ Adjacent text is one text part. Each figure is announced, with its caption, at t
 | `eddi.attachments.max-forward-aggregate-bytes` (20 MB) | Per request, shared with every other file of it: figures are admitted until the next would not fit; it and every later figure become captioned placeholders, and a closing note counts them |
 
 A placeholder names the page and the caption and why the figure is missing — never a storage reference.
+
+## Rendered pages, figures and tables
+
+Embedded images are only part of what a page shows. A chart drawn as vector paths, a scanned page and a ruled table have no embedded image a model could look at. With rendering on, EDDI draws those parts of the page as images and puts each one in the text-and-figures form at its reading position, like an embedded figure. Rendering is **off by default**:
+
+```json
+"documents": {
+  "structure": "ON_DEMAND",
+  "images": { "mode": "EMBEDDED", "pageRender": "VECTOR", "renderDpi": 110 },
+  "tables": { "image": "LOW_CONFIDENCE" }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `images.pageRender` | `NEVER` | `NEVER`: nothing is rendered. `SCANNED`: a page without a text layer (a scan) is rendered whole. `VECTOR`: scans, and each vector figure (a cluster of curves, diagonal lines and filled shapes) cropped to its rectangle. `ALWAYS`: every page, whole. A page rendered whole takes none of its embedded images: they are in the rendering |
+| `images.renderDpi` | `110` | Resolution of a rendering. At most `eddi.documents.render.max-dpi` (200): a higher value is refused at save and clamped at deploy. The longest edge (`images.maxEdgePx`) and the pixel cap lower it further |
+| `tables.image` | `NEVER` | `LOW_CONFIDENCE` or `ALWAYS`: a ruled table (a grid of at least two horizontal and two vertical strokes) is rendered as an image beside its text. Tables are not detected structurally in this version, so every ruled table is low-confidence and the two values behave alike; the text of the table still flows as text |
+
+- **Ids and captions.** A page rendering is `p-<page>`, a figure `f-<page>-<n>`, a table `t-<page>-<n>`; a region gets the nearest "Figure …"/"Table …" line as its caption, as an embedded figure does. `extractDocumentImages` lists and records renderings like any other figure.
+- **Stored once.** Each rendering is a derived `IMAGE` file of the PDF, keyed by its id, DPI and `maxEdgePx`, found again on the next read rather than rendered again. A model without vision gets no renderings at all — nothing is rendered for a placeholder.
+- **Bounds.** Rendering runs the page's own drawing program, so it is treated as untrusted work: it runs on two dedicated threads, never the conversation's; each read's renders have `eddi.documents.render.deadline-seconds` (30); the drawing checks its deadline every few hundred operators and stops at an operator cap; forms nest at most 8 deep; every image the page draws passes the same pixel and decode checks as an extracted image before it is decoded; the image size is fixed before anything is allocated. At most `eddi.documents.render.max-pages-per-window` (30) renderings per read and `eddi.documents.render.max-pages-per-document` (300) stored per document; past either, a placeholder says so. When every render thread is busy, a read waits at most one deadline for one, then gets placeholders.
+- **A page too slow to draw disables rendering for the document.** When one page alone runs past the read's deadline, that page becomes a placeholder, the turn goes on, and a warning in the document's manifest ("Rendering a page of this PDF took too long …") makes every later read skip rendering. The warning is kept per split configuration: an agent with a different `split` block tries once more. A read that merely runs out of time between pages keeps the pages it rendered; the rest are placeholders, rendered on a later read.
+- **Fonts.** Rendering text needs fonts. The container image installs `fontconfig` and Liberation Mono; PDFBox draws Helvetica with the Liberation Sans it bundles. A server where the font system cannot start logs one WARN at startup ("PDF page rendering is not available on this server"), treats `pageRender` and `tables.image` as `NEVER`, and `extractDocumentImages` says so in its result.
 
 ## AUTO_EXPAND
 
@@ -289,8 +313,9 @@ When the server refuses a save, for example with "… is not available in this v
 | Capability | Available when |
 |---|---|
 | `describeDocument`, `readDocumentUnit` | `documents.structure: ON_DEMAND` or `AUTO_EXPAND` (or the deployment default) and a stored PDF in the conversation's memory |
-| `extractDocumentImages` | Also `documents.images.mode` set |
-| Text and figures in reading order | `unitForm: BLOCKS`, or `images.mode` set and the part cannot go as a PDF |
+| `extractDocumentImages` | Also `documents.images.mode` set, or `images.pageRender` or `tables.image` other than `NEVER` |
+| Text and figures in reading order | `unitForm: BLOCKS`, or `images.mode` (or rendering) set and the part cannot go as a PDF |
+| Rendered pages, figures and tables | `images.pageRender` or `tables.image` other than `NEVER`, a model with vision, and a server whose font system starts |
 | A whole PDF expanded into units | `structure: AUTO_EXPAND` and the PDF cannot go natively |
 | Recorded units in `listAttachments` | A `readDocumentUnit` call recorded them, on this or an earlier turn |
 | Handing a unit on | Also `documents.sharing.delegation: true`, delegation allowed, and `converse_with_agent` assembled ([dynamic agents](langchain.md#context-bound-tools-and-their-whitelist-keys)) |
@@ -305,6 +330,10 @@ When the server refuses a save, for example with "… is not available in this v
 | `eddi.documents.tools.max-image-extractions-per-turn` | `3` | Most `extractDocumentImages` calls per LLM task and turn |
 | `eddi.documents.max-images-per-request.<provider>` | unset | Most figures one request to that provider carries from documents |
 | `eddi.documents.estimate.tokens-per-image` | `1600` | What a figure counts for when units are fitted into an expansion |
+| `eddi.documents.render.max-pages-per-window` | `30` | Most renderings one read produces |
+| `eddi.documents.render.max-pages-per-document` | `300` | Most renderings stored for one document |
+| `eddi.documents.render.max-dpi` | `200` | Highest `images.renderDpi` |
+| `eddi.documents.render.deadline-seconds` | `30` | How long one read's renders may take, once a render thread has them. A page that alone takes longer disables rendering for the document |
 | `eddi.attachments.extraction.max-chars` | `50000` | Characters of text one read returns |
 | `eddi.documents.defaults.structure`, `eddi.documents.defaults.split.*`, `eddi.documents.defaults.library.*` | unset | Deployment defaults for agents that leave the keys unset |
 | `eddi.documents.library.allow-self-asserted` | `false` | Whether a self-asserted user id may have a library |
@@ -318,4 +347,4 @@ When the server refuses a save, for example with "… is not available in this v
 - **Tool names.** The tools are local, built-in tools: an HTTP call, MCP or A2A tool also named `describeDocument`, `readDocumentUnit` or one of the four library tools is not offered to the model while those tools are assembled, and each such turn logs a WARN naming the collision. Rename it at its source.
 - **The structure is computed once per file and split** and kept as a derived file of the PDF, owned by the PDF's owner and deleted with it ([Derived files](attachments-guide.md#derived-files)).
 - **A client that sends a unit without pages** (`attachment_0: {storageRef, unit: "u2"}`) gets it resolved at turn intake by the deployment's split (`eddi.documents.defaults.split.*`), not by the agent's own `split` block: the intake runs before any task is known. Clients that need a stable part send `pages`.
-- **Not yet:** page and region renders (vector figures, scanned pages as images for a vision model), the library's REST surface and Documents page, retention and the team library follow in later versions; until then, edit the JSON.
+- **Not yet:** structural table detection (tables as Markdown, CSV or JSON), the library's REST surface and Documents page, retention and the team library follow in later versions; until then, edit the JSON.
