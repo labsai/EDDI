@@ -539,14 +539,27 @@ class GraphMailTransportTest {
             verify(graph, never()).postJson(any(), eq("/users/support%40example.com/messages/m1/move"), any());
         }
 
+        private void meta(String id, String messageId) throws Exception {
+            when(graph.getJson(any(), eq("/users/support%40example.com/messages/" + id + "?$select=id,internetMessageId,receivedDateTime")))
+                    .thenReturn(json(hit(id, messageId)));
+        }
+
+        private void metaFails(String id, GraphException.Kind kind, int status) throws Exception {
+            when(graph.getJson(any(), eq("/users/support%40example.com/messages/" + id + "?$select=id,internetMessageId,receivedDateTime")))
+                    .thenThrow(new GraphException(kind, status, null, null, "refused", null));
+        }
+
         @Test
         void aReleaseFindsTheMessageByItsGraphIdWithoutSearching() throws Exception {
             MailboxSession session = open();
             byte[] approved = mail("<dup@example.com>", "approved");
+            meta("held1", "<DUP@example.com>");
             bytes("held1", approved);
             Optional<MailTransport.FoundMessage> found = session.findByMessageId("<dup@example.com>", settings, 5000, "graph:held1", sha(approved));
             assertEquals("graph:held1", found.orElseThrow().sourceRef());
             assertArrayEquals(approved, found.get().raw());
+            // The authenticator reads the received time.
+            assertEquals(Instant.parse("2026-12-03T10:01:00Z"), found.get().internalDate());
             verify(graph, never()).getJson(any(), contains("/messages?$filter="));
         }
 
@@ -554,14 +567,17 @@ class GraphMailTransportTest {
         void aGraphIdWhoseMailCarriesAnotherMessageIdIsNotTaken() throws Exception {
             MailboxSession session = open();
             folders();
-            bytes("held1", mail("<other@example.com>", "other"));
+            meta("held1", "<other@example.com>");
+            meta("held2", "<evil<dup@example.com>>");
             byte[] inbox = mail("<dup@example.com>", "inbox");
             search(INBOX_SEARCH, hit("x", "<dup@example.com>"));
             search("/users/support%40example.com/mailFolders/processed/messages?$filter=");
             search("/users/support%40example.com/mailFolders/held/messages?$filter=");
             bytes("x", inbox);
-            Optional<MailTransport.FoundMessage> found = session.findByMessageId("<dup@example.com>", settings, 5000, "graph:held1", null);
-            assertEquals("graph:x", found.orElseThrow().sourceRef());
+            assertEquals("graph:x", session.findByMessageId("<dup@example.com>", settings, 5000, "graph:held1", null).orElseThrow().sourceRef());
+            assertEquals("graph:x", session.findByMessageId("<dup@example.com>", settings, 5000, "graph:held2", null).orElseThrow().sourceRef());
+            verify(graph, never()).getBytes(any(), eq("/users/support%40example.com/messages/held1/$value"), anyLong());
+            verify(graph, never()).getBytes(any(), eq("/users/support%40example.com/messages/held2/$value"), anyLong());
         }
 
         @Test
@@ -570,21 +586,66 @@ class GraphMailTransportTest {
             byte[] inbox = mail("<dup@example.com>", "inbox");
             search(INBOX_SEARCH, hit("y", "<dup@example.com>"));
             bytes("y", inbox);
-            when(graph.getBytes(any(), eq("/users/support%40example.com/messages/gone/$value"), anyLong()))
+            metaFails("gone", GraphException.Kind.NOT_FOUND, 404);
+            metaFails("bad", GraphException.Kind.BAD_REQUEST, 400);
+            // Listed, then deleted before its MIME was read.
+            meta("late", "<dup@example.com>");
+            when(graph.getBytes(any(), eq("/users/support%40example.com/messages/late/$value"), anyLong()))
                     .thenThrow(new GraphException(GraphException.Kind.NOT_FOUND, 404, null, null, "gone", null));
-            when(graph.getBytes(any(), eq("/users/support%40example.com/messages/bad/$value"), anyLong()))
-                    .thenThrow(new GraphException(GraphException.Kind.BAD_REQUEST, 400, null, null, "malformed id", null));
-            assertEquals("graph:y", session.findByMessageId("<dup@example.com>", settings, 5000, "graph:gone", sha(inbox)).orElseThrow().sourceRef());
-            assertEquals("graph:y", session.findByMessageId("<dup@example.com>", settings, 5000, "graph:bad", sha(inbox)).orElseThrow().sourceRef());
+            for (String ref : List.of("graph:gone", "graph:bad", "graph:late")) {
+                assertEquals("graph:y", session.findByMessageId("<dup@example.com>", settings, 5000, ref, sha(inbox)).orElseThrow().sourceRef(), ref);
+            }
+        }
+
+        @Test
+        void anyOtherFailureOfTheIdLookupFailsTheSearch() throws Exception {
+            MailboxSession session = open();
+            metaFails("held1", GraphException.Kind.FORBIDDEN, 403);
+            MailboxException e = assertThrows(MailboxException.class,
+                    () -> session.findByMessageId("<dup@example.com>", settings, 5000, "graph:held1", null));
+            assertEquals(MailboxException.Category.AUTHENTICATION, e.getCategory());
         }
 
         @Test
         void aCopyFetchedByIdIsNotFetchedAgainWhenTheSearchListsIt() throws Exception {
             MailboxSession session = open();
+            meta("held1", "<dup@example.com>");
             bytes("held1", mail("<dup@example.com>", "changed"));
             search(INBOX_SEARCH, hit("held1", "<dup@example.com>"));
             session.findByMessageId("<dup@example.com>", settings, 5000, "graph:held1", sha(mail("<dup@example.com>", "approved")));
             verify(graph, times(1)).getBytes(any(), eq("/users/support%40example.com/messages/held1/$value"), anyLong());
+        }
+
+        @Test
+        void anOversizedTwinDoesNotHideTheApprovedCopyAndIsReportedWhenAlone() throws Exception {
+            MailboxSession session = open();
+            byte[] approved = mail("<dup@example.com>", "approved");
+            search(INBOX_SEARCH, hit("big", "<dup@example.com>"), hit("ok", "<dup@example.com>"));
+            when(graph.getBytes(any(), eq("/users/support%40example.com/messages/big/$value"), anyLong()))
+                    .thenThrow(new GraphException(GraphException.Kind.TOO_LARGE, "big", null));
+            bytes("ok", approved);
+            assertEquals("graph:ok", session.findByMessageId("<dup@example.com>", settings, 5000, null, sha(approved)).orElseThrow().sourceRef());
+
+            MailboxSession alone = open();
+            when(graph.getJson(any(), startsWith(INBOX_SEARCH))).thenReturn(json("{\"value\":[" + hit("big", "<dup@example.com>") + "]}"));
+            when(graph.getJson(any(), startsWith(ROOT_FILTER))).thenReturn(json("{\"value\":[]}"));
+            assertEquals(MailboxException.Category.TOO_LARGE,
+                    assertThrows(MailboxException.class, () -> alone.findByMessageId("<dup@example.com>", settings, 5000, null, null)).getCategory());
+        }
+
+        @Test
+        void aSecondPageOfCopiesWithoutTheApprovedOneIsIncompleteNotAbsent() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith(INBOX_SEARCH)))
+                    .thenReturn(json("{\"value\":[" + hit("c0", "<dup@example.com>") + "],\"@odata.nextLink\":\"" + BASE + "/next\"}"));
+            when(graph.getJson(any(), startsWith(ROOT_FILTER))).thenReturn(json("{\"value\":[]}"));
+            bytes("c0", mail("<dup@example.com>", "copy"));
+            MailboxException e = assertThrows(MailboxException.class,
+                    () -> session.findByMessageId("<dup@example.com>", settings, 5000, null, sha(mail("<dup@example.com>", "approved"))));
+            assertEquals(MailboxException.Category.INCOMPLETE, e.getCategory());
+            // Found on the first page: the next link is not a reason to refuse.
+            assertEquals("graph:c0", session.findByMessageId("<dup@example.com>", settings, 5000, null, sha(mail("<dup@example.com>", "copy")))
+                    .orElseThrow().sourceRef());
         }
 
         @Test
@@ -594,6 +655,7 @@ class GraphMailTransportTest {
             search(INBOX_SEARCH, hit("y", "<dup@example.com>"));
             bytes("y", inbox);
             session.findByMessageId("<dup@example.com>", settings, 5000, "graph:sha256:abc", sha(inbox));
+            verify(graph, never()).getJson(any(), contains("?$select=id,internetMessageId,receivedDateTime"));
             verify(graph, never()).getBytes(any(), contains("sha256"), anyLong());
         }
 
@@ -640,13 +702,6 @@ class GraphMailTransportTest {
                     () -> session.findByMessageId("<dup@example.com>", settings, 5000, null, sha(mail("<dup@example.com>", "approved"))));
             assertEquals(MailboxException.Category.INCOMPLETE, e.getCategory());
             verify(graph, times(GraphMailTransport.MAX_EXACT_HITS_FETCHED)).getBytes(any(), anyString(), anyLong());
-        }
-
-        @Test
-        void namesMessageIdReadsTheHeaderExactly() {
-            assertTrue(GraphMailTransport.namesMessageId(mail("<A@example.com>", "x"), "<a@example.com>"));
-            assertFalse(GraphMailTransport.namesMessageId(mail("<evil<a@example.com>>", "x"), "<a@example.com>"));
-            assertFalse(GraphMailTransport.namesMessageId("Subject: none\r\n\r\nx".getBytes(StandardCharsets.UTF_8), "<a@example.com>"));
         }
     }
 

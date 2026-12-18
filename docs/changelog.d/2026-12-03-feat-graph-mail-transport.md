@@ -117,9 +117,11 @@ the processed folder, and the release lookup ignored the approved hash when choo
 (fail-closed — the release compares the hash itself — but a release could be refused). `GraphMailTransport` now
 overrides both. `markHeld` moves held mail to `EmailChannelSettings.heldFolder()` (`move:EDDI Processed` → `EDDI/Held`),
 created if missing and cached per session like the processed folder. `findByMessageId` (both forms) reads the mail by
-its immutable Graph id when the ledger's `graph:<id>` source ref names one, and takes that copy only when its
-`Message-ID` header is the one asked for; a hashed source ref is never fetched as an id, and an id Graph refuses
-(`404`, `400`) falls back to the search. The search covers the polled, processed and Held folder, stops once the copy
+its immutable Graph id when the ledger's `graph:<id>` source ref names one: it reads the message's
+`internetMessageId` and `receivedDateTime` first (the property the search compares, and the time the authenticator
+reads) and fetches the MIME only when that is the Message-ID asked for; a hashed source ref is never fetched as an id,
+and an id Graph refuses (`404`, `400`) falls back to the search, any other failure fails the lookup. An oversized copy
+never hides an in-limit one and is reported only when nothing else matched. The search covers the polled, processed and Held folder, stops once the copy
 asked for is in hand, fetches at most 8 exact matches (as IMAP) and reports `INCOMPLETE` rather than "absent" when that
 budget ran out; among copies it takes the one hashing as the held mail (`FoundMessage.choose`), so two mails with one
 Message-ID are not confused. Tests in `GraphMailTransportTest.HeldMail`, mutation-checked.

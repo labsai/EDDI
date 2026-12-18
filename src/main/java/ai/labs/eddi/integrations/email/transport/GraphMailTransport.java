@@ -675,14 +675,25 @@ public class GraphMailTransport implements MailTransport {
                 if (id.isBlank()) {
                     return;
                 }
+                JsonNode item;
                 try {
-                    fetch(new Listed(id, null, null), true);
+                    item = graph.getJson(call(settings, "mail.get"), mailboxPath(settings) + "/messages/" + GraphClient.segment(id)
+                            + "?$select=id,internetMessageId,receivedDateTime");
                 } catch (GraphException e) {
-                    if (e.kind() != GraphException.Kind.BAD_REQUEST) {
+                    if (e.kind() != GraphException.Kind.NOT_FOUND && e.kind() != GraphException.Kind.BAD_REQUEST) {
                         throw e;
                     }
-                    // An id Graph no longer accepts: the Message-ID search below decides.
+                    // Gone, or an id Graph no longer accepts: the Message-ID search below
+                    // decides.
+                    return;
                 }
+                // The same property the search compares, and the received time the
+                // authenticator reads.
+                String candidate = text(item, "internetMessageId");
+                if (candidate == null || !candidate.strip().equalsIgnoreCase(messageId)) {
+                    return;
+                }
+                fetch(new Listed(id, candidate, instant(text(item, "receivedDateTime"))));
             }
 
             /** {@code internetMessageId eq '<id>'}, then an exact comparison. */
@@ -704,7 +715,7 @@ public class GraphMailTransport implements MailTransport {
                         truncated = true;
                         return;
                     }
-                    if (fetch(new Listed(id, candidate, instant(text(item, "receivedDateTime"))), false) && settled()) {
+                    if (fetch(new Listed(id, candidate, instant(text(item, "receivedDateTime")))) && settled()) {
                         return;
                     }
                 }
@@ -715,10 +726,9 @@ public class GraphMailTransport implements MailTransport {
             }
 
             /**
-             * Fetches one message into the candidates; false when it is gone, too large or
-             * (looked up by id) carries another Message-ID.
+             * Fetches one message into the candidates; false when it is gone or too large.
              */
-            private boolean fetch(Listed listed, boolean checkMessageId) throws GraphException {
+            private boolean fetch(Listed listed) throws GraphException {
                 GraphMessage message = new GraphMessage(settings, listed);
                 fetched++;
                 byte[] raw;
@@ -741,9 +751,6 @@ public class GraphMailTransport implements MailTransport {
                     }
                     throw new GraphException(GraphException.Kind.TRANSPORT, e.getMessage(), e);
                 }
-                if (checkMessageId && !namesMessageId(raw, messageId)) {
-                    return false;
-                }
                 candidates.add(new FoundMessage(raw, listed.received(), message.sourceRef()));
                 return true;
             }
@@ -757,24 +764,6 @@ public class GraphMailTransport implements MailTransport {
 
     /** Most exact Message-ID matches one lookup fetches (as the IMAP transport). */
     static final int MAX_EXACT_HITS_FETCHED = 8;
-
-    /** Whether the MIME's {@code Message-ID} header is {@code messageId}. */
-    static boolean namesMessageId(byte[] raw, String messageId) {
-        try {
-            String[] values = new InternetHeaders(new ByteArrayInputStream(raw)).getHeader("Message-ID");
-            if (values == null) {
-                return false;
-            }
-            for (String value : values) {
-                if (value != null && value.strip().equalsIgnoreCase(messageId)) {
-                    return true;
-                }
-            }
-            return false;
-        } catch (MessagingException e) {
-            return false;
-        }
-    }
 
     private static Instant instant(String value) {
         if (value == null) {
