@@ -143,7 +143,7 @@ public class GroupShareTool {
         for (ConversationListing.Entry entry : resolution.resolved()) {
             // A view (an extracted image or text stored as its own blob) is not a
             // discussion file a member can be sent; a part of a root is.
-            String refusal = isView(entry) ? REFUSED_VIEW : humanRefusal(entry.rootRef(), source);
+            String refusal = isView(entry) ? REFUSED_VIEW : humanRefusal(entry.rootRef(), source, gc);
             if (refusal != null) {
                 refused.add(new ShareResult.Refused(entry.displayName(), refusal));
             } else if (GroupAttachmentBinder.isDiscussionFile(gc, entry.selector())) {
@@ -161,7 +161,11 @@ public class GroupShareTool {
                 int remaining = Math.max(0, maxShared - GroupAttachmentBinder.memberShareCount(gc));
                 List<AttachmentSelector> selectors = new ArrayList<>();
                 for (ConversationListing.Entry entry : allowed) {
-                    if (selectors.size() < remaining) {
+                    // Rechecked here: a parallel member may have shared this file since the
+                    // check above, and sharing it again would spend a share and a turn slot.
+                    if (GroupAttachmentBinder.isDiscussionFile(gc, entry.selector())) {
+                        refused.add(new ShareResult.Refused(entry.displayName(), REFUSED_ALREADY));
+                    } else if (selectors.size() < remaining) {
                         selectors.add(entry.selector());
                     } else {
                         refused.add(new ShareResult.Refused(entry.displayName(),
@@ -201,8 +205,24 @@ public class GroupShareTool {
      * HUMAN members there is nobody it could reach outside its owner.
      */
     String humanRefusal(String rootRef, String source) {
-        List<GroupMember> humans = members.stream().filter(GroupHumanTasks::isHuman).toList();
-        if (humans.isEmpty()) {
+        return humanRefusal(rootRef, source, null);
+    }
+
+    /**
+     * As above, also covering the HUMAN members the running discussion has
+     * recorded, in case the saved group lost one since the leg began.
+     */
+    String humanRefusal(String rootRef, String source, GroupConversation gc) {
+        List<String> humanIds = new ArrayList<>(members.stream().filter(GroupHumanTasks::isHuman).map(GroupMember::agentId).toList());
+        List<String> recorded = gc != null ? gc.getHumanMemberIds() : null;
+        if (recorded != null) {
+            for (String id : recorded) {
+                if (!humanIds.contains(id)) {
+                    humanIds.add(id);
+                }
+            }
+        }
+        if (humanIds.isEmpty()) {
             return null;
         }
         OwnerRef owner;
@@ -219,8 +239,8 @@ public class GroupShareTool {
             return REFUSED_TEAM;
         }
         String ownerUserId = owner.ownerUserId();
-        for (GroupMember human : humans) {
-            if (ownerUserId == null || human.agentId() == null || !human.agentId().equals(ownerUserId)) {
+        for (String humanId : humanIds) {
+            if (ownerUserId == null || humanId == null || !humanId.equals(ownerUserId)) {
                 return REFUSED_OUTSIDER;
             }
         }

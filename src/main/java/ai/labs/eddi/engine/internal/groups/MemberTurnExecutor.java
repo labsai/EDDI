@@ -45,9 +45,11 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -792,7 +794,16 @@ public class MemberTurnExecutor {
             // those shared so far are marked delivered (snapshot taken before the inject).
             List<AttachmentSelector> sharedSoFar = GroupAttachmentBinder.memberShareSnapshot(gc);
             groupConversationService.grantAndInjectAttachments(gc, memberConvId, context);
-            GroupAttachmentBinder.markMemberSharesDelivered(gc, memberConvId, sharedSoFar);
+            // Only those actually injected: a file whose grant failed is skipped by the
+            // binder and stays owed to this member.
+            Set<String> injectedRefs = new HashSet<>();
+            for (Context c : context.values()) {
+                if (c != null && c.getValue() instanceof Map<?, ?> m && m.get("storageRef") instanceof String ref) {
+                    injectedRefs.add(ref);
+                }
+            }
+            List<AttachmentSelector> given = sharedSoFar.stream().filter(s -> s != null && injectedRefs.contains(s.storageRef())).toList();
+            GroupAttachmentBinder.markMemberSharesDelivered(gc, memberConvId, given);
         } else if (groupConversationService != null) {
             groupConversationService.deliverMemberShares(gc, memberConvId, context);
         }

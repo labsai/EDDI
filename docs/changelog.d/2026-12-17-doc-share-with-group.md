@@ -30,3 +30,5 @@ A group member can now hand a file of its own conversation to the whole discussi
 ```decision-log
 | 2026-12-17 | shareWithGroup delivers through the live GroupConversation (memberShares with per-member deliveredTo), with no schema-version bump | The field fails soft: files stay in attachmentSelectors, so an older pod's re-save loses only re-delivery and the cap count, never widens access | A store write from the tool (clobbered by the loop's next whole-document write); a v8 bump (an older pod would refuse every discussion document written after the upgrade, for a field whose loss widens nothing) |
 ```
+
+- Review fixes: a member's pending shares skip unreadable files instead of letting them use the per-turn cap; a first turn marks only the files it was actually given as delivered; the share tool's HUMAN-owner check now includes HUMAN members of nested groups and those recorded in the running discussion (unreadable nested group withholds the tool); duplicate shares are rechecked under the discussion monitor.

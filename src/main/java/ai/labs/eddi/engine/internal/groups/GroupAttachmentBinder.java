@@ -563,12 +563,14 @@ public class GroupAttachmentBinder {
         if (pending.isEmpty()) {
             return 0;
         }
-        if (maxFiles > 0 && pending.size() > maxFiles) {
-            pending = pending.subList(0, maxFiles);
-        }
         List<AttachmentSelector> delivered = new ArrayList<>();
         Map<String, Context> injected = new LinkedHashMap<>();
         for (MemberShare share : pending) {
+            // The cap counts files actually given: one that cannot be read stays pending
+            // and must not use up a slot a later, readable file could have had.
+            if (maxFiles > 0 && delivered.size() >= maxFiles) {
+                break;
+            }
             Map<String, Context> one = new LinkedHashMap<>();
             if (grantAndInjectAttachments(gc, memberConvId, one, List.of(share.selector())) == 0 && !one.isEmpty()) {
                 injected.put("attachment_" + injected.size(), one.values().iterator().next());

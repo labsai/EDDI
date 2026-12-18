@@ -23,6 +23,8 @@ import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -142,8 +144,40 @@ class GroupShareToolsProvider implements ToolSourceProvider {
         var policy = new SharePolicy(Math.min(sharing.maxFilesPerShare(), perTurn), sharing.maxSharesPerTurn(), maxDepth,
                 DynamicAgentToolsProvider.resolveAttachmentShareDepth(memory), Set.of(),
                 TurnCounter.onStep(memory, DynamicAgentToolsProvider.KEY_SHARES), DocumentStructureService.splitConfig(effective.split()));
-        return new GroupShareTool(memory, shareService, attachmentStore, policy, liveDiscussionRegistry, groupConversationId,
-                group.getMembers(), maxShared);
+        // The HUMAN rule must see every person the files can reach, so the roster
+        // includes those of nested groups; one that cannot be read withholds the tool.
+        List<AgentGroupConfiguration.GroupMember> roster = new ArrayList<>();
+        if (!collectRoster(group, groupId, roster, new HashSet<>(), 0)) {
+            return null;
+        }
+        return new GroupShareTool(memory, shareService, attachmentStore, policy, liveDiscussionRegistry, groupConversationId, roster,
+                maxShared);
+    }
+
+    private static final int MAX_NESTING = 8;
+
+    /**
+     * Adds the members of {@code group} and of its nested groups; false if one is
+     * unreadable.
+     */
+    private boolean collectRoster(AgentGroupConfiguration group, String groupId, List<AgentGroupConfiguration.GroupMember> out,
+                                  Set<String> seen, int depth) {
+        if (group == null || depth > MAX_NESTING || !seen.add(groupId)) {
+            return group != null && depth <= MAX_NESTING;
+        }
+        if (group.getMembers() == null) {
+            return true;
+        }
+        for (AgentGroupConfiguration.GroupMember member : group.getMembers()) {
+            out.add(member);
+            if (member.memberType() == AgentGroupConfiguration.MemberType.GROUP) {
+                AgentGroupConfiguration nested = resolveGroup(member.agentId());
+                if (!collectRoster(nested, member.agentId(), out, seen, depth + 1)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
