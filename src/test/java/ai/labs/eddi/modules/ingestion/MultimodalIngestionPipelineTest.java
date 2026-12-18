@@ -458,6 +458,21 @@ class MultimodalIngestionPipelineTest {
     }
 
     @Test
+    @DisplayName("changing googleDrive.mimeTypes does not fetch, embed and caption an unchanged image again")
+    void mimeTypesChangeLeavesImagesAlone() {
+        run();
+        int downloads = drive.countRequests("img1?alt=media");
+        int described = companion.described.size();
+
+        source.getGoogleDrive().setMimeTypes(List.of("text", "markdown", "csv", "docx", "html", "pptx", "xlsx"));
+        IngestionReport second = run();
+
+        assertEquals(0, second.documentsFailed(), String.valueOf(second));
+        assertEquals(downloads, drive.countRequests("img1?alt=media"), "the image was not downloaded again");
+        assertEquals(described, companion.described.size(), "no second caption was paid for");
+    }
+
+    @Test
     @DisplayName("a pair counts as two segments against maxSegmentsPerRun, checked before anything is paid")
     void budgetCountsBothEntries() {
         source.settings().setMaxSegmentsPerRun(1);

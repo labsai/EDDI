@@ -22,6 +22,7 @@ import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.media.MediaMetadataKeys;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.utils.RestUtilities;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
@@ -229,5 +230,18 @@ class RagContextProviderMediaTest {
         assertNotNull(context);
         assertFalse(context.contains(HEADER), context);
         assertTrue(context.contains("Bikes are stored"), context);
+    }
+
+    @Test
+    @DisplayName("a knowledge base whose every hit the folder scope drops is still pinned to its model")
+    void adoptsTheModelEvenWhenTheScopeDropsEveryHit() throws Exception {
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        provider.vectorSpaceGuard = guard;
+        IngestionSource source = driveSource(List.of(DriveFolder.ofId("fIn")));
+        image(IngestionPipeline.stateKey(KB_ID, source), "/fOut/");
+
+        retrieve(knowledgeBase(source));
+
+        verify(guard).adoptAfterRetrieval(eq(KB_ID), any(RagConfiguration.class), any());
     }
 }

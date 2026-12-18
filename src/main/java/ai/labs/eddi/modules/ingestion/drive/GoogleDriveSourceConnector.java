@@ -1698,6 +1698,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             } else {
                 return null;
             }
+            if (format.isMedia()) {
+                // Not the text-format filter: an image is never judged against
+                // googleDrive.mimeTypes after its download, so changing that list must not
+                // fetch, embed and caption every image again — that is paid work.
+                return version + FORMATS_SEPARATOR + format.key();
+            }
             return version + FORMATS_SEPARATOR + format.key() + FORMAT_FILTER_SEPARATOR + formatTag;
         }
 

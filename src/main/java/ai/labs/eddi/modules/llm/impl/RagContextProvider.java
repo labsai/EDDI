@@ -47,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Discovers RAG configurations from the workflow, performs retrieval, and
@@ -289,16 +290,23 @@ public class RagContextProvider {
                 Embedding queryVector = embeddingModel.embed(userQuery).content();
                 double mediaMinScore = RetrievalMerger.mediaMinScore(ragConfig, minScore);
                 boolean scoped = scopes != null && scopes.active();
+                var storeAnswered = new AtomicBoolean();
                 List<EmbeddingMatch<TextSegment>> matches = RetrievalMerger.retrieve(
-                        (size, threshold) -> store.search(EmbeddingSearchRequest.builder()
-                                // As EmbeddingStoreContentRetriever sent it: a store that
-                                // reads the query text (hybrid search) still gets it.
-                                .query(userQuery)
-                                .queryEmbedding(queryVector)
-                                .maxResults(size)
-                                .minScore(threshold)
-                                .filter(isolation)
-                                .build()).matches(),
+                        (size, threshold) -> {
+                            var found = store.search(EmbeddingSearchRequest.builder()
+                                    // As EmbeddingStoreContentRetriever sent it: a store that
+                                    // reads the query text (hybrid search) still gets it.
+                                    .query(userQuery)
+                                    .queryEmbedding(queryVector)
+                                    .maxResults(size)
+                                    .minScore(threshold)
+                                    .filter(isolation)
+                                    .build()).matches();
+                            if (!found.isEmpty()) {
+                                storeAnswered.set(true);
+                            }
+                            return found;
+                        },
                         maxResults, minScore, mediaMinScore, RetrievalMerger.initialFetch(ragConfig, fetch, maxResults),
                         scoped ? scopes::admits : null, maxFetch);
                 List<Content> relevant = matches.stream()
@@ -306,8 +314,9 @@ public class RagContextProvider {
                         .map(match -> Content.from(match.embedded(), Map.of(ContentMetadata.SCORE, match.score(),
                                 ContentMetadata.EMBEDDING_ID, String.valueOf(match.embeddingId()))))
                         .toList();
-                if (vectorSpaceGuard != null && !relevant.isEmpty()) {
-                    // Chunks came back, so the store holds vectors: a knowledge base with no
+                if (vectorSpaceGuard != null && storeAnswered.get()) {
+                    // Chunks came back (before the folder scope and the merge drop any), so the
+                    // store holds vectors: a knowledge base with no
                     // recorded model is pinned to the configured one now, not before.
                     // The space the query model was built in, not the configuration
                     // resolved again now (see VectorSpaceGuard#requireCompatibleForWrite).

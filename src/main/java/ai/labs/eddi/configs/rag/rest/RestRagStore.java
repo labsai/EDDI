@@ -246,13 +246,16 @@ public class RestRagStore implements IRestRagStore {
             throw new IllegalStateException("Could not read knowledge base " + id + " to check the update against it");
         }
         requireMayAuthorProvider(ragConfiguration, previous);
-        acknowledgeMediaOrRefuse(ragConfiguration, previous);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
         // A source that arrives without the id it is stored under - the documented
         // body carries none, an archive carries another instance's - is still that
         // source. Read as a new one, the stored one counts as removed, and the
         // cleanup below deletes everything it ingested and its uploaded files.
         IngestionSourceIdentity.keep(id, previous, ragConfiguration);
+        // After the identity is restored: a source that arrives without its stored id
+        // is
+        // found under it, so its recorded acknowledgement is kept, not stamped anew.
+        acknowledgeMediaOrRefuse(ragConfiguration, previous);
         // Before the change is stored, and failing the update when it cannot be
         // recorded:
         // without a record of the previous space the first use would adopt the new
