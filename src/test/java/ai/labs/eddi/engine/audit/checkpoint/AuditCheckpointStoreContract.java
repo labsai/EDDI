@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService.Outcome;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService.RunResult;
 import ai.labs.eddi.engine.audit.checkpoint.CheckpointTestSupport.TestClock;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpoint;
+import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointDelivery;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointLeaf;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointVerification;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointVerification.Result;
@@ -69,6 +70,9 @@ public interface AuditCheckpointStoreContract {
         AuditLedgerTestFactory.shutdownAll();
     }
 
+    /** The publication (delivery queue) store of this backend, empty. */
+    IAuditCheckpointPublicationStore publicationStore();
+
     /** Overwrites a stored entry's HMAC in the database, as an attacker would. */
     void overwriteHmac(String entryId, String hmac);
 
@@ -94,6 +98,39 @@ public interface AuditCheckpointStoreContract {
 
     private static AuditEntry entry(String conversationId, long sequence, Instant timestamp, String hmac, String agentSignature) {
         return CheckpointTestSupport.entry(conversationId, sequence, timestamp, hmac, agentSignature);
+    }
+
+    // === The publication store ===
+
+    @Test
+    default void aDeliveryRoundTrips_perSink_andTheLatestIsTheHighestNumber() {
+        IAuditCheckpointPublicationStore store = publicationStore();
+        assertTrue(store.latest("log").isEmpty());
+        assertTrue(store.byNumber("log", 0).isEmpty());
+
+        store.record(new AuditCheckpointDelivery("log", 0, "aa".repeat(32), 1_000L));
+        store.record(new AuditCheckpointDelivery("log", 2, "cc".repeat(32), 3_000L));
+        store.record(new AuditCheckpointDelivery("log", 1, "bb".repeat(32), 2_000L));
+        store.record(new AuditCheckpointDelivery("webhook", 0, "dd".repeat(32), 4_000L));
+
+        assertEquals(new AuditCheckpointDelivery("log", 2, "cc".repeat(32), 3_000L), store.latest("log").orElseThrow());
+        assertEquals(new AuditCheckpointDelivery("log", 1, "bb".repeat(32), 2_000L), store.byNumber("log", 1).orElseThrow());
+        assertEquals(new AuditCheckpointDelivery("webhook", 0, "dd".repeat(32), 4_000L), store.latest("webhook").orElseThrow());
+        assertTrue(store.byNumber("webhook", 1).isEmpty());
+        assertTrue(store.latest("other").isEmpty());
+    }
+
+    /**
+     * A checkpoint deleted and signed again under its number is delivered again.
+     */
+    @Test
+    default void aSecondDeliveryOfANumber_replacesTheFirst() {
+        IAuditCheckpointPublicationStore store = publicationStore();
+        store.record(new AuditCheckpointDelivery("webhook", 7, "aa".repeat(32), 1_000L));
+        store.record(new AuditCheckpointDelivery("webhook", 7, "bb".repeat(32), 2_000L));
+
+        assertEquals(new AuditCheckpointDelivery("webhook", 7, "bb".repeat(32), 2_000L), store.byNumber("webhook", 7).orElseThrow());
+        assertEquals(7, store.latest("webhook").orElseThrow().number());
     }
 
     // === The checkpoint store ===

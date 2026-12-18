@@ -1492,6 +1492,7 @@ eddi_audit_checkpoint_runs_total            # Audit checkpoint runs; tag: outcom
 eddi_audit_checkpoint_entries_total         # Ledger entries covered by checkpoints written on this node
 eddi_audit_checkpoint_run_duration_seconds  # Duration of a checkpoint run (timer)
 eddi_audit_checkpoint_last_created_seconds  # Signing time of the newest checkpoint this node has seen, epoch seconds (gauge; 0 until its first run)
+eddi_audit_checkpoint_publications_total    # Checkpoint publications; tags: sink (log|webhook), outcome (delivered|failed|refused|superseded)
 ```
 
 The drop counter moves only once the queue is already full. Depth against
@@ -1500,6 +1501,12 @@ capacity is the warning before it — `EddiAuditQueueFilling` fires at half.
 The checkpoint meters exist only to be alerted on: `outcome="failed"` rising, or `eddi_audit_checkpoint_last_created_seconds`
 falling more than a few intervals behind the clock while the ledger is being written, means entries are accumulating
 without a [checkpoint](audit-ledger.md#checkpoints). A failed run never affects ledger writes.
+
+With a [publication sink](audit-ledger.md#publishing-checkpoints) switched on, alert on every
+`eddi_audit_checkpoint_publications_total` outcome other than `delivered`: `failed` means the sink did not
+accept a checkpoint (retried by the next run), `refused` a stored checkpoint that does not verify, a gap
+in the stored chain or an unreachable vault (the signature could not be checked), and `superseded` a checkpoint that was delivered and is now gone from the store or
+replaced: someone deleted checkpoints.
 
 `eddi_audit_sequence_collisions_total` is non-zero only on a multi-replica deployment
 without conversation affinity, where two nodes allocate the same per-conversation chain

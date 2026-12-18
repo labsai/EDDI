@@ -502,6 +502,13 @@ but redacts their content (`eddi.audit.erasure-mode`).
 | `eddi.audit.checkpoints.lookback` | `PT6H` | How far before the previous window's end each run looks for entries that arrived after their window had closed; a later arrival is reported as uncovered by `GET /auditstore/checkpoints/verify` |
 | `eddi.audit.checkpoints.max-entries` | `10000` | Target number of entries per checkpoint (1 to 100000); a backlog is cut into several checkpoints |
 | `eddi.audit.checkpoints.key-version` | `1` | Version of the checkpoint key new checkpoints are signed with. Raise it by one, on every node, to sign with a new key pair; earlier versions keep verifying. See [audit-ledger.md](audit-ledger.md#checkpoint-key) |
+| `eddi.audit.checkpoints.publish.log.enabled` | `false` | [Publish](audit-ledger.md#publishing-checkpoints) each checkpoint as one INFO line (number, statement hash, root, key id, window; no signature) on a logger category of its own (named in audit-ledger.md), for a log pipeline that ships it out of the deployment. Not written to `database_logs` |
+| `eddi.audit.checkpoints.publish.webhook.enabled` | `false` | POST each checkpoint (signed statement, hash, signature, key id) to `webhook.url`. At least once, in number order, only checkpoints that verify |
+| `eddi.audit.checkpoints.publish.webhook.url` | *(empty)* | The receiver: an `https` URL, called with the strict SSRF policy and no redirects |
+| `eddi.audit.checkpoints.publish.webhook.auth-header` | `Authorization` | Header that carries the value of `auth-secret` |
+| `eddi.audit.checkpoints.publish.webhook.auth-secret` | *(empty)* | The **name** of a vault secret whose value is sent in `auth-header` (for example `Bearer …`), read from the vault at send time; nothing is sent when it does not resolve. Write the name, not `${vault:name}`: in `application.properties` or an environment variable, SmallRye Config reads an unescaped `${vault:name}` as an expression whose default is `name`, so it arrives as the bare name and works by accident; an escaped `$${vault:name}` arrives as a reference and is refused (a name contains no `$`, `{` or `}`). The secret's `allowedHosts` is not consulted |
+| `eddi.audit.checkpoints.publish.webhook.timeout` | `PT10S` | Timeout of one webhook call (1 to 60 seconds) |
+| `eddi.audit.checkpoints.publish.max-per-run` | `100` | Checkpoints delivered per sink and checkpoint run at most (1 to 1000) |
 
 ---
 

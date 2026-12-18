@@ -113,7 +113,8 @@ public final class StoreParameterChecks {
     static final Set<String> EDDI_TABLES = Set.of(
             "agent_triggers", "alert_events", "alert_rules", "alert_windows", "approval_decisions", "attachment_blob_tombstones", "attachment_chunks",
             "attachment_grants",
-            "attachment_grants_backfill", "attachment_reservations", "attachments", "audit_checkpoint_leaves", "audit_checkpoints", "audit_ledger",
+            "attachment_grants_backfill", "attachment_reservations", "attachments", "audit_checkpoint_leaves", "audit_checkpoint_publications",
+            "audit_checkpoints", "audit_ledger",
             "audit_samples", "autonomy_state", "branding",
             "branding_assets",
             "connection_grants", "connection_name_claims",

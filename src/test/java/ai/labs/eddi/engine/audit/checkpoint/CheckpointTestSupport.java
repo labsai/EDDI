@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.audit.checkpoint;
 
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpoint;
+import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointDelivery;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointLeaf;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.audit.model.AuditEntryRef;
@@ -230,6 +231,27 @@ public final class CheckpointTestSupport {
         @Override
         public synchronized List<AuditEntry> getEntriesByIds(Collection<String> ids) {
             return ids.stream().map(rows::get).filter(Objects::nonNull).toList();
+        }
+    }
+
+    /** A publication store in memory. */
+    public static final class InMemoryPublicationStore implements IAuditCheckpointPublicationStore {
+        private final Map<String, TreeMap<Long, AuditCheckpointDelivery>> deliveries = new LinkedHashMap<>();
+
+        @Override
+        public synchronized Optional<AuditCheckpointDelivery> latest(String sink) {
+            TreeMap<Long, AuditCheckpointDelivery> bySink = deliveries.get(sink);
+            return bySink == null || bySink.isEmpty() ? Optional.empty() : Optional.of(bySink.lastEntry().getValue());
+        }
+
+        @Override
+        public synchronized Optional<AuditCheckpointDelivery> byNumber(String sink, long number) {
+            return Optional.ofNullable(deliveries.getOrDefault(sink, new TreeMap<>()).get(number));
+        }
+
+        @Override
+        public synchronized void record(AuditCheckpointDelivery delivery) {
+            deliveries.computeIfAbsent(delivery.sink(), k -> new TreeMap<>()).put(delivery.number(), delivery);
         }
     }
 
