@@ -20,6 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
@@ -45,19 +46,21 @@ class McpEmailSendOutToolsTest {
 
     private IRestChannelIntegrationStore store;
     private IJsonSerialization json;
+    private StrictConfigurationParser configParser;
     private McpAdminTools tools;
 
     @BeforeEach
     void setUp() throws Exception {
         store = mock(IRestChannelIntegrationStore.class);
         json = mock(IJsonSerialization.class);
+        configParser = mock(StrictConfigurationParser.class);
         when(json.serialize(any())).thenAnswer(inv -> String.valueOf((Object) inv.getArgument(0)));
         var factory = mock(IRestInterfaceFactory.class);
         when(factory.get(IRestChannelIntegrationStore.class)).thenReturn(store);
         var identity = mock(SecurityIdentity.class);
         when(identity.isAnonymous()).thenReturn(true);
         var admin = mock(IRestAgentAdministration.class);
-        tools = new McpAdminTools(factory, admin, json, mock(StrictConfigurationParser.class), mock(IRestScheduleStore.class), identity, false,
+        tools = new McpAdminTools(factory, admin, json, configParser, mock(IRestScheduleStore.class), identity, false,
                 new AgentCascadeService(factory, admin));
     }
 
@@ -81,7 +84,7 @@ class McpEmailSendOutToolsTest {
     @DisplayName("update_email_send_out sends the parsed settings with the expected version, the domains and the reason")
     void update() throws Exception {
         var sendOut = new EmailControl.SendOut(true, List.of("*@c.com"), null, "every", 5, null, null, null);
-        when(json.deserialize(anyString(), eq(EmailControl.SendOut.class))).thenReturn(sendOut);
+        when(configParser.parse(anyString(), eq(EmailControl.SendOut.class))).thenReturn(sendOut);
         when(store.updateEmailSendOut(eq(ID), any())).thenReturn(Response.ok("ok").build());
 
         String result = tools.updateEmailSendOut(ID, 3, "{\"enabled\": true}", "company.com, *.company.de", "customer C");
@@ -93,6 +96,17 @@ class McpEmailSendOutToolsTest {
         assertEquals(List.of("company.com", "*.company.de"), request.getValue().internalDomains());
         assertEquals("customer C", request.getValue().reason());
         assertTrue(result.contains("updated"), result);
+    }
+
+    @Test
+    @DisplayName("a misspelled field is refused, never dropped: nothing is sent")
+    void unknownFieldIsRefused() throws Exception {
+        when(configParser.parse(anyString(), eq(EmailControl.SendOut.class))).thenThrow(new IOException("Unrecognized field \"maxPerday\""));
+
+        String result = tools.updateEmailSendOut(ID, 3, "{\"maxPerday\": 1}", null, null);
+
+        assertTrue(result.contains("maxPerday") || result.toLowerCase().contains("error"), result);
+        verify(store, never()).updateEmailSendOut(eq(ID), any());
     }
 
     @Test
