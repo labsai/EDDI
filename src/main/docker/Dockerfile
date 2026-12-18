@@ -79,8 +79,10 @@
 #
 ###
 # Red Hat UBI 10 OpenJDK 25 runtime, pinned by digest for OpenSSF supply-chain
-# compliance. Ships the same JDK build as the UBI 9 image it replaced
-# (Red_Hat-25.0.4.1.1-1), so this is an OS-layer change only.
+# compliance. When it replaced the UBI 9 image it shipped the same JDK build
+# (Red_Hat-25.0.4.1.1-1), so that move was an OS-layer change only. The digest
+# pinned below ships Red_Hat-25.0.5.1.2-1 (25.0.5.1+2, read from the image's
+# $JAVA_HOME/release).
 #
 # Two operational consequences of RHEL 10, both deliberate:
 #

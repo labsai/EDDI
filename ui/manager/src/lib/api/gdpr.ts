@@ -1,5 +1,5 @@
 import { api } from "@eddi/app-kit/lib/api-client";
-import { nameSeg } from "@eddi/app-kit/lib/api/path-segment";
+import { nameSeg, userIdNeedsBodyRoute } from "@eddi/app-kit/lib/api/path-segment";
 
 /* ─── Types ─── */
 
@@ -78,6 +78,13 @@ export interface UserDataExport {
 const BASE = "/admin/gdpr";
 
 /**
+ * The same operations with the user id in the body, for an id that cannot be a
+ * URL path segment (`userIdNeedsBodyRoute`: a backslash, say). Same role, same
+ * statuses, same result bodies.
+ */
+const SUBJECT_BASE = "/admin/gdpr-subject";
+
+/**
  * HTTP 207 Multi-Status, which erasure and export both answer when the result
  * is partial.
  *
@@ -99,9 +106,9 @@ export const MULTI_STATUS = 207;
 export async function deleteUserData(
   userId: string,
 ): Promise<GdprDeletionResult> {
-  const response = await api.deleteWithResponse<GdprDeletionResult>(
-    `${BASE}/${nameSeg(userId)}`,
-  );
+  const response = userIdNeedsBodyRoute(userId)
+    ? await api.postWithResponse<GdprDeletionResult>(`${SUBJECT_BASE}/erase`, { userId })
+    : await api.deleteWithResponse<GdprDeletionResult>(`${BASE}/${nameSeg(userId)}`);
   return normaliseDeletion(response.data, response.status);
 }
 
@@ -109,9 +116,9 @@ export async function deleteUserData(
 export async function exportUserData(
   userId: string,
 ): Promise<UserDataExport> {
-  const response = await api.getWithResponse<UserDataExport>(
-    `${BASE}/${nameSeg(userId)}/export`,
-  );
+  const response = userIdNeedsBodyRoute(userId)
+    ? await api.postWithResponse<UserDataExport>(`${SUBJECT_BASE}/export`, { userId })
+    : await api.getWithResponse<UserDataExport>(`${BASE}/${nameSeg(userId)}/export`);
   return normaliseExport(response.data, response.status);
 }
 
@@ -156,11 +163,13 @@ function normaliseExport(data: UserDataExport, status: number): UserDataExport {
 
 /** GDPR Art. 18 — Restrict processing for a user. */
 export async function restrictProcessing(userId: string): Promise<void> {
+  if (userIdNeedsBodyRoute(userId)) return api.post(`${SUBJECT_BASE}/restrict`, { userId });
   return api.post(`${BASE}/${nameSeg(userId)}/restrict`);
 }
 
 /** GDPR Art. 18 — Remove processing restriction. */
 export async function unrestrictProcessing(userId: string): Promise<void> {
+  if (userIdNeedsBodyRoute(userId)) return api.post(`${SUBJECT_BASE}/unrestrict`, { userId });
   return api.delete(`${BASE}/${nameSeg(userId)}/restrict`);
 }
 
@@ -168,7 +177,8 @@ export async function unrestrictProcessing(userId: string): Promise<void> {
 export async function isProcessingRestricted(
   userId: string,
 ): Promise<boolean> {
-  return api.get<boolean>(
-    `${BASE}/${nameSeg(userId)}/restrict`,
-  );
+  if (userIdNeedsBodyRoute(userId)) {
+    return api.post<boolean>(`${SUBJECT_BASE}/restriction`, { userId });
+  }
+  return api.get<boolean>(`${BASE}/${nameSeg(userId)}/restrict`);
 }
