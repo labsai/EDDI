@@ -6453,7 +6453,7 @@
           "allowlistHeld": "Only senders on the allowlist reach an agent; mail from unknown senders is held for review.",
           "allowlistDropped": "Only senders on the allowlist reach an agent; mail from unknown senders is dropped.",
           "blocklist": "Mail from senders on the blocklist is always dropped.",
-          "unauthenticatedHeld": "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is held for review.",
+          "unauthenticatedHeld": "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is held for review; released, it runs anonymously with only the target's read-only tools.",
           "unauthenticatedDropped": "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is dropped.",
           "unauthenticatedRuns": "Mail whose sender cannot be authenticated still runs, as role anonymous and without memory.",
           "unauthenticatedRunsWithTools": "Mail whose sender cannot be authenticated still runs, anonymously and without memory, with every tool its agent has."
@@ -6498,7 +6498,8 @@
           "internalEvery": "Each internal send is approved too.",
           "internalNever": "Internal sends need no approval.",
           "internalNew": "The first send to an internal address is approved.",
-          "cap": "Daily send limit: {{n}}."
+          "cap": "Daily send limit: {{n}}.",
+          "replies": "A recipient's answer reaches a separate conversation without tools, also from outside the allowlist, and waits for approval before the agent runs."
         }
       }
     },

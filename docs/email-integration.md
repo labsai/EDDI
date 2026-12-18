@@ -1313,11 +1313,11 @@ yet applied — through the same readers the gate uses, so it cannot describe a 
 
 | Part | What it says |
 |---|---|
-| Who may write | An empty allowlist admits every sender; otherwise mail from unknown senders is held or dropped (`onRefused.notAllowlisted`); the blocklist always drops; unauthenticated mail is held, dropped, or — with `requireAuthentication: false` — runs anonymously |
-| Sender roles | Per role, in order, then `default` and (only when unauthenticated mail runs) `anonymous`: the targets it reaches, its tool ceiling, its per-sender cap, the approval it meets and whether it may ask for a send-out. Approval is set per target, so a role whose targets differ is told it depends on the target |
+| Who may write | An empty allowlist admits every sender; otherwise mail from unknown senders is held or dropped (`onRefused.notAllowlisted`); the blocklist always drops; unauthenticated mail is held (a released one runs anonymously, with only the target's `readOnlyTools`), dropped, or — with `requireAuthentication: false` — runs anonymously |
+| Sender roles | Per role, in order, then `default` and (when unauthenticated mail can run or be released) `anonymous`: the targets it reaches (never a GROUP target under a tool ceiling, which `anonymous` always has), its tool ceiling, its per-sender cap, the approval it meets and whether it may ask for a send-out. Approval is set per target, so a role whose targets differ is told it depends on the target; for `anonymous`, `firstContact` holds every mail |
 | Targets | Each AGENT target's `approvalPolicy` (unset reads as `none`), its `readOnlyTools` where the gate asks at all, its own `allowedSenders`, `sendOutTarget`; a GROUP target has no gate |
 | Replies | `replyReview` in conversation mode; trigger mode never replies |
-| Send-out | Off; on but unreachable (no role allows it, or no target sends out); or on, with who may ask, the internal approval and the daily cap |
+| Send-out | Off; on but unreachable (no role has `sendOut: true`, reaches a send-out target and has `sendMail` within its tool ceiling); or on, with who may ask, the internal approval, the daily cap and the recipient's answer |
 
 `GET /channelstore/channels/{id}/email-policy` (view access, read-only) and the MCP tool `read_email_policy` answer
 `{version, mode, emailControl, effective, targets, summary}`: the stored `emailControl`, the gate settings with their

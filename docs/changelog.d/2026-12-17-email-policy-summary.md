@@ -35,7 +35,11 @@ built on top of `feat/email-mail-control`.
   role's statement says it depends on the target rather than collapsing to one answer.
 - **Stated where the docs are easy to misread:** `default` without a policy is unrestricted; `anonymous` appears only
   when unauthenticated mail runs, and never gets tools once roles are active; "unknown senders are held" only with a
-  non-empty allowlist; send-out on but with no role or no send-out target is "on but unreachable".
+  non-empty allowlist; send-out is reachable per role only as the runtime grants it (a role with `sendOut: true` that
+  reaches a send-out AGENT target and has `sendMail` within its tool ceiling), otherwise "on but unreachable"; a role
+  under a tool ceiling (always `anonymous`) never reaches a GROUP target; `firstContact` holds every anonymous mail;
+  released held mail runs anonymously with only the target's `readOnlyTools`, so those are named also on a `none`
+  target; a send-out recipient's answer is admitted from outside the allowlist, and the summary says so.
 
 ### Not done
 

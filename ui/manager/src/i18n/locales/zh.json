@@ -6453,7 +6453,7 @@
           "allowlistHeld": "只有允许列表中的发件人能到达智能体；未知发件人的邮件会被保留待审核。",
           "allowlistDropped": "只有允许列表中的发件人能到达智能体；未知发件人的邮件会被丢弃。",
           "blocklist": "阻止列表中发件人的邮件总是被丢弃。",
-          "unauthenticatedHeld": "无法认证发件人（DKIM 且 DMARC 对齐）的邮件会被保留待审核。",
+          "unauthenticatedHeld": "无法认证发件人（DKIM 且 DMARC 对齐）的邮件会被保留待审核；放行后以匿名方式运行，只能使用目标的只读工具。",
           "unauthenticatedDropped": "无法认证发件人（DKIM 且 DMARC 对齐）的邮件会被丢弃。",
           "unauthenticatedRuns": "无法认证发件人的邮件仍会运行，以角色 anonymous 且不带记忆。",
           "unauthenticatedRunsWithTools": "无法认证发件人的邮件仍会运行，匿名且不带记忆，可使用其智能体的所有工具。"
@@ -6498,7 +6498,8 @@
           "internalEvery": "每次内部发送也需审批。",
           "internalNever": "内部发送无需审批。",
           "internalNew": "首次发往某个内部地址的发送需审批。",
-          "cap": "每日发送上限：{{n}}。"
+          "cap": "每日发送上限：{{n}}。",
+          "replies": "收件人的回复会进入一个没有工具的单独对话，即使来自允许列表之外，并在智能体运行前等待审批。"
         }
       }
     },

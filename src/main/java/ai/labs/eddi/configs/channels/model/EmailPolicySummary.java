@@ -179,8 +179,7 @@ public final class EmailPolicySummary {
         String notAllowlisted = settings.reviewsNotAllowlisted() ? HELD : DROPPED;
         String unauthenticated = !settings.requireAuthentication() ? RUNS_ANONYMOUSLY : settings.reviewsUnauthenticated() ? HELD : DROPPED;
         EmailSendOut.Effective sendOut = EmailSendOut.of(control);
-        boolean sendOutReachable = sendOut.enabled() && targetPolicies.stream().anyMatch(TargetPolicy::sendOutTarget)
-                && !rolesAllowingSendOut(control).isEmpty();
+        boolean sendOutReachable = sendOut.enabled() && !rolesAllowingSendOut(control, targets).isEmpty();
         Effective effective = new Effective(settings.requireAuthentication(), nonNull(settings.senderAllowlist()),
                 nonNull(settings.senderBlocklist()), notAllowlisted, unauthenticated, rolesActive, settings.replyReview().json(),
                 new SendOut(sendOut.enabled(), sendOut.outboundRecipients(), sendOut.approveInternal(), sendOut.maxPerDay(),
@@ -190,9 +189,9 @@ public final class EmailPolicySummary {
         List<Statement> statements = new ArrayList<>();
         sendersStatements(effective, statements);
         rolesStatements(control, effective, targets, statements);
-        targetStatements(targetPolicies, statements);
+        targetStatements(targetPolicies, HELD.equals(unauthenticated), statements);
         repliesStatements(settings, statements);
-        sendOutStatements(effective.sendOut(), control, statements);
+        sendOutStatements(effective.sendOut(), control, targets, statements);
 
         StringBuilder text = new StringBuilder();
         for (Statement statement : statements) {
@@ -222,7 +221,8 @@ public final class EmailPolicySummary {
         }
         switch (effective.unauthenticated()) {
             case HELD -> out.add(statement("senders.unauthenticatedHeld", Map.of(),
-                    "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is held for review."));
+                    "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is held for review; "
+                            + "released, it runs anonymously with only the target's read-only tools."));
             case DROPPED -> out.add(statement("senders.unauthenticatedDropped", Map.of(),
                     "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is dropped."));
             default -> out.add(effective.rolesActive()
@@ -251,7 +251,7 @@ public final class EmailPolicySummary {
             }
         }
         roles.add(EmailSenderRoles.ROLE_DEFAULT);
-        if (RUNS_ANONYMOUSLY.equals(effective.unauthenticated())) {
+        if (!DROPPED.equals(effective.unauthenticated())) {
             roles.add(EmailSenderRoles.ROLE_ANONYMOUS);
         }
         for (String role : roles) {
@@ -267,8 +267,10 @@ public final class EmailPolicySummary {
             out.add(statement("roles.unrestricted", Map.of("role", role),
                     subject + " can reach every target, with the agent's own tools."));
         } else {
-            List<String> reach = policy == null ? null : namedTargets(policy.targets());
-            if (reach == null) {
+            List<ChannelTarget> reachable = reachable(role, policy, targets);
+            List<String> reach = reachable.stream().map(target -> String.valueOf(target.getName()).strip()).toList();
+            boolean namesTargets = policy != null && namedTargets(policy.targets()) != null;
+            if (!namesTargets && reachable.size() == targets.stream().filter(target -> target != null).count()) {
                 out.add(statement("roles.reachAll", Map.of("role", role), subject + " can reach every target."));
             } else if (reach.isEmpty()) {
                 out.add(statement("roles.reachNone", Map.of("role", role), subject + " can reach no target."));
@@ -289,8 +291,7 @@ public final class EmailPolicySummary {
             }
         }
         approvalOfRole(role, subject, policy, targets, out);
-        if (policy != null && Boolean.TRUE.equals(policy.sendOut()) && !EmailSenderRoles.RESERVED_ROLES.contains(role)
-                && effective.sendOut().reachable()) {
+        if (effective.sendOut().enabled() && sendsOut(role, policy, targets)) {
             out.add(statement("roles.sendOut", Map.of("role", role), subject + " may ask a send-out agent to mail a third party."));
         }
     }
@@ -301,15 +302,23 @@ public final class EmailPolicySummary {
      * statements then say which).
      */
     private static void approvalOfRole(String role, String subject, RolePolicy policy, List<ChannelTarget> targets, List<Statement> out) {
-        List<String> reach = policy == null ? null : namedTargets(policy.targets());
+        boolean anonymous = EmailSenderRoles.ROLE_ANONYMOUS.equals(role);
         Set<ApprovalPolicy> seen = new LinkedHashSet<>();
-        for (ChannelTarget target : targets) {
-            if (target == null || target.getType() == ChannelTarget.TargetType.GROUP) {
+        for (ChannelTarget target : reachable(role, policy, targets)) {
+            if (target.getType() == ChannelTarget.TargetType.GROUP) {
                 continue;
             }
-            if (reach == null || reach.stream().anyMatch(name -> name.equalsIgnoreCase(String.valueOf(target.getName()).strip()))) {
-                seen.add(target.effectiveApprovalPolicy());
+            ApprovalPolicy approval = target.effectiveApprovalPolicy();
+            if (anonymous) {
+                // An unauthenticated sender is always new, so firstContact holds every
+                // mail; and with no tools, only the pause before the run matters.
+                if (approval == ApprovalPolicy.FIRST_CONTACT) {
+                    approval = ApprovalPolicy.EVERY_TURN;
+                } else if (approval != ApprovalPolicy.EVERY_TURN) {
+                    continue;
+                }
             }
+            seen.add(approval);
         }
         if (seen.isEmpty()) {
             return;
@@ -332,7 +341,7 @@ public final class EmailPolicySummary {
 
     // --- Targets ---------------------------------------------------------------
 
-    private static void targetStatements(List<TargetPolicy> targets, List<Statement> out) {
+    private static void targetStatements(List<TargetPolicy> targets, boolean releasesAnonymously, List<Statement> out) {
         for (TargetPolicy target : targets) {
             String name = String.valueOf(target.name());
             if (target.approvalPolicy() == null) {
@@ -349,7 +358,7 @@ public final class EmailPolicySummary {
                     case EVERY_TURN -> out.add(statement("targets.approvalEveryTurn", Map.of("target", name),
                             name + ": every mail waits for approval before the agent runs; every action waits, except read-only tools."));
                 }
-                if (!"none".equals(target.approvalPolicy()) && !target.readOnlyTools().isEmpty()) {
+                if ((releasesAnonymously || !"none".equals(target.approvalPolicy())) && !target.readOnlyTools().isEmpty()) {
                     out.add(statement("targets.readOnlyTools", Map.of("target", name, "tools", target.readOnlyTools()),
                             name + ": read-only tools that run without asking: " + join(target.readOnlyTools()) + "."));
                 }
@@ -381,7 +390,7 @@ public final class EmailPolicySummary {
         }
     }
 
-    private static void sendOutStatements(SendOut sendOut, EmailControl control, List<Statement> out) {
+    private static void sendOutStatements(SendOut sendOut, EmailControl control, List<ChannelTarget> targets, List<Statement> out) {
         if (!sendOut.enabled()) {
             out.add(statement("sendOut.off", Map.of(), "No mail goes to third parties."));
             return;
@@ -391,8 +400,9 @@ public final class EmailPolicySummary {
                     "Send-out is on, but no role may ask for it or no target is a send-out target, so nothing is sent."));
             return;
         }
-        out.add(statement("sendOut.on", Map.of("roles", rolesAllowingSendOut(control)),
-                "Send-out agents may mail only addresses on the outbound recipient list, when asked by " + join(rolesAllowingSendOut(control))
+        List<String> askers = rolesAllowingSendOut(control, targets);
+        out.add(statement("sendOut.on", Map.of("roles", askers),
+                "Send-out agents may mail only addresses on the outbound recipient list, when asked by " + join(askers)
                         + "; each send outside the internal domains is approved by a person."));
         switch (sendOut.approveInternal()) {
             case EmailSendOut.APPROVE_EVERY -> out.add(statement("sendOut.internalEvery", Map.of(), "Each internal send is approved too."));
@@ -400,26 +410,66 @@ public final class EmailPolicySummary {
             default -> out.add(statement("sendOut.internalNew", Map.of(), "The first send to an internal address is approved."));
         }
         out.add(statement("sendOut.cap", Map.of("n", sendOut.maxPerDay()), "Daily send limit: " + sendOut.maxPerDay() + "."));
+        if (sendOut.allowReplies()) {
+            out.add(statement("sendOut.replies", Map.of(),
+                    "A recipient's answer reaches a separate conversation without tools, also from outside the allowlist, "
+                            + "and waits for approval before the agent runs."));
+        }
     }
 
     // --- Helpers ---------------------------------------------------------------
 
     /**
-     * The named roles whose policy allows send-out ({@code default} and
-     * {@code anonymous} never may).
+     * The named roles that can actually have a send-out agent mail a third party:
+     * {@code sendOut: true}, a send-out AGENT target among those they reach, and
+     * {@value EmailSendOut#TOOL_NAME} within their tool ceiling (as
+     * {@code EmailInboundProcessor.grantsSendOut} and the ceiling decide).
+     * {@code default} and {@code anonymous} never may.
      */
-    static List<String> rolesAllowingSendOut(EmailControl control) {
+    static List<String> rolesAllowingSendOut(EmailControl control, List<ChannelTarget> targets) {
         List<String> roles = new ArrayList<>();
         if (control == null || control.getRolePolicies() == null) {
             return roles;
         }
         control.getRolePolicies().forEach((role, policy) -> {
-            if (policy != null && Boolean.TRUE.equals(policy.sendOut()) && role != null
-                    && !EmailSenderRoles.RESERVED_ROLES.contains(role.strip())) {
+            if (role != null && sendsOut(role.strip(), policy, targets)) {
                 roles.add(role.strip());
             }
         });
         return roles;
+    }
+
+    private static boolean sendsOut(String role, RolePolicy policy, List<ChannelTarget> targets) {
+        if (policy == null || !Boolean.TRUE.equals(policy.sendOut()) || EmailSenderRoles.RESERVED_ROLES.contains(role)) {
+            return false;
+        }
+        if (policy.tools() != null && policy.tools().stream().noneMatch(tool -> tool != null && EmailSendOut.TOOL_NAME.equals(tool.strip()))) {
+            return false;
+        }
+        return reachable(role, policy, targets).stream()
+                .anyMatch(target -> target.getType() != ChannelTarget.TargetType.GROUP && target.sendsOut());
+    }
+
+    /**
+     * The targets a role's mail may be routed to, as
+     * {@code EmailSenderRoleResolver.Resolved.allowsTarget} decides: the named ones
+     * (all for none or {@code "*"}), never a GROUP under a tool ceiling — which
+     * {@code anonymous} always has.
+     */
+    private static List<ChannelTarget> reachable(String role, RolePolicy policy, List<ChannelTarget> targets) {
+        List<String> named = policy == null ? null : namedTargets(policy.targets());
+        boolean ceiling = EmailSenderRoles.ROLE_ANONYMOUS.equals(role) || (policy != null && policy.tools() != null);
+        List<ChannelTarget> reachable = new ArrayList<>();
+        for (ChannelTarget target : targets) {
+            if (target == null || (ceiling && target.getType() == ChannelTarget.TargetType.GROUP)) {
+                continue;
+            }
+            String name = String.valueOf(target.getName()).strip();
+            if (named == null || named.stream().anyMatch(name::equalsIgnoreCase)) {
+                reachable.add(target);
+            }
+        }
+        return reachable;
     }
 
     private static RolePolicy policyOf(Map<String, RolePolicy> policies, String role) {

@@ -6453,7 +6453,7 @@
           "allowlistHeld": "허용 목록에 있는 발신자만 에이전트에 도달합니다. 알 수 없는 발신자의 메일은 검토를 위해 보류됩니다.",
           "allowlistDropped": "허용 목록에 있는 발신자만 에이전트에 도달합니다. 알 수 없는 발신자의 메일은 삭제됩니다.",
           "blocklist": "차단 목록에 있는 발신자의 메일은 항상 삭제됩니다.",
-          "unauthenticatedHeld": "발신자를 인증할 수 없는(DMARC 정렬 DKIM) 메일은 검토를 위해 보류됩니다.",
+          "unauthenticatedHeld": "발신자를 인증할 수 없는(DMARC 정렬 DKIM) 메일은 검토를 위해 보류됩니다. 해제되면 대상의 읽기 전용 도구만으로 익명으로 실행됩니다.",
           "unauthenticatedDropped": "발신자를 인증할 수 없는(DMARC 정렬 DKIM) 메일은 삭제됩니다.",
           "unauthenticatedRuns": "발신자를 인증할 수 없는 메일도 역할 anonymous로, 메모리 없이 실행됩니다.",
           "unauthenticatedRunsWithTools": "발신자를 인증할 수 없는 메일도 익명으로, 메모리 없이, 에이전트의 모든 도구로 실행됩니다."
@@ -6498,7 +6498,8 @@
           "internalEvery": "내부 발송도 모두 승인됩니다.",
           "internalNever": "내부 발송에는 승인이 필요 없습니다.",
           "internalNew": "내부 주소로의 첫 발송은 승인됩니다.",
-          "cap": "하루 발송 한도: {{n}}."
+          "cap": "하루 발송 한도: {{n}}.",
+          "replies": "수신자의 답장은 허용 목록 밖에서 와도 도구 없는 별도의 대화로 들어가며, 에이전트 실행 전에 승인을 기다립니다."
         }
       }
     },

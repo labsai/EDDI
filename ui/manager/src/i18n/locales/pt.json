@@ -6508,7 +6508,7 @@
           "allowlistHeld": "Só remetentes da lista de permitidos chegam a um agente; e-mails de remetentes desconhecidos ficam retidos para revisão.",
           "allowlistDropped": "Só remetentes da lista de permitidos chegam a um agente; e-mails de remetentes desconhecidos são descartados.",
           "blocklist": "E-mails de remetentes da lista de bloqueio são sempre descartados.",
-          "unauthenticatedHeld": "Um e-mail cujo remetente não pode ser autenticado (DKIM com alinhamento DMARC) fica retido para revisão.",
+          "unauthenticatedHeld": "Um e-mail cujo remetente não pode ser autenticado (DKIM com alinhamento DMARC) fica retido para revisão; libertado, é processado de forma anónima só com as ferramentas só de leitura do destino.",
           "unauthenticatedDropped": "Um e-mail cujo remetente não pode ser autenticado (DKIM com alinhamento DMARC) é descartado.",
           "unauthenticatedRuns": "Um e-mail cujo remetente não pode ser autenticado é processado mesmo assim, como papel anonymous e sem memória.",
           "unauthenticatedRunsWithTools": "Um e-mail cujo remetente não pode ser autenticado é processado mesmo assim, de forma anónima e sem memória, com todas as ferramentas do seu agente."
@@ -6553,7 +6553,8 @@
           "internalEvery": "Cada envio interno também é aprovado.",
           "internalNever": "Os envios internos não precisam de aprovação.",
           "internalNew": "O primeiro envio para um endereço interno é aprovado.",
-          "cap": "Limite diário de envios: {{n}}."
+          "cap": "Limite diário de envios: {{n}}.",
+          "replies": "A resposta de um destinatário chega a uma conversa separada sem ferramentas, também de fora da lista de permitidos, e aguarda aprovação antes de o agente correr."
         }
       }
     },

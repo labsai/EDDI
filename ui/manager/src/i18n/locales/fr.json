@@ -6508,7 +6508,7 @@
           "allowlistHeld": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont retenus pour examen.",
           "allowlistDropped": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont écartés.",
           "blocklist": "Les e-mails des expéditeurs de la liste de blocage sont toujours écartés.",
-          "unauthenticatedHeld": "Un e-mail dont l'expéditeur ne peut être authentifié (DKIM avec alignement DMARC) est retenu pour examen.",
+          "unauthenticatedHeld": "Un e-mail dont l'expéditeur ne peut être authentifié (DKIM avec alignement DMARC) est retenu pour examen ; une fois libéré, il est traité anonymement avec les seuls outils en lecture seule de la cible.",
           "unauthenticatedDropped": "Un e-mail dont l'expéditeur ne peut être authentifié (DKIM avec alignement DMARC) est écarté.",
           "unauthenticatedRuns": "Un e-mail dont l'expéditeur ne peut être authentifié est quand même traité, sous le rôle anonymous et sans mémoire.",
           "unauthenticatedRunsWithTools": "Un e-mail dont l'expéditeur ne peut être authentifié est quand même traité, anonymement et sans mémoire, avec tous les outils de son agent."
@@ -6553,7 +6553,8 @@
           "internalEvery": "Chaque envoi interne est aussi approuvé.",
           "internalNever": "Les envois internes ne nécessitent aucune approbation.",
           "internalNew": "Le premier envoi à une adresse interne est approuvé.",
-          "cap": "Limite quotidienne d'envois : {{n}}."
+          "cap": "Limite quotidienne d'envois : {{n}}.",
+          "replies": "La réponse d'un destinataire arrive dans une conversation séparée sans outils, même hors de la liste d'autorisation, et attend une approbation avant que l'agent ne s'exécute."
         }
       }
     },

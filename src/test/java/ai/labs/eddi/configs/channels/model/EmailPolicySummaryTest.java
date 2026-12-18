@@ -234,6 +234,38 @@ class EmailPolicySummaryTest {
     }
 
     @Test
+    @DisplayName("anonymous: never a group under its empty ceiling, and firstContact holds every mail, since it is always new")
+    void anonymousAsTheRuntimeTreatsIt() {
+        Map<String, String> pc = trigger();
+        pc.put("requireAuthentication", "false");
+        var group = new ChannelTarget();
+        group.setName("team");
+        group.setType(ChannelTarget.TargetType.GROUP);
+        group.setTargetId("group-1");
+        var control = roles(List.of(new SenderRole("staff", List.of("*@contoso.com"))),
+                Map.of("staff", new RolePolicy(null, null, null, null, null)));
+        View view = EmailPolicySummary.of(1, integration(pc, control, agent("desk", ApprovalPolicy.FIRST_CONTACT), group));
+
+        assertEquals(List.of("desk"), only(view, "roles.reachOnly", "role", "anonymous").params().get("targets"));
+        only(view, "roles.reachAll", "role", "staff");
+        only(view, "roles.approvalEveryTurn", "role", "anonymous");
+        only(view, "roles.approvalFirstContact", "role", "staff");
+    }
+
+    @Test
+    @DisplayName("held unauthenticated mail: a released one runs anonymously, so anonymous and a none target's read-only tools are named")
+    void releasedAnonymousMail() {
+        Map<String, String> pc = trigger();
+        var control = new EmailControl(null, new OnRefused(null, "review", null), null, List.of(new SenderRole("staff", List.of("*@x.com"))),
+                Map.of("staff", new RolePolicy(null, null, null, null, null)));
+        View view = EmailPolicySummary.of(1, integration(pc, control, agent("desk", ApprovalPolicy.NONE, "kb_search")));
+
+        assertTrue(only(view, "senders.unauthenticatedHeld", null, null).text().contains("read-only tools"));
+        only(view, "roles.noTools", "role", "anonymous");
+        only(view, "targets.readOnlyTools", "target", "desk");
+    }
+
+    @Test
     @DisplayName("reply review: each mode has its own statement")
     void replyReview() {
         for (EmailControl.ReplyReview mode : EmailControl.ReplyReview.values()) {
@@ -301,6 +333,29 @@ class EmailPolicySummaryTest {
             View noTarget = EmailPolicySummary.of(1, integration(conversation(), control(true, true, null), agent("desk", null)));
             assertTrue(codes(noTarget).contains("sendOut.unreachable"), codes(noTarget).toString());
             assertFalse(find(noTarget, "roles.sendOut", "role", "staff").isPresent());
+        }
+
+        @Test
+        @DisplayName("per role, as grantsSendOut decides: a role that cannot reach the send-out target, or whose ceiling lacks sendMail, cannot ask")
+        void perRole() {
+            var sendOut = new SendOut(true, List.of("*@customer-a.com"), null, null, null, null, null, null);
+            var narrowTargets = new EmailControl(List.of(new SenderRole("sales", List.of("*@contoso.com"))),
+                    Map.of("sales", new RolePolicy(List.of("support"), null, null, true, null)), sendOut, List.of("contoso.com"));
+            View notReached = EmailPolicySummary.of(1, integration(conversation(), narrowTargets, clerk(), agent("support", null)));
+            assertTrue(codes(notReached).contains("sendOut.unreachable"), codes(notReached).toString());
+            assertFalse(find(notReached, "roles.sendOut", "role", "sales").isPresent());
+
+            var noSendMail = new EmailControl(List.of(new SenderRole("sales", List.of("*@contoso.com"))),
+                    Map.of("sales", new RolePolicy(List.of("*"), List.of("search"), null, true, null)), sendOut, List.of("contoso.com"));
+            View ceiling = EmailPolicySummary.of(1, integration(conversation(), noSendMail, clerk()));
+            assertTrue(codes(ceiling).contains("sendOut.unreachable"), codes(ceiling).toString());
+
+            var withSendMail = new EmailControl(List.of(new SenderRole("sales", List.of("*@contoso.com"))),
+                    Map.of("sales", new RolePolicy(List.of("*"), List.of("search", "sendMail"), null, true, null)), sendOut, List.of("contoso.com"));
+            View granted = EmailPolicySummary.of(1, integration(conversation(), withSendMail, clerk()));
+            assertEquals(List.of("sales"), only(granted, "sendOut.on", null, null).params().get("roles"));
+            only(granted, "roles.sendOut", "role", "sales");
+            assertTrue(codes(granted).contains("sendOut.replies"), "allowReplies defaults to true");
         }
 
         @Test
