@@ -288,6 +288,8 @@ class RagSourceScopeChangeCleanupTest {
                 library.setSite(null);
                 library.setDriveId("b!ZyXwVu");
             })), "another drive id is another library");
+            assertTrue(base.sameScopeAs(sharePoint(library -> library.setSite("Contoso.SharePoint.com:/sites//hr/"))),
+                    "the site is read ignoring case and empty path segments, as the connector addresses it");
             assertTrue(base.sameScopeAs(sharePoint(library -> library.setDriveName(" documents "))),
                     "blank means Documents, and the library is looked up ignoring case");
             assertTrue(base.sameScopeAs(sharePoint(library -> library.setMaxFiles(10))));

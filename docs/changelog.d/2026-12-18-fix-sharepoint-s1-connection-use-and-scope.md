@@ -44,3 +44,9 @@ now say that the rule covers SharePoint.
   type check removed, the scope always reported as the same, a case-sensitive library name, the drive
   id ignored (killed once a case was added where only the drive id differs), and the SharePoint size cap
   read as null.
+
+**Second review round.** The site is now compared the way the connector addresses it
+(`Microsoft365FilesSource.siteKey`): the host and the non-empty path segments, ignoring case.
+Previously `contoso.sharepoint.com:/sites/HR` and `Contoso.sharepoint.com:/sites/hr/` counted as a
+scope change, so an edit during a run withdrew everything the run wrote and the whole source had to be
+embedded again. Mutation check: 2 of 2 killed (normalisation removed, case kept).

@@ -1475,17 +1475,42 @@ public class IngestionSource {
         /**
          * Whether two configurations read the same library: same connection, site,
          * library name (matched case-insensitively, as the connector looks it up) and
-         * drive id. Blank and absent are the same.
+         * drive id. Blank and absent are the same; the site is compared as the
+         * connector reads it ({@link #siteKey}).
          */
         public boolean readsSameLibraryAs(Microsoft365FilesSource other) {
             return other != null && Objects.equals(stripped(connection), stripped(other.connection))
-                    && Objects.equals(stripped(site), stripped(other.site))
+                    && Objects.equals(siteKey(site), siteKey(other.site))
                     && Objects.equals(stripped(driveId), stripped(other.driveId))
                     && driveNameOrDefault().equalsIgnoreCase(other.driveNameOrDefault());
         }
 
         private static String stripped(String value) {
             return value == null || value.isBlank() ? null : value.strip();
+        }
+
+        /**
+         * A site as the connector addresses it: the host, then the non-empty path
+         * segments, ignoring case (SharePoint host names and site paths are
+         * case-insensitive). {@code contoso.sharepoint.com:/sites//HR/} and
+         * {@code Contoso.sharepoint.com:/sites/hr} are one site.
+         */
+        static String siteKey(String site) {
+            String value = stripped(site);
+            if (value == null) {
+                return null;
+            }
+            value = value.toLowerCase(Locale.ROOT);
+            int colon = value.indexOf(':');
+            StringBuilder key = new StringBuilder(colon < 0 ? value : value.substring(0, colon));
+            if (colon >= 0) {
+                for (String segment : value.substring(colon + 1).split("/")) {
+                    if (!segment.isEmpty()) {
+                        key.append('/').append(segment);
+                    }
+                }
+            }
+            return key.toString();
         }
 
         public int maxFilesOrDefault() {
