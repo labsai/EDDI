@@ -1560,7 +1560,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
                                                        String sourceConversationId) {
                 String origin = TurnOrigin.current();
                 Callable<GroupConversation> work = () -> TurnOrigin.callWith(origin,
-                        () -> service.discuss(groupId, question, userId, depth, listener, attachments, null, sourceConversationId));
+                        () -> service.discussDelegated(groupId, question, userId, depth, listener, attachments, sourceConversationId));
                 return identityContext != null ? identityContext.propagate(work) : work;
             }
 

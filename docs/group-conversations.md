@@ -2542,7 +2542,9 @@ The discussion runs as the conversation's user, under the **group's own** cost
 ceiling (`protocol.maxCostPerDiscussion`). Nothing of the calling discussion is handed
 down: not its remaining budget, not its turn limit, not its cancel (a GROUP member's
 nested discussion inherits all three), and the new discussion's spend is not charged
-back to it. The tool
+back to it. A target group with a `teamBudget` is held to it like a root discussion:
+refused when the team's month is spent (the refusal comes back as text), cut at the
+team ceiling, and its spend charged to that team. The tool
 waits for the answer for up to `delegationTimeoutSeconds`, cut to end five seconds
 (at most half) before the task's tool execution timeout (`toolTimeoutsMs` /
 `defaultToolTimeoutMs`, two minutes by default) so it can still answer. When the

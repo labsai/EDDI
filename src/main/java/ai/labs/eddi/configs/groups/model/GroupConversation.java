@@ -259,6 +259,14 @@ public class GroupConversation {
     private HandoffRunState handoffState;
     private int depth;
     /**
+     * True for a discussion a {@code delegate_to_group} call started: it runs at
+     * depth &gt; 0 but has no parent discussion paying for it, so it is admitted
+     * against, capped by and charged to its own team like a root discussion. A
+     * GROUP member's nested discussion leaves this false and stays inside its
+     * parent's budget.
+     */
+    private boolean delegated;
+    /**
      * The origin taint ({@code TurnOrigin#EMAIL}) of the discussion, or
      * {@code null}: a mail, or a turn a mail started, started it. Every member
      * conversation and nested discussion it starts inherits it (email plan v3
@@ -1761,6 +1769,22 @@ public class GroupConversation {
             negotiation = new NegotiationState();
         }
         return negotiation;
+    }
+
+    public boolean isDelegated() {
+        return delegated;
+    }
+
+    public void setDelegated(boolean delegated) {
+        this.delegated = delegated;
+    }
+
+    /**
+     * Whether this discussion is the root of its own team-budget accounting: a root
+     * discussion or a delegated one, never a nested GROUP member's turn.
+     */
+    public boolean chargesTeamBudget() {
+        return depth == 0 || delegated;
     }
 
     public int getDepth() {

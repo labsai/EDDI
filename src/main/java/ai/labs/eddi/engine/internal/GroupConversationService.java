@@ -703,6 +703,29 @@ public class GroupConversationService implements IGroupConversationService, User
                                            GroupDiscussionEventListener listener, List<Attachment> attachments, Double inheritedCostCeiling,
                                            String attachmentSourceConversationId, DiscussionControlToken parentToken, Integer inheritedMaxTurns)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, false, listener, attachments, inheritedCostCeiling,
+                attachmentSourceConversationId, parentToken, inheritedMaxTurns);
+    }
+
+    /**
+     * A discussion a {@code delegate_to_group} call starts: one level deeper than
+     * its caller, but with no parent discussion paying for it, so the target team's
+     * budget admits it (a refusal is a {@code TeamBudgetRefusedException}), caps it
+     * and is charged for it, as for a root discussion. Its own GROUP members still
+     * run inside it, uncharged separately.
+     */
+    public GroupConversation discussDelegated(String groupId, String question, String userId, int depth,
+                                              GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                              String attachmentSourceConversationId)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, true, listener, attachments, null, attachmentSourceConversationId, null, null);
+    }
+
+    private GroupConversation runDiscussion(String groupId, String question, String userId, int depth, boolean delegated,
+                                            GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                            Double inheritedCostCeiling, String attachmentSourceConversationId,
+                                            DiscussionControlToken parentToken, Integer inheritedMaxTurns)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
 
         if (depth > maxDepth) {
             throw new GroupDepthExceededException("Maximum group discussion depth (%d) exceeded".formatted(maxDepth));
@@ -744,7 +767,7 @@ public class GroupConversationService implements IGroupConversationService, User
         // runs.
         GroupMemberPreflight.requireMembers(config);
 
-        GroupConversation gc = createGroupConversation(groupId, question, userId, depth);
+        GroupConversation gc = createGroupConversation(groupId, question, userId, depth, delegated);
         materializeAttachments(gc, attachments, attachmentSourceConversationId);
         requireSubmittedFilesStored(config, gc, attachments);
         requireEveryPartDelivered(gc, attachments);
@@ -845,7 +868,7 @@ public class GroupConversationService implements IGroupConversationService, User
         GroupMemberPreflight.requireMembers(config);
 
         // Create the conversation synchronously so we can return its ID
-        GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
+        GroupConversation gc = createGroupConversation(groupId, question, userId, 0, false);
         materializeAttachments(gc, attachments, null);
         requireSubmittedFilesStored(config, gc, attachments);
 
@@ -956,7 +979,7 @@ public class GroupConversationService implements IGroupConversationService, User
         // runs.
         GroupMemberPreflight.requireMembers(config);
 
-        GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
+        GroupConversation gc = createGroupConversation(groupId, question, userId, 0, false);
         gc.setInheritedCostCeiling(maxCostPerRun);
         gc.setRequiresGroupLease(true);
         discussionControls.put(gc.getId(), new DiscussionControlToken());
@@ -3251,13 +3274,13 @@ public class GroupConversationService implements IGroupConversationService, User
         return guard.principalMayUse(agentId, principal, caller != null && caller.isAdminActingAs(principal));
     }
 
-    private GroupConversation createGroupConversation(String groupId, String question, String userId, int depth)
+    private GroupConversation createGroupConversation(String groupId, String question, String userId, int depth, boolean delegated)
             throws IResourceStore.ResourceStoreException, GroupDiscussionException {
 
         // F6: a root discussion of a team with no budget left is refused before
-        // anything is created. A nested child is never gated: its parent already paid
-        // for the slot.
-        if (depth == 0 && teamBudgetService != null) {
+        // anything is created. A nested GROUP-member child is never gated: its parent
+        // already paid for the slot. A delegated discussion has no parent, so it is.
+        if ((depth == 0 || delegated) && teamBudgetService != null) {
             teamBudgetService.admit(groupId, TeamBudgetService.Surface.DISCUSSION);
         }
 
@@ -3277,6 +3300,7 @@ public class GroupConversationService implements IGroupConversationService, User
         gc.setOriginalQuestion(question);
         gc.setCurrentPhaseIndex(0);
         gc.setDepth(depth);
+        gc.setDelegated(delegated);
         // The origin taint of whatever started the discussion: a tainted turn's tool,
         // the email poller, or the discussion one level up (MemberTurnExecutor).
         gc.setOrigin(TurnOrigin.current());

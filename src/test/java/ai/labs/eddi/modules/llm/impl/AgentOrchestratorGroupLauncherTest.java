@@ -26,7 +26,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -64,7 +63,7 @@ class AgentOrchestratorGroupLauncherTest {
         when(service.maxDepth()).thenReturn(4);
         var gc = new GroupConversation();
         AtomicReference<String> originOnWorker = new AtomicReference<>();
-        when(service.discuss(anyString(), anyString(), anyString(), anyInt(), any(), any(), isNull(), anyString())).thenAnswer(inv -> {
+        when(service.discussDelegated(anyString(), anyString(), anyString(), anyInt(), any(), any(), anyString())).thenAnswer(inv -> {
             originOnWorker.set(TurnOrigin.current());
             return gc;
         });
@@ -85,7 +84,7 @@ class AgentOrchestratorGroupLauncherTest {
 
         assertSame(gc, result);
         assertEquals(TurnOrigin.EMAIL, originOnWorker.get());
-        verify(service).discuss(eq(GROUP), eq("summarize"), eq("user-1"), eq(2), eq(listener), eq(files), isNull(), eq(SOURCE));
+        verify(service).discussDelegated(eq(GROUP), eq("summarize"), eq("user-1"), eq(2), eq(listener), eq(files), eq(SOURCE));
         assertEquals(4, launcher.maxDepth());
     }
 }

@@ -40,8 +40,9 @@
   delegation share policy (withheld, `maxFilesPerShare`, `maxSharesPerTurn`, `maxDepth`, MIME, part resolution);
   only vetted references go to the start, whose binder checks again that the source can read them. The result
   compares what the discussion holds with what was handed and names anything it did not take.
-- **Cost:** the discussion's own `protocol.maxCostPerDiscussion`; the caller's ceiling is not handed down and the
-  spend is not charged back (plan: "cost ceiling is the group's own"). Unlike a GROUP member's nested discussion,
+- **Cost:** the discussion's own `protocol.maxCostPerDiscussion` and, when the target group has a `teamBudget`, that
+  team's admission, ceiling and charging; the caller's ceiling is not handed down and the
+  spend is not charged back to the caller (plan: "cost ceiling is the group's own"). Unlike a GROUP member's nested discussion,
   the calling discussion's remaining budget, turn limit and cancel are not inherited either.
 - **Timeout:** the tool waits `delegationTimeoutSeconds`, cut to end before the task's tool execution timeout (5 s
   margin, at most half), then answers with the `groupConversationId` and `IN_PROGRESS`; the discussion keeps
@@ -52,9 +53,12 @@
 
 - **Review follow-ups:** the discussion's worker thread is wrapped with `OrgPropagation` so the turn's org binding
   survives the hand-off (`OrgHandOffGuardTest`). A discussion that fails after its start event now returns its
-  `groupConversationId` with status `FAILED` and no longer says no file was handed on. Known limits, tracked as
-  follow-ups: a delegated discussion is not admitted against or charged to the target team's monthly budget (it runs
-  at depth > 0), and the source's attachment share depth is not carried to the receiving members.
+  `groupConversationId` with status `FAILED` and no longer says no file was handed on.
+- **Team budget:** a delegated discussion (`GroupConversation.delegated`, set by the new
+  `GroupConversationService.discussDelegated`) is admitted against, capped by and charged to its target team like a
+  root discussion; a refusal comes back to the tool as text. A GROUP member's nested discussion stays uncharged inside
+  its parent. Known limit, tracked as a follow-up: the source's attachment share depth is not carried to the receiving
+  members.
 
 ### What's next
 
