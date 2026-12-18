@@ -6565,7 +6565,7 @@
           "sendOut": "{{target}} é um destino de envio."
         },
         "replies": {
-          "none": "Modo de disparo: o EDDI nunca responde ao remetente.",
+          "none": "Modo de disparo: o {{productName}} nunca responde ao remetente.",
           "reviewNever": "As respostas saem sem revisão.",
           "reviewAlways": "Cada resposta aguarda revisão antes de ser enviada.",
           "reviewFirstContact": "A resposta ao primeiro e-mail de um remetente aguarda revisão antes de ser enviada.",

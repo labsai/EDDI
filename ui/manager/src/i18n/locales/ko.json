@@ -6510,7 +6510,7 @@
           "sendOut": "{{target}}은(는) 발송 대상입니다."
         },
         "replies": {
-          "none": "트리거 모드: EDDI는 발신자에게 답장하지 않습니다.",
+          "none": "트리거 모드: {{productName}}는 발신자에게 답장하지 않습니다.",
           "reviewNever": "답장은 검토 없이 발송됩니다.",
           "reviewAlways": "모든 답장은 발송 전에 검토를 기다립니다.",
           "reviewFirstContact": "발신자의 첫 메일에 대한 답장은 발송 전에 검토를 기다립니다.",

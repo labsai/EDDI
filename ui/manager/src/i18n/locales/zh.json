@@ -6510,7 +6510,7 @@
           "sendOut": "{{target}} 是发送目标。"
         },
         "replies": {
-          "none": "触发模式：EDDI 从不回复发件人。",
+          "none": "触发模式：{{productName}} 从不回复发件人。",
           "reviewNever": "回复无需审核即发出。",
           "reviewAlways": "每条回复在发送前都等待审核。",
           "reviewFirstContact": "对发件人第一封邮件的回复在发送前等待审核。",

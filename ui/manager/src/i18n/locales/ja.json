@@ -6510,7 +6510,7 @@
           "sendOut": "{{target}} は送信ターゲットです。"
         },
         "replies": {
-          "none": "トリガーモード：EDDI は送信者に返信しません。",
+          "none": "トリガーモード：{{productName}} は送信者に返信しません。",
           "reviewNever": "返信はレビューなしで送信されます。",
           "reviewAlways": "すべての返信は送信前にレビュー待ちになります。",
           "reviewFirstContact": "送信者の最初のメールへの返信は送信前にレビュー待ちになります。",

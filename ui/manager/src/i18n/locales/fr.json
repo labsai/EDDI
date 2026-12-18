@@ -6565,7 +6565,7 @@
           "sendOut": "{{target}} est une cible d'envoi."
         },
         "replies": {
-          "none": "Mode déclencheur : EDDI ne répond jamais à l'expéditeur.",
+          "none": "Mode déclencheur : {{productName}} ne répond jamais à l'expéditeur.",
           "reviewNever": "Les réponses partent sans relecture.",
           "reviewAlways": "Chaque réponse attend une relecture avant d'être envoyée.",
           "reviewFirstContact": "La réponse au premier e-mail d'un expéditeur attend une relecture avant d'être envoyée.",

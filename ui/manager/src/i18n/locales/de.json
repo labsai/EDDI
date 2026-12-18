@@ -6510,7 +6510,7 @@
           "sendOut": "{{target}} ist ein Versandziel."
         },
         "replies": {
-          "none": "Auslösermodus: EDDI antwortet dem Absender nie.",
+          "none": "Auslösermodus: {{productName}} antwortet dem Absender nie.",
           "reviewNever": "Antworten gehen ohne Prüfung hinaus.",
           "reviewAlways": "Jede Antwort wartet auf Prüfung, bevor sie gesendet wird.",
           "reviewFirstContact": "Die Antwort auf die erste Mail eines Absenders wartet auf Prüfung, bevor sie gesendet wird.",

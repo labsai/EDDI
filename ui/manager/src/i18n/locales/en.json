@@ -6510,7 +6510,7 @@
           "sendOut": "{{target}} is a send-out target."
         },
         "replies": {
-          "none": "Trigger mode: EDDI never replies to the sender.",
+          "none": "Trigger mode: {{productName}} never replies to the sender.",
           "reviewNever": "Replies go out without review.",
           "reviewAlways": "Every reply waits for review before it is sent.",
           "reviewFirstContact": "The reply to a sender's first mail waits for review before it is sent.",
