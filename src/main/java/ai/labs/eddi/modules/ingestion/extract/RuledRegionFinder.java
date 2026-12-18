@@ -270,6 +270,10 @@ public final class RuledRegionFinder {
                 ignoredSaves--;
                 return;
             }
+            if ("BI".equals(name)) {
+                return; // PDFBox would decode the image's filters before any callback; no region needs
+                        // its pixels
+            }
             super.processOperator(operator, operands);
         }
 
@@ -421,26 +425,38 @@ public final class RuledRegionFinder {
                     continue;
                 }
                 if (rectangle.height() <= RULE_THICKNESS && rectangle.width() >= MIN_RULE_LENGTH) {
-                    pieces.add(new Piece(Kind.HORIZONTAL, rectangle));
+                    emit(new Piece(Kind.HORIZONTAL, rectangle));
                 } else if (rectangle.width() <= RULE_THICKNESS && rectangle.height() >= MIN_RULE_LENGTH) {
-                    pieces.add(new Piece(Kind.VERTICAL, rectangle));
+                    emit(new Piece(Kind.VERTICAL, rectangle));
                 } else if (stroked) {
-                    pieces.add(new Piece(Kind.HORIZONTAL, new Box(rectangle.left(), rectangle.top(), rectangle.right(), rectangle.top())));
-                    pieces.add(new Piece(Kind.HORIZONTAL,
+                    emit(new Piece(Kind.HORIZONTAL, new Box(rectangle.left(), rectangle.top(), rectangle.right(), rectangle.top())));
+                    emit(new Piece(Kind.HORIZONTAL,
                             new Box(rectangle.left(), rectangle.bottom(), rectangle.right(), rectangle.bottom())));
-                    pieces.add(new Piece(Kind.VERTICAL, new Box(rectangle.left(), rectangle.top(), rectangle.left(), rectangle.bottom())));
-                    pieces.add(new Piece(Kind.VERTICAL, new Box(rectangle.right(), rectangle.top(), rectangle.right(), rectangle.bottom())));
+                    emit(new Piece(Kind.VERTICAL, new Box(rectangle.left(), rectangle.top(), rectangle.left(), rectangle.bottom())));
+                    emit(new Piece(Kind.VERTICAL, new Box(rectangle.right(), rectangle.top(), rectangle.right(), rectangle.bottom())));
                     if (filled) {
-                        pieces.add(new Piece(Kind.FILLED_RECTANGLE, rectangle));
+                        emit(new Piece(Kind.FILLED_RECTANGLE, rectangle));
                     }
                 } else if (filled && rectangle.width() > RULE_THICKNESS && rectangle.height() > RULE_THICKNESS) {
-                    pieces.add(new Piece(Kind.FILLED_RECTANGLE, rectangle));
+                    emit(new Piece(Kind.FILLED_RECTANGLE, rectangle));
                 }
             }
             if (!path.isEmpty()) {
                 paintPath(filled);
             }
             clearPath();
+        }
+
+        /**
+         * Adds a classified piece, charging it against the page's cap: one painted
+         * rectangle can make several pieces, so the cap is on the pieces emitted.
+         */
+        private void emit(Piece piece) {
+            if (pieces.size() >= MAX_SEGMENTS_PER_PAGE) {
+                overflow = true;
+                return;
+            }
+            pieces.add(piece);
         }
 
         private void paintPath(boolean filled) {
@@ -468,13 +484,13 @@ public final class RuledRegionFinder {
                 return;
             }
             if (straight && !filled) {
-                pieces.addAll(rules);
+                rules.forEach(this::emit);
             } else if (straight && bounds.height() <= RULE_THICKNESS && bounds.width() >= MIN_RULE_LENGTH) {
-                pieces.add(new Piece(Kind.HORIZONTAL, bounds));
+                emit(new Piece(Kind.HORIZONTAL, bounds));
             } else if (straight && bounds.width() <= RULE_THICKNESS && bounds.height() >= MIN_RULE_LENGTH) {
-                pieces.add(new Piece(Kind.VERTICAL, bounds));
+                emit(new Piece(Kind.VERTICAL, bounds));
             } else {
-                pieces.add(new Piece(Kind.SHAPE, bounds));
+                emit(new Piece(Kind.SHAPE, bounds));
             }
         }
 

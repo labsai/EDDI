@@ -1580,7 +1580,7 @@ A value substituted into `quickReplyExpressions` is data: `(`, `)` and `,` are r
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), and the personal library's `library.enabled`, `library.promote` and `library.scopes` (`self`, `global`) ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), the page-render keys `images.pageRender`, `images.renderDpi` and `tables.image` ([Document Handover](document-handover.md)), and the personal library's `library.enabled`, `library.promote` and `library.scopes` (`self`, `global`) ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.sharing.handoff is not available in this version
@@ -1623,6 +1623,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
 | `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
 | `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
+| `images.pageRender`, `images.renderDpi`, `tables.image` | 6.8.0 |
 | `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)

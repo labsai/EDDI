@@ -4,8 +4,11 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import ai.labs.eddi.engine.org.OrgPropagation;
+
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -126,7 +129,9 @@ public final class RenderExecutor {
         BooleanSupplier stop = () -> cancelled.get() || System.nanoTime() - startedAt.get() > budget;
         Future<T> future;
         try {
-            future = executor.submit(() -> {
+            // The caller's org binding rides along: the render itself is pure CPU on
+            // bytes, but a hook it calls must never run unscoped on a pooled thread.
+            future = executor.submit(OrgPropagation.wrap((Callable<T>) () -> {
                 startedAt.set(System.nanoTime());
                 if (!state.compareAndSet(QUEUED, RUNNING)) {
                     return null; // withdrawn while it waited
@@ -136,7 +141,7 @@ public final class RenderExecutor {
                     late.set(true); // it ended because it was stopped, or after its time
                 }
                 return value;
-            });
+            }));
         } catch (RejectedExecutionException e) {
             return new Busy<>();
         }
@@ -172,6 +177,11 @@ public final class RenderExecutor {
     private static void abandon(AtomicBoolean cancelled, Future<?> future) {
         cancelled.set(true);
         future.cancel(true);
+    }
+
+    /** Renders waiting for a thread now, for tests. */
+    int queued() {
+        return executor.getQueue().size();
     }
 
     /** Renders running now, for tests. */

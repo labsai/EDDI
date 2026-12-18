@@ -69,6 +69,7 @@ final class DeadlinePageDrawer extends PageDrawer {
 
     private static final String SAVE = "q";
     private static final String RESTORE = "Q";
+    private static final String BEGIN_INLINE_IMAGE = "BI";
 
     private final Instant deadline;
     private final BooleanSupplier abandoned;
@@ -120,6 +121,12 @@ final class DeadlinePageDrawer extends PageDrawer {
             ignoredSaves--;
             return;
         }
+        if (BEGIN_INLINE_IMAGE.equals(name) && !mayDecodeInline(operator)) {
+            // PDFBox runs an inline image's filters before it calls drawImage, so the
+            // checks must come first, on the raw bytes and parameters
+            skippedImages++;
+            return;
+        }
         super.processOperator(operator, operands);
     }
 
@@ -139,6 +146,7 @@ final class DeadlinePageDrawer extends PageDrawer {
     public void showForm(PDFormXObject form) throws IOException {
         COSStream stream = form.getCOSObject();
         if (!enter(stream)) {
+            skippedImages++; // a form left out: the rendering is not whole
             return;
         }
         int outerIgnoredSaves = ignoredSaves;
@@ -155,6 +163,7 @@ final class DeadlinePageDrawer extends PageDrawer {
     public void showTransparencyGroup(PDTransparencyGroup group) throws IOException {
         COSStream stream = group.getCOSObject();
         if (!enter(stream)) {
+            skippedImages++; // a group left out: the rendering is not whole
             return;
         }
         int outerIgnoredSaves = ignoredSaves;
@@ -185,6 +194,7 @@ final class DeadlinePageDrawer extends PageDrawer {
     @Override
     protected void processTransparencyGroup(PDTransparencyGroup group) throws IOException {
         if (!enterGroup()) {
+            skippedImages++;
             return;
         }
         try {
@@ -197,6 +207,7 @@ final class DeadlinePageDrawer extends PageDrawer {
     @Override
     protected void processSoftMask(PDTransparencyGroup group) throws IOException {
         if (!enterGroup()) {
+            skippedImages++;
             return;
         }
         try {
@@ -222,11 +233,20 @@ final class DeadlinePageDrawer extends PageDrawer {
     @Override
     public void drawImage(PDImage image) throws IOException {
         check();
-        if (!mayDecode(image)) {
+        // an inline image passed its checks at its BI operator, before PDFBox decoded
+        // it
+        if (!(image instanceof PDInlineImage) && !mayDecode(image)) {
             skippedImages++;
             return;
         }
-        super.drawImage(image);
+        try {
+            super.drawImage(image);
+        } catch (IOException e) {
+            // PDFBox may log and swallow this for a Do: count it first, so the rendering
+            // is not stored as whole
+            skippedImages++;
+            throw e;
+        }
     }
 
     /**
@@ -238,11 +258,26 @@ final class DeadlinePageDrawer extends PageDrawer {
         if (image instanceof PDImageXObject xObject) {
             placement = PdfImageCollector.Placement.drawn(pageNumber, xObject.getCOSObject(), xObject.getCOSObject(), null,
                     getResources());
-        } else if (image instanceof PDInlineImage inline && inline.getCOSObject() instanceof COSDictionary parameters) {
-            placement = PdfImageCollector.Placement.drawn(pageNumber, parameters, null, inline.getData(), getResources());
         } else {
             return false;
         }
+        return passes(placement);
+    }
+
+    /**
+     * Whether an inline image passes the same checks, run on its raw (still
+     * encoded) bytes and its parameters. One over the inline byte cap is refused.
+     */
+    private boolean mayDecodeInline(Operator operator) {
+        COSDictionary parameters = operator.getImageParameters();
+        byte[] data = operator.getImageData();
+        if (parameters == null || data == null || data.length > PdfImageCollector.MAX_INLINE_BYTES) {
+            return false;
+        }
+        return passes(PdfImageCollector.Placement.drawn(pageNumber, parameters, null, data, getResources()));
+    }
+
+    private boolean passes(PdfImageCollector.Placement placement) {
         long remaining = PdfDecodeBudget.remaining();
         try {
             return normalizer.check(placement, imageLimits, remaining < 0 ? Long.MAX_VALUE : remaining, 1).refused() == null;

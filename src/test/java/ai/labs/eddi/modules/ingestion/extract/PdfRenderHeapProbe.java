@@ -35,6 +35,11 @@ public final class PdfRenderHeapProbe {
             System.out.println("OOM");
             System.exit(5);
         }
+        if (outcome instanceof RenderExecutor.TimedOut<PdfPageRenderer.Result> || outcome instanceof RenderExecutor.Busy<PdfPageRenderer.Result>) {
+            // unfinished work is not a passed heap check
+            System.out.println("UNFINISHED " + outcome);
+            System.exit(6);
+        }
         String what = outcome instanceof RenderExecutor.Done<PdfPageRenderer.Result> done && done.value() != null
                 ? "rendered " + done.value().images().getFirst()
                 : outcome.toString();

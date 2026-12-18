@@ -330,6 +330,12 @@ public final class PdfPageRenderer {
         }
     }
 
+    /**
+     * How many times the pixel cap the whole page may be when only a region of it
+     * is drawn.
+     */
+    private static final int WHOLE_PAGE_PIXELS_PER_CAP = 4;
+
     private Rendered renderOne(PDDocument document, DeadlinePdfRenderer renderer, Request request, BooleanSupplier abandoned,
                                Instant deadline, ImageLimits imageLimits) {
         if (request.page() < 1 || request.page() > document.getNumberOfPages()) {
@@ -338,6 +344,16 @@ public final class PdfPageRenderer {
         Size size = request.size();
         if ((long) size.width() * size.height() > imageLimits.maxPixels()) {
             return Rendered.failed(request, "it would have more pixels than one image may have");
+        }
+        if (request.region() != null) {
+            // PDFBox sizes a transparency group's raster from the whole page at this scale,
+            // not from the bitmap a region is drawn into, and allocates it before any hook
+            // of ours runs. So a region of a page whose whole is too big is not rendered.
+            PDRectangle crop = document.getPage(request.page() - 1).getCropBox();
+            double pagePixels = (double) crop.getWidth() * crop.getHeight() * size.scale() * size.scale();
+            if (pagePixels > WHOLE_PAGE_PIXELS_PER_CAP * imageLimits.maxPixels()) {
+                return Rendered.failed(request, "the page it is cut from would be too large to draw at that scale");
+            }
         }
         BufferedImage image = new BufferedImage(size.width(), size.height(), BufferedImage.TYPE_INT_RGB);
         Graphics2D graphics = image.createGraphics();

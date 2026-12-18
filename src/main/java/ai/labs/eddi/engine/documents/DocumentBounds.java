@@ -129,6 +129,9 @@ public final class DocumentBounds {
                     LOGGER.warnf("%s cannot be read; the built-in bound applies", property);
                 }
             }
+            if (value != null && value.signum() <= 0 && MAX_RENDER_DPI_PROPERTY.equals(property)) {
+                value = null; // as DocumentSettings does: a DPI bound of zero is the default
+            }
             if (value == null && BOUND_DEFAULTS.containsKey(path)) {
                 value = parseBound(BOUND_DEFAULTS.get(path));
             }

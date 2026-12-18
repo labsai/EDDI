@@ -81,20 +81,31 @@ class RenderExecutorTest {
 
     @Test
     @DisplayName("with every thread taken and the queue full, a render is refused at once")
-    void saturatedIsBusy() {
+    void saturatedIsBusy() throws Exception {
         var executor = new RenderExecutor(1, 1);
         CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch holding = new CountDownLatch(1);
         Thread holder = Thread.ofPlatform().start(() -> executor.run(stop -> {
+            holding.countDown();
             awaitQuietly(release);
             return null;
         }, Duration.ofSeconds(10)));
-        Thread queued = Thread.ofPlatform().start(() -> executor.run(stop -> null, Duration.ofSeconds(10)));
+        Thread queued = null;
         try {
+            // the worker holds a render and one waits behind it, before anything is probed
+            assertTrue(holding.await(5, TimeUnit.SECONDS), "the holder never started");
+            queued = Thread.ofPlatform().start(() -> executor.run(stop -> null, Duration.ofSeconds(10)));
+            long filled = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (executor.queued() < 1 && System.nanoTime() < filled) {
+                Thread.sleep(5);
+            }
+            assertEquals(1, executor.queued());
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             RenderExecutor.Outcome<Object> outcome;
             do {
                 long started = System.nanoTime();
-                outcome = executor.run(stop -> "ran", Duration.ofMillis(200));
+                // longer than the refusal bound: a queue expiry cannot pass for a refusal
+                outcome = executor.run(stop -> "ran", Duration.ofMillis(1500));
                 if (outcome instanceof RenderExecutor.Busy) {
                     assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(1), "refusal waited");
                     break;
@@ -104,7 +115,9 @@ class RenderExecutorTest {
         } finally {
             release.countDown();
             joinQuietly(holder);
-            joinQuietly(queued);
+            if (queued != null) {
+                joinQuietly(queued);
+            }
         }
     }
 
