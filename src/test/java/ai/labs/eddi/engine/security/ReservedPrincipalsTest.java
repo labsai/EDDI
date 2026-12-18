@@ -106,6 +106,8 @@ class ReservedPrincipalsTest {
                     "gateReason prefix of a call a mandatory-approval rule gated (MandatoryApprovals.GATE_REASON_PREFIX), never a principal"),
             Map.entry("doclib:",
                     "kbId chunk tag of a document index (KnowledgeBaseStorage.DOCLIB_KB_ID_PREFIX + RAG configuration id), never a principal"),
+            Map.entry("doc:",
+                    "user-memory key of a library document card (UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX) on a hash of the document, a derived key and never a principal"),
             Map.entry("s:", "hash input tag"),
             Map.entry("location:", "hash input of a knowledge-base destination key (IngestionPipeline.destinationOf), never a principal"),
             Map.entry("c:", "hash input tag"),
