@@ -126,6 +126,19 @@ class GoogleDriveChangeFeedTest {
     }
 
     @Test
+    @DisplayName("a start-token request that keeps failing costs only the cursor: the source is still listed")
+    void baselineFailureStillLists() throws SourceException {
+        var down = FakeDrive.error(503, "backendError", "Service unavailable");
+        fake.script("/drive/v3/changes/startPageToken", down, down, down, down, down, down, down, down, down, down);
+
+        Context context = new Context(null);
+        DiscoveryResult result = connector.discover(context);
+
+        assertEquals(Coverage.FULL_LISTING, result.coverage());
+        assertTrue(context.accepted.stream().anyMatch(item -> item.documentId().equals("f1")), "the listing ran");
+        assertEquals(null, result.nextCursor(), "no cursor is published without a baseline");
+    }
+    @Test
     @DisplayName("a cursor that cannot be read, or one taken for another drive, lists in full from a new token")
     void unusableCursorLists() throws SourceException {
         for (String stored : List.of("not json", "{\"v\":1,\"t\":\"c1\",\"d\":\"0AotherDrive\",\"s\":\"x\",\"r\":false}")) {

@@ -226,6 +226,19 @@ public interface IngestionChangeFeedContract {
     }
 
     @Test
+    @DisplayName("a deletion that was poisoned still counts as a queued deletion, so a restored file is queued over it")
+    default void poisonedDeletionStaysVisible() {
+        String run = openRun(FEED_SOURCE);
+        Instant at = now();
+        store().enqueueWork(FEED_SOURCE, run, List.of(new WorkRequest("doc-a", IngestionWorkQueue.DELETE_TOKEN,
+                "{\"p\":\"0Adrive\",\"a\":\"delete\"}")), at);
+        var claim = store().claimWork(FEED_SOURCE, run, 10, at, at.plus(Duration.ofMinutes(5))).get(0);
+        store().failWork(FEED_SOURCE, "doc-a", run, claim.workVersion(), "boom", at, 1);
+
+        assertTrue(store().lookup(FEED_SOURCE, "doc-a").orElseThrow().deletionPending(),
+                "a retry re-arms a poisoned deletion unchanged, so it must not read as nothing queued");
+    }
+    @Test
     @DisplayName("a tombstoned row with nothing queued holds nothing to delete")
     default void tombstonedRowHoldsNothing() {
         String run = openRun(FEED_SOURCE);

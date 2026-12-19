@@ -399,7 +399,13 @@ final class DriveChangeFeed {
         if (throughShortcut(chain)) {
             return true;
         }
-        if (chain == null || !admission.admits(chain)) {
+        if (chain == null) {
+            // The parent cannot be read: gone, or no longer visible to the account. That is
+            // not proof the file left the scope, so the known file stays and a full listing
+            // settles it.
+            return context.isKnown(id);
+        }
+        if (!admission.admits(chain)) {
             // Outside the scope, or in an excluded subtree: never ingested, and
             // removed when it was.
             removeIfKnown(id, chain, items);
@@ -428,6 +434,10 @@ final class DriveChangeFeed {
         }
         if (shortcutsOverflow || shortcutTargets.contains(folderId) || aboveShortcuts().contains(folderId)) {
             return true;
+        }
+        if (!gone) {
+            // As this page reports it, not as an earlier page of the run read it.
+            scope.refresh(folderId);
         }
         String now = gone ? null : chainOf(folderId);
         if (throughShortcut(now)) {

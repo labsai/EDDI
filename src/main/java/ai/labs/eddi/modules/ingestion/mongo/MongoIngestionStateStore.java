@@ -1590,7 +1590,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     /** Whether a row's work is a queued deletion. */
     private static boolean deletionPending(Document row) {
-        return workPending(row) && DELETE_TOKEN.equals(row.getString(FIELD_WORK_TOKEN));
+        // A poisoned deletion counts: a retry re-arms it unchanged, so a restored file
+        // must be queued over it.
+        return (workPending(row) || WorkState.parse(row.getString(FIELD_WORK_STATE)) == WorkState.POISON)
+                && DELETE_TOKEN.equals(row.getString(FIELD_WORK_TOKEN));
     }
 
     private static IngestionRun toRun(Document document) {

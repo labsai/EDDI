@@ -122,7 +122,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     private static boolean deletionPending(Work row) {
-        return pending(row) && DELETE_TOKEN.equals(row.token);
+        return row != null && (pending(row) || row.state == WorkState.POISON) && DELETE_TOKEN.equals(row.token);
     }
 
     @Override
