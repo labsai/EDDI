@@ -226,8 +226,10 @@ public class EmailChannelSupport {
             LOGGER.warn("Could not list email integrations to check address uniqueness", e);
             throw new ServiceUnavailableException("Could not verify that the mailbox address is unique. Please retry.");
         }
-        // Not for a connection the caller may not use: the auth type of a forbidden connection must not
-        // show up as a duplicate-login error (it would tell a caller without USE that it exists).
+        // Not for a connection the caller may not use: the auth type of a forbidden
+        // connection must not
+        // show up as a duplicate-login error (it would tell a caller without USE that
+        // it exists).
         boolean passwordLogin = loginRefusal == null && isPasswordLogin(settings);
         for (EmailIntegration other : others) {
             if (other.id().equals(excludeId)) {
