@@ -944,6 +944,23 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized boolean cancelWork(String sourceId, String documentId, String runId) {
+        String documentKey = key(sourceId, documentId);
+        Work row = work.get(documentKey);
+        if (row == null || !owns(documentKey, runId) || (row.state != WorkState.PENDING && row.state != WorkState.POISON)) {
+            return false;
+        }
+        row.state = null;
+        row.payload = null;
+        row.notBefore = null;
+        row.attempts = 0;
+        row.lastError = null;
+        row.claimedBy = null;
+        row.claimUntil = null;
+        return true;
+    }
+
+    @Override
     public synchronized WorkCounts workCounts(String sourceId, Instant now) {
         long queued = 0;
         long waiting = 0;

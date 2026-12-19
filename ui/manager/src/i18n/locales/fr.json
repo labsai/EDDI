@@ -2801,12 +2801,12 @@
       "stopCancelled": "Arrêtée tôt — annulée, remplacée, ou budget de fragments atteint",
       "throttled": "En attente (limite de débit)",
       "throttledCount": "{{waiting}} en attente",
-      "stopThrottled": "Mis en pause par le quota du fournisseur. La limitation n'arrête que l'intégration ; le reste est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
-      "stopThrottledUntil": "Mis en pause par la limite de débit du fournisseur — il accepte à nouveau les requêtes à partir de {{time}}. La limitation n'arrête que l'intégration ; le reste est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
+      "stopThrottled": "Mis en pause par une limite de débit de la source ou du fournisseur d'intégration. Le travail restant est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
+      "stopThrottledUntil": "Mis en pause par une limite de débit — la source ou le fournisseur d'intégration accepte à nouveau les requêtes à partir de {{time}}. Le travail restant est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "En pause : un plafond de coût mensuel a été atteint ; le reste attend une exécution ultérieure, rien n'a été considéré comme supprimé"
+      "stopBudgetExhausted": "En pause : un plafond de coût mensuel a été atteint ; le reste attend une exécution ultérieure. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés"
     },
     "schedule": {
       "presetCustom": "Cron personnalisé…",

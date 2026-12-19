@@ -941,7 +941,8 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      *            recorded
      * @param resumeAfter
      *            when the provider said it would take calls again, on a run that
-     *            stopped as {@code THROTTLED}; null otherwise
+     *            stopped as {@code THROTTLED}, or as {@code BUDGET_EXHAUSTED} after
+     *            meeting a throttle too; null otherwise
      */
     record IngestionRun(
             String runId,

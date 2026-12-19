@@ -188,15 +188,16 @@ public class IngestionSource {
      * what the first ingested still belongs to the second. A change of type — a
      * website replaced by a Drive folder under the same id — is a different source,
      * and what the old one put into the knowledge base has to go.
+     *
+     * <p>
+     * A website and a sitemap source are one family: both read a site's pages,
+     * keyed by URL, so switching between them under the same id keeps what was
+     * ingested, and the next run reconciles the pages the new type no longer finds.
      */
     public boolean sameTypeAs(IngestionSource other) {
         return other != null && Objects.equals(lifecycleFamily(typeOrDefault()), lifecycleFamily(other.typeOrDefault()));
     }
 
-    /**
-     * A website and a sitemap source are read by the same crawler into the same
-     * documents, so switching between them keeps what was already ingested.
-     */
     private static String lifecycleFamily(String type) {
         return TYPE_SITEMAP.equals(type) ? TYPE_WEB : type;
     }

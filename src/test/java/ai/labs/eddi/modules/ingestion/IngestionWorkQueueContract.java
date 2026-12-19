@@ -341,6 +341,25 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("a deletion withdraws the pending work of that one document, fenced on the run")
+    default void cancelWorkWithdrawsOneDocument() {
+        String first = openRun(WORK_SOURCE);
+        Instant at = now();
+        store().enqueueWork(WORK_SOURCE, first, request("deleted", "v1"), at);
+        store().enqueueWork(WORK_SOURCE, first, request("kept", "v1"), at);
+        closeRun(first, WORK_SOURCE);
+
+        String second = openRun(WORK_SOURCE);
+        assertFalse(store().cancelWork(WORK_SOURCE, "deleted", first), "a run that no longer owns the source");
+        assertTrue(store().cancelWork(WORK_SOURCE, "deleted", second));
+        assertFalse(store().cancelWork(WORK_SOURCE, "deleted", second), "nothing left to withdraw");
+        assertFalse(store().cancelWork(WORK_SOURCE, "never-queued", second));
+
+        List<WorkClaim> left = claimAll(WORK_SOURCE, second, at);
+        assertEquals(List.of("kept"), left.stream().map(WorkClaim::documentId).toList());
+    }
+
+    @Test
     @DisplayName("work survives a new run taking over the source, and goes with a purge")
     default void workSurvivesRunsAndGoesWithAPurge() {
         String first = openRun(WORK_SOURCE);

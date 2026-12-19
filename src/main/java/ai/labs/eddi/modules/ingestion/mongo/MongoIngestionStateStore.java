@@ -1404,6 +1404,24 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean cancelWork(String sourceId, String documentId, String runId) {
+        return translating("withdraw the work of a deleted document", () -> documents.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_DOCUMENT_ID, documentId),
+                        Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name())),
+                Updates.combine(
+                        Updates.unset(FIELD_WORK_STATE),
+                        Updates.unset(FIELD_WORK_PAYLOAD),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount() > 0);
+    }
+
+    @Override
     public WorkCounts workCounts(String sourceId, Instant now) {
         Date at = Date.from(now);
         Document pending = new Document("$eq", List.of("$" + FIELD_WORK_STATE, WorkState.PENDING.name()));

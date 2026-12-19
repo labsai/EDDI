@@ -108,11 +108,16 @@ final class IngestionSourceIdentity {
         return kept;
     }
 
-    /** The first unclaimed stored source with this name and type, removed. */
+    /**
+     * The first unclaimed stored source with this name and type, removed. The type
+     * is compared by lifecycle family ({@link IngestionSource#sameTypeAs}), so a
+     * website switched to a sitemap source keeps its id even when the save omits
+     * it.
+     */
     private static IngestionSource takeMatching(List<IngestionSource> unclaimed, IngestionSource source) {
         for (Iterator<IngestionSource> candidates = unclaimed.iterator(); candidates.hasNext();) {
             IngestionSource stored = candidates.next();
-            if (Objects.equals(stored.getName(), source.getName()) && Objects.equals(stored.getType(), source.getType())) {
+            if (Objects.equals(stored.getName(), source.getName()) && stored.sameTypeAs(source)) {
                 candidates.remove();
                 return stored;
             }

@@ -76,6 +76,8 @@ class IngestionPipelineCursorTest {
     private static class FaultyStore extends InMemoryIngestionStateStore {
         boolean failMarkTombstoned;
         boolean failActiveRun;
+        /** Refuses every cursor save, as the fence does for a run that was reaped. */
+        boolean refuseSaveCursor;
         /** The outstanding work rows of the source at each cursor save, in order. */
         final List<Long> outstandingAtSave = new ArrayList<>();
 
@@ -83,6 +85,9 @@ class IngestionPipelineCursorTest {
         public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
                                                String runId) {
             outstandingAtSave.add(workCounts(sourceId, Instant.now()).outstanding());
+            if (refuseSaveCursor) {
+                return false;
+            }
             return super.saveCursor(sourceId, partitionId, cursor, listingStartedAt, runId);
         }
 
@@ -218,7 +223,14 @@ class IngestionPipelineCursorTest {
                 throw new SourceException(new SourceError.CursorInvalid("resyncRequired"));
             }
             List<List<Entry>> feed = pages.getOrDefault(partitionId, List.of());
-            int start = cursor.map(Integer::parseInt).orElse(0);
+            int start;
+            try {
+                start = cursor.map(Integer::parseInt).orElse(0);
+            } catch (NumberFormatException e) {
+                // Only this feed writes cursors: anything else is a cursor the provider
+                // would reject, as Graph rejects a token it did not issue.
+                throw new SourceException(new SourceError.CursorInvalid("not a cursor of this feed"));
+            }
             for (int i = start; i < feed.size(); i++) {
                 if (context.isCancelled()) {
                     return new DiscoveryResult(StopReason.CANCELLED, Coverage.PARTIAL, null, null);
@@ -752,6 +764,38 @@ class IngestionPipelineCursorTest {
         assertEquals(2L, stateStore.outstandingAtSave.get(0), "a and b are in the work table at the first checkpoint");
         assertEquals("2", storedCursor("default"));
         assertFalse(embeddingStore.segmentsOf("c").isEmpty(), "the drain then embedded them");
+    }
+
+    @Test
+    @DisplayName("a deletion withdraws an upsert queued before it; an upsert listed after it still runs")
+    void deletionWithdrawsAnEarlierQueuedUpsert() {
+        var feed = new Feed()
+                // x is queued and written at the first checkpoint; y is still in the
+                // listing buffer when its deletion arrives.
+                .page("default", Entry.upsert("x"))
+                .page("default", Entry.upsert("y"), Entry.delete("y"), Entry.delete("x"))
+                .page("default", Entry.delete("z"), Entry.upsert("z"));
+
+        run(feed);
+
+        assertEquals(List.of("z"), feed.fetched, "x and y were deleted after they were queued");
+        assertTrue(embeddingStore.segmentsOf("x").isEmpty());
+        assertTrue(embeddingStore.segmentsOf("y").isEmpty());
+        assertFalse(embeddingStore.segmentsOf("z").isEmpty(), "listed again after its deletion");
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a cursor save the fence refuses holds the cursor, and is counted and logged as held")
+    void refusedCursorSaveIsAHold() {
+        stateStore.refuseSaveCursor = true;
+        var feed = new Feed().page("default", Entry.upsert("a")).page("default", Entry.upsert("b"));
+
+        run(feed);
+
+        assertNull(storedCursor("default"));
+        assertEquals(1, stateStore.outstandingAtSave.size(), "held after the first refusal; no save is attempted again");
+        assertEquals(1, meters.find("eddi.ingestion.cursor.held").counter().count());
     }
 
     @Test

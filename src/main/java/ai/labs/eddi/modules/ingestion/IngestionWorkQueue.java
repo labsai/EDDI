@@ -229,6 +229,17 @@ public interface IngestionWorkQueue {
      */
     int cancelUnlistedWork(String sourceId, String runId);
 
+    /**
+     * Withdraws the pending or poisoned work of one document — a change feed that
+     * reports it deleted after an earlier listing queued it. Left in place, the
+     * drain would fetch and index the document again after the cursor has passed
+     * its deletion. Work queued after this call is untouched. Fenced on
+     * {@code runId}, like {@link #cancelUnlistedWork}.
+     *
+     * @return whether the document had work that was withdrawn
+     */
+    boolean cancelWork(String sourceId, String documentId, String runId);
+
     /** Counts by work state; {@link WorkCounts#NONE} for a source without work. */
     WorkCounts workCounts(String sourceId, Instant now);
 

@@ -363,7 +363,7 @@ class IngestionPipelineCostTest {
         boolean[] spendReadable = {false};
         stateStore = new InMemoryIngestionStateStore() {
             @Override
-            public double monthlySpend(String sourceId, YearMonth month) {
+            public synchronized double monthlySpend(String sourceId, YearMonth month) {
                 if (!spendReadable[0]) {
                     throw new IllegalStateException("spend unreadable");
                 }
@@ -378,6 +378,31 @@ class IngestionPipelineCostTest {
 
         assertEquals(2, report.documentsIngested(), "a ledger that cannot be written does not fail paid work");
         assertEquals(2 * perDocument, stateStore.monthlySpend(key(), thisMonth()), 1e-6);
+    }
+
+    @Test
+    @DisplayName("a spend read that fails is read again by the next document, not taken as nothing spent")
+    void failedSpendReadIsNotCached() {
+        double perDocument = costOfOneDocument();
+        double cap = 10 * perDocument;
+        boolean[] failNextRead = {true};
+        stateStore = new InMemoryIngestionStateStore() {
+            @Override
+            public synchronized double monthlySpend(String sourceId, YearMonth month) {
+                if (failNextRead[0]) {
+                    failNextRead[0] = false;
+                    throw new IllegalStateException("spend unreadable");
+                }
+                return super.monthlySpend(sourceId, month);
+            }
+        };
+        // Half a document short of the cap: the next document would cross it.
+        stateStore.addSpend(key(), thisMonth(), cap - perDocument / 2);
+
+        IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, cap), Mode.INGEST);
+
+        assertEquals(0, report.documentsIngested(), "b was checked against the stored spend, not against zero");
+        assertEquals(cap - perDocument / 2, stateStore.monthlySpend(key(), thisMonth()), 1e-9, "nothing more was paid");
     }
 
     @Test

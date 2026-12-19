@@ -134,7 +134,7 @@ describe("RAG ingestion — while and after a run", () => {
     const time = formatUpcomingTime(resumeAfter);
     expect(time).not.toBe(new Date(resumeAfter).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
     const stopReason = screen.getByTestId("ingestion-source-0-run-run-3-stop-reason");
-    expect(stopReason).toHaveTextContent("Paused by the provider's rate limit");
+    expect(stopReason).toHaveTextContent("Paused by a rate limit");
     expect(stopReason).toHaveTextContent(time);
     expect(screen.getByTestId("ingestion-source-0-run-run-3-details")).toHaveTextContent("Waiting (rate limit)");
     expect(screen.queryByTestId("ingestion-source-0-run-run-3-error")).not.toBeInTheDocument();

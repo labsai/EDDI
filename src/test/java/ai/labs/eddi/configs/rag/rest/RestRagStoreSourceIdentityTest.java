@@ -146,6 +146,18 @@ class RestRagStoreSourceIdentityTest {
         }
 
         @Test
+        @DisplayName("a website switched to a sitemap source keeps its stored id: the two are one family")
+        void sitemapKeepsTheWebsiteId() {
+            var sitemap = web("new-id", "docs");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var updated = knowledgeBase(sitemap);
+
+            IngestionSourceIdentity.keep(KB_ID, knowledgeBase(web(STORED_ID, "docs")), updated);
+
+            assertEquals(STORED_ID, updated.getSources().get(0).getId());
+        }
+
+        @Test
         @DisplayName("a stored source another source of the body names by id is not taken twice")
         void claimedSourceIsNotTakenAgain() {
             var updated = knowledgeBase(web(STORED_ID, "docs"), web("new-id", "docs"));

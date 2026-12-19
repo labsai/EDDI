@@ -2017,7 +2017,7 @@ public class IngestionPipeline {
             partial = true;
             covered = false;
         }
-        if (failedPartitions == partitions.size()) {
+        if (failedPartitions == partitions.size() && firstFailure != null) {
             // Every partition failed: the source as a whole could not be read, which
             // ends the run as it always has for a single-partition source.
             throw new OperatorFailureException(firstFailure.getMessage(), firstFailure);
@@ -2529,7 +2529,16 @@ public class IngestionPipeline {
             // the work table holds them, so a document queued here no longer holds the
             // cursor — its download and embedding are the drain's, retried on their own.
             collector.flushQueue();
-            stateStore.saveCursor(context.sourceKey(), partition.id(), next, listingStartedAt, context.runId());
+            if (!stateStore.saveCursor(context.sourceKey(), partition.id(), next, listingStartedAt, context.runId())) {
+                // The fence refused it: this run no longer owns the source. The cursor
+                // stays at its last accepted checkpoint, and every later save would be
+                // refused the same way.
+                held = true;
+                collector.cursorHeld();
+                LOGGER.infof("The cursor of partition '%s' of source '%s' stays at its last checkpoint: the run no "
+                        + "longer owns the source", LogSanitizer.sanitize(partition.id()),
+                        LogSanitizer.sanitize(context.source().getName()));
+            }
         }
 
         @Override
@@ -3712,9 +3721,8 @@ public class IngestionPipeline {
             workOutcome = WorkOutcome.DONE_OUTCOME;
             failed++;
             inconclusive++;
-            // A change feed does not report this document again, so the cursor must not
-            // pass
-            // it: only the next listing, from the older checkpoint, refreshes its citation.
+            // Holds the cursor: a change feed reports the rename only once, and past
+            // this checkpoint the next listing would not queue the document again.
             unsettled++;
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
             if (mode == Mode.INGEST) {
@@ -3804,6 +3812,24 @@ public class IngestionPipeline {
                 // The deletion was not applied, and a change feed reports it only once:
                 // the cursor must stay before it.
                 unsettled++;
+                return;
+            }
+            // An upsert listed before the deletion, still in the buffer or already
+            // queued, must not run after it: the drain would fetch and index the
+            // document again once the cursor has passed its deletion. Withdrawn before
+            // the vectors go; a failure holds the cursor, and the next run replays the
+            // page, deletion included.
+            pendingWork.removeIf(request -> request.documentId().equals(documentId));
+            try {
+                stateStore.cancelWork(sourceKey, documentId, runId);
+            } catch (RuntimeException e) {
+                failed++;
+                inconclusive++;
+                unsettled++;
+                meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
+                LOGGER.warnf(e, "Could not withdraw the queued work of deleted document '%s' of source '%s'; its "
+                        + "chunks stay live and the next run replays the deletion",
+                        LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
                 return;
             }
             try {
@@ -4276,7 +4302,7 @@ public class IngestionPipeline {
                 stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
             } catch (RuntimeException e) {
                 // Nothing removed: the row still describes the chunks that are there. The
-                // cursor stays behind it: a change feed would not report the page again.
+                // cursor holds, or a change feed would never hand the page over again.
                 inconclusive++;
                 unsettled++;
                 LOGGER.warnf(e, "Could not withdraw a document of source '%s' that now has no text; the next run tries again",
@@ -4414,6 +4440,11 @@ public class IngestionPipeline {
                     : clock.get().plus(throttleCooldown));
             throttled++;
             inconclusive++;
+            if (!draining) {
+                // Met where it was listed, with no work row to carry it: the cursor
+                // must stay before it. In the drain the deferred row carries it.
+                unsettled++;
+            }
             meterRegistry.counter("eddi.ingestion.throttled", metricTags).increment();
             if (known && mode == Mode.INGEST) {
                 try {
@@ -4677,9 +4708,9 @@ public class IngestionPipeline {
             } else if ((throttle != null || sourceThrottledUntil != null)
                     && stopReason != WebCrawler.StopReason.BUDGET_EXHAUSTED) {
                 // Not FAILED, and not the error column either, which the Manager shows
-                // as an alert: the stop reason and resumeAfter say it. A budget stop wins
-                // over a throttle met after it, as in afterDrain: the outcome and the stop
-                // reason must not disagree.
+                // as an alert: the stop reason and resumeAfter say it. A budget stop always
+                // wins over a throttle, whichever came first, as in afterDrain: the outcome
+                // and the stop reason must not disagree.
                 outcome = IngestionReport.Outcome.THROTTLED;
             } else {
                 outcome = IngestionReport.Outcome.COMPLETED;
@@ -4719,7 +4750,8 @@ public class IngestionPipeline {
      *            refused calls for its quota — neither failed nor missing
      * @param resumeAfter
      *            when the provider said it would take calls again, for a
-     *            {@link Outcome#THROTTLED} run; null otherwise, or when it did not
+     *            {@link Outcome#THROTTLED} run, and for a {@code BUDGET_EXHAUSTED}
+     *            run that met a throttle too; null otherwise, or when it did not
      *            say
      */
     public record IngestionReport(

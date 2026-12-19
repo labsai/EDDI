@@ -18,11 +18,12 @@ behavioural test was mutation-checked: with the fix reverted, it fails.
   after a 429. The run now stops exactly as for a throttled listing: nothing more is fetched, no
   further partition is asked, the cursor holds, nothing is concluded deleted
   (`IngestionPipeline.Collector.throttledFetch`).
-- **Paid embeddings are always recorded.** `charge()` read the month's spend from the store on the
-  first charge of every run, even without a ceiling, and called the tenant ledger without a guard.
-  Either could throw after the provider was paid, so the spend went unrecorded and the document was
-  embedded, and paid for, again next run. The spend is now read only for a ceiling check, before
-  anything is paid, and both ledger writes are guarded.
+- **A ledger failure no longer re-embeds a paid document.** `charge()` read the month's spend from the
+  store on the first charge of every run, even without a ceiling, and called the tenant ledger without
+  a guard. Either could throw after the provider was paid, so the document failed and was embedded,
+  and paid for, again next run. The spend is now read only for a ceiling check, before anything is
+  paid, and both ledger writes are guarded. Recording stays best effort: a write that fails is logged,
+  counted by the run that paid it, and not seen by later runs.
 - **The tenant budget applies to unpriced models too.** An embedding model with no price skipped
   the tenant gate entirely. It is now asked with a zero estimate, so a tenant already past its
   monthly budget (LLM spend counts too) ingests nothing more, as the docs already said.
@@ -45,5 +46,5 @@ behavioural test was mutation-checked: with the fix reverted, it fails.
   backfill fits one run. A listing that cannot finish within one run still reconciles deletions only
   through the feed's own `DELETE` items; this is documented in `rag.md`.
 - *A quota store that cannot be read is reported as `tenantMonthly`.* That is the tenant service's
-  fail-closed policy; the run history records 	enantMonthly either way, so a spent budget and a quota-store outage look the same there.
-- *Review round: three more fixes.* The monthly spend balance is cached only after its read succeeds, so a failed read can no longer let the next document check the ceiling against zero. A citation refresh or a blank-page withdrawal that fails now holds the cursor, as an unrecorded document does. Switching a source between web and sitemap keeps what it ingested (the two share a lifecycle).
+  fail-closed policy. The run history shows the scope only, not the reason the service gave, so a
+  spent budget and an unreadable quota store look the same there.

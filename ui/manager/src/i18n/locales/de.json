@@ -2773,12 +2773,12 @@
       "stopCancelled": "Vorzeitig gestoppt – abgebrochen, abgelöst oder Chunk-Budget erreicht",
       "throttled": "Wartend (Ratenlimit)",
       "throttledCount": "{{waiting}} wartend",
-      "stopThrottled": "Vom Kontingent des Anbieters pausiert. Die Drosselung stoppt nur das Einbetten; der Rest wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. War die Auflistung vollständig, wurden Dokumente entfernt, die die Quelle oder ihren Bereich verlassen haben",
-      "stopThrottledUntil": "Vom Ratenlimit des Anbieters pausiert — er nimmt ab {{time}} wieder Anfragen an. Die Drosselung stoppt nur das Einbetten; der Rest wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. War die Auflistung vollständig, wurden Dokumente entfernt, die die Quelle oder ihren Bereich verlassen haben",
+      "stopThrottled": "Durch ein Ratenlimit der Quelle oder des Embedding-Anbieters pausiert. Die restliche Arbeit wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. War die Auflistung vollständig, wurden Dokumente entfernt, die die Quelle oder ihren Bereich verlassen haben",
+      "stopThrottledUntil": "Durch ein Ratenlimit pausiert — die Quelle oder der Embedding-Anbieter nimmt ab {{time}} wieder Anfragen an. Die restliche Arbeit wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. War die Auflistung vollständig, wurden Dokumente entfernt, die die Quelle oder ihren Bereich verlassen haben",
       "hoursMinutes": "{{hours}} Std. {{minutes}} Min.",
       "minutesSeconds": "{{minutes}} Min. {{seconds}} Sek.",
       "seconds": "{{seconds}} Sek.",
-      "stopBudgetExhausted": "Pausiert – eine monatliche Kostenobergrenze wurde erreicht; der Rest wartet auf einen späteren Lauf, nichts wurde als gelöscht behandelt"
+      "stopBudgetExhausted": "Pausiert – eine monatliche Kostenobergrenze wurde erreicht; der Rest wartet auf einen späteren Lauf. War die Auflistung vollständig, wurden Dokumente entfernt, die die Quelle oder ihren Bereich verlassen haben"
     },
     "schedule": {
       "presetCustom": "Eigener Cron…",

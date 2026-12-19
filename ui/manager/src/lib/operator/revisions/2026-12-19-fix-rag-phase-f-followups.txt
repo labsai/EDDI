@@ -1,0 +1,2 @@
+Says that a BUDGET_EXHAUSTED run is resumed by the source's cron or a manual run:
+nothing restarts it by itself when the month turns or the ceiling is raised.

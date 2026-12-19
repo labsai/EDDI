@@ -1600,8 +1600,9 @@ eddi_provider_throttle_wait_seconds         # Waits sat out on an embedding prov
 Every `eddi_ingestion_*` meter a run records (all but the three `files` meters) carries `knowledgeBase`,
 `source` and `sourceType` (`web`, `upload`, …). `budget_exhausted` adds `scope`: `sourceMonthly`
 (the source's `maxCostPerMonthUsd`) or `tenantMonthly` (the tenant's budget). A throttled or
-budget-stopped run is not a failure: its stop reason says which, and the next run resumes. A budget
-stop deletes nothing; a run whose queued downloads were throttled after a complete listing still
+budget-stopped run is not a failure: its stop reason says which, and the next run resumes. An
+incomplete listing authorizes no deletion by absence, whatever stopped it. A budget stop or a throttle
+met in the drain does not undo the reconciliation of the complete listing before it: such a run still
 removes what that listing no longer saw.
 
 The cursor resets also carry a `reason`:

@@ -2773,12 +2773,12 @@
       "stopCancelled": "提前停止——已取消、被取代或达到分块预算",
       "throttled": "等待中（速率限制）",
       "throttledCount": "{{waiting}} 个等待中",
-      "stopThrottled": "因提供商配额而暂停。限流只会停止嵌入；其余部分稍后处理，不会因此被算作失败。如果列举是完整的，已离开来源或其范围的文档已被移除",
-      "stopThrottledUntil": "因提供商速率限制而暂停 — 将从 {{time}} 起重新接受请求。限流只会停止嵌入；其余部分稍后处理，不会因此被算作失败。如果列举是完整的，已离开来源或其范围的文档已被移除",
+      "stopThrottled": "因来源或嵌入提供商的速率限制而暂停。其余工作稍后处理，不会因此被算作失败。如果列举是完整的，已离开来源或其范围的文档已被移除",
+      "stopThrottledUntil": "因速率限制而暂停 — 来源或嵌入提供商将从 {{time}} 起重新接受请求。其余工作稍后处理，不会因此被算作失败。如果列举是完整的，已离开来源或其范围的文档已被移除",
       "hoursMinutes": "{{hours}} 小时 {{minutes}} 分钟",
       "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
       "seconds": "{{seconds}} 秒",
-      "stopBudgetExhausted": "已暂停——已达到每月费用上限；其余内容等待之后的运行，没有任何内容被视为已删除"
+      "stopBudgetExhausted": "已暂停——已达到每月费用上限；其余内容等待之后的运行。如果列举是完整的，已离开来源或其范围的文档已被移除"
     },
     "schedule": {
       "presetCustom": "自定义 cron…",

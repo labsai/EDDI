@@ -926,6 +926,25 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("an old website schedule does not fire for a source the newest version made a sitemap source")
+        void aWebToSitemapSwitchStopsTheFire() throws Exception {
+            // One family for what was ingested, but the crawl lists other pages than the
+            // sitemaps: run as the old type, it would count the sitemap's pages missing.
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
+            var sitemap = source("0 2 * * *");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var block = new IngestionSource.SitemapSource();
+            block.setSitemapUrls(List.of("https://example.com/sitemap.xml"));
+            sitemap.setSitemap(block);
+            newestVersionIs(knowledgeBase(sitemap));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
+        @Test
         @DisplayName("the crawl does not run on the scheduler's thread, which cancels a fire after its lease")
         void theFireReturnsWhileTheRunGoesOn() throws Exception {
             // The scheduler waits a lease (five minutes) for a fire and then
