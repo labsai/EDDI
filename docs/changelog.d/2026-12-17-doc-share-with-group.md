@@ -15,7 +15,7 @@ A group member can now hand a file of its own conversation to the whole discussi
 ### Design decisions
 
 - **Live instance, not a store write.** Like the task tools, the tool mutates the instance the discussion loop holds, under its monitor (the cap check, the share and the append are one critical section, so PARALLEL members cannot overshoot the cap); the loop's next running-discussion write (`RunningDiscussionWrites`) persists it. The lists are replaced, never mutated in place, so a member turn iterating them is unaffected.
-- **No schema-version bump for `memberShares`.** It fails soft, on the task-attachment reasoning: a pod that does not know the field drops it on a re-save, but the files stay in `attachmentSelectors` (v7), so members starting later still get it; the loss is that members already started and not yet given the file never get it, and that the cap counts from zero again — never a file reaching someone it was not shared with.
+- **Schema version 8 for `memberShares`.** An older pod would re-save a paused document without the field, losing pending deliveries and resetting the share count, so the bump makes it refuse the document (identity hop from 7).
 - **A legacy discussion without `attachmentSelectors` gets them seeded from its current files** before the shared one is appended; otherwise a resume would rebuild only the shared file.
 - **`enableBuiltInTools` and the whitelist do not gate the tool**, like the document and library tools: `documents.sharing.delegation` is the agent's explicit opt-in.
 
@@ -28,9 +28,11 @@ A group member can now hand a file of its own conversation to the whole discussi
 - A view extracted from a file is refused; the file or a part of it can be shared.
 
 ```decision-log
-| 2026-12-17 | shareWithGroup delivers through the live GroupConversation (memberShares with per-member deliveredTo), with no schema-version bump | The field fails soft: files stay in attachmentSelectors, so an older pod's re-save loses only re-delivery and the cap count, never widens access | A store write from the tool (clobbered by the loop's next whole-document write); a v8 bump (an older pod would refuse every discussion document written after the upgrade, for a field whose loss widens nothing) |
+| 2026-12-17 | shareWithGroup delivers through the live GroupConversation (memberShares with per-member deliveredTo), schema version 8 | An older pod's re-save would lose pending deliveries and reset the cap count; the bump makes it refuse the document | No bump (fails soft, but loses deliveries); a store write from the tool (clobbered by the loop's next whole-document write) |
 ```
 
 - Review fixes: a member's pending shares skip unreadable files instead of letting them use the per-turn cap; a first turn marks only the files it was actually given as delivered; the share tool's HUMAN-owner check now includes HUMAN members of nested groups and those recorded in the running discussion (unreadable nested group withholds the tool); duplicate shares are rechecked under the discussion monitor.
 
 **Delivery marking:** a member's shared files are now marked delivered only after its conversation accepted the turn (a turn it rejects while awaiting a human leaves them owed), and a first turn marks no more than eddi.attachments.max-per-turn of them.
+
+**Schema:** `GroupConversation.CURRENT_SCHEMA_VERSION` is now 8 (identity hop from 7) for `memberShares`, so an older pod refuses a document it would re-save without the ledger. Shares are now marked delivered when the member turn is processed (not when `say` returns, so a skipped queued turn leaves them owed), only for entries the current injection wrote, and counted against max-per-turn in the order intake counts them (URL/inline entries and duplicates included).

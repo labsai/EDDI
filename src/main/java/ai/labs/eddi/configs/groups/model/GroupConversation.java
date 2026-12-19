@@ -109,7 +109,10 @@ public class GroupConversation {
     // by reference and rebuilds a part as the whole file — for this pod too, since
     // the list is gone. The bump makes such a pod refuse the document. Identity
     // hop: a v6 document has no list and rebuilds as it did before.
-    public static final int CURRENT_SCHEMA_VERSION = 7;
+    // v8: memberShares (the member-share ledger and its count). Resume-consumed: a
+    // pod that drops it loses pending deliveries and resets the share cap. Identity
+    // hop: a v7 document has none.
+    public static final int CURRENT_SCHEMA_VERSION = 8;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is
@@ -671,13 +674,12 @@ public class GroupConversation {
      * starts later, or a resumed leg, gets it like any other discussion file.
      * <p>
      * Written only on the live instance, under its monitor, and persisted by the
-     * loop's own running-discussion write, like the task list. It takes no schema
-     * version, on the task-attachment reasoning: it fails soft. A pod that does not
-     * know it re-saves the document without it; the files themselves stay in
-     * {@link #attachmentSelectors}, so members that start later still get them, and
-     * the loss is that members already started and not yet given a file never get
-     * it, and that the cap counts from zero again — never a file reaching someone
-     * it was not shared with. {@code null} or empty: nothing was shared.
+     * loop's own running-discussion write, like the task list. It requires schema
+     * version 8: a pod that does not know it would re-save a paused document
+     * without it, losing the pending deliveries and the share count, so the bump
+     * makes such a pod refuse the document. The files themselves stay in
+     * {@link #attachmentSelectors}, so members that start later would still get
+     * them. {@code null} or empty: nothing was shared.
      */
     private List<MemberShare> memberShares;
 

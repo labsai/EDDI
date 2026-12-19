@@ -548,6 +548,9 @@ public class MemberTurnExecutor {
 
                 Consumer<String> toolObserver = listener == null ? null : tool -> announceToolCall(member, tool, listener, cancellation);
                 ConversationResponseHandler memberHandler = snapshot -> {
+                    // The turn was processed (not merely queued, and not skipped): only now
+                    // are the shared files it was given delivered.
+                    commitShareMarks(gc, convId, pendingMarks);
                     if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
                         memberPaused[0] = true;
                         pausedSnapshot[0] = snapshot;
@@ -605,11 +608,6 @@ public class MemberTurnExecutor {
                 };
                 conversationService.say(DEFAULT_ENV, member.agentId(), convId, true, true, null, inputData, false,
                         toolObserver == null ? memberHandler : IConversationService.observing(toolObserver, memberHandler));
-                // say accepted the turn (it rejects a paused conversation before this point).
-                if (!pendingMarks.isEmpty()) {
-                    GroupAttachmentBinder.markMemberSharesDelivered(gc, convId, List.copyOf(pendingMarks));
-                    pendingMarks.clear();
-                }
 
                 // The only await point of a member turn — and therefore the lever for
                 // cancelling it. Registering the future means an aborting orchestrator
@@ -802,26 +800,48 @@ public class MemberTurnExecutor {
             // The first turn is given every discussion file, the shared ones included:
             // those shared so far are marked delivered (snapshot taken before the inject).
             List<AttachmentSelector> sharedSoFar = GroupAttachmentBinder.memberShareSnapshot(gc);
+            Map<String, Context> beforeInjection = new LinkedHashMap<>(context);
             groupConversationService.grantAndInjectAttachments(gc, memberConvId, context);
-            // Only those actually injected: a file whose grant failed is skipped by the
-            // binder and stays owed to this member.
-            Set<String> injectedRefs = new LinkedHashSet<>();
-            for (Context c : context.values()) {
-                if (c != null && c.getValue() instanceof Map<?, ?> m && m.get("storageRef") instanceof String ref) {
-                    injectedRefs.add(ref);
+            // Only those this injection wrote (an entry left from an earlier attempt keeps
+            // its
+            // old Context object): a file whose grant failed is skipped by the binder and
+            // stays owed to this member. Intake counts every attachment_* entry, URL and
+            // inline ones and duplicates included, against max-per-turn, in this order, and
+            // drops the rest: only the storage references within that count are delivered.
+            int cap = groupConversationService != null ? groupConversationService.attachmentsMaxPerTurn() : 0;
+            Set<String> acceptedRefs = new LinkedHashSet<>();
+            int counted = 0;
+            for (Map.Entry<String, Context> entry : context.entrySet()) {
+                if (!entry.getKey().startsWith("attachment_")) {
+                    continue;
+                }
+                if (cap > 0 && counted >= cap) {
+                    break;
+                }
+                counted++;
+                Context c = entry.getValue();
+                if (c != null && c != beforeInjection.get(entry.getKey()) && c.getValue() instanceof Map<?, ?> m
+                        && m.get("storageRef") instanceof String ref) {
+                    acceptedRefs.add(ref);
                 }
             }
-            // Intake keeps only the first max-per-turn of them: what it drops stays owed.
-            int cap = groupConversationService != null ? groupConversationService.attachmentsMaxPerTurn() : 0;
-            if (cap > 0 && injectedRefs.size() > cap) {
-                injectedRefs = new LinkedHashSet<>(injectedRefs.stream().limit(cap).toList());
-            }
-            Set<String> acceptedRefs = injectedRefs;
             pendingMarks.addAll(sharedSoFar.stream().filter(s -> s != null && acceptedRefs.contains(s.storageRef())).toList());
         } else if (groupConversationService != null) {
             groupConversationService.deliverMemberShares(gc, memberConvId, context, pendingMarks);
         }
         return 0;
+    }
+
+    private static void commitShareMarks(GroupConversation gc, String memberConvId, List<AttachmentSelector> pendingMarks) {
+        List<AttachmentSelector> marks;
+        synchronized (pendingMarks) {
+            if (pendingMarks.isEmpty()) {
+                return;
+            }
+            marks = List.copyOf(pendingMarks);
+            pendingMarks.clear();
+        }
+        GroupAttachmentBinder.markMemberSharesDelivered(gc, memberConvId, marks);
     }
 
     /**
