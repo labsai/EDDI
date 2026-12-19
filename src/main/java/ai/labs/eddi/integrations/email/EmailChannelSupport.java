@@ -314,6 +314,16 @@ public class EmailChannelSupport {
     }
 
     /**
+     * Records a change of the integration's send-out settings in the audit ledger
+     * ({@link EmailSenderListAudit#sendOutChanged}). Never throws.
+     */
+    public void auditSendOutChange(String integrationId, Integer previousVersion, Integer newVersion, List<String> changes, String reason) {
+        if (senderListAudit != null && senderListAudit.isResolvable()) {
+            senderListAudit.get().sendOutChanged(integrationId, previousVersion, newVersion, changes, reason);
+        }
+    }
+
+    /**
      * A pattern made only of wildcards ({@code *}, {@code **}) matches every tool
      * name. A prefix such as {@code eddi*} does not: it is restricted, so it is not
      * reported as universal.

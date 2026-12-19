@@ -4154,7 +4154,8 @@
     "argsViewFields": "字段",
     "argsViewJson": "JSON",
     "argsViewRaw": "原始",
-    "amendRedactedMarker": "修改后的参数仍包含 <REDACTED>。请替换为真实值，或不修改直接批准：修改内容会按原样发送。"
+    "amendRedactedMarker": "修改后的参数仍包含 <REDACTED>。请替换为真实值，或不修改直接批准：修改内容会按原样发送。",
+    "sendOutTruncated": "邮件正文比预览显示的更长；不能在未看到全文的情况下批准。"
   },
   "hitlReview": {
     "approveEdited": "修改后批准",
@@ -6298,7 +6299,9 @@
       "readOnlyHint": "邮件无需邮件关卡审批即可使用的工具审批模式，例如 http.get:* 或 lookup_order。{{productName}} 无法判断什么会改变数据：只列出不改变任何内容的工具。智能体自身的工具审批仍然有效。",
       "rejectedReplyLabel": "被拒绝时的回复",
       "rejectedReplyPlaceholder": "您的请求未获批准。",
-      "rejectedReplyHint": "仅在会话模式下发送；触发模式从不回复。"
+      "rejectedReplyHint": "仅在会话模式下发送；触发模式从不回复。",
+      "sendOutTarget": "外发目标（此代理获得 sendMail）",
+      "sendOutTargetHint": "对于角色允许外发的发件人，在外发开启时：代理可向允许的收件人发送，每次外部发送都由人工批准。"
     },
     "mailboxLinked": "此邮箱已关联到该连接。",
     "mailboxNotLinked": "此邮箱尚未关联到该连接，因此无法读取。请在\"连接 → 邮箱授权\"中关联。",
@@ -6410,6 +6413,36 @@
     "discard": "放弃",
     "unauthenticated": "未经身份验证的邮件",
     "otherSenders": "其他经过身份验证的发件人"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "请先应用或放弃对外发信设置的更改:保存渠道会丢失这些更改。",
+    "loading": "正在加载外发设置…",
+    "saved": "外发设置已保存为版本 {{version}}。",
+    "nothingChanged": "没有任何更改。",
+    "conflict": "有人在此期间更改了此集成。设置已重新加载；请检查后再次应用。",
+    "title": "向第三方外发",
+    "summaryOn": "开启：外发目标可向 {{patterns}} 个允许的地址模式发送邮件；发往内部域之外的每封邮件都需等待人工批准。",
+    "summaryOff": "关闭：此集成的任何代理都只能回复发件人。",
+    "enabled": "允许外发",
+    "recipients": "外发收件人（每行一个）",
+    "recipientsHint": "代理永远不能向此列表之外的地址发送邮件；请优先使用确切地址而非 *@domain。请求者由引擎抄送，绝不由代理添加。",
+    "internalDomains": "内部域（每行一个）",
+    "approveInternal": "内部发送的批准",
+    "approve": {
+      "every": "每次",
+      "new": "首次发往某地址时",
+      "never": "从不"
+    },
+    "maxPerDay": "每日发送数",
+    "maxPerDayInvalid": "1 到 500 的整数；留空则保留当前上限。",
+    "replyWindow": "接受回复的期限",
+    "externalAlways": "发往内部域之外地址的邮件始终由人工批准，并与收件人、主题和正文绑定。",
+    "copyRequester": "抄送请求者 (Cc)",
+    "allowReplies": "接受收件人的回复（在独立对话中，无工具，等待批准）",
+    "saveFirst": "请先保存或放弃其他更改；外发设置单独应用。",
+    "reason": "原因（用于审计日志）",
+    "apply": "应用外发更改",
+    "discard": "放弃"
   },
   "feedback": {
     "title": "反馈",

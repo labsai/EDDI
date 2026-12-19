@@ -94,10 +94,10 @@ class McpToolContractTest {
     }
 
     @Test
-    @DisplayName("136 tools across the 20 tool classes — the count tools/list publishes")
+    @DisplayName("138 tools across the 20 tool classes — the count tools/list publishes")
     void toolCount() {
-        assertEquals(136, tools().size(), "a tool was added or removed — update this count, McpToolFilter and docs/mcp-server.md");
-        assertEquals(136, McpToolFilter.MCP_TOOLS.size());
+        assertEquals(138, tools().size(), "a tool was added or removed — update this count, McpToolFilter and docs/mcp-server.md");
+        assertEquals(138, McpToolFilter.MCP_TOOLS.size());
     }
 
     @Test

@@ -24,6 +24,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
@@ -50,6 +51,8 @@ import ai.labs.eddi.engine.tenancy.QuotaRefusal;
 import ai.labs.eddi.modules.llm.impl.ToolBudgetEnforcement;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.engine.triggermanagement.model.AgentTriggerConfiguration;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -1771,6 +1774,18 @@ public class McpAdminTools {
         }
     }
 
+    /**
+     * Whether the JSON object {@code json} has {@code key} at its top level, even
+     * as null.
+     */
+    private static boolean hasTopLevelKey(String json, String key) {
+        try {
+            return new ObjectMapper().readTree(json).has(key);
+        } catch (JsonProcessingException e) {
+            return false;
+        }
+    }
+
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "update_email_roles", description = "Replace the sender roles and role policies of an email integration without "
             + "rewriting it. roles is JSON: {\"senderRoles\": [{\"role\": \"customer\", \"senders\": [\"*@customer.com\"]}], "
@@ -1799,7 +1814,8 @@ public class McpAdminTools {
                 return errorJson("roles must be a JSON object {senderRoles, rolePolicies}, or {} to remove every role");
             }
             EmailControl parsed = readCallerJson("roles", () -> configParser.parse(roles, EmailControl.class));
-            if (parsed != null && (parsed.getSmime() != null || parsed.getOnRefused() != null || parsed.getReview() != null)) {
+            if (parsed != null && (parsed.getSmime() != null || parsed.getOnRefused() != null || parsed.getReview() != null
+                    || hasTopLevelKey(roles, "sendOut"))) {
                 return errorJson("roles holds only senderRoles and rolePolicies; the rest of emailControl is not edited here");
             }
             var request = new EmailSenderRoles.UpdateRequest(expectedVersion, parsed == null ? null : parsed.getSenderRoles(),
@@ -1826,6 +1842,84 @@ public class McpAdminTools {
             return resultJson("updated", result);
         } catch (Exception e) {
             return toolFailure(LOGGER, "update_email_roles", "Failed to update the sender roles", e);
+        }
+    }
+
+    @Tool(name = "list_email_send_out", description = "Read the send-out settings of an email integration: {version, sendOut, "
+            + "internalDomains} of its current version. sendOut holds enabled, outboundRecipients (the only addresses a send-out "
+            + "agent may mail), approveExternal (always 'every'), approveInternal (every, new or never), maxPerDay, copyRequester, "
+            + "allowReplies and replyWindow. Pass the version to update_email_send_out as expectedVersion.")
+    public String listEmailSendOut(@ToolArg(description = "Email integration resource ID (required)") String integrationId) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_email_send_out"));
+        if (integrationId == null || integrationId.isBlank())
+            return errorJson("integrationId is required");
+        try {
+            var view = getRestStore(IRestChannelIntegrationStore.class).readEmailSendOut(integrationId);
+            var result = new LinkedHashMap<String, Object>();
+            result.put("integrationId", integrationId);
+            result.put("version", view.version());
+            result.put("sendOut", view.sendOut());
+            result.put("internalDomains", view.internalDomains());
+            return jsonSerialization.serialize(result);
+        } catch (Exception e) {
+            return toolFailure(LOGGER, "list_email_send_out", "Failed to read the send-out settings", e);
+        }
+    }
+
+    @McpAudited(refusalsOnly = true, target = 0)
+    @Tool(name = "update_email_send_out", description = "Change the send-out settings and internal domains of an email integration "
+            + "without rewriting it; the sender roles are kept. A merge patch: a field you leave out keeps its current value, an "
+            + "empty list [] clears it. sendOut is JSON, e.g. {\"outboundRecipients\": [\"*@customer.com\", \"jane@partner.com\"]} "
+            + "or {\"enabled\": false} to switch send-out off; its fields are enabled, outboundRecipients (the whole list, "
+            + "replaced), approveInternal (every, new, never), maxPerDay, copyRequester, allowReplies, replyWindow. internalDomains "
+            + "is comma-separated (the whole list, replaced), \"[]\" clears it. A send-out agent never mails an address outside "
+            + "outboundRecipients, and every send outside internalDomains waits for a person's approval. Prefer exact addresses. A "
+            + "change is a new version of the integration with an audit entry. A stale expectedVersion is refused with the current "
+            + "settings. Never callable from a conversation an email started.")
+    public String updateEmailSendOut(
+                                     @ToolArg(description = "Email integration resource ID (required)") String integrationId,
+                                     @ToolArg(description = "The version list_email_send_out returned (required)") Integer expectedVersion,
+                                     @ToolArg(description = "JSON merge patch of the sendOut object; omitted or {} changes nothing",
+                                              required = false) String sendOut,
+                                     @ToolArg(description = "Comma-separated internal domains replacing the list (example.com, *.example.com); omitted keeps them, [] clears them",
+                                              required = false) String internalDomains,
+                                     @ToolArg(description = "Why, for the audit trail", required = false) String reason) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_email_send_out"));
+        if (integrationId == null || integrationId.isBlank())
+            return errorJson("integrationId is required");
+        if (expectedVersion == null)
+            return errorJson("expectedVersion is required: read it with list_email_send_out");
+        try {
+            EmailControl.SendOut parsed = sendOut == null || sendOut.isBlank()
+                    ? null
+                    : readCallerJson("sendOut", () -> configParser.parse(sendOut, EmailControl.SendOut.class));
+            // Omitted keeps the stored domains; "[]" clears them.
+            List<String> domains = internalDomains == null || internalDomains.isBlank()
+                    ? null
+                    : "[]".equals(internalDomains.strip()) ? List.of() : commaSeparated(internalDomains);
+            var request = new EmailSendOut.UpdateRequest(expectedVersion, parsed, domains, reason);
+            Response response;
+            try {
+                response = getRestStore(IRestChannelIntegrationStore.class).updateEmailSendOut(integrationId, request);
+            } catch (WebApplicationException refused) {
+                if (refused.getResponse() == null || refused.getResponse().getStatus() != Response.Status.CONFLICT.getStatusCode()) {
+                    throw refused;
+                }
+                response = refused.getResponse();
+            }
+            Object body = entityOf(response);
+            if (response.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
+                return errorJson("expectedVersion " + expectedVersion + " is not the current version; nothing was changed. Read the "
+                        + "settings again with list_email_send_out and retry. Current: " + jsonSerialization.serialize(body), "CONFLICT", null);
+            }
+            var result = new LinkedHashMap<String, Object>();
+            result.put("integrationId", integrationId);
+            result.put("status", response.getStatus());
+            result.put("result", body);
+            putWarnings(result, response);
+            return resultJson("updated", result);
+        } catch (Exception e) {
+            return toolFailure(LOGGER, "update_email_send_out", "Failed to update the send-out settings", e);
         }
     }
 

@@ -162,16 +162,17 @@ public class ToolCacheService {
 
     /**
      * Tool sources whose calls reach systems EDDI does not control, or act on other
-     * agents' work — an agent's HTTP calls, MCP servers, A2A peers, team handoffs.
-     * Their results are not cached unless the agent opts the individual tool in
-     * (see {@link #mayCache}).
+     * agents' work — an agent's HTTP calls, MCP servers, A2A peers, team handoffs,
+     * and email send-out ({@code sendMail}: a cached "sent" would skip a real
+     * send). Their results are not cached unless the agent opts the individual tool
+     * in (see {@link #mayCache}).
      * <p>
      * They used to be cached by default: a POST, an MCP write or an A2A request
      * repeated with identical arguments within the TTL was answered from the cache
      * and never executed, so the second order was never placed and the model was
      * told it had been.
      */
-    public static final Set<String> SIDE_EFFECTING_SOURCES = Set.of("http", "mcp", "a2a", "team");
+    public static final Set<String> SIDE_EFFECTING_SOURCES = Set.of("http", "mcp", "a2a", "team", "email");
 
     /**
      * Whether a call from this source may use the cache at all. Built-in tools may
@@ -185,6 +186,11 @@ public class ToolCacheService {
      *            {@code a2a}, …); null counts as built-in
      */
     public static boolean mayCache(String source, String dispatchName, String canonicalName, Map<String, String> toolCacheScopes) {
+        if ("email".equals(source)) {
+            // sendMail is never served from the cache, whatever toolCacheScopes names: a
+            // cached "sent" skips a real send.
+            return false;
+        }
         if (source == null || !SIDE_EFFECTING_SOURCES.contains(source)) {
             return true;
         }

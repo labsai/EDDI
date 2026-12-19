@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.channels.model.EmailLogView;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -246,4 +247,25 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
             + "reason. 409 with the current roles when expectedVersion is not the current version; 400 for a policy that would "
             + "widen, a role without a policy, or an invalid pattern. Needs edit access.")
     Response updateEmailRoles(@PathParam("id") String id, EmailSenderRoles.UpdateRequest request);
+
+    @GET
+    @Path("/{id}/email-send-out")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Read the send-out settings of an email integration's current version: {\"version\", \"sendOut\": "
+            + "{\"enabled\", \"outboundRecipients\", \"approveExternal\", \"approveInternal\", \"maxPerDay\", \"copyRequester\", "
+            + "\"allowReplies\", \"replyWindow\"}, \"internalDomains\": [...]}. A send-out agent may mail only an address on "
+            + "outboundRecipients; a send outside internalDomains is approved by a person every time. Needs view access.")
+    EmailSendOut.View readEmailSendOut(@PathParam("id") String id);
+
+    @PUT
+    @Path("/{id}/email-send-out")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Change the send-out settings and internal domains of an email integration without rewriting it; the "
+            + "sender roles are kept. A JSON merge patch: a field left out (or null) keeps its stored value, an empty list clears it. The body is {\"expectedVersion\", \"sendOut\": {...}, \"internalDomains\": [...], \"reason\"}. "
+            + "outboundRecipients (user@domain, *@domain, *@*.domain, at most 500) is required when enabled; approveExternal is fixed "
+            + "at 'every'; approveInternal is every, new or never; send-out needs conversation mode and a target with sendOutTarget. "
+            + "A change is a new version of the integration, audited with its reason. 409 with the current settings when "
+            + "expectedVersion is not the current version; 400 for an invalid setting. Needs edit access.")
+    Response updateEmailSendOut(@PathParam("id") String id, EmailSendOut.UpdateRequest request);
 }

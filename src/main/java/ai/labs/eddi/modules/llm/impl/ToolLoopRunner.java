@@ -37,7 +37,9 @@ import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.capability.JsonResponseFormatPolicy;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.guardrails.ToolArgumentSchemaValidator;
+import ai.labs.eddi.modules.llm.tools.spi.ApprovalBoundToolExecutor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolArgumentValidator;
+import ai.labs.eddi.modules.llm.tools.spi.ToolCallRefusedException;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
 import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
@@ -410,6 +412,12 @@ class ToolLoopRunner {
         ToolApprovalsConfig effectiveToolApprovals = EmailApprovalGate.ensureConfig(emailGate, requestedToolApprovals);
 
         Map<String, ToolExecutor> toolExecutors = setup.toolExecutors();
+        // A tool that decides its own approvals (email send-out's sendMail) needs the
+        // loop to be able to pause even when neither the agent nor the email gate
+        // configured anything.
+        if (effectiveToolApprovals == null && ApprovalBoundToolExecutor.anyIn(toolExecutors)) {
+            effectiveToolApprovals = new ToolApprovalsConfig();
+        }
         Map<String, String> toolSources = setup.toolSources();
         Map<String, String> toolCanonicalNames = setup.toolCanonicalNames();
         List<ToolSpecification> builtInSpecs = setup.builtInSpecs();
@@ -624,7 +632,8 @@ class ToolLoopRunner {
                         // an agent without requireApproval left the ids as the provider sent
                         // them (none, blank or repeated), and both record per id.
                         ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals,
-                                emailGate != null || !setup.mandatoryApprovalRules().isEmpty()),
+                                emailGate != null || !setup.mandatoryApprovalRules().isEmpty()
+                                        || ApprovalBoundToolExecutor.anyIn(toolExecutors)),
                         answerToolName);
                 AiMessage aiMessage = answerCall.remaining();
                 if (answerCall.replyCalls() > 1) {
@@ -702,9 +711,9 @@ class ToolLoopRunner {
                                             // The email gate moves every call the agent's gate let
                                             // through and readOnlyTools does not name to the gated
                                             // side — whatever the agent's or task's exempt say.
-                                            : EmailApprovalGate.overlay(emailGate,
+                                            : ApprovalBoundToolExecutor.overlay(EmailApprovalGate.overlay(emailGate,
                                                     classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls),
-                                                    toolSources, setup.toolEndpoints(), admitted),
+                                                    toolSources, setup.toolEndpoints(), admitted), toolExecutors),
                                     task, memory, toolCanonicalNames, currentMessages, aiMessage, trace, exchangeRecorder),
                             setup.toolRequestResolvers(), currentMessages, aiMessage, trace, exchangeRecorder);
                     // A released, unauthenticated mail may use only readOnlyTools: what
@@ -1239,6 +1248,15 @@ class ToolLoopRunner {
             try {
                 outcomes.put(req, resolver.resolve(req));
                 stillGated.add(req);
+            } catch (ToolCallRefusedException refused) {
+                LOGGER.infof("Refusing gated tool '%s' before asking for approval: it would be refused when it runs.", sanitize(req.name()));
+                addResult(currentMessages, aiMessage, req, errorJson(refused.getMessage()), exchangeRecorder);
+                Map<String, Object> step = new HashMap<>();
+                step.put("type", "tool_error");
+                step.put("tool", req.name());
+                withCallId(step, req);
+                step.put("error", "tool_call_refused");
+                trace.add(step);
             } catch (ConfigReferenceRefusedException refused) {
                 LOGGER.warnf("Refusing gated tool '%s' before asking for approval: a credential reference in its request came "
                         + "from conversation data.", sanitize(req.name()));

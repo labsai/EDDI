@@ -4154,7 +4154,8 @@
     "argsViewFields": "フィールド",
     "argsViewJson": "JSON",
     "argsViewRaw": "そのまま",
-    "amendRedactedMarker": "修正した引数にまだ <REDACTED> が含まれています。実際の値に置き換えるか、修正せずに承認してください。修正内容は書かれたとおりに送信されます。"
+    "amendRedactedMarker": "修正した引数にまだ <REDACTED> が含まれています。実際の値に置き換えるか、修正せずに承認してください。修正内容は書かれたとおりに送信されます。",
+    "sendOutTruncated": "メール本文がプレビューより長いため、見ていない部分を承認することはできません。"
   },
   "hitlReview": {
     "approveEdited": "編集して承認",
@@ -6298,7 +6299,9 @@
       "readOnlyHint": "メールがメールゲートの承認なしで使えるツール承認パターン（例: http.get:* や lookup_order）。{{productName}} は何かを変更するかどうかを判断できないため、何も変更しないツールだけを登録してください。エージェント自身のツール承認は引き続き適用されます。",
       "rejectedReplyLabel": "却下時の返信",
       "rejectedReplyPlaceholder": "ご依頼は承認されませんでした。",
-      "rejectedReplyHint": "会話モードでのみ送信されます。トリガーモードは返信しません。"
+      "rejectedReplyHint": "会話モードでのみ送信されます。トリガーモードは返信しません。",
+      "sendOutTarget": "送信ターゲット (このエージェントが sendMail を使用)",
+      "sendOutTargetHint": "ロールで送信が許可された送信者について、送信がオンのとき: エージェントは許可された宛先に送信でき、外部への送信はすべて人が承認します。"
     },
     "mailboxLinked": "このメールボックスは接続に連携済みです。",
     "mailboxNotLinked": "このメールボックスはまだ接続に連携されていないため読み取れません。「接続 → メールボックスの許可」で連携してください。",
@@ -6410,6 +6413,36 @@
     "discard": "破棄",
     "unauthenticated": "認証されていないメール",
     "otherSenders": "その他の認証済み送信者"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "先に送信設定の変更を適用するか破棄してください。チャネルを保存すると失われます。",
+    "loading": "送信設定を読み込んでいます…",
+    "saved": "送信設定をバージョン {{version}} として保存しました。",
+    "nothingChanged": "変更はありません。",
+    "conflict": "この間に誰かがこの統合を変更しました。設定を再読み込みしました。確認して、もう一度適用してください。",
+    "title": "第三者への送信",
+    "summaryOn": "オン: 送信ターゲットは許可された {{patterns}} 件のアドレスパターンにメールを送れます。社内ドメイン以外への送信はすべて人の承認を待ちます。",
+    "summaryOff": "オフ: この統合のエージェントは送信者以外にメールを送れません。",
+    "enabled": "送信を許可",
+    "recipients": "送信先 (1 行に 1 件)",
+    "recipientsHint": "エージェントはこのリスト外のアドレスには決して送信できません。*@domain より正確なアドレスを推奨します。依頼者はエンジンが CC に入れ、エージェントは入れません。",
+    "internalDomains": "社内ドメイン (1 行に 1 件)",
+    "approveInternal": "社内宛ての承認",
+    "approve": {
+      "every": "毎回",
+      "new": "アドレスへの初回のみ",
+      "never": "不要"
+    },
+    "maxPerDay": "1 日あたりの送信数",
+    "maxPerDayInvalid": "1 から 500 までの整数。空欄なら現在の上限のままです。",
+    "replyWindow": "返信の受付期間",
+    "externalAlways": "社内ドメイン以外のアドレスへの送信は、宛先・件名・本文に結び付けて、必ず人が承認します。",
+    "copyRequester": "依頼者を CC に入れる",
+    "allowReplies": "受信者の返信を受け付ける (独自の会話で、ツールなし、承認待ち)",
+    "saveFirst": "先に他の変更を保存または破棄してください。送信設定は単独で適用されます。",
+    "reason": "理由 (監査ログ用)",
+    "apply": "送信の変更を適用",
+    "discard": "破棄"
   },
   "feedback": {
     "title": "フィードバック",
