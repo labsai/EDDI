@@ -3998,7 +3998,13 @@
       "incident_many": "{{failureClass}}: {{count}} de agentes, de {{from}} a {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agentes, de {{from}} a {{to}}",
       "loadMore": "Carregar mais",
-      "emptyStatus": "Os estados dos agentes ainda não são calculados nesta implantação, por isso nenhum agente corresponde a um filtro de estado."
+      "emptyStatus": "Os estados dos agentes ainda não são calculados nesta implantação, por isso nenhum agente corresponde a um filtro de estado.",
+      "subtitle": "Que agentes estão a fazer o seu trabalho e quais precisam de si primeiro.",
+      "loadError": "Não foi possível carregar a saúde dos agentes.",
+      "noAgents": "Ainda não há agentes para mostrar",
+      "noAgentsHint": "Um agente aparece aqui quando o pode ver; a sua saúde preenche-se à medida que as pessoas falam com ele.",
+      "emptyFiltered": "Escolha outro estado ou limpe o filtro para ver todos os agentes.",
+      "statusesUncalculated": "Os estados ainda não são calculados nesta instalação."
     },
     "measures": {
       "agentFailureRate": "Falhas causadas pelo agente",
@@ -4023,7 +4029,8 @@
       "distinctUsers": "Usuários distintos",
       "returningUserShare": "Usuários recorrentes",
       "turnsPerSession": "Turnos por sessão",
-      "apdexWithT": "Tempo de resposta (Apdex, T = {{t}})"
+      "apdexWithT": "Tempo de resposta (Apdex, T = {{t}})",
+      "apdexNoT": "Tempo de resposta (Apdex)"
     },
     "sections": {
       "reliability": "Confiabilidade",
@@ -4101,7 +4108,9 @@
     },
     "markers": {
       "title": "Mudanças neste período"
-    }
+    },
+    "loadError": "Não foi possível carregar a saúde do agente.",
+    "noTrendSection": "As tendências aparecem quando esta secção tiver dados de pelo menos dois dias."
   },
   "hitl": {
     "loadingApprovalDetails": "Carregando detalhes de aprovação…",
@@ -4254,6 +4263,19 @@
       "EXECUTION_INTERRUPTED": "Interrompida",
       "ERROR": "Erro",
       "AWAITING_HUMAN": "Aguardando uma pessoa"
+    },
+    "health": {
+      "title": "Saúde dos agentes",
+      "window": "últimos 7 dias",
+      "all": "Todos os agentes",
+      "error": "Não foi possível carregar a saúde dos agentes.",
+      "empty": "Ainda não há agentes para avaliar. A saúde preenche-se quando as pessoas falam com os seus agentes.",
+      "unrated": "Os estados ainda não são calculados nesta instalação.",
+      "allClear": "Nenhum agente precisa de atenção neste momento.",
+      "needsLook": "A rever",
+      "openAlerts_one": "{{count}} alerta de saúde aberto",
+      "openAlerts_many": "{{count}} de alertas de saúde abertos",
+      "openAlerts_other": "{{count}} alertas de saúde abertos"
     }
   },
   "gdpr": {
@@ -6700,7 +6722,15 @@
       "lt": "é menor que",
       "lte": "é no máximo",
       "contains": "contém"
-    }
+    },
+    "sourceHealthShort": "Saúde dos agentes",
+    "sourceHealth": "A saúde de um agente piora",
+    "healthTrigger": {
+      "STATUS_CHANGE": "O seu estado piora",
+      "BURN_RATE": "As falhas consomem o orçamento de erros",
+      "CRITICAL_TREND": "Uma medida crítica piora de forma significativa"
+    },
+    "healthStatusesHint": "Avisar uma mudança de estado para (nenhum escolhido: ambos)"
   },
   "groupLearning": {
     "betToggle": "Registrar como aposta",

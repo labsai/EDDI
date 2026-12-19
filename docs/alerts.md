@@ -500,5 +500,5 @@ most 10,000 of each, without naming anybody else.
 - `HEALTH` burn windows are whole UTC days (the rollup keeps daily rows), so a
   burst of failures within one hour is diluted by the rest of the day and may not
   reach 2×; `CONVERSATION_ERROR` rules are the tool for single bad turns.
-  The Manager's rule editor does not offer the `HEALTH` source yet; create such
-  rules over REST (`POST /alerts/rules`).
+  The Manager's rule editor offers `HEALTH` as "An agent's health gets worse"
+  (triggers, and the statuses of a status change); the inbox filters by it too.

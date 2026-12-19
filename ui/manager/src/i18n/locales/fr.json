@@ -3998,7 +3998,13 @@
       "incident_many": "{{failureClass}} : {{count}} d'agents, du {{from}} au {{to}}",
       "incident_other": "{{failureClass}} : {{count}} agents, du {{from}} au {{to}}",
       "loadMore": "Charger plus",
-      "emptyStatus": "Les statuts des agents ne sont pas encore calculés sur ce déploiement : un filtre de statut ne correspond à aucun agent."
+      "emptyStatus": "Les statuts des agents ne sont pas encore calculés sur ce déploiement : un filtre de statut ne correspond à aucun agent.",
+      "subtitle": "Quels agents font leur travail, et lesquels ont besoin de vous d'abord.",
+      "loadError": "La santé des agents n'a pas pu être chargée.",
+      "noAgents": "Aucun agent à afficher pour le moment",
+      "noAgentsHint": "Un agent apparaît ici dès que vous pouvez le consulter ; sa santé se remplit à mesure que l'on converse avec lui.",
+      "emptyFiltered": "Choisissez un autre statut, ou retirez le filtre pour voir tous les agents.",
+      "statusesUncalculated": "Les statuts ne sont pas encore calculés sur ce déploiement."
     },
     "measures": {
       "agentFailureRate": "Échecs imputables à l'agent",
@@ -4023,7 +4029,8 @@
       "distinctUsers": "Utilisateurs distincts",
       "returningUserShare": "Utilisateurs récurrents",
       "turnsPerSession": "Tours par session",
-      "apdexWithT": "Temps de réponse (Apdex, T = {{t}})"
+      "apdexWithT": "Temps de réponse (Apdex, T = {{t}})",
+      "apdexNoT": "Temps de réponse (Apdex)"
     },
     "sections": {
       "reliability": "Fiabilité",
@@ -4101,7 +4108,9 @@
     },
     "markers": {
       "title": "Changements sur la période"
-    }
+    },
+    "loadError": "La santé de l'agent n'a pas pu être chargée.",
+    "noTrendSection": "Les tendances apparaissent dès que cette section a des données sur au moins deux jours."
   },
   "hitl": {
     "loadingApprovalDetails": "Chargement des détails d’approbation…",
@@ -4254,6 +4263,19 @@
       "EXECUTION_INTERRUPTED": "Interrompue",
       "ERROR": "Erreur",
       "AWAITING_HUMAN": "En attente d'un humain"
+    },
+    "health": {
+      "title": "Santé des agents",
+      "window": "7 derniers jours",
+      "all": "Tous les agents",
+      "error": "La santé des agents n'a pas pu être chargée.",
+      "empty": "Aucun agent à évaluer pour l'instant. La santé se remplit dès que l'on converse avec vos agents.",
+      "unrated": "Les statuts ne sont pas encore calculés sur ce déploiement.",
+      "allClear": "Aucun agent n'a besoin d'attention pour le moment.",
+      "needsLook": "À examiner",
+      "openAlerts_one": "{{count}} alerte de santé ouverte",
+      "openAlerts_many": "{{count}} d'alertes de santé ouvertes",
+      "openAlerts_other": "{{count}} alertes de santé ouvertes"
     }
   },
   "gdpr": {
@@ -6700,7 +6722,15 @@
       "lt": "est inférieur à",
       "lte": "est au plus",
       "contains": "contient"
-    }
+    },
+    "sourceHealthShort": "Santé des agents",
+    "sourceHealth": "La santé d'un agent se dégrade",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Son statut se dégrade",
+      "BURN_RATE": "Les échecs consomment le budget d'erreurs",
+      "CRITICAL_TREND": "Une mesure critique se dégrade nettement"
+    },
+    "healthStatusesHint": "Signaler un changement de statut vers (aucun choisi : les deux)"
   },
   "groupLearning": {
     "betToggle": "Enregistrer comme pari",

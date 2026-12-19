@@ -3963,7 +3963,13 @@
       "incident_other": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}",
       "loadMore": "さらに読み込む",
       "incident_one": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}",
-      "emptyStatus": "このデプロイではエージェントのステータスがまだ算出されていないため、ステータスフィルターに一致するエージェントはありません。"
+      "emptyStatus": "このデプロイではエージェントのステータスがまだ算出されていないため、ステータスフィルターに一致するエージェントはありません。",
+      "subtitle": "どのエージェントが役目を果たしていて、どれを先に見るべきか。",
+      "loadError": "エージェントのヘルスを読み込めませんでした。",
+      "noAgents": "表示するエージェントはまだありません",
+      "noAgentsHint": "閲覧できるエージェントはここに表示され、利用されるにつれてヘルスが埋まっていきます。",
+      "emptyFiltered": "別のステータスを選ぶか、フィルターを解除してすべてのエージェントを表示してください。",
+      "statusesUncalculated": "このデプロイではまだステータスが計算されていません。"
     },
     "measures": {
       "agentFailureRate": "エージェント起因の失敗",
@@ -3988,7 +3994,8 @@
       "distinctUsers": "ユニークユーザー",
       "returningUserShare": "リピーター",
       "turnsPerSession": "セッションあたりのターン数",
-      "apdexWithT": "応答時間（Apdex、T = {{t}}）"
+      "apdexWithT": "応答時間（Apdex、T = {{t}}）",
+      "apdexNoT": "応答時間（Apdex）"
     },
     "sections": {
       "reliability": "信頼性",
@@ -4065,7 +4072,9 @@
     },
     "markers": {
       "title": "この期間の変更"
-    }
+    },
+    "loadError": "エージェントのヘルスを読み込めませんでした。",
+    "noTrendSection": "このセクションに少なくとも2日分のデータがそろうと傾向が表示されます。"
   },
   "hitl": {
     "loadingApprovalDetails": "承認の詳細を読み込んでいます…",
@@ -4218,6 +4227,18 @@
       "EXECUTION_INTERRUPTED": "中断",
       "ERROR": "エラー",
       "AWAITING_HUMAN": "人の対応待ち"
+    },
+    "health": {
+      "title": "エージェントのヘルス",
+      "window": "過去7日間",
+      "all": "すべてのエージェント",
+      "error": "エージェントのヘルスを読み込めませんでした。",
+      "empty": "評価するエージェントはまだありません。エージェントが利用されるとヘルスが表示されます。",
+      "unrated": "このデプロイではまだステータスが計算されていません。",
+      "allClear": "今は対応が必要なエージェントはありません。",
+      "needsLook": "確認が必要",
+      "openAlerts_one": "未対応のヘルスアラート {{count}} 件",
+      "openAlerts_other": "未対応のヘルスアラート {{count}} 件"
     }
   },
   "gdpr": {
@@ -6645,7 +6666,15 @@
       "lt": "より小さい",
       "lte": "以下",
       "contains": "含む"
-    }
+    },
+    "sourceHealthShort": "エージェントのヘルス",
+    "sourceHealth": "エージェントのヘルスが悪化する",
+    "healthTrigger": {
+      "STATUS_CHANGE": "ステータスが悪化する",
+      "BURN_RATE": "失敗がエラーバジェットを消費している",
+      "CRITICAL_TREND": "重要な指標が有意に悪化する"
+    },
+    "healthStatusesHint": "次への変化を通知（未選択時：両方）"
   },
   "groupLearning": {
     "betToggle": "ベットとして登録",
