@@ -3400,9 +3400,9 @@ public class IngestionPipeline {
                 recordGrantRefusal(e);
                 return;
             } catch (RuntimeException e) {
-                if (known != null) {
-                    restoreContentVersion(documentId, known);
-                }
+                // The version stays cleared: the delete may have reached the store even though
+                // the
+                // call threw, and a file that returns must then be embedded again.
                 failed++;
                 inconclusive++;
                 meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();

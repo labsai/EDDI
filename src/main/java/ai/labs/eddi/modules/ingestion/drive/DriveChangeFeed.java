@@ -440,6 +440,12 @@ final class DriveChangeFeed {
             scope.refresh(folderId);
         }
         String now = gone ? null : chainOf(folderId);
+        if (!gone && now == null) {
+            // Live, yet its place cannot be read (no access, an ancestor gone): nothing can
+            // be
+            // concluded about its members, so they stay and a full listing settles it.
+            return true;
+        }
         if (throughShortcut(now)) {
             return true;
         }
@@ -457,7 +463,8 @@ final class DriveChangeFeed {
                     continue;
                 }
                 WorkItem buffered = items.get(member.documentId());
-                if (buffered != null && buffered.action() != WorkItem.Action.DELETE) {
+                if (buffered != null && buffered.action() != WorkItem.Action.DELETE
+                        && !stillBelow(buffered, folderId)) {
                     // The file's own change on this page already read where it is now, and
                     // it is in scope: the folder it left says nothing about it any more.
                     continue;
@@ -498,6 +505,16 @@ final class DriveChangeFeed {
         // Not in scope itself, yet documents below it moved and stay in scope: a
         // configured folder lies below it. Only a listing knows their new chains.
         return relist || moved;
+    }
+
+    /**
+     * Whether a buffered item's own chain still runs through the folder: then the
+     * folder's new placement applies to it. An item with no chain is taken to have
+     * left.
+     */
+    private static boolean stillBelow(WorkItem buffered, String folderId) {
+        String chain = buffered.citation() == null ? null : buffered.citation().folderIds();
+        return chain != null && chain.contains("/" + folderId + "/");
     }
 
     private void remember(String documentId, String chain) {
