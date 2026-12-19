@@ -1845,6 +1845,32 @@ public class McpAdminTools {
         }
     }
 
+    @Tool(name = "read_email_policy", description = "Read the policy of an email integration in plain words, as the Mail control tab "
+            + "shows it: {version, mode, emailControl (as stored), effective (requireAuthentication, senderAllowlist, senderBlocklist, "
+            + "notAllowlisted and unauthenticated: review | drop | anonymous, rolesActive, replyReview, sendOut with defaults applied), "
+            + "targets [{name, type, approvalPolicy, readOnlyTools, allowedSenders, sendOutTarget, defaultTarget}], summary {text, "
+            + "statements [{code, params, text}]}}. Derived from the current version's configuration, never stored; read-only. Use it to "
+            + "answer 'who can do what by mail' before changing roles, lists or a target's approvalPolicy.")
+    public String readEmailPolicy(@ToolArg(description = "Email integration resource ID (required)") String integrationId) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_email_policy"));
+        if (integrationId == null || integrationId.isBlank())
+            return errorJson("integrationId is required");
+        try {
+            var view = getRestStore(IRestChannelIntegrationStore.class).readEmailPolicy(integrationId);
+            var result = new LinkedHashMap<String, Object>();
+            result.put("integrationId", integrationId);
+            result.put("version", view.version());
+            result.put("mode", view.mode());
+            result.put("emailControl", view.emailControl());
+            result.put("effective", view.effective());
+            result.put("targets", view.targets());
+            result.put("summary", view.summary());
+            return jsonSerialization.serialize(result);
+        } catch (Exception e) {
+            return toolFailure(LOGGER, "read_email_policy", "Failed to read the email policy", e);
+        }
+    }
+
     @Tool(name = "list_email_send_out", description = "Read the send-out settings of an email integration: {version, sendOut, "
             + "internalDomains} of its current version. sendOut holds enabled, outboundRecipients (the only addresses a send-out "
             + "agent may mail), approveExternal (always 'every'), approveInternal (every, new or never), maxPerDay, copyRequester, "

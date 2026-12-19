@@ -2,11 +2,9 @@
 
 **Repo:** EDDI (`feat/email-send-out`) — phase C6 of the email channel v3 control plan (§2.2, §4, §5.3, §10, §12).
 
-**Base.** Branched from `feat/email-sender-roles` (C5) with one merge: `origin/feat/email-approval-gate` (#1519, C4
-part 1: `approvalPolicy`, `readOnlyTools`, `rejectedReply`). Both sides kept: the ledger row carries the thread key
-and the approval hold in both stores, the conversation keeps the tool ceiling and the recorded email gate. The reply
-review (local `feat/email-reply-review`, C4 part 2, stacked on S/MIME and held mail) was **not** merged: `git
-merge-tree` counts 39 conflicts, and send-out does not need it once the recipient's answer is not mailed back (below).
+**Base.** Replayed onto `origin/main` after the approval gate (#1519), sender roles (#1542) and the other email v3 phases
+landed: the ledger row gains `requester` next to the review fields, `emailControl.internalDomains` is the one list the
+reply review and send-out share, and the recipient's answer is gated like any mail turn.
 
 ### Review follow-up (2026-12-19)
 
@@ -30,8 +28,7 @@ merge-tree` counts 39 conflicts, and send-out does not need it once the recipien
 
 **Settings (§10.2).** `emailControl.sendOut` (`enabled`, `outboundRecipients` ≤ 500, `approveExternal` fixed at
 `every`, `approveInternal` `every|new|never`, `maxPerDay`, `copyRequester`, `allowReplies`, `replyWindow`) and
-`emailControl.internalDomains` (validation copied from the reply-review branch; that branch's `EmailControl` has
-another shape, so merging it later will conflict here), plus target `sendOutTarget`. `EmailSendOut` validates them; a roles edit keeps them and a
+`emailControl.internalDomains` (shared with the reply review's `external` mode), plus target `sendOutTarget`. `EmailSendOut` validates them; a roles edit keeps them and a
 send-out edit keeps the roles (`EmailControl#withRolesOf`). Send-out needs conversation mode in this version (its SMTP
 settings are conversation keys until C2).
 
@@ -61,13 +58,8 @@ authenticated, within `replyWindow`, skips only the allowlist and runs as `email
 - The recipient's answer is **not mailed back** (no reply review without C4 part 2): `EmailReplyRecipients` refuses
   `email-sendout:` identities. It runs, held for approval, and shows in the conversation.
 - The answer conversation gets **no tools** rather than the target's `readOnlyTools` (patterns, not names).
-- Not signed (C2 not merged); conversation mode required.
+- Not S/MIME-signed (send-out does not use the signer yet); conversation mode required.
 - One `SENDOUT` row per send; no `sendoutRowId` column, since no later answer mail exists to chain.
-
-### Commits
-
-`c5161af37f` merge of the approval gate; `eeb936ec09` backend; `90c44662fc` Manager and operator (revision 88); a
-follow-up with the review fixes (idempotency key, result cache, loop and store tests).
 
 ### Tests
 

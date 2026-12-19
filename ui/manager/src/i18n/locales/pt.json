@@ -6499,6 +6499,135 @@
     "apply": "Aplicar alterações de envio",
     "discard": "Descartar"
   },
+  "mailControl": {
+    "tabSettings": "Definições",
+    "tabMailControl": "Controlo de correio",
+    "views": "Vistas da integração",
+    "pointer": "As listas de remetentes, as funções, as aprovações e o envio estão no separador Controlo de correio.",
+    "open": "Abrir Controlo de correio",
+    "viewOnly": "Pode ver esta integração, mas não alterá-la.",
+    "saveFirst": "Guarde ou descarte primeiro as alterações da vista Definições; cada secção aqui é aplicada separadamente.",
+    "saved": "Guardado como versão {{version}}.",
+    "conflict": "Alguém alterou esta integração entretanto. Foi recarregada mantendo as suas alterações; verifique-as e aplique novamente.",
+    "discard": "Descartar",
+    "senders": {
+      "title": "Listas de remetentes",
+      "description": "Quem pode fazer o agente agir. Cada alteração é uma nova versão, auditada com o seu motivo."
+    },
+    "roles": {
+      "title": "Funções de remetentes",
+      "description": "Importa quem o disse: o que a função de cada remetente autenticado pode alcançar."
+    },
+    "approval": {
+      "title": "Aprovação antes de agir",
+      "description": "Por destino de agente: que turnos de correio esperam por uma pessoa antes de o agente agir.",
+      "apply": "Aplicar alterações de aprovação",
+      "noTargets": "Ainda não há destinos: adicione um na vista Definições.",
+      "unnamed": "Destino sem nome",
+      "groupTarget": "Um destino de grupo não tem controlo de aprovação de correio; aplicam-se as aprovações dos seus membros."
+    },
+    "sendOut": {
+      "title": "Envio a terceiros",
+      "description": "Os únicos endereços para os quais um agente de envio pode escrever, e como cada envio é aprovado."
+    },
+    "gate": {
+      "title": "Definições do filtro",
+      "description": "Autenticação de remetentes, os limites por remetente e de custo, e o travão de respostas.",
+      "apply": "Aplicar definições do filtro"
+    },
+    "waiting": {
+      "title": "À espera de uma pessoa",
+      "description": "Turnos de correio em pausa e envios desta integração.",
+      "body": "Os turnos de correio que esperam aprovação antes de agir e os envios a terceiros são decididos na página de aprovações, a única fila para todas as aprovações.",
+      "open": "Abrir a página de aprovações"
+    },
+    "policy": {
+      "title": "Política em palavras simples",
+      "description": "Quem pode fazer o quê por e-mail, em palavras simples — derivado da configuração guardada.",
+      "storedOnly": "Descreve a versão guardada {{version}}; alterações ainda não aplicadas não estão incluídas.",
+      "loading": "A ler a política…",
+      "error": "Não foi possível ler o resumo da política.",
+      "retry": "Tentar novamente",
+      "group": {
+        "senders": "Quem pode escrever",
+        "roles": "Papéis de remetente",
+        "targets": "Destinos",
+        "replies": "Respostas",
+        "sendOut": "Envio a terceiros"
+      },
+      "subject": {
+        "role": "O papel {{role}}",
+        "default": "Outros remetentes autenticados (papel default)",
+        "anonymous": "Remetentes não autenticados (papel anonymous)"
+      },
+      "listEmpty": "nada",
+      "statement": {
+        "senders": {
+          "open": "Qualquer remetente pode escrever: a lista de permitidos está vazia.",
+          "allowlistHeld": "Só remetentes da lista de permitidos chegam a um agente; e-mails de remetentes desconhecidos ficam retidos para revisão.",
+          "heldUnlessUnauthenticated": "O e-mail de um remetente desconhecido que também falha na autenticação é descartado, não retido: não há nada a libertar.",
+          "releasedAnonymously": "Um e-mail não autenticado de um remetente desconhecido é retido; depois de libertado, corre de forma anónima apenas com as ferramentas só de leitura do destino.",
+          "allowlistDropped": "Só remetentes da lista de permitidos chegam a um agente; e-mails de remetentes desconhecidos são descartados.",
+          "blocklist": "E-mails de remetentes da lista de bloqueio são sempre descartados.",
+          "unauthenticatedHeld": "Um e-mail cujo remetente não pode ser autenticado (DKIM com alinhamento DMARC) fica retido para revisão; libertado, é processado de forma anónima só com as ferramentas só de leitura do destino.",
+          "unauthenticatedDropped": "Um e-mail cujo remetente não pode ser autenticado (DKIM com alinhamento DMARC) é descartado.",
+          "unauthenticatedRuns": "Um e-mail cujo remetente não pode ser autenticado é processado mesmo assim, como papel anonymous e sem memória.",
+          "unauthenticatedRunsWithTools": "Um e-mail cujo remetente não pode ser autenticado é processado mesmo assim, de forma anónima e sem memória, com todas as ferramentas do seu agente."
+        },
+        "roles": {
+          "none": "Não há papéis de remetente: todo remetente admitido chega a todos os destinos com as ferramentas próprias do agente.",
+          "unrestricted": "{{subject}} pode chegar a todos os destinos, com as ferramentas próprias do agente.",
+          "reachAll": "{{subject}} pode chegar a todos os destinos.",
+          "reachNone": "{{subject}} não pode chegar a nenhum destino.",
+          "reachOnly": "{{subject}} só pode chegar a {{targets}}.",
+          "noTools": "{{subject}} não pode usar ferramentas.",
+          "toolsOnly": "{{subject}} só pode usar estas ferramentas: {{tools}}.",
+          "cap": "{{subject}}: limite diário de e-mails por remetente {{n}}.",
+          "approvalMixed": "{{subject}}: se as ações precisam de aprovação depende do destino (ver os destinos).",
+          "approvalNone": "{{subject}}: o agente age sem perguntar (só valem as suas próprias aprovações de ferramentas).",
+          "approvalActions": "{{subject}}: as suas ações precisam de aprovação.",
+          "approvalFirstContact": "{{subject}}: o primeiro e-mail de um remetente aguarda aprovação, e as suas ações precisam de aprovação.",
+          "approvalEveryTurn": "{{subject}}: cada e-mail aguarda aprovação antes de o agente correr.",
+          "sendOut": "{{subject}} pode pedir a um agente de envio que escreva a um terceiro."
+        },
+        "targets": {
+          "group": "{{target}} é um grupo: um turno de grupo nunca executa uma ferramenta que precise de aprovação.",
+          "approvalNone": "{{target}}: o agente age sem que a barreira de e-mail pergunte.",
+          "approvalActions": "{{target}}: cada ação aguarda aprovação, exceto ferramentas só de leitura.",
+          "approvalFirstContact": "{{target}}: o primeiro e-mail de um remetente aguarda aprovação; cada ação aguarda, exceto ferramentas só de leitura.",
+          "approvalEveryTurn": "{{target}}: cada e-mail aguarda aprovação antes de o agente correr; cada ação aguarda, exceto ferramentas só de leitura.",
+          "readOnlyTools": "{{target}}: ferramentas só de leitura que correm sem perguntar: {{tools}}.",
+          "allowedSenders": "{{target}} só aceita os remetentes que ele próprio lista.",
+          "sendOut": "{{target}} é um destino de envio."
+        },
+        "replies": {
+          "none": "Modo de disparo: o {{productName}} nunca responde ao remetente.",
+          "reviewNever": "As respostas saem sem revisão.",
+          "reviewAlways": "Cada resposta aguarda revisão antes de ser enviada.",
+          "reviewFirstContact": "A resposta ao primeiro e-mail de um remetente aguarda revisão antes de ser enviada.",
+          "reviewExternal": "Uma resposta a um endereço fora dos domínios internos aguarda revisão antes de ser enviada."
+        },
+        "sendOut": {
+          "off": "Nenhum e-mail sai para terceiros.",
+          "unreachable": "O envio a terceiros está ligado, mas nenhum papel o pode pedir ou nenhum destino é de envio, por isso nada é enviado.",
+          "repliesToEarlier": "Uma resposta autenticada a um e-mail enviado antes, dentro do prazo de resposta, continua a chegar a uma conversa separada sem ferramentas e aguarda aprovação antes de o agente correr.",
+          "on": "Os agentes de envio só podem escrever para endereços da lista de destinatários, a pedido de {{roles}}; cada envio fora dos domínios internos é aprovado por uma pessoa.",
+          "internalEvery": "Cada envio interno também é aprovado.",
+          "internalNever": "Os envios internos não precisam de aprovação.",
+          "internalNew": "O primeiro envio para um endereço interno é aprovado.",
+          "cap": "Limite diário de envios: {{n}}.",
+          "replies": "A resposta de um destinatário chega a uma conversa separada sem ferramentas, também de fora da lista de permitidos, e aguarda aprovação antes de o agente correr."
+        }
+      }
+    },
+    "stale": "Esta é a versão {{version}}; a atual é {{current}}. Algumas secções mostram a versão atual, outras esta.",
+    "openCurrent": "Abrir a versão atual",
+    "accessLoading": "A verificar o que pode fazer com esta integração…",
+    "accessUnknown": "Não foi possível determinar o seu acesso a esta integração, por isso nada é mostrado.",
+    "redacted": "Esta integração contém uma credencial que não pode ver, por isso não a pode guardar inteira. Peça a um administrador que aplique esta alteração ou que substitua a credencial por uma referência do cofre.",
+    "unapplied": "alterações por aplicar",
+    "unappliedBlocksSave": "Aplique ou descarte primeiro as alterações no separador Controlo do correio: guardar a integração não as incluiria."
+  },
   "feedback": {
     "title": "Avaliações",
     "subtitle": "O que as pessoas disseram sobre seus agentes — e o que ainda precisa de atenção.",

@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailLogView;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
+import ai.labs.eddi.configs.channels.model.EmailPolicySummary;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSendOut;
@@ -1222,6 +1223,17 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             return answer.build();
         }
+    }
+
+    /**
+     * The policy in plain words (email plan v3 §11): derived from the current
+     * version, as the roles and send-out reads are, never stored.
+     */
+    @Override
+    public EmailPolicySummary.View readEmailPolicy(String id) {
+        restVersionInfo.requireViewAccess(id);
+        int version = currentVersion(id);
+        return EmailPolicySummary.of(version, readEmailIntegration(id, version));
     }
 
     @Override

@@ -10,7 +10,7 @@ import { NavigationGuardDialog } from "@eddi/app-kit/components/shared/navigatio
 import { Link, Route, RouterProvider, Routes, createMemoryRouter, useNavigate } from "react-router-dom";
 import { ChannelDetailPage } from "@/pages/channel-detail";
 
-const guard = vi.hoisted(() => ({ allowNextNavigation: vi.fn() }));
+const guard = vi.hoisted(() => ({ allowNextNavigation: vi.fn(), dirty: vi.fn() }));
 vi.mock("@eddi/app-kit/hooks/use-unsaved-changes-guard", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@eddi/app-kit/hooks/use-unsaved-changes-guard")>();
   return {
@@ -19,12 +19,16 @@ vi.mock("@eddi/app-kit/hooks/use-unsaved-changes-guard", async (importOriginal) 
       guard.allowNextNavigation();
       actual.allowNextNavigation();
     },
+    useUnsavedChangesGuard: (dirty: boolean) => {
+      guard.dirty(dirty);
+      return actual.useUnsavedChangesGuard(dirty);
+    },
   };
 });
 
-function renderChannelDetail(id = "ch1", version = 1, withToaster = false) {
+function renderChannelDetail(id = "ch1", version = 1, withToaster = false, tab?: string) {
   return renderPage(
-    `/manage/channels/${id}?version=${version}`,
+    `/manage/channels/${id}?version=${version}${tab ? `&tab=${tab}` : ""}`,
     withToaster ? (
       <>
         <Toaster />
@@ -495,6 +499,127 @@ describe("ChannelDetailPage — email integration", () => {
     installHandlers(http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)));
   }
 
+  // The integration's own descriptor, without a level: unrestricted, so the Mail
+  // control tab offers its controls (a missing descriptor offers nothing). Added
+  // after a test's own `channels/:id` handler, which would otherwise answer the
+  // descriptors request too (MSW tries the newest handler first).
+  function withOwnDescriptor() {
+    server.use(
+      http.get("*/channelstore/channels/descriptors", () =>
+        HttpResponse.json([{ resource: "eddi://ai.labs.channel/channelstore/channels/mail1?version=1", name: "Invoices Mailbox", lastModifiedOn: 0 }]),
+      ),
+    );
+  }
+
+  it("puts the sender lists, roles and send-out in the Mail control tab, with a pointer from the Settings view", async () => {
+    useEmailChannel();
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    expect(await screen.findByTestId("email-mail-control-pointer")).toBeInTheDocument();
+    expect(screen.queryByTestId("email-sender-lists")).toBeNull();
+    expect(screen.getByTestId("channel-tab-settings")).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByTestId("channel-tab-mail-control"));
+    expect(await screen.findByTestId("mail-control-tab")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-control-section-senders")).toBeInTheDocument();
+    expect(screen.getByTestId("mail-control-section-approval")).toBeInTheDocument();
+    expect(screen.getByTestId("email-platform-fields")).not.toBeVisible();
+  });
+
+  it("a stored channel type spelled EMAIL still gets the Mail control tab and its pointer", async () => {
+    installHandlers(http.get("*/channelstore/channels/:id", () => HttpResponse.json({ ...emailChannel, channelType: "EMAIL" })));
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1);
+    expect(await screen.findByTestId("email-mail-control-pointer")).toBeInTheDocument();
+    expect(screen.getByTestId("channel-tab-mail-control")).toBeInTheDocument();
+  });
+
+  it("opens on the Mail control tab from a ?tab=mail-control link", async () => {
+    useEmailChannel();
+    renderPage("/manage/channels/mail1?version=1&tab=mail-control", <ChannelDetailPage />, "/manage/channels/:id");
+    expect(await screen.findByTestId("mail-control-section-senders")).toBeVisible();
+    expect(screen.getByTestId("channel-tab-mail-control")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("offers an administrator the sections even when the integration's descriptor is missing", async () => {
+    // Auth is off here, which makes the user an administrator; no descriptor names mail1.
+    useEmailChannel();
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    expect(await screen.findByTestId("email-senders-allow-input")).toBeEnabled();
+    expect(screen.queryByTestId("mail-control-access-unknown")).toBeNull();
+  });
+
+  it("applies no section while the Settings view holds unsaved changes", async () => {
+    useEmailChannel();
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await user.type(await screen.findByTestId("channel-name-input"), " 2");
+    await user.click(screen.getByTestId("channel-tab-mail-control"));
+    expect(await screen.findByTestId("mail-control-save-first")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeDisabled());
+    expect(screen.getByTestId("mail-control-gate-max-turns")).toBeDisabled();
+  });
+
+  it("keeps a section's unapplied edit across a switch to Settings, and guards leaving with it", async () => {
+    useEmailChannel();
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    await user.type(await screen.findByTestId("mail-control-gate-budget"), "3");
+    await waitFor(() => expect(guard.dirty).toHaveBeenLastCalledWith(true));
+    expect(screen.getByTestId("channel-tab-mail-control-dirty")).toBeInTheDocument();
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    await user.click(screen.getByTestId("channel-tab-mail-control"));
+    expect(screen.getByTestId("mail-control-gate-budget")).toHaveValue("3");
+    expect(guard.dirty).toHaveBeenLastCalledWith(true);
+  });
+
+  it("keeps one section's unapplied edit when another section's save moves the page to a new version", async () => {
+    useEmailChannel();
+    server.use(
+      http.put("*/channelstore/channels/:id", () =>
+        new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=2" } }),
+      ),
+    );
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    await user.type(await screen.findByTestId("mail-control-gate-budget"), "3");
+    // The Settings view (hidden) has its own target cards: use the tab's.
+    const tab = screen.getByTestId("mail-control-tab");
+    await user.selectOptions(within(tab).getByTestId("target-approval-policy-0"), "everyTurn");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    expect(screen.getByTestId("mail-control-gate-budget")).toHaveValue("3");
+  });
+
+  it("moves focus to the Mail control tab from the Settings view's pointer, and supports Home and End", async () => {
+    useEmailChannel();
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    const pointer = await screen.findByTestId("email-mail-control-pointer");
+    await user.click(within(pointer).getByRole("button"));
+    expect(screen.getByTestId("channel-tab-mail-control")).toHaveFocus();
+    await user.keyboard("{Home}");
+    expect(screen.getByTestId("channel-tab-settings")).toHaveFocus();
+    expect(screen.getByTestId("channel-tab-settings")).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{End}");
+    expect(screen.getByTestId("channel-tab-mail-control")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("points a tab at its panel only once that panel is rendered", async () => {
+    useEmailChannel();
+    renderChannelDetail("mail1", 1);
+    const tab = await screen.findByTestId("channel-tab-mail-control");
+    expect(tab).not.toHaveAttribute("aria-controls");
+    expect(screen.getByTestId("channel-tab-settings")).toHaveAttribute("aria-controls", "channel-panel-settings");
+    await userEvent.setup().click(tab);
+    expect(tab).toHaveAttribute("aria-controls", "channel-panel-mail-control");
+    expect(document.getElementById("channel-panel-mail-control")).not.toBeNull();
+  });
+
   it("edits the sender lists on their own, then reloads the version that change wrote", async () => {
     // A targeted change is a new version: staying on the old one would let the
     // next whole-document save write the old lists back.
@@ -511,8 +636,11 @@ describe("ChannelDetailPage — email integration", () => {
         );
       }),
     );
+    withOwnDescriptor();
     renderChannelDetail("mail1", 1);
     const user = userEvent.setup();
+    // The sender lists are applied on their own, in the Mail control tab.
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
     await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
     expect(screen.queryByTestId("email-sender-allowlist")).toBeNull();
 
@@ -538,8 +666,11 @@ describe("ChannelDetailPage — email integration", () => {
         return new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=3" } });
       }),
     );
+    withOwnDescriptor();
     renderChannelDetail("mail1", 1);
     const user = userEvent.setup();
+    // The sender lists are applied on their own, in the Mail control tab.
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
     await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
     expect(screen.getByTestId("save-channel-btn")).toBeEnabled();
 
@@ -567,13 +698,19 @@ describe("ChannelDetailPage — email integration", () => {
         return new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=3" } });
       }),
     );
+    withOwnDescriptor();
     renderChannelDetail("mail1", 1);
     const user = userEvent.setup();
+    // The sender lists are applied on their own, in the Mail control tab.
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
     await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
 
     await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
     await user.click(screen.getByTestId("email-senders-apply"));
     await waitFor(() => expect(screen.getByTestId("save-channel-btn")).toBeEnabled());
+    // The tab stayed selected across the version move; the host is on the Settings view.
+    expect(screen.getByTestId("channel-tab-mail-control")).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByTestId("channel-tab-settings"));
     await waitFor(() => expect(screen.getByTestId("email-host")).toHaveValue("stored-host.example.com"));
     await user.click(screen.getByTestId("save-channel-btn"));
 
@@ -584,7 +721,7 @@ describe("ChannelDetailPage — email integration", () => {
 
   it("guards leaving the page while sender entries are added but not applied", async () => {
     useEmailChannel();
-    renderChannelDetail("mail1", 1);
+    renderChannelDetail("mail1", 1, false, "mail-control");
     const user = userEvent.setup();
     await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
     const leaveIsHeld = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
@@ -599,22 +736,26 @@ describe("ChannelDetailPage — email integration", () => {
     expect(leaveIsHeld()).toBe(false);
   });
 
-  it("keeps unapplied sender entries across a page save, which unmounts their editor", async () => {
+  it("refuses a page Save while sender entries are unapplied, and keeps them", async () => {
     useEmailChannel();
+    let saved = 0;
     installHandlers(
-      http.put("*/channelstore/channels/:id", () =>
-        new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=2" } }),
-      ),
+      http.put("*/channelstore/channels/:id", () => {
+        saved += 1;
+        return new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=2" } });
+      }),
     );
-    renderChannelDetail("mail1", 1);
+    renderChannelDetail("mail1", 1, false, "mail-control");
     const user = userEvent.setup();
     await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
     await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
     await user.type(screen.getByTestId("email-host"), ".example");
     await user.click(screen.getByTestId("save-channel-btn"));
 
-    await waitFor(() => expect(screen.queryByTestId("email-sender-lists")).toBeNull());
-    await waitFor(() => expect(screen.getByTestId("email-senders-apply")).toBeInTheDocument());
+    // Nothing was sent, and the entries are still queued in the tab.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(saved).toBe(0);
+    expect(screen.getByTestId("email-senders-apply")).toBeInTheDocument();
     expect(screen.getByText("alice@partner.com")).toBeInTheDocument();
   });
 
@@ -630,9 +771,9 @@ describe("ChannelDetailPage — email integration", () => {
       }),
     );
     renderPage(
-      "/manage/channels/mail1?version=1",
+      "/manage/channels/mail1?version=1&tab=mail-control",
       <>
-        <Link to="/manage/channels/mail1?version=3">newer version</Link>
+        <Link to="/manage/channels/mail1?version=3&tab=mail-control">newer version</Link>
         <ChannelDetailPage />
       </>,
       "/manage/channels/:id",
@@ -663,9 +804,9 @@ describe("ChannelDetailPage — email integration", () => {
       }),
     );
     renderPage(
-      "/manage/channels/mail1?version=1",
+      "/manage/channels/mail1?version=1&tab=mail-control",
       <>
-        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <Link to="/manage/channels/mail2?version=1&tab=mail-control">other channel</Link>
         <ChannelDetailPage />
       </>,
       "/manage/channels/:id",
@@ -700,10 +841,10 @@ describe("ChannelDetailPage — email integration", () => {
       }),
     );
     renderPage(
-      "/manage/channels/mail1?version=1",
+      "/manage/channels/mail1?version=1&tab=mail-control",
       <>
-        <Link to="/manage/channels/mail2?version=1">other channel</Link>
-        <Link to="/manage/channels/mail1?version=1">first channel</Link>
+        <Link to="/manage/channels/mail2?version=1&tab=mail-control">other channel</Link>
+        <Link to="/manage/channels/mail1?version=1&tab=mail-control">first channel</Link>
         <ChannelDetailPage />
       </>,
       "/manage/channels/:id",
@@ -726,10 +867,10 @@ describe("ChannelDetailPage — email integration", () => {
     // Leaving past the guard discards them: coming back must not offer them again.
     useEmailChannel();
     renderPage(
-      "/manage/channels/mail1?version=1",
+      "/manage/channels/mail1?version=1&tab=mail-control",
       <>
-        <Link to="/manage/channels/mail2?version=1">other channel</Link>
-        <Link to="/manage/channels/mail1?version=1">first channel</Link>
+        <Link to="/manage/channels/mail2?version=1&tab=mail-control">other channel</Link>
+        <Link to="/manage/channels/mail1?version=1&tab=mail-control">first channel</Link>
         <ChannelDetailPage />
       </>,
       "/manage/channels/:id",
@@ -768,10 +909,10 @@ describe("ChannelDetailPage — email integration", () => {
       }),
     );
     renderPage(
-      "/manage/channels/mail1?version=1",
+      "/manage/channels/mail1?version=1&tab=mail-control",
       <>
-        <Link to="/manage/channels/mail1?version=2">second version</Link>
-        <Link to="/manage/channels/mail1?version=1">first version</Link>
+        <Link to="/manage/channels/mail1?version=2&tab=mail-control">second version</Link>
+        <Link to="/manage/channels/mail1?version=1&tab=mail-control">first version</Link>
         <ChannelDetailPage />
       </>,
       "/manage/channels/:id",
@@ -803,9 +944,9 @@ describe("ChannelDetailPage — email integration", () => {
       }),
     );
     renderPage(
-      "/manage/channels/mail1?version=1",
+      "/manage/channels/mail1?version=1&tab=mail-control",
       <>
-        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <Link to="/manage/channels/mail2?version=1&tab=mail-control">other channel</Link>
         <ChannelDetailPage />
       </>,
       "/manage/channels/:id",

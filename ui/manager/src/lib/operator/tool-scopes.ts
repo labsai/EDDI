@@ -205,6 +205,9 @@ export const READ_ENDPOINTS: readonly string[] = [
   // The send-out settings (email plan v3 §10), read only for the same reason: their
   // PUT can widen outboundRecipients, who an agent may mail.
   "GET /channelstore/channels/{id}/email-send-out",
+  // The policy in plain words (email plan v3 §11): derived from the stored
+  // version, read-only by construction — the endpoint has no write.
+  "GET /channelstore/channels/{id}/email-policy",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",

@@ -6444,6 +6444,135 @@
     "apply": "Apply send-out changes",
     "discard": "Discard"
   },
+  "mailControl": {
+    "tabSettings": "Settings",
+    "tabMailControl": "Mail control",
+    "views": "Integration views",
+    "pointer": "Sender lists, roles, approvals and send-out are in the Mail control tab.",
+    "open": "Open Mail control",
+    "viewOnly": "You can view this integration, not change it.",
+    "saveFirst": "Save or discard the changes in the Settings view first; each section here is applied on its own.",
+    "saved": "Saved as version {{version}}.",
+    "conflict": "Someone changed this integration meanwhile. It was reloaded with your changes kept; check them and apply again.",
+    "discard": "Discard",
+    "senders": {
+      "title": "Sender lists",
+      "description": "Who may make the agent run at all. Each change is a new version, audited with its reason."
+    },
+    "roles": {
+      "title": "Sender roles",
+      "description": "It matters who said it: what each authenticated sender's role may reach."
+    },
+    "approval": {
+      "title": "Approval before acting",
+      "description": "Per agent target: which mail turns wait for a person before the agent acts.",
+      "apply": "Apply approval changes",
+      "noTargets": "No targets yet: add one in the Settings view.",
+      "unnamed": "Unnamed target",
+      "groupTarget": "A group target has no email approval gate; its members' own approvals apply."
+    },
+    "sendOut": {
+      "title": "Send-out to third parties",
+      "description": "The only addresses a send-out agent may mail, and how each send is approved."
+    },
+    "gate": {
+      "title": "Gate settings",
+      "description": "Sender authentication, the per-sender and cost caps, and the reply brake.",
+      "apply": "Apply gate settings"
+    },
+    "waiting": {
+      "title": "Waiting for a human",
+      "description": "Paused mail turns and send-outs of this integration.",
+      "body": "Mail turns that wait for approval before acting, and send-outs to third parties, are decided on the approvals page, the one queue for every approval.",
+      "open": "Open the approvals page"
+    },
+    "policy": {
+      "title": "Policy summary",
+      "description": "Who can do what by mail, in plain words — derived from the stored configuration.",
+      "storedOnly": "Describes the stored version {{version}}; edits not yet applied are not included.",
+      "loading": "Reading the policy…",
+      "error": "The policy summary could not be read.",
+      "retry": "Try again",
+      "group": {
+        "senders": "Who may write",
+        "roles": "Sender roles",
+        "targets": "Targets",
+        "replies": "Replies",
+        "sendOut": "Send-out"
+      },
+      "subject": {
+        "role": "Role {{role}}",
+        "default": "Other authenticated senders (role default)",
+        "anonymous": "Unauthenticated senders (role anonymous)"
+      },
+      "listEmpty": "nothing",
+      "statement": {
+        "senders": {
+          "open": "Any sender may write: the allowlist is empty.",
+          "allowlistHeld": "Only senders on the allowlist reach an agent; mail from unknown senders is held for review.",
+          "heldUnlessUnauthenticated": "Mail from an unknown sender that also fails authentication is dropped, not held: there is nothing to release.",
+          "releasedAnonymously": "An unauthenticated mail from an unknown sender is held; released, it runs anonymously with only the target's read-only tools.",
+          "allowlistDropped": "Only senders on the allowlist reach an agent; mail from unknown senders is dropped.",
+          "blocklist": "Mail from senders on the blocklist is always dropped.",
+          "unauthenticatedHeld": "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is held for review; released, it runs anonymously with only the target's read-only tools.",
+          "unauthenticatedDropped": "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is dropped.",
+          "unauthenticatedRuns": "Mail whose sender cannot be authenticated still runs, as role anonymous and without memory.",
+          "unauthenticatedRunsWithTools": "Mail whose sender cannot be authenticated still runs, anonymously and without memory, with every tool its agent has."
+        },
+        "roles": {
+          "none": "There are no sender roles: every sender who gets through reaches every target with the agent's own tools.",
+          "unrestricted": "{{subject}} can reach every target, with the agent's own tools.",
+          "reachAll": "{{subject}} can reach every target.",
+          "reachNone": "{{subject}} can reach no target.",
+          "reachOnly": "{{subject}} can reach only {{targets}}.",
+          "noTools": "{{subject}} may use no tools.",
+          "toolsOnly": "{{subject}} may use only these tools: {{tools}}.",
+          "cap": "{{subject}}: daily mail limit per sender {{n}}.",
+          "approvalMixed": "{{subject}}: whether actions need approval depends on the target (see the targets).",
+          "approvalNone": "{{subject}}: the agent acts without asking (only its own tool approvals apply).",
+          "approvalActions": "{{subject}}: their actions need approval.",
+          "approvalFirstContact": "{{subject}}: a sender's first mail waits for approval, and their actions need approval.",
+          "approvalEveryTurn": "{{subject}}: every mail waits for approval before the agent runs.",
+          "sendOut": "{{subject}} may ask a send-out agent to mail a third party."
+        },
+        "targets": {
+          "group": "{{target}} is a group: a group turn never runs a tool that needs approval.",
+          "approvalNone": "{{target}}: the agent acts without the email gate asking.",
+          "approvalActions": "{{target}}: every action waits for approval, except read-only tools.",
+          "approvalFirstContact": "{{target}}: a sender's first mail waits for approval; every action waits, except read-only tools.",
+          "approvalEveryTurn": "{{target}}: every mail waits for approval before the agent runs; every action waits, except read-only tools.",
+          "readOnlyTools": "{{target}}: read-only tools that run without asking: {{tools}}.",
+          "allowedSenders": "{{target}} accepts only the senders it lists itself.",
+          "sendOut": "{{target}} is a send-out target."
+        },
+        "replies": {
+          "none": "Trigger mode: {{productName}} never replies to the sender.",
+          "reviewNever": "Replies go out without review.",
+          "reviewAlways": "Every reply waits for review before it is sent.",
+          "reviewFirstContact": "The reply to a sender's first mail waits for review before it is sent.",
+          "reviewExternal": "A reply to an address outside the internal domains waits for review before it is sent."
+        },
+        "sendOut": {
+          "off": "No mail goes to third parties.",
+          "unreachable": "Send-out is on, but no role may ask for it or no target is a send-out target, so nothing is sent.",
+          "repliesToEarlier": "An authenticated answer to a mail sent earlier, within the reply window, still reaches a separate conversation without tools and waits for approval before the agent runs.",
+          "on": "Send-out agents may mail only addresses on the outbound recipient list, when asked by {{roles}}; each send outside the internal domains is approved by a person.",
+          "internalEvery": "Each internal send is approved too.",
+          "internalNever": "Internal sends need no approval.",
+          "internalNew": "The first send to an internal address is approved.",
+          "cap": "Daily send limit: {{n}}.",
+          "replies": "A recipient's answer reaches a separate conversation without tools, also from outside the allowlist, and waits for approval before the agent runs."
+        }
+      }
+    },
+    "stale": "This is version {{version}}; the current one is {{current}}. Some sections show the current version, others this one.",
+    "openCurrent": "Open the current version",
+    "accessLoading": "Checking what you may do with this integration…",
+    "accessUnknown": "Your access to this integration could not be determined, so nothing is shown.",
+    "redacted": "This integration holds a credential you cannot see, so you cannot save it as a whole. Ask an administrator to apply this change, or to replace the credential with a vault reference.",
+    "unapplied": "unapplied changes",
+    "unappliedBlocksSave": "Apply or discard your changes in the Mail control tab first: saving the integration would not carry them."
+  },
   "feedback": {
     "title": "Feedback",
     "subtitle": "What people said about your agents — and what still needs a look.",

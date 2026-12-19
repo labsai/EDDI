@@ -6444,6 +6444,135 @@
     "apply": "Versand-Änderungen anwenden",
     "discard": "Verwerfen"
   },
+  "mailControl": {
+    "tabSettings": "Einstellungen",
+    "tabMailControl": "Mail-Steuerung",
+    "views": "Ansichten der Integration",
+    "pointer": "Absenderlisten, Rollen, Freigaben und Versand finden Sie im Tab Mail-Steuerung.",
+    "open": "Mail-Steuerung öffnen",
+    "viewOnly": "Sie können diese Integration ansehen, aber nicht ändern.",
+    "saveFirst": "Speichern oder verwerfen Sie zuerst die Änderungen in der Ansicht Einstellungen; jeder Abschnitt hier wird für sich angewendet.",
+    "saved": "Als Version {{version}} gespeichert.",
+    "conflict": "Jemand hat diese Integration inzwischen geändert. Sie wurde neu geladen, Ihre Änderungen blieben erhalten; prüfen Sie sie und wenden Sie sie erneut an.",
+    "discard": "Verwerfen",
+    "senders": {
+      "title": "Absenderlisten",
+      "description": "Wer den Agenten überhaupt auslösen darf. Jede Änderung ist eine neue Version, protokolliert mit ihrer Begründung."
+    },
+    "roles": {
+      "title": "Absenderrollen",
+      "description": "Es kommt darauf an, wer es sagt: was die Rolle jedes authentifizierten Absenders erreichen darf."
+    },
+    "approval": {
+      "title": "Freigabe vor dem Handeln",
+      "description": "Pro Agenten-Ziel: welche Mail-Durchläufe auf eine Person warten, bevor der Agent handelt.",
+      "apply": "Freigabe-Änderungen anwenden",
+      "noTargets": "Noch keine Ziele: Fügen Sie eines in der Ansicht Einstellungen hinzu.",
+      "unnamed": "Unbenanntes Ziel",
+      "groupTarget": "Ein Gruppenziel hat kein E-Mail-Freigabetor; es gelten die Freigaben seiner Mitglieder."
+    },
+    "sendOut": {
+      "title": "Versand an Dritte",
+      "description": "Die einzigen Adressen, an die ein Versand-Agent schreiben darf, und wie jeder Versand freigegeben wird."
+    },
+    "gate": {
+      "title": "Torregeln",
+      "description": "Absender-Authentifizierung, die Grenzen pro Absender und für Kosten sowie die Antwortbremse.",
+      "apply": "Torregeln anwenden"
+    },
+    "waiting": {
+      "title": "Wartet auf eine Person",
+      "description": "Angehaltene Mail-Durchläufe und Versände dieser Integration.",
+      "body": "Mail-Durchläufe, die vor dem Handeln auf eine Freigabe warten, und Versände an Dritte werden auf der Freigabeseite entschieden, der einen Warteschlange für jede Freigabe.",
+      "open": "Freigabeseite öffnen"
+    },
+    "policy": {
+      "title": "Richtlinie in Worten",
+      "description": "Wer per Mail was tun kann, in einfachen Worten — abgeleitet aus der gespeicherten Konfiguration.",
+      "storedOnly": "Beschreibt die gespeicherte Version {{version}}; noch nicht übernommene Änderungen sind nicht enthalten.",
+      "loading": "Richtlinie wird gelesen…",
+      "error": "Die Zusammenfassung der Richtlinie konnte nicht gelesen werden.",
+      "retry": "Erneut versuchen",
+      "group": {
+        "senders": "Wer schreiben darf",
+        "roles": "Absenderrollen",
+        "targets": "Ziele",
+        "replies": "Antworten",
+        "sendOut": "Versand an Dritte"
+      },
+      "subject": {
+        "role": "Rolle {{role}}",
+        "default": "Andere authentifizierte Absender (Rolle default)",
+        "anonymous": "Nicht authentifizierte Absender (Rolle anonymous)"
+      },
+      "listEmpty": "nichts",
+      "statement": {
+        "senders": {
+          "open": "Jeder Absender darf schreiben: die Positivliste ist leer.",
+          "allowlistHeld": "Nur Absender auf der Positivliste erreichen einen Agenten; Mail von unbekannten Absendern wird zur Prüfung zurückgehalten.",
+          "heldUnlessUnauthenticated": "Mail eines unbekannten Absenders, die zusätzlich die Authentifizierung nicht besteht, wird verworfen statt zurückgehalten: Es gibt nichts freizugeben.",
+          "releasedAnonymously": "Eine nicht authentifizierte Mail eines unbekannten Absenders wird zurückgehalten; nach der Freigabe läuft sie anonym und nur mit den schreibgeschützten Werkzeugen des Ziels.",
+          "allowlistDropped": "Nur Absender auf der Positivliste erreichen einen Agenten; Mail von unbekannten Absendern wird verworfen.",
+          "blocklist": "Mail von Absendern auf der Sperrliste wird immer verworfen.",
+          "unauthenticatedHeld": "Mail, deren Absender sich nicht authentifizieren lässt (DKIM mit DMARC-Ausrichtung), wird zur Prüfung zurückgehalten; freigegeben läuft sie anonym, nur mit den Nur-Lese-Werkzeugen des Ziels.",
+          "unauthenticatedDropped": "Mail, deren Absender sich nicht authentifizieren lässt (DKIM mit DMARC-Ausrichtung), wird verworfen.",
+          "unauthenticatedRuns": "Mail, deren Absender sich nicht authentifizieren lässt, läuft trotzdem, als Rolle anonymous und ohne Gedächtnis.",
+          "unauthenticatedRunsWithTools": "Mail, deren Absender sich nicht authentifizieren lässt, läuft trotzdem, anonym und ohne Gedächtnis, mit jedem Werkzeug ihres Agenten."
+        },
+        "roles": {
+          "none": "Es gibt keine Absenderrollen: jeder durchgelassene Absender erreicht jedes Ziel mit den eigenen Werkzeugen des Agenten.",
+          "unrestricted": "{{subject}} erreicht jedes Ziel, mit den eigenen Werkzeugen des Agenten.",
+          "reachAll": "{{subject}} erreicht jedes Ziel.",
+          "reachNone": "{{subject}} erreicht kein Ziel.",
+          "reachOnly": "{{subject}} erreicht nur {{targets}}.",
+          "noTools": "{{subject}} darf keine Werkzeuge nutzen.",
+          "toolsOnly": "{{subject}} darf nur diese Werkzeuge nutzen: {{tools}}.",
+          "cap": "{{subject}}: Tageslimit an Mails pro Absender {{n}}.",
+          "approvalMixed": "{{subject}}: ob Aktionen eine Freigabe brauchen, hängt vom Ziel ab (siehe Ziele).",
+          "approvalNone": "{{subject}}: der Agent handelt ohne Rückfrage (nur seine eigenen Werkzeugfreigaben gelten).",
+          "approvalActions": "{{subject}}: Aktionen brauchen eine Freigabe.",
+          "approvalFirstContact": "{{subject}}: die erste Mail eines Absenders wartet auf Freigabe, und Aktionen brauchen eine Freigabe.",
+          "approvalEveryTurn": "{{subject}}: jede Mail wartet auf Freigabe, bevor der Agent läuft.",
+          "sendOut": "{{subject}} darf einen Versand-Agenten bitten, Dritte anzuschreiben."
+        },
+        "targets": {
+          "group": "{{target}} ist eine Gruppe: ein Gruppenzug führt nie ein Werkzeug aus, das eine Freigabe braucht.",
+          "approvalNone": "{{target}}: der Agent handelt, ohne dass die E-Mail-Schranke fragt.",
+          "approvalActions": "{{target}}: jede Aktion wartet auf Freigabe, außer Nur-Lese-Werkzeugen.",
+          "approvalFirstContact": "{{target}}: die erste Mail eines Absenders wartet auf Freigabe; jede Aktion wartet, außer Nur-Lese-Werkzeugen.",
+          "approvalEveryTurn": "{{target}}: jede Mail wartet auf Freigabe, bevor der Agent läuft; jede Aktion wartet, außer Nur-Lese-Werkzeugen.",
+          "readOnlyTools": "{{target}}: Nur-Lese-Werkzeuge, die ohne Rückfrage laufen: {{tools}}.",
+          "allowedSenders": "{{target}} nimmt nur die Absender an, die es selbst auflistet.",
+          "sendOut": "{{target}} ist ein Versandziel."
+        },
+        "replies": {
+          "none": "Auslösermodus: {{productName}} antwortet dem Absender nie.",
+          "reviewNever": "Antworten gehen ohne Prüfung hinaus.",
+          "reviewAlways": "Jede Antwort wartet auf Prüfung, bevor sie gesendet wird.",
+          "reviewFirstContact": "Die Antwort auf die erste Mail eines Absenders wartet auf Prüfung, bevor sie gesendet wird.",
+          "reviewExternal": "Eine Antwort an eine Adresse außerhalb der internen Domains wartet auf Prüfung, bevor sie gesendet wird."
+        },
+        "sendOut": {
+          "off": "Keine Mail geht an Dritte.",
+          "unreachable": "Der Versand an Dritte ist an, aber keine Rolle darf ihn anfordern oder kein Ziel ist ein Versandziel, daher wird nichts gesendet.",
+          "repliesToEarlier": "Eine authentifizierte Antwort auf eine früher gesendete Mail erreicht innerhalb des Antwortfensters weiterhin eine eigene Konversation ohne Werkzeuge und wartet auf Freigabe, bevor der Agent läuft.",
+          "on": "Versand-Agenten dürfen nur Adressen der Empfängerliste anschreiben, auf Bitte von {{roles}}; jeder Versand außerhalb der internen Domains wird von einer Person freigegeben.",
+          "internalEvery": "Auch jeder interne Versand wird freigegeben.",
+          "internalNever": "Interne Sendungen brauchen keine Freigabe.",
+          "internalNew": "Die erste Sendung an eine interne Adresse wird freigegeben.",
+          "cap": "Tageslimit für Sendungen: {{n}}.",
+          "replies": "Die Antwort eines Empfängers erreicht eine eigene Unterhaltung ohne Werkzeuge, auch von außerhalb der Positivliste, und wartet auf Freigabe, bevor der Agent läuft."
+        }
+      }
+    },
+    "stale": "Dies ist Version {{version}}; aktuell ist {{current}}. Einige Abschnitte zeigen die aktuelle Version, andere diese.",
+    "openCurrent": "Aktuelle Version öffnen",
+    "accessLoading": "Prüfe, was Sie mit dieser Integration tun dürfen…",
+    "accessUnknown": "Ihr Zugriff auf diese Integration konnte nicht ermittelt werden, daher wird nichts angezeigt.",
+    "redacted": "Diese Integration enthält ein Zugangsdatum, das Sie nicht sehen können, daher können Sie sie nicht als Ganzes speichern. Bitten Sie eine Administratorin oder einen Administrator, diese Änderung anzuwenden oder das Zugangsdatum durch einen Vault-Verweis zu ersetzen.",
+    "unapplied": "nicht angewendete Änderungen",
+    "unappliedBlocksSave": "Wenden Sie die Änderungen im Tab „Mail-Steuerung“ zuerst an oder verwerfen Sie sie: Das Speichern der Integration würde sie nicht übernehmen."
+  },
   "feedback": {
     "title": "Feedback",
     "subtitle": "Was Menschen über Ihre Agenten gesagt haben – und was noch einen Blick braucht.",

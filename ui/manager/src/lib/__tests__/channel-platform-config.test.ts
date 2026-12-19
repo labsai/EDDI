@@ -75,6 +75,81 @@ describe("platformConfigForType", () => {
   });
 });
 
+describe("adoptStoredVersion — the approval gate is applied on its own", () => {
+  const target = (extra: Record<string, unknown> = {}) => ({ name: "support", type: "AGENT", targetId: "a1", triggers: [], ...extra });
+  const config = (targets: unknown[], defaultTargetName = "support") => ({ name: "n", platformConfig: {} as Record<string, string>, targets, defaultTargetName });
+
+  it("keeps the user's routing but takes the stored approval fields of a target the store holds", () => {
+    const base = config([target()]);
+    const draft = config([target({ triggers: ["help"] })]);
+    const stored = config([target({ approvalPolicy: "everyTurn", readOnlyTools: ["kb_search"] })]);
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]).toMatchObject({ triggers: ["help"], approvalPolicy: "everyTurn", readOnlyTools: ["kb_search"] });
+  });
+
+  it("takes the stored send-out flag too: a Settings save must not turn a revoked grant back on", () => {
+    const base = config([target({ sendOutTarget: true })]);
+    const draft = config([target({ sendOutTarget: true, triggers: ["help"] })]);
+    const stored = config([target({ sendOutTarget: false })]);
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]!.sendOutTarget).toBe(false);
+  });
+
+  it("keeps a Settings approval edit the section did not write, and takes the stored value when both sides changed it", () => {
+    const base = config([target({ approvalPolicy: "none", rejectedReply: "no" })]);
+    const draft = config([target({ approvalPolicy: "everyTurn", rejectedReply: "mine" })]);
+    const stored = config([target({ approvalPolicy: "none", rejectedReply: "theirs" })]);
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]).toMatchObject({ approvalPolicy: "everyTurn", rejectedReply: "theirs" });
+  });
+
+  it("restores no approval fields onto a draft that is no longer an email channel", () => {
+    const base = { ...config([target({ approvalPolicy: "none" })]), channelType: "email" };
+    const draft = { ...config([target({ triggers: ["help"] })]), channelType: "slack" };
+    const stored = { ...config([target({ approvalPolicy: "everyTurn" })]), channelType: "email" };
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]).not.toHaveProperty("approvalPolicy");
+  });
+
+  it("keeps the stored approval policy on a target renamed while the Apply was in flight", () => {
+    const base = config([target({ name: "support", approvalPolicy: "none" })]);
+    const draft = config([target({ name: "helpdesk", approvalPolicy: "none" })]);
+    const stored = config([target({ name: "support", approvalPolicy: "everyTurn" })]);
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]).toMatchObject({ name: "helpdesk", approvalPolicy: "everyTurn" });
+  });
+
+  it("takes no approval fields from the store onto a non-email draft whose routing was not edited", () => {
+    const base = { ...config([target({ approvalPolicy: "none" })]), channelType: "email" };
+    const draft = { ...config([target({ approvalPolicy: "none" })]), channelType: "slack" };
+    const stored = { ...config([target({ approvalPolicy: "everyTurn", rejectedReply: "no" })]), channelType: "email" };
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]).not.toHaveProperty("approvalPolicy");
+    expect(merged.targets[0]).not.toHaveProperty("rejectedReply");
+  });
+  it("keeps the policy a new target was created with", () => {
+    const base = config([target()]);
+    const draft = config([target(), target({ name: "fresh", targetId: "a2", approvalPolicy: "actions" })]);
+    const stored = config([target({ approvalPolicy: "everyTurn" })]);
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[1]).toMatchObject({ name: "fresh", approvalPolicy: "actions" });
+  });
+});
+
 describe("adoptStoredVersion — the send-out settings are applied on their own", () => {
   const cfg = (emailControl: Record<string, unknown>) => ({ name: "n", platformConfig: {} as Record<string, string>, emailControl });
 

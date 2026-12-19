@@ -1,3 +1,4 @@
+import { withoutEmailApproval, type ChannelTarget } from "./api/channels";
 import { EMAIL_CONVERSATION_KEYS, initialEmailPlatformConfig } from "./email-channel";
 
 /**
@@ -87,6 +88,55 @@ export function emptiesSenderAllowlist(
   return hasSenderEntries(stored?.senderAllowlist) && !hasSenderEntries(next?.senderAllowlist);
 }
 
+/** The fields of an email target the Mail control tab's approval section writes. */
+const APPROVAL_FIELDS = ["approvalPolicy", "readOnlyTools", "rejectedReply", "sendOutTarget"] as const;
+
+/**
+ * The user's targets with, for every target the store already holds (same name,
+ * type and agent), the approval fields as stored: they are applied on their own in
+ * the Mail control tab, and the draft's old values would write that change back.
+ *
+ * A field the user changed in Settings since the baseline, while the stored value
+ * is still the baseline's, is the user's deliberate edit and is kept. A field both
+ * sides changed takes the stored value: the Apply was acknowledged, and the editor
+ * sees the stored policy in Mail control before the next Save.
+ */
+function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedTargets: unknown): unknown {
+  if (!Array.isArray(draftTargets) || !Array.isArray(storedTargets)) return draftTargets;
+  type Row = Record<string, unknown>;
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const find = (rows: unknown, target: Row): Row | undefined =>
+    Array.isArray(rows)
+      ? (rows as Row[]).find((row) => row.name === target.name && row.type === target.type && row.targetId === target.targetId)
+      : undefined;
+  // A target renamed in Settings (while an approval Apply was in flight) has no
+  // counterpart by name. When the list kept its shape (same length), the target at
+  // the same position with the same type and agent is the same target, renamed: its
+  // baseline row, and through it the stored row, carry the approval fields over.
+  const sameShape = Array.isArray(baseTargets) && (baseTargets as Row[]).length === (draftTargets as Row[]).length;
+  return (draftTargets as Row[]).map((target, index) => {
+    let base = find(baseTargets, target);
+    let match = find(storedTargets, target);
+    if (!base && !match && sameShape) {
+      const renamedFrom = (baseTargets as Row[])[index];
+      if (renamedFrom && renamedFrom.type === target.type && renamedFrom.targetId === target.targetId) {
+        base = renamedFrom;
+        match = find(storedTargets, renamedFrom);
+      }
+    }
+    if (!match) return target;
+    const merged: Row = { ...target };
+    for (const field of APPROVAL_FIELDS) {
+      const userEdited = !!base && !same(target[field], base[field]);
+      const storedChanged = !base || !same(match[field], base[field]);
+      if (userEdited && !storedChanged) continue;
+      if (field in match) merged[field] = match[field];
+      else delete merged[field];
+    }
+    return merged;
+  });
+}
+
 /**
  * The draft after the page adopts a newer stored version (the one a targeted
  * sender-list change wrote). Every field takes its stored value — another
@@ -108,7 +158,20 @@ export function adoptStoredVersion<
     if (key === "platformConfig") continue;
     const k = key as keyof T;
     if (ROUTING.includes(key)) {
-      if (routingEdited) next[key] = draft[k];
+      // The stored approval fields are restored only onto an email draft: another type's
+      // targets carry none (the type change stripped them) and the store refuses them.
+      const draftType = (draft as Record<string, unknown>).channelType;
+      const emailDraft = draftType == null || String(draftType).toLowerCase() === "email";
+      if (routingEdited) {
+        next[key] =
+          key === "targets" && emailDraft
+            ? withStoredApproval(draft[k], (base as Record<string, unknown>).targets, (stored as Record<string, unknown>).targets)
+            : draft[k];
+      } else if (key === "targets" && !emailDraft && Array.isArray(next.targets)) {
+        // The routing is the stored one, but the draft is no longer an email channel: the
+        // store refuses approval fields on another type, so none comes with it.
+        next.targets = (next.targets as ChannelTarget[]).map(withoutEmailApproval);
+      }
       continue;
     }
     if (!same(draft[k], base[k])) next[key] = draft[k];

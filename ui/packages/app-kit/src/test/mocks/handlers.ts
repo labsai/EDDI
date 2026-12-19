@@ -6002,6 +6002,57 @@ export const backupSyncHandlers = [
     return HttpResponse.json({ version: state.version, senderRoles: state.senderRoles, rolePolicies: state.rolePolicies });
   }),
 
+  // The policy of an email integration in plain words (email plan v3 §11): what
+  // EmailPolicySummary derives from the stored version — codes, params, English text.
+  http.get("*/channelstore/channels/:id/email-policy", ({ params }) => {
+    // Built from the same per-integration state the roles and send-out mocks keep, and the
+    // targets of the mock integration, so a save elsewhere in the tab changes what is read here.
+    const roles = emailRolesState(params.id as string);
+    const sendOut = emailSendOutState(params.id as string);
+    const on = sendOut.sendOut.enabled === true && Array.isArray(sendOut.sendOut.outboundRecipients) && sendOut.sendOut.outboundRecipients.length > 0;
+    const statements = [
+      { code: "senders.allowlistDropped", params: {}, text: "Only senders on the allowlist reach an agent; mail from unknown senders is dropped." },
+      { code: "senders.unauthenticatedDropped", params: {}, text: "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is dropped." },
+      ...roles.senderRoles.map((r) => ({
+        code: "roles.reachOnly",
+        params: { role: r.role, targets: ["intake"] },
+        text: `Role ${r.role} can reach only intake.`,
+      })),
+      { code: "roles.unrestricted", params: { role: "default" }, text: "Other authenticated senders (role default) can reach every target, with the agent's own tools." },
+      { code: "replies.none", params: {}, text: "Trigger mode: EDDI never replies to the sender." },
+      on
+        ? { code: "sendOut.on", params: { roles: [] }, text: "Send-out agents may mail only addresses on the outbound recipient list." }
+        : { code: "sendOut.off", params: {}, text: "No mail goes to third parties." },
+    ];
+    return HttpResponse.json({
+      version: Math.max(roles.version, sendOut.version),
+      mode: "trigger",
+      emailControl: { senderRoles: roles.senderRoles, rolePolicies: roles.rolePolicies, sendOut: sendOut.sendOut, internalDomains: sendOut.internalDomains },
+      effective: {
+        requireAuthentication: true,
+        senderAllowlist: ["*@supplier-a.example"],
+        senderBlocklist: [],
+        notAllowlisted: "drop",
+        unauthenticated: "drop",
+        rolesActive: roles.senderRoles.length > 0,
+        replyReview: "never",
+        sendOut: {
+          enabled: sendOut.sendOut.enabled === true,
+          outboundRecipients: sendOut.sendOut.outboundRecipients ?? [],
+          approveInternal: sendOut.sendOut.approveInternal ?? "new",
+          maxPerDay: 20,
+          copyRequester: true,
+          allowReplies: false,
+          replyWindow: "P14D",
+          internalDomains: sendOut.internalDomains,
+          reachable: on,
+        },
+      },
+      targets: [{ name: "intake", type: "AGENT", approvalPolicy: "none", readOnlyTools: [], allowedSenders: [], sendOutTarget: false, defaultTarget: true }],
+      summary: { text: statements.map((x) => x.text).join(" "), statements },
+    });
+  }),
+
   // The send-out settings of an email integration (email plan v3 §10): read, and
   // a replace that writes the next version.
   http.get("*/channelstore/channels/:id/email-send-out", ({ params }) => {

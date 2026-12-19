@@ -167,6 +167,7 @@
     "GET /channelstore/channels/{id}/email-held",
     "GET /channelstore/channels/{id}/email-held/{rowId}",
     "GET /channelstore/channels/{id}/email-log",
+    "GET /channelstore/channels/{id}/email-policy",
     "GET /channelstore/channels/{id}/email-roles",
     "GET /channelstore/channels/{id}/email-self-test/{token}",
     "GET /channelstore/channels/{id}/email-send-out",
