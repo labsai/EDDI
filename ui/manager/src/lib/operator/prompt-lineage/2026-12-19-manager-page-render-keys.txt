@@ -1,0 +1,4 @@
+# Lines of the default operator instructions that revision note 2026-12-19-manager-page-render-keys added. Generated; see history.txt.
+2b91564f
+4e69e2ad
+a5e5dee9
