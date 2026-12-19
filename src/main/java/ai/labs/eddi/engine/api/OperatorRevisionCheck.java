@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.api;
 import ai.labs.eddi.configs.variables.IGlobalVariableStore;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
 import ai.labs.eddi.engine.org.OrgJobs;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.runtime.StartupEvent;
@@ -102,13 +103,16 @@ public class OperatorRevisionCheck {
     private void onStartBound(StartupEvent event) {
         // Off the startup thread: a read of the variable store must never delay or
         // fail the boot for what is only a recommendation.
-        Thread.ofVirtual().name("operator-revision-check").start(() -> {
+        // Carries the startup binding onto the worker thread, which does not inherit
+        // it.
+        Runnable worker = OrgPropagation.wrap(() -> {
             try {
                 check();
             } catch (RuntimeException e) {
                 LOGGER.debugf(e, "[OPERATOR] Could not check the Platform Operator's revision: %s", e.getMessage());
             }
         });
+        Thread.ofVirtual().name("operator-revision-check").start(worker);
     }
 
     /**
