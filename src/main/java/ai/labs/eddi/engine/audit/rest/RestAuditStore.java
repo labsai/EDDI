@@ -102,10 +102,10 @@ public class RestAuditStore implements IRestAuditStore {
 
     @Override
     public AuditVerificationReport verifyConversation(String conversationId, int skip, int limit) {
-        List<AuditEntry> entries = auditStore.getEntries(conversationId, clampSkip(skip), clampLimit(limit));
+        List<AuditEntry> entries = auditStore.getEntriesInChainOrder(conversationId, clampSkip(skip), clampLimit(limit));
         // Anchoring the run at sequence 0 is only sound when the window provably
-        // holds the WHOLE conversation. skip == 0 does NOT establish that: getEntries
-        // sorts by timestamp DESCENDING ("newest first"), so skip == 0 is the most
+        // holds the WHOLE conversation. skip == 0 does NOT establish that: the chain
+        // order is sequence DESCENDING (newest first), so skip == 0 is the most
         // recent page. Verifying the latest 10 entries of a 1000-entry conversation
         // would otherwise report ~990 deleted. Compare against the stored count
         // instead, which is independent of sort order and paging.

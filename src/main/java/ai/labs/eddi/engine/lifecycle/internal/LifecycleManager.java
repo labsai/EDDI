@@ -28,6 +28,8 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ExecutingChain;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.utils.JsonStringField;
@@ -362,6 +364,18 @@ public class LifecycleManager implements ILifecycleManager {
     public boolean reviseAnswerAt(IConversationMemory conversationMemory, int absoluteIndex, HitlRevisionRequest request)
             throws LifecycleException, ConversationPauseException {
         checkNotNull(conversationMemory, "conversationMemory");
+        // A revision runs the task again — an LLM task with its tools — so it releases
+        // from this workflow's chain exactly as a pipeline run does.
+        ExecutingChain previous = CallerIdentityContext.bindExecutingChain(executingChainOf(conversationMemory));
+        try {
+            return reviseAnswerAtInChain(conversationMemory, absoluteIndex, request);
+        } finally {
+            CallerIdentityContext.bindExecutingChain(previous);
+        }
+    }
+
+    private boolean reviseAnswerAtInChain(IConversationMemory conversationMemory, int absoluteIndex, HitlRevisionRequest request)
+            throws LifecycleException, ConversationPauseException {
         if (request == null || absoluteIndex < 0 || absoluteIndex >= this.lifecycleTasks.size()) {
             return false;
         }
@@ -443,6 +457,31 @@ public class LifecycleManager implements ILifecycleManager {
      */
     private void executeTaskRange(IConversationMemory conversationMemory,
                                   List<ILifecycleTask> tasks, int startIndex, int indexOffset)
+            throws LifecycleException, ConversationStopException, ConversationPauseException {
+        ExecutingChain previous = CallerIdentityContext.bindExecutingChain(executingChainOf(conversationMemory));
+        try {
+            executeTaskRangeInChain(conversationMemory, tasks, startIndex, indexOffset);
+        } finally {
+            // Restored, not cleared: a sub-agent's pipeline runs inside its parent's
+            // task, and the parent's remaining tasks must see the parent's chain again.
+            CallerIdentityContext.bindExecutingChain(previous);
+        }
+    }
+
+    /**
+     * The agent version and this workflow's version — what a
+     * {@code ${caller:token}} released by one of these tasks is released from
+     * ({@code CallerTokenChainPolicy}). Bound per workflow and per conversation, so
+     * a nested agent's tasks are never judged by the chain of the agent that
+     * started them.
+     */
+    private ExecutingChain executingChainOf(IConversationMemory conversationMemory) {
+        return new ExecutingChain(conversationMemory.getAgentId(), conversationMemory.getAgentVersion(),
+                workflowId == null ? null : workflowId.getId(), workflowId == null ? null : workflowId.getVersion());
+    }
+
+    private void executeTaskRangeInChain(IConversationMemory conversationMemory,
+                                         List<ILifecycleTask> tasks, int startIndex, int indexOffset)
             throws LifecycleException, ConversationStopException, ConversationPauseException {
 
         var eventSink = conversationMemory.getEventSink();

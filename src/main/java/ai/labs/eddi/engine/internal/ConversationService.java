@@ -23,6 +23,8 @@ import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.groups.IGroupConversationStore;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
@@ -94,6 +96,7 @@ import ai.labs.eddi.engine.runtime.ILeaseAwareTask;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -180,6 +183,120 @@ public class ConversationService implements IConversationService, UserErasurePar
     private final IRuntime runtime;
     final IContextLogger contextLogger;
     final CallerIdentityContext callerIdentityContext;
+
+    /**
+     * Withholds the caller's credentials from a turn started inside an agent's
+     * pipeline no author assembled. Field-injected; null in services built by hand
+     * in tests, where nothing is withheld.
+     */
+    @Inject
+    CallerTokenChainPolicy callerTokenChainPolicy;
+
+    /**
+     * The caller a turn starting now should run as: whatever
+     * {@link CallerIdentityContext#captureOrCurrent()} finds, without credentials
+     * when this turn is started from inside the pipeline of an agent no author
+     * assembled ({@link CallerTokenChainPolicy#forNestedTurn}) — an agent calling
+     * an agent passes the chatting user's token on only from an author's chain.
+     */
+    CallerIdentity callerForTurn() {
+        if (callerIdentityContext == null) {
+            return null;
+        }
+        CallerIdentity identity = callerIdentityContext.captureOrCurrent();
+        return callerTokenChainPolicy == null ? identity : callerTokenChainPolicy.forNestedTurn(identity);
+    }
+
+    /**
+     * Whether a resume of this paused conversation must run without the deciding
+     * person's credentials: it is a member's conversation of a group whose member
+     * turns run with them withheld
+     * ({@link CallerTokenChainPolicy#groupReleasesCallerTokens}).
+     * <p>
+     * A resume the group drives itself already runs withheld, because the group's
+     * thread is. This is for a decision sent straight to the member's conversation,
+     * on a request thread that knows nothing of the group: the resumed turn is
+     * still that member's turn, and what it produces stays in the conversation its
+     * later group turns read.
+     * <p>
+     * The group and the discussion are the paused step's {@code groupId} and
+     * {@code groupConversationId} context values, which only the group engine can
+     * set ({@code ClientContextGuard}). The resume is judged by what a member turn
+     * of that discussion would be judged by, and that has to be established first:
+     * <ul>
+     * <li>while a leg of the discussion runs on this node, by the live discussion —
+     * the configuration that leg executes and everyone who joined it at runtime
+     * ({@link CallerTokenChainPolicy#discussionReleasesCallerTokens});</li>
+     * <li>while no leg runs anywhere, by the stored discussion, whose roster is
+     * then complete, and the group's current version, which the next leg or
+     * follow-up loads
+     * ({@link CallerTokenChainPolicy#groupReleasesCallerTokens}).</li>
+     * </ul>
+     * Anything else withholds: a step that names no discussion, a discussion that
+     * does not list this conversation as a member or belongs to another group, one
+     * that cannot be read, and one whose leg runs on another node (its roster there
+     * may be ahead of the stored one). An empty roster is never assumed.
+     */
+    boolean resumeRunsWithheld(IConversationMemory memory) {
+        CallerTokenChainPolicy policy = callerTokenChainPolicy;
+        if (policy == null || memory == null || !policy.isActive()) {
+            return false;
+        }
+        try {
+            List<String> groupIds = ConversationGroups.resolveGroupIds(memory);
+            if (groupIds.isEmpty()) {
+                return false;
+            }
+            String groupId = groupIds.get(0);
+            var step = memory.getCurrentStep();
+            var discussion = step == null ? null : step.getData("context:" + GROUP_CONVERSATION_ID);
+            Object discussionValue = discussion == null
+                    ? null
+                    : discussion.getResult() instanceof Context context ? context.getValue() : discussion.getResult();
+            String discussionId = discussionValue == null ? "" : String.valueOf(discussionValue);
+            if (discussionId.isBlank()) {
+                return withheldUnjudged(memory, "its paused step names a group but no discussion");
+            }
+            LiveDiscussionRegistry registry = liveDiscussionRegistry;
+            GroupConversation live = registry == null ? null : registry.getForMember(discussionId, memory.getConversationId()).orElse(null);
+            if (live != null) {
+                if (!groupId.equals(live.getGroupId())) {
+                    return withheldUnjudged(memory, "its discussion belongs to another group");
+                }
+                return !policy.discussionReleasesCallerTokens(groupId, live.getGoverningConfig(), GroupConversationService.runtimeAgentIds(live));
+            }
+            IGroupConversationStore discussions = groupConversationStore;
+            GroupConversation stored = discussions == null ? null : discussions.read(discussionId);
+            if (stored == null || !groupId.equals(stored.getGroupId()) || stored.getMemberConversationIds() == null
+                    || !stored.getMemberConversationIds().containsValue(memory.getConversationId())) {
+                return withheldUnjudged(memory, "it is not a member conversation of a stored discussion of that group");
+            }
+            GroupConversation.GroupConversationState state = stored.getState();
+            if (state == null || state == GroupConversation.GroupConversationState.CREATED
+                    || state == GroupConversation.GroupConversationState.IN_PROGRESS
+                    || state == GroupConversation.GroupConversationState.SYNTHESIZING) {
+                return withheldUnjudged(memory, "its discussion is running, but not on this node, so who joined it is not known here");
+            }
+            return !policy.groupReleasesCallerTokens(groupId, GroupConversationService.runtimeAgentIds(stored));
+        } catch (RuntimeException | ResourceNotFoundException | ResourceStoreException e) {
+            LOGGER.warnf("Could not decide whether the resume of conversation %s carries the caller's credentials; they are withheld: %s",
+                    sanitize(memory.getConversationId()), sanitize(e.getMessage()));
+            return true;
+        }
+    }
+
+    private static boolean withheldUnjudged(IConversationMemory memory, String why) {
+        LOGGER.infof("The resume of conversation %s runs without the caller's credentials: %s.", sanitize(memory.getConversationId()), why);
+        return true;
+    }
+
+    /**
+     * Stored discussions, to establish a paused member's discussion when no leg of
+     * it runs on this node ({@link #resumeRunsWithheld}). Field-injected; null in
+     * services built by hand, where such a resume runs withheld.
+     */
+    @Inject
+    IGroupConversationStore groupConversationStore;
     private final AuditLedgerService auditLedgerService;
     private final GdprComplianceService gdprComplianceService;
     private final TenantQuotaService tenantQuotaService;
@@ -846,7 +963,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             // with no caller bound at all — so ${caller:token} and every
             // CALLER_SUPPLIED connection failed closed on turn 0 with a message
             // blaming a "scheduled run".
-            CallerIdentity startCaller = callerIdentityContext == null ? null : callerIdentityContext.captureOrCurrent();
+            CallerIdentity startCaller = callerForTurn();
             ResolutionPrincipal resolutionPrincipal = deriveResolutionPrincipal(userId, startCaller, TurnOrigin.fromContext(context),
                     TurnToolCeiling.fromContext(context));
 

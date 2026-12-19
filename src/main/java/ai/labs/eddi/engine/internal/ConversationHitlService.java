@@ -63,6 +63,7 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
@@ -1097,7 +1098,25 @@ class ConversationHitlService {
             // So the turn runs with no caller (caller-bound calls fail closed, as on
             // a scheduled turn), and the approver is bound only around the tool calls
             // they explicitly approved — see ToolLoopResumer.
-            final CallerIdentity approverIdentity = callerIdentityContext.captureOrCurrent();
+            //
+            // And no credentials at all where a turn of this conversation would have
+            // none: a resume started from inside a chain no author assembled, and a
+            // member's conversation of a group whose member turns run withheld
+            // (CallerTokenChainPolicy). The decision then still counts and the user id
+            // is kept, but neither binding carries a token, and the resumed turn runs
+            // withheld like the member turn it continues. Decided here, so the audit
+            // and the ownership check below see what the turn will carry, and decided
+            // again where the identities are bound (bindResumeIdentities): the resume
+            // waits in the conversation's queue first, and what was saved meanwhile
+            // counts. The second decision can only add withholding.
+            final CallerTokenChainPolicy chainPolicy = conversationService.callerTokenChainPolicy;
+            final CallerIdentity capturedIdentity = chainPolicy == null
+                    ? callerIdentityContext.captureOrCurrent()
+                    : chainPolicy.forNestedTurn(callerIdentityContext.captureOrCurrent());
+            final boolean resumeWithheld = CallerIdentityContext.isCredentialsWithheld() || conversationService.resumeRunsWithheld(memory);
+            final CallerIdentity approverIdentity = resumeWithheld && capturedIdentity != null
+                    ? capturedIdentity.withoutCredentials()
+                    : capturedIdentity;
             // The audit entry is written after the enqueue, while the resumed turn may
             // already run: its id is fixed now, so the turn can refer to it.
             decision.setDecisionId(HitlApprovalAudit.newDecisionId());
@@ -1433,8 +1452,8 @@ class ConversationHitlService {
                         // administrator who approved on their behalf.
                         conversationService.waitForExecutionFinishOrTimeout(loggingContext, conversationId, memory,
                                 runtime.submitCallable(withConversationPrincipal(memory,
-                                        callerIdentityContext.withIdentity(resumeCallerIdentity,
-                                                callerIdentityContext.withApprover(approvedCallsIdentity, resumeCallable))),
+                                        bindResumeIdentities(memory, resumeWithheld, resumeCallerIdentity, approvedCallsIdentity,
+                                                resumeCallable)),
                                         resumeFinished, null),
                                 () -> committedResumeState.get() != null);
                     } finally {
@@ -1613,6 +1632,31 @@ class ConversationHitlService {
         } catch (Exception e) {
             LOGGER.warnf(e, "Could not deliver the failed resume of %s", sanitize(memory.getConversationId()));
         }
+    }
+
+    /**
+     * The resumed turn with its identities bound: the turn's caller, the approver
+     * of the approved calls, and the withholding of both.
+     * <p>
+     * Whether the credentials are withheld is decided when this callable
+     * <em>runs</em> — on the thread that executes the turn, immediately before the
+     * identities are bound — and not only when the resume was queued: a member's
+     * resume in a group is judged like the member turn it continues, which decides
+     * at the start of the turn. {@code withheldWhenQueued} stays in force whatever
+     * the second decision says, so a change in between can only take credentials
+     * away.
+     */
+    private Callable<Void> bindResumeIdentities(IConversationMemory memory, boolean withheldWhenQueued, CallerIdentity turnCaller,
+                                                CallerIdentity approvedCallsCaller, Callable<Void> resumedTurn) {
+        return () -> {
+            boolean withheld = withheldWhenQueued || conversationService.resumeRunsWithheld(memory);
+            CallerIdentity caller = withheld && turnCaller != null ? turnCaller.withoutCredentials() : turnCaller;
+            CallerIdentity approver = withheld && approvedCallsCaller != null ? approvedCallsCaller.withoutCredentials() : approvedCallsCaller;
+            return callerIdentityContext.withIdentity(caller,
+                    callerIdentityContext.withApprover(approver,
+                            () -> CallerIdentityContext.withCredentialsWithheldIf(withheld, resumedTurn::call)))
+                    .call();
+        };
     }
 
     /**

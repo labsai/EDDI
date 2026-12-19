@@ -142,6 +142,14 @@ public class CallerIdentityResolver {
     @ConfigProperty(name = "eddi.caller-identity.self-release.enabled", defaultValue = "true")
     boolean selfReleaseEnabled = true;
 
+    /**
+     * Refuses the release unless an author assembled the running agent and
+     * workflow. Field-injected like the beans above, so a directly constructed
+     * instance (tests) runs without it.
+     */
+    @Inject
+    CallerTokenChainPolicy callerTokenChainPolicy;
+
     private final CallerIdentityContext callerIdentityContext;
     private final boolean enabled;
 
@@ -331,10 +339,27 @@ public class CallerIdentityResolver {
     }
 
     private String resolveToken(CallerIdentity identity, URI target) {
+        if (!identity.hasToken() && identity.credentialsWithheld()) {
+            record("withheld", REF_TOKEN);
+            throw new CallerIdentityException("This API call references ${caller:token}, but " + CallerTokenChainPolicy.WITHHELD_EXPLANATION);
+        }
         if (!identity.hasToken()) {
             record("no_token", REF_TOKEN);
             throw new CallerIdentityException(
                     "This API call references ${caller:token}, but the caller's request carried no bearer token.");
+        }
+        if (callerTokenChainPolicy != null) {
+            // Who assembled what runs around the call, before where it goes: a token
+            // the chain may not release must not go anywhere, the caller's own origin
+            // included. Checked here, the one place every release passes — httpcalls
+            // headers and MCP apiKeys alike — against the chain bound to THIS thread,
+            // so a nested agent is judged by its own agent and workflow.
+            try {
+                callerTokenChainPolicy.requireAuthorAssembled(CallerIdentityContext.currentExecutingChain());
+            } catch (CallerIdentityException refused) {
+                record("unauthored_chain", REF_TOKEN);
+                throw refused;
+            }
         }
         if (!OriginMatcher.sameOrigin(identity.origin(), target)) {
             // Not the caller's origin — but it may still be THIS process, addressed by

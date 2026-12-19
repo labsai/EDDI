@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.secrets.sanitize;
 
+import ai.labs.eddi.secrets.model.SecretReference;
+
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -212,7 +214,7 @@ public final class UriRedactor {
      * So the scheme and authority are held aside and the scan is applied only to
      * the path, where a templated credential can actually land.
      */
-    private static String redactUpToQuery(String beforeQuery, String marker) {
+    private static String redactUpToQuery(String beforeQuery, String marker, boolean keepReferences) {
         int schemeEnd = beforeQuery.indexOf("://");
         if (schemeEnd < 0) {
             // Relative or scheme-less: it is all path.
@@ -238,7 +240,7 @@ public final class UriRedactor {
         // username, and is shape-scanned as before rather than blanked, because
         // an approver reading the preview wants to see who the call runs as.
         int at = authority.lastIndexOf('@');
-        String safeAuthority = at < 0 ? authority : redactUserInfo(authority.substring(0, at), marker) + authority.substring(at);
+        String safeAuthority = at < 0 ? authority : redactUserInfo(authority.substring(0, at), marker, keepReferences) + authority.substring(at);
 
         return beforeQuery.substring(0, authorityStart) + safeAuthority + withMarker(redactBody(path), marker);
     }
@@ -247,10 +249,15 @@ public final class UriRedactor {
      * Redacts the password half of a {@code user:password} userinfo component,
      * leaving a bare username legible.
      */
-    private static String redactUserInfo(String userInfo, String marker) {
+    private static String redactUserInfo(String userInfo, String marker, boolean keepReferences) {
         int separator = userInfo.indexOf(':');
         if (separator < 0) {
             return withMarker(redactBody(userInfo), marker);
+        }
+        String password = userInfo.substring(separator + 1);
+        if (keepReferences && (isWholeReference(password) || isWholeReference(decodeQueryComponent(password)))) {
+            // An export's pointer, not a credential: see redactUriKeepingReferences.
+            return withMarker(redactBody(userInfo.substring(0, separator)), marker) + ":" + password;
         }
         return withMarker(redactBody(userInfo.substring(0, separator)), marker) + ":" + marker;
     }
@@ -290,12 +297,16 @@ public final class UriRedactor {
      * A malformed escape falls back to scanning the raw form rather than skipping
      * the check.
      */
-    private static String redactQueryValue(String name, String rawValue, String marker) {
+    private static String redactQueryValue(String name, String rawValue, String marker, boolean keepReferences) {
         String decoded = rawValue;
         try {
             decoded = URLDecoder.decode(rawValue, StandardCharsets.UTF_8);
         } catch (IllegalArgumentException malformedEscape) {
             // Keep the raw form — an unparseable escape is no reason to skip the scan.
+        }
+        if (keepReferences && isWholeReference(decoded)) {
+            // An export's pointer, not a credential: see redactUriKeepingReferences.
+            return rawValue;
         }
         String redacted = redactQueryParamValue(name, decoded);
         if (redacted.equals(decoded)) {
@@ -369,14 +380,39 @@ public final class UriRedactor {
      * "fingerprint the raw, store the redacted" resolved in exactly one place.
      */
     public static String redactUri(String uri, String marker) {
+        return redactUri(uri, marker, false);
+    }
+
+    /**
+     * {@link #redactUri(String, String)} for an exported configuration: a query
+     * value or a userinfo password that is, in full, one {@code ${vault:...}}
+     * reference is kept.
+     * <p>
+     * On the runtime path an unresolved reference is unexpected, so any value
+     * containing one is redacted. An export carries references by design, though: a
+     * correctly configured {@code ?api_key=${vault:prodKey}} or
+     * {@code https://svc:${vault:pw}@host} became {@code ${vault:REDACTED}} and the
+     * key name was lost (m08-3), while the relative form of the same URL kept it.
+     * Only a WHOLE reference is kept; anything else in the value is judged as
+     * before.
+     */
+    public static String redactUriKeepingReferences(String uri, String marker) {
+        return redactUri(uri, marker, true);
+    }
+
+    private static boolean isWholeReference(String value) {
+        return value != null && SecretReference.compiledPattern().matcher(value).matches();
+    }
+
+    private static String redactUri(String uri, String marker, boolean keepReferences) {
         if (uri == null) {
             return null;
         }
         int queryStart = uri.indexOf('?');
         if (queryStart < 0) {
-            return redactUpToQuery(uri, marker);
+            return redactUpToQuery(uri, marker, keepReferences);
         }
-        String beforeQuery = redactUpToQuery(uri.substring(0, queryStart), marker);
+        String beforeQuery = redactUpToQuery(uri.substring(0, queryStart), marker, keepReferences);
         String query = uri.substring(queryStart + 1);
         // Preserve the fragment: it is not a query parameter and splitting on '&'
         // would otherwise fold it into the last value.
@@ -400,7 +436,8 @@ public final class UriRedactor {
             }
             String name = pair.substring(0, eq);
             // Classified decoded: a server reads %61pi_key as api_key.
-            redactedQuery.append(name).append('=').append(redactQueryValue(decodeQueryComponent(name), pair.substring(eq + 1), marker));
+            redactedQuery.append(name).append('=')
+                    .append(redactQueryValue(decodeQueryComponent(name), pair.substring(eq + 1), marker, keepReferences));
         }
         return beforeQuery + "?" + redactedQuery + fragment;
     }
