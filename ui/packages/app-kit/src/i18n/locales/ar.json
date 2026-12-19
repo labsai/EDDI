@@ -354,6 +354,10 @@
     "fullscreenDescription": "محرر ملء الشاشة. اضغط Escape للإغلاق."
   },
   "secrets": {
+    "hideValue": "إخفاء القيمة",
+    "showValue": "إظهار القيمة",
+    "multiLineValue": "قيمة متعددة الأسطر",
+    "multiLineValueHint": "(يحتفظ بفواصل الأسطر، مثل مفتاح وشهادة PEM)",
     "createTitle": "إضافة Secret",
     "keyNameLabel": "اسم المفتاح",
     "keyNamePlaceholder": "مثال: apiKey, dbPassword",

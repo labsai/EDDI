@@ -49,3 +49,17 @@ Chat UI and one backend path.
   the switch to Workforce, and `WorkforceAccessGate` sends a person without it to the Manager screen
   their role is for, as the welcome chooser already did. The comment that assumed every realm user also
   holds `eddi-user` is corrected. Docs: [Workforce guide](../workforce-guide.md), for administrators.
+- **A secret's value can hold line breaks (F6).** Add Secret, Rotate and the vault picker's "Create new
+  secret" (which the S/MIME connection form opens) used an `<input type=password>`, which drops every
+  line break: a PEM signing certificate pasted there was stored as one line and the email channel
+  refused it ("holds no private key"). The new `SecretValueField` (`@eddi/app-kit`) switches to a text
+  area when the pasted text holds a line break, keeping it as pasted, and offers a "Multi-line value"
+  checkbox; hidden, the text area masks its characters where the browser can. The `secrets.hideValue` /
+  `showValue` strings moved from the Manager's locales to `@eddi/app-kit`'s, beside the two new ones.
+  Docs: [Connections](../connections.md), S/MIME signing certificate.
+- **Texts that said the opposite of what happens (F9).** The Secrets page said secrets are "shared
+  across all agents" and that access "is controlled by configuration authorship", and Add Secret said
+  agent IDs only help "track" use. Under the default `enforce` mode the list is an access control
+  ([Secrets vault](../secrets-vault.md#agent-grants-allowedagents)); all three now say so, in every
+  locale. The Discard dialog of a config editor and the workflow page offered "Discard & Leave" though
+  discarding stays on the page; it now reads Discard / Keep editing.

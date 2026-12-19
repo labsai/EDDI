@@ -346,6 +346,10 @@
     "fullscreenDescription": "全屏编辑器。按 Escape 关闭。"
   },
   "secrets": {
+    "hideValue": "隐藏值",
+    "showValue": "显示值",
+    "multiLineValue": "多行值",
+    "multiLineValueHint": "（保留换行，例如 PEM 密钥和证书）",
     "createTitle": "添加 Secret",
     "keyNameLabel": "密钥名称",
     "keyNamePlaceholder": "例如 apiKey, dbPassword",

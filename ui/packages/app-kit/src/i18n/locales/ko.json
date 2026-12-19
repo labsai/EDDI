@@ -346,6 +346,10 @@
     "fullscreenDescription": "전체 화면 편집기. Escape로 닫습니다."
   },
   "secrets": {
+    "hideValue": "값 숨기기",
+    "showValue": "값 표시",
+    "multiLineValue": "여러 줄 값",
+    "multiLineValueHint": "(줄 바꿈 유지, 예: PEM 키와 인증서)",
     "createTitle": "Secret 추가",
     "keyNameLabel": "키 이름",
     "keyNamePlaceholder": "예: apiKey, dbPassword",

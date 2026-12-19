@@ -348,6 +348,10 @@
     "fullscreenDescription": "Editor em tela cheia. Escape para fechar."
   },
   "secrets": {
+    "hideValue": "Ocultar valor",
+    "showValue": "Mostrar valor",
+    "multiLineValue": "Valor de várias linhas",
+    "multiLineValueHint": "(mantém as quebras de linha, p. ex. uma chave e um certificado PEM)",
     "createTitle": "Adicionar secret",
     "keyNameLabel": "Nome da chave",
     "keyNamePlaceholder": "ex. apiKey, dbPassword",

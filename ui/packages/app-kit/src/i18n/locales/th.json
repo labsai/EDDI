@@ -346,6 +346,10 @@
     "fullscreenDescription": "ตัวแก้ไขเต็มหน้าจอ กด Escape เพื่อปิด"
   },
   "secrets": {
+    "hideValue": "ซ่อนค่า",
+    "showValue": "แสดงค่า",
+    "multiLineValue": "ค่าหลายบรรทัด",
+    "multiLineValueHint": "(คงการขึ้นบรรทัดใหม่ เช่น คีย์และใบรับรอง PEM)",
     "createTitle": "เพิ่ม Secret",
     "keyNameLabel": "ชื่อคีย์",
     "keyNamePlaceholder": "เช่น apiKey, dbPassword",

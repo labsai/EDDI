@@ -346,6 +346,10 @@
     "fullscreenDescription": "फ़ुलस्क्रीन संपादक। बंद करने के लिए Escape दबाएं।"
   },
   "secrets": {
+    "hideValue": "मान छुपाएं",
+    "showValue": "मान दिखाएं",
+    "multiLineValue": "बहु-पंक्ति मान",
+    "multiLineValueHint": "(पंक्ति विराम बनाए रखता है, जैसे PEM कुंजी और प्रमाणपत्र)",
     "createTitle": "Secret जोड़ें",
     "keyNameLabel": "कुंजी का नाम",
     "keyNamePlaceholder": "उदा: apiKey, dbPassword",
