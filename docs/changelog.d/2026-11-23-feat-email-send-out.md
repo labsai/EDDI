@@ -8,6 +8,16 @@ and the approval hold in both stores, the conversation keeps the tool ceiling an
 review (local `feat/email-reply-review`, C4 part 2, stacked on S/MIME and held mail) was **not** merged: `git
 merge-tree` counts 39 conflicts, and send-out does not need it once the recipient's answer is not mailed back (below).
 
+### Review follow-up (2026-12-19)
+
+- `EmailSendOutService.parse` caps the body **as the approver is shown it** too: a bidi character is 3 bytes as sent and
+  8 once written out (`<U+202E>`), so a body inside the cap as sent could be clipped in the preview while the fingerprint
+  still covered all of it. Such a call is now refused before anyone is asked, for every approval client.
+- A recipient's answer conversation (`email-sendout:<integrationId>:<hash>`) is reached by the address's export and
+  erasure through the ledger row of the answer mail (`EmailThreadConversations`), and the ledger step keeps the rows
+  while it still exists. Not covered: an answer whose mail row was never linked to its conversation, and
+  `replyWindow` beyond `eddi.email.ledger-retention` (answers after the row is gone are ordinary mail).
+
 ### What changed and why
 
 **C5 restrictions kept.** A role policy's `approvalPolicy` stays `none`-only (the replay onto main keeps main's rule; the loosened C6 rule was dropped); `sendOut: true` is accepted, never for `anonymous` (refused at save, ignored at runtime).

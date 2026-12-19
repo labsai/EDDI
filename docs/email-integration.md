@@ -1264,6 +1264,14 @@ first and counting it with the day's others: of two sends racing for the last sl
   export by address reach those rows as recipient and as requester. Erasing an address removes its rows, so that day's
   send count drops by them and the address counts as new again for `approveInternal: new` — the stricter side: its next
   internal send needs an approval again.
+- **A recipient's answer** is stored as its own conversation of the sending agent, under an
+  `email-sendout:<integrationId>:<hash>` identity that names no address. Export and erasure by the recipient's address
+  reach it through the ledger row of the answer mail, and only where that conversation runs as this integration's
+  send-out identity; erasure deletes it whole, before the address's ledger rows go, and the rows stay while it still
+  exists, so a retried erasure finds it again. Export lists the address's own mails of it, nothing anyone else wrote.
+- **Reply window and retention.** A recipient's answer qualifies only while the `SENDOUT` row exists: set `replyWindow`
+  no longer than `eddi.email.ledger-retention` (default 30 days), or an answer after the row is cleaned up is an
+  ordinary mail again.
 - **No raw mail is stored.** The rendered input enters conversation memory like any user input; attachments are
   stored only with `attachments: store`, under the attachment store's retention.
 - The ledger row of a mail holds its Message-ID, the sender's address, its state and conversation — no body or

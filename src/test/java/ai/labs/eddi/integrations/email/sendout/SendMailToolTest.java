@@ -433,6 +433,18 @@ class SendMailToolTest {
         }
 
         @Test
+        @DisplayName("a body that fits as sent but passes the preview cap once its bidi characters are written out is refused")
+        void bodyWithinPreviewAfterEscaping() {
+            // Each U+202E is 3 bytes as sent and 8 once written out as <U+202E>.
+            String bidi = "\u202E";
+            String fitsEscaped = bidi.repeat(PendingToolCallBatch.PREVIEW_BODY_MAX_BYTES / 8);
+            String exceedsEscaped = bidi.repeat(PendingToolCallBatch.PREVIEW_BODY_MAX_BYTES / 8 + 1);
+
+            assertEquals(Need.APPROVAL, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", fitsEscaped)).need());
+            assertEquals(Need.REFUSED, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", exceedsEscaped)).need());
+        }
+
+        @Test
         @DisplayName("source-routed local parts are refused; bidi overrides leave the subject and are written out in the preview body")
         void addressAndBidi() throws Exception {
             for (String recipient : List.of("jane%evil.example@customer.com", "evil!jane@customer.com")) {
