@@ -77,3 +77,4 @@ a change cursor (RAG Phase F).
 - Real page sizes.
 
 - *Review round.* A stale scheduled web source no longer runs after the source was switched to sitemap (the concrete type counts for the stale-schedule check, while content retention still treats the two as one family). The shared findings of the phase F branch flow in through the merge.
+- *Deleted files after a reset.* A SharePoint listing from nothing over a library that already holds documents is no longer cut short by maxFiles: it lists the whole library in one run (the deadline and a cancel still stop it), so the run reconciles the deletions Graph does not report for a fresh enumeration. A spend write the ledger refused is carried to the next charge instead of being lost.
