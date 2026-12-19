@@ -41,6 +41,16 @@ public final class DocumentBounds {
     public static final String MAX_DEPTH_PROPERTY = "eddi.documents.sharing.max-depth";
     // --- end WP-1.2 ---
 
+    // --- WP-3.4: shareWithGroup ---
+    /**
+     * Bound on a group's {@code attachmentConfig.maxSharedPerDiscussion}; built-in
+     * 20. A group key, not one of an agent's {@code documents} block: no agent path
+     * starts with {@code attachmentConfig}.
+     */
+    public static final String MAX_SHARED_PER_DISCUSSION_PROPERTY = "eddi.documents.sharing.max-shared-per-discussion";
+    /** The designer path {@link #MAX_SHARED_PER_DISCUSSION_PROPERTY} bounds. */
+    public static final String MAX_SHARED_PER_DISCUSSION_PATH = "attachmentConfig.maxSharedPerDiscussion";
+    // --- end WP-3.4 ---
     // --- WP-2b.4: page and region rendering ---
     /** Bound on {@code images.renderDpi}; built-in 200. */
     public static final String MAX_RENDER_DPI_PROPERTY = "eddi.documents.render.max-dpi";
@@ -60,6 +70,9 @@ public final class DocumentBounds {
             Map.entry("sharing.maxFilesPerShare", MAX_FILES_PER_SHARE_PROPERTY),
             Map.entry("sharing.maxSharesPerTurn", MAX_SHARES_PER_TURN_PROPERTY), Map.entry("sharing.maxDepth", MAX_DEPTH_PROPERTY),
             // --- end WP-1.2 ---
+            // --- WP-3.4: shareWithGroup ---
+            Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, MAX_SHARED_PER_DISCUSSION_PROPERTY),
+            // --- end WP-3.4 ---
             // --- WP-2b.4: page and region rendering ---
             Map.entry("images.renderDpi", MAX_RENDER_DPI_PROPERTY),
             // --- end WP-2b.4 ---
@@ -77,6 +90,9 @@ public final class DocumentBounds {
             // --- WP-1.2: converseWithAgent(…, attachments) ---
             Map.entry("sharing.maxFilesPerShare", "5"), Map.entry("sharing.maxSharesPerTurn", "10"), Map.entry("sharing.maxDepth", "3"),
             // --- end WP-1.2 ---
+            // --- WP-3.4: shareWithGroup ---
+            Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, "20"),
+            // --- end WP-3.4 ---
             // --- WP-2b.4: page and region rendering ---
             Map.entry("images.renderDpi", "200"),
             // --- end WP-2b.4 ---
@@ -168,6 +184,9 @@ public final class DocumentBounds {
             case MAX_SHARES_PER_TURN_PROPERTY -> config.getOptionalValue(MAX_SHARES_PER_TURN_PROPERTY, String.class);
             case MAX_DEPTH_PROPERTY -> config.getOptionalValue(MAX_DEPTH_PROPERTY, String.class);
             // --- end WP-1.2 ---
+            // --- WP-3.4 ---
+            case MAX_SHARED_PER_DISCUSSION_PROPERTY -> config.getOptionalValue(MAX_SHARED_PER_DISCUSSION_PROPERTY, String.class);
+            // --- end WP-3.4 ---
             // --- WP-2b.4 ---
             case MAX_RENDER_DPI_PROPERTY -> config.getOptionalValue(MAX_RENDER_DPI_PROPERTY, String.class);
             // --- end WP-2b.4 ---

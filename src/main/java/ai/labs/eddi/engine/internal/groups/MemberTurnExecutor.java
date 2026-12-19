@@ -46,9 +46,11 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -507,7 +509,10 @@ public class MemberTurnExecutor {
         // Later phases rely on extraction-in-history and the readAttachment tool.
         // A task turn with file parts (WP 3.1) is given exactly those parts — on any
         // turn, first or not — and not the discussion-wide set.
-        int undelivered = injectAttachments(gc, privateConvId, context, firstMemberTurn, taskAttachments);
+        // Shared files are marked delivered only once the member conversation accepted
+        // the turn.
+        List<AttachmentSelector> pendingMarks = new ArrayList<>();
+        int undelivered = injectAttachments(gc, privateConvId, context, firstMemberTurn, taskAttachments, pendingMarks);
         if (undelivered > 0) {
             // A task selects its parts on purpose: running it on a subset would
             // answer as if it had read all of them. Fail the turn instead.
@@ -554,6 +559,9 @@ public class MemberTurnExecutor {
 
                 Consumer<String> toolObserver = listener == null ? null : tool -> announceToolCall(member, tool, listener, cancellation);
                 ConversationResponseHandler memberHandler = snapshot -> {
+                    // The turn was processed (not merely queued, and not skipped): only now
+                    // are the shared files it was given delivered.
+                    commitShareMarks(gc, convId, pendingMarks);
                     if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
                         memberPaused[0] = true;
                         pausedSnapshot[0] = snapshot;
@@ -760,7 +768,8 @@ public class MemberTurnExecutor {
                         // ended one's total under the same key.
                         GroupCostLedger.retireConversation(gc, convKey, endedConvId);
                         privateConvId = startMemberConversation(gc, member, convKey);
-                        if (injectAttachments(gc, privateConvId, context, true, taskAttachments) > 0) {
+                        pendingMarks.clear();
+                        if (injectAttachments(gc, privateConvId, context, true, taskAttachments, pendingMarks) > 0) {
                             return handleAgentFailure(member, phaseIdx, phase, protocol, new IllegalStateException(REASON_PARTS_UNDELIVERED),
                                     REASON_PARTS_UNDELIVERED, targetAgentId);
                         }
@@ -787,18 +796,63 @@ public class MemberTurnExecutor {
 
     /**
      * Grants and injects what this turn is given: a task's file parts when it has
-     * any, else the discussion's attachments on the member's first turn.
+     * any, else the discussion's attachments on the member's first turn, else the
+     * files other members shared with the discussion since this member's last turn
+     * (WP 3.4). A task turn with parts is given only those; shared files wait for
+     * the member's next other turn. Shared files never fail a turn.
      *
      * @return how many of a task's selected parts were not delivered
      */
     private int injectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context, boolean firstMemberTurn,
-                                  List<AttachmentSelector> taskAttachments) {
+                                  List<AttachmentSelector> taskAttachments, List<AttachmentSelector> pendingMarks) {
         if (!taskAttachments.isEmpty()) {
             return groupConversationService.grantAndInjectAttachments(gc, memberConvId, context, taskAttachments);
         } else if (firstMemberTurn) {
+            // The first turn is given every discussion file, the shared ones included:
+            // those shared so far are marked delivered (snapshot taken before the inject).
+            List<AttachmentSelector> sharedSoFar = GroupAttachmentBinder.memberShareSnapshot(gc);
+            Map<String, Context> beforeInjection = new LinkedHashMap<>(context);
             groupConversationService.grantAndInjectAttachments(gc, memberConvId, context);
+            // Only those this injection wrote (an entry left from an earlier attempt keeps
+            // its
+            // old Context object): a file whose grant failed is skipped by the binder and
+            // stays owed to this member. Intake counts every attachment_* entry, URL and
+            // inline ones and duplicates included, against max-per-turn, in this order, and
+            // drops the rest: only the storage references within that count are delivered.
+            int cap = groupConversationService != null ? groupConversationService.attachmentsMaxPerTurn() : 0;
+            Set<String> acceptedRefs = new LinkedHashSet<>();
+            int counted = 0;
+            for (Map.Entry<String, Context> entry : context.entrySet()) {
+                if (!entry.getKey().startsWith("attachment_")) {
+                    continue;
+                }
+                if (cap > 0 && counted >= cap) {
+                    break;
+                }
+                counted++;
+                Context c = entry.getValue();
+                if (c != null && c != beforeInjection.get(entry.getKey()) && c.getValue() instanceof Map<?, ?> m
+                        && m.get("storageRef") instanceof String ref) {
+                    acceptedRefs.add(ref);
+                }
+            }
+            pendingMarks.addAll(sharedSoFar.stream().filter(s -> s != null && acceptedRefs.contains(s.storageRef())).toList());
+        } else if (groupConversationService != null) {
+            groupConversationService.deliverMemberShares(gc, memberConvId, context, pendingMarks);
         }
         return 0;
+    }
+
+    private static void commitShareMarks(GroupConversation gc, String memberConvId, List<AttachmentSelector> pendingMarks) {
+        List<AttachmentSelector> marks;
+        synchronized (pendingMarks) {
+            if (pendingMarks.isEmpty()) {
+                return;
+            }
+            marks = List.copyOf(pendingMarks);
+            pendingMarks.clear();
+        }
+        GroupAttachmentBinder.markMemberSharesDelivered(gc, memberConvId, marks);
     }
 
     /**

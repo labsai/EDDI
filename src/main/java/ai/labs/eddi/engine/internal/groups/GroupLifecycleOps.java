@@ -619,6 +619,22 @@ public class GroupLifecycleOps {
                 }
                 throw e;
             }
+            // A document written by a newer version is refused, as a resume refuses it:
+            // this
+            // round's write would drop the fields this version does not know. The CAS above
+            // is handed back, so the discussion stays COMPLETED and a newer node can go on.
+            try {
+                gc = GroupConversationSchemaMigrations.prepareForResume(gc);
+            } catch (GroupDiscussionException e) {
+                try {
+                    conversationStore.compareAndSetState(groupConversationId, GroupConversationState.IN_PROGRESS,
+                            GroupConversationState.COMPLETED);
+                } catch (Exception recoveryEx) {
+                    LOGGER.warnf("Failed to restore COMPLETED state after a schema refusal for %s: %s",
+                            LogSanitizer.sanitize(groupConversationId), recoveryEx.getMessage());
+                }
+                throw e;
+            }
             // A continuation from a tainted turn taints the discussion for good (email
             // plan v3 §5.3); every member turn of this round reads it from gc.
             gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));

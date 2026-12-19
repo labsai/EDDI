@@ -1305,6 +1305,18 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
+    void continueDiscussion_ofADocumentFromANewerVersion_isRefusedAndHandedBackAsCompleted() throws Exception {
+        var stored = completedGc();
+        stored.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION + 1);
+        var ops = continueOps(stored, new AtomicInteger(), new AtomicReference<String>());
+        when(conversationStore.read("gc-1")).thenReturn(stored);
+
+        assertThrows(GroupDiscussionException.class, () -> ops.continueDiscussion("gc-1", "round three?", null));
+
+        verify(conversationStore).compareAndSetState("gc-1", GroupConversationState.IN_PROGRESS, GroupConversationState.COMPLETED);
+    }
+
+    @Test
     void continueDiscussion_ofADocumentStoredWithStalePauseState_resetsItBeforeTheRoundRuns() throws Exception {
         // A COMPLETED document written before failConversation cleared these.
         var stored = completedGc();
