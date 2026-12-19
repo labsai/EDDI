@@ -53,8 +53,9 @@ class OrgEntryPointBindingTest {
     private static final Pattern SCHEDULED = Pattern.compile("(?m)^\\s+@(io\\.quarkus\\.scheduler\\.)?Scheduled\\b");
     /** A {@code StartupEvent} observer's parameter list, up to its body's brace. */
     private static final Pattern STARTUP_OBSERVER = Pattern
-            .compile("@Observes(\\([^)]*\\))?\\s*(@Priority\\((?:[^()]|\\([^()]*\\))*\\)\\s*)?(final\\s+)?(\\w+\\.)*StartupEvent\\s+\\w+\\)"
-                    + "(\\s*throws[^{]*)?\\s*\\{");
+            .compile(
+                    "@Observes(\\([^)]*\\))?\\s*(@Priority\\((?:[^()]|\\([^()]*\\))*\\)\\s*)?(final\\s+)?(\\w+\\.)*StartupEvent\\s+\\w+(\\s*,(?:[^()]|\\([^()]*\\))*)?\\)"
+                            + "(\\s*throws[^{]*)?\\s*\\{");
     /**
      * The brace that opens a method body ends its line; one in "${config}" does
      * not.
@@ -233,6 +234,13 @@ class OrgEntryPointBindingTest {
 
     private static final String HEAD = "package x;\n\nimport a.B;\n\n";
 
+    @Test
+    void theStartupObserverScanMatchesSingleAndMultiParameterObservers() {
+        assertTrue(STARTUP_OBSERVER.matcher("void on(@Observes StartupEvent event) {").find());
+        assertTrue(STARTUP_OBSERVER.matcher("void on(@Observes @Priority(10) StartupEvent event, Instance<Foo> foos) {").find());
+        assertTrue(STARTUP_OBSERVER.matcher("void on(@Observes StartupEvent event, @Named(\"x\") Foo foo, Bar bar) throws Exception {").find());
+        assertTrue(!STARTUP_OBSERVER.matcher("void on(@Observes ShutdownEvent event) {").find());
+    }
     @Test
     void aMethodLevelLookAlikeDoesNotClassifyAClass() {
         Source methodOnly = new Source("RestFoo", HEAD + "@Path(\"/foo\")\npublic class RestFoo implements IRestFoo {\n\n@OrgBound\n"
