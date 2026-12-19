@@ -37,6 +37,8 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -521,6 +523,57 @@ class GoogleDriveChangeFeedPipelineTest {
         IngestionReport third = run();
 
         assertTrue(live("s2"), "the folder is listed again and the deletion replaced: " + third);
+    }
+
+    @Test
+    @DisplayName("a file edited on the page that then moves its folder out of the scope leaves with the folder")
+    void editedFileLeavesWithItsMovedFolder() {
+        backfill();
+        assertTrue(live("s2"));
+        // The edit comes first on the page, so the file is buffered with the chain it
+        // had.
+        drive.edit("s2", "An archived offer, corrected.").move("fArchive", "fHR");
+
+        IngestionReport second = run();
+
+        assertFalse(live("s2"), "its folder left the scope, so it did: " + second);
+        assertTrue(live("s1"), "its sibling in Sales stays");
+    }
+
+    @Test
+    @DisplayName("a live folder whose place cannot be read keeps its documents and owes a listing")
+    void unreadableFolderKeepsItsDocuments() {
+        // The listing that follows tombstones only after three misses, so a document it
+        // cannot
+        // reach is not removed by it either: what is asserted below is the feed's own
+        // restraint.
+        source.getSettings().setTombstoneAfterMissedRuns(3);
+        backfill();
+        drive.folder("fGone", "Gone", DRIVE);
+        drive.move("fArchive", "fGone").delete("fGone");
+
+        IngestionReport second = run();
+
+        assertFalse(lastRun().changeFeed().equals("APPLIED"), "a listing settles it, not the feed alone: " + lastRun());
+        assertFalse(stateStore.lookup(key(), "s2").orElseThrow().deletionPending(),
+                "nothing was concluded about the document: " + second);
+        assertTrue(live("s2"), "the vectors are not removed on a guess: " + second);
+    }
+
+    @Test
+    @DisplayName("a deletion whose removal throws leaves the indexed version cleared, so a returning file is embedded again")
+    void failedRemovalKeepsTheVersionCleared() {
+        backfill();
+        assertNotNull(stateStore.lookup(key(), "s1").orElseThrow().contentHash());
+        embeddingStore.withFailingRemoval();
+        drive.trash("s1");
+
+        run();
+
+        var after = stateStore.lookup(key(), "s1").orElseThrow();
+        assertNull(after.contentHash(), "the delete may have reached the store: " + after);
+        assertTrue(live("s1"), "the vectors are still there");
+        assertTrue(after.deletionPending(), "the deletion stays queued for a retry");
     }
 
     @Test
