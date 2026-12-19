@@ -33,3 +33,32 @@ A document saved to a user's personal library now has a lifecycle: it expires, a
 - **Open point from WP-5a.3, still open on `main`:** a removed-then-restored card loses its taint. Removing a document deletes its card (`DocumentCardWriter.remove`), and `DocumentLibraryService.restore` writes it again with only the restoring request's taint — the library entry records no origin. #1700's "the stores keep a card's stored taint" combines with a card that still exists, so it does not cover this path. Not changed here.
 - **Team retention** (`retentionDays` of a team library, PR #1709, not on `main` yet) is not read by the reaper; the reaper applies each document's own retention or the deployment's.
 - **Operator / Manager:** the operator text (retention, grace period, `library.retentionDays`, `allow-unlimited`, the reaper schedule) and `live-keys.ts` (`library.retentionDays`) are WP-5a.6's; neither is changed here.
+
+## fix(documents): pre-release live-test findings F1–F7 on the personal library, A2A files, attachments and document indexes (2026-12-19)
+
+**Repo:** EDDI (`feat/doc-library-retention-gdpr`, PR into `main`), on top of WP-5a.4 above. A pre-release live test (rt681, origin/main 9c3f54b4f7) found the personal library's erasure gap to be a release blocker; the maintainer asked for it and the related findings in this branch. Each finding was replayed on **MongoDB and PostgreSQL**, with OIDC on, against the `rt681` image (before) and an image built from this branch (after); the replay script and its JSON output are kept with the test harness.
+
+| Finding | Before (rt681, both databases) | After (this branch, both databases) |
+|---|---|---|
+| **F1** blocker: erasure and export miss the library | `DELETE /admin/gdpr/{user}` → `200 complete:true`, 2 library rows left per user and both still listed; MCP `delete_user_data` the same; export has no library section | REST and MCP erasure → `complete:true`, `libraryDocuments: 2`; 0 rows of the user left (soft-removed one included), 0 orphan chunks or grants, listing empty; export lists `libraryDocuments` |
+| **F2** no reaper; removed documents count forever | no `document-library-reaper` schedule; after a removal `409 LIBRARY_FULL "… Remove a document first."` stays | schedule present; with `removal-grace-days=0` a fire purges the removed document and the next save is `201`; `LIBRARY_FULL` now says a removed document counts until it is purged |
+| **F3** A2A files reach the caller's library | A2A turn offers the library tools; `saveToLibrary` saves the peer's file (library holds it) | no library tool on the A2A turn, library empty; `POST /documentlibrary/documents` with the A2A conversation's file → `409 A2A_CONVERSATION` |
+| **F5** a removed document is still read through grants | `GET /conversations/{c}/attachments/{ref}` → `200`; a turn forwards it to the model | `404`; the model is not sent the file; a restore gives the access back (contract case) |
+| **F6** `listAttachments` shows `ref=<storageRef>` | `1. a.pdf [application/pdf, 2365 bytes] ref=…` | `1. a.pdf [application/pdf, 2365 bytes]` |
+| **F7** `/ingest` writes into a document index | `202 pending` → completed | `400`, the reason named, nothing ingested |
+
+- **F1, F2** are closed by the WP-5a.4 participants and reaper above; the fix commits add only the `LIBRARY_FULL` wording and the quota sentence in [`document-handover.md`](../document-handover.md).
+- **F3 — the peer mark.** A conversation an A2A message starts (start context `a2aPeer`) or continues (every A2A turn carries `a2aTaskId`) is marked `a2aPeer`: sticky, stored on the conversation (both stores serialize the snapshot, round-trip proven live on both). `LibraryIdentity.verifiedUser` returns no library user for it, so no library tool is assembled and a conversation A2A starts recalls no card; the REST save refuses its files. The provenance stays `VERIFIED`: it also decides per-user credentials, egress and approvals, which A2A keeps. New `A2AConversations`; [`a2a-protocol.md`](../a2a-protocol.md) says how the promise is kept.
+- **F5.** `mayRead` in both stores refuses a soft-removed library root, and so its views, to every grantee (`404`, not "access denied"); the grant rows stay. The PostgreSQL lineage query now selects the root's `removed_at`.
+- **F6.** `ReadAttachmentTool` lists name, type and size; a shared name is addressed by its number, as `readAttachment`'s description now says.
+- **F7.** `RestRagIngestion.ingestDocument` refuses a document index after reading the configuration ([`rag.md`](../rag.md)).
+- **F4** (documentSplit cost refusal surfaces as HTTP 500) is not in this branch.
+
+### Not verified / open
+
+- **F3 window:** an A2A message continuing a conversation that was not a peer conversation stores its files a moment before its turn marks the conversation; a REST save of exactly that file in between is not refused. A conversation A2A starts is marked before any file is stored. Cards already recalled into a REST-started conversation that A2A later continues stay in its properties.
+- **F2 live:** retention expiry (`expired`) was proven by the store contract on both databases, not live; the live run used `removal-grace-days=0` and a manual fire of the reaper.
+- **F1 live:** the replay had no derived MANIFEST view; views are covered by the contract on both databases.
+- Several docs still say `listAttachments` does not number its files ([`attachments-guide.md`](../attachments-guide.md), [`langchain.md`](../langchain.md)); it has numbered them since the listing change, and that wording is not changed here.
+- **Tests:** unit and guard classes 1,884 run / 0 failed (surefire reports); `GridFsAttachmentStoreIT` 177 and `PostgresAttachmentStoreIT` 170 on Docker, 0 failed (one Mongo quota-concurrency repetition timed out under machine load and passed on the automatic rerun). Mutation-checked: the peer check in `LibraryIdentity`, the per-turn mark in `ConversationService`, the A2A start context, the REST `A2A_CONVERSATION` refusal, the removed-document `expiresAt`, the listing without `ref=` and the document-index refusal — each broken guard fails its own test.
+- **Operator / Manager:** the operator text is not changed here; `409 A2A_CONVERSATION`, the `/ingest` refusal on a document index and the purge-aware `LIBRARY_FULL` text are for WP-5a.6 to teach it.
