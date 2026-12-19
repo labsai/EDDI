@@ -124,10 +124,15 @@ class HandoffConfigValidatorTest {
         var verdictOnly = new DecisionRule("desk", List.of("VERDICT"), true, "s", null, null, 3);
         String msg = message(() -> HandoffConfigValidator.validate(group(withRules(targets, verdictOnly))));
         assertTrue(msg.contains("onDecision[0].topN") && msg.contains("VOTE"), msg);
+        var sameText = new DecisionRule("desk", List.of("VOTE"), true, "Research {decision.winner}", "{decision.outcome}", null, 3);
+        msg = message(() -> HandoffConfigValidator.validate(group(withRules(targets, sameText))));
+        assertTrue(msg.contains("onDecision[0].topN") && msg.contains("{decision.candidate}"), msg);
         for (int ok : new int[]{1, 5, 10}) {
-            var rule = new DecisionRule("desk", List.of("VOTE", "VERDICT"), true, "s", null, null, ok);
+            var rule = new DecisionRule("desk", List.of("VOTE", "VERDICT"), true, "s {decision.candidate}", null, null, ok);
             assertDoesNotThrow(() -> HandoffConfigValidator.validate(group(withRules(targets, rule))));
         }
+        var inDescription = new DecisionRule("desk", List.of("VOTE"), true, "Research", "{decision.candidate}", null, 2);
+        assertDoesNotThrow(() -> HandoffConfigValidator.validate(group(withRules(targets, inDescription))));
     }
 
     @Test

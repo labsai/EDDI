@@ -23,6 +23,8 @@ import ai.labs.eddi.configs.groups.model.HandoffPolicies.GroupHandoffConfig;
 import ai.labs.eddi.configs.groups.model.HandoffPolicies.HandoffTarget;
 import ai.labs.eddi.configs.groups.model.HandoffPolicies.IntakeMode;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.internal.groups.VoteTallyEngine;
@@ -363,10 +365,10 @@ class DecisionHandoffsTest {
     }
 
     @Test
-    void theRankingSurvivesAJsonRoundTripOfTheDecision() throws Exception {
-        var mapper = new ObjectMapper().findAndRegisterModules();
+    void theRankingSurvivesTheProductionSerializerRoundTripOfTheDiscussion() throws Exception {
+        var json = new JsonSerialization(SerializationCustomizer.configureObjectMapper(new ObjectMapper(), false));
         DecisionRecord original = realVote();
-        DecisionRecord reloaded = mapper.readValue(mapper.writeValueAsString(original), DecisionRecord.class);
+        DecisionRecord reloaded = json.deserialize(json.serialize(discussion(original)), GroupConversation.class).getDecision();
         assertEquals(DecisionHandoffs.rankedCandidates(original, 5), DecisionHandoffs.rankedCandidates(reloaded, 5));
         assertEquals("Hooli", DecisionHandoffs.rankedCandidates(reloaded, 5).get(3).name());
     }
@@ -423,8 +425,32 @@ class DecisionHandoffsTest {
         var rule = new DecisionRule("desk", List.of("VOTE", "VERDICT"), true, "#{decision.rank} {decision.candidate} [{decision.votes}]", null,
                 null, 5);
         var verdict = new DecisionRecord(DecisionType.VERDICT, "o", "Pro", Map.of("Pro", 8, "Con", 6), List.of(), "debate-judgment", "J", null);
-        decisionHandoffs.afterCompleted(discussion(verdict), configWith(rule), listener);
+        var gc = discussion(verdict);
+        decisionHandoffs.afterCompleted(gc, configWith(rule), listener);
         assertEquals(List.of("#1 Pro []"), subjects());
+        assertEquals("decision:gc-1:" + gc.getRound() + ":0",
+                workspaces.readOrCreate(TARGET).getHandoffs().getOrigins().values().iterator().next().dedupeKey(),
+                "a non-VOTE decision files under the same key it would without topN");
+    }
+
+    @Test
+    void aWinnerlessNonVoteDecisionUnderARankedRuleStillFilesItsOneTask() throws Exception {
+        var rule = new DecisionRule("desk", List.of("VOTE", "AGREEMENT"), false, "Agreed: {decision.outcome}", null, null,
+                5);
+        var agreement = new DecisionRecord(DecisionType.AGREEMENT, "split the territory", null, null, List.of(), "negotiation", "N", null);
+        decisionHandoffs.afterCompleted(discussion(agreement), configWith(rule), listener);
+        assertEquals(List.of("Agreed: split the territory"), subjects(), "exactly what the rule files without topN");
+    }
+
+    @Test
+    void aTieForFirstPlaceUnderNoDecisionFilesNothing() throws Exception {
+        var config = new VoteConfig(VoteMethod.APPROVAL, OptionsSource.EXPLICIT, ACCOUNTS, 0.5, Map.of(), false, TiePolicy.NO_DECISION);
+        var ballots = List.of(approval("a1", "Acme", "Globex", "Initech"), approval("a2", "Acme", "Globex"), approval("a3", "Hooli"));
+        DecisionRecord tie = VoteTallyEngine.tally(ballots, 3, ACCOUNTS, config, "Vote").decision();
+        assertEquals(DecisionType.NONE, tie.type(), "fixture: Acme and Globex tie for first");
+        decisionHandoffs.afterCompleted(discussion(tie), configWith(ranked(5)), listener);
+        assertEquals(0, backlogSize(), "a NONE decision matches no rule; a moderator or human tie-break makes it a VOTE");
+        assertTrue(events.isEmpty());
     }
 
     @Test

@@ -1165,7 +1165,7 @@
       "problemRole": "Indiquez le rôle autorisé à transférer.",
       "problemRuleSubject": "Règle de décision {{n}} : le sujet est obligatoire.",
       "problemRuleTarget": "Règle de décision {{n}} : choisissez l'une des équipes listées ci-dessus.",
-      "problemRuleTopN": "Règle de décision {{n}} : le transfert classé exige VOTE parmi les types de décision et un nombre de 1 à 10.",
+      "problemRuleTopN": "Règle de décision {{n}} : le transfert classé exige VOTE parmi les types de décision, un nombre de 1 à 10 et {decision.candidate} dans l'objet ou la description.",
       "problemRuleTypes": "Règle de décision {{n}} : choisissez au moins un type de décision.",
       "problemSource": "La source acceptée {{n}} doit être agent:<id> ou group:<id> (identifiant exact, sans joker).",
       "problemSourceTwice": "La source acceptée {{n}} est listée deux fois.",

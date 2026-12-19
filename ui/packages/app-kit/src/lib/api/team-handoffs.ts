@@ -235,7 +235,9 @@ export function handoffProblems(config: GroupHandoffConfig | null | undefined): 
     if (!rule.subjectTemplate.trim()) problems.push({ code: "ruleSubject", n });
     if (
       rule.topN != null &&
-      (!Number.isInteger(rule.topN) || rule.topN < 1 || rule.topN > HANDOFF_MAX_TOP_N || !rule.decisionTypes.includes("VOTE"))
+      (!Number.isInteger(rule.topN) || rule.topN < 1 || rule.topN > HANDOFF_MAX_TOP_N ||
+        !rule.decisionTypes.includes("VOTE") ||
+        !`${rule.subjectTemplate} ${rule.descriptionTemplate ?? ""}`.includes("{decision.candidate}"))
     ) {
       problems.push({ code: "ruleTopN", n });
     }

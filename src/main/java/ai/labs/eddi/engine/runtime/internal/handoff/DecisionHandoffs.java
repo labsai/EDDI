@@ -59,7 +59,11 @@ import java.util.regex.Pattern;
  * {@link TeamHandoffService#file} on its own, so the receiving team's consent,
  * day caps, inbox and admission apply per task; the first refusal that would
  * refuse every later candidate as well (a day cap, a full inbox, ...) stops the
- * rule, so the top ranks get the remaining slots.
+ * rule, so the top ranks get the remaining slots. A tie for first place under
+ * {@code tiePolicy: NO_DECISION} is a {@code NONE} decision, which no rule
+ * matches, so it files nothing; a moderator or human tie-break turns it into a
+ * VOTE with a winner. Any non-VOTE decision a ranked rule matches files the
+ * single task it would file without {@code topN}.
  * <p>
  * <b>Decision data is data.</b> Templates are a closed set of
  * {@code {decision.*}} placeholders substituted in one pass; the substituted
@@ -145,7 +149,9 @@ public class DecisionHandoffs {
         // Not a principal: joined with the separator so ReservedPrincipalsTest does not
         // read "decision:" as one.
         String dedupeKey = String.join(":", "decision", gc.getId(), String.valueOf(gc.getRound()), String.valueOf(index));
-        if (rule.topN() == null) {
+        // Only a VOTE is ranked: any other decision a ranked rule matches files exactly
+        // what it would without topN, under the same key.
+        if (rule.topN() == null || decision.type() != DecisionType.VOTE) {
             fileCandidate(gc, handoff, rule, target, decision, winnerCandidate(decision), dedupeKey, listener);
             return;
         }

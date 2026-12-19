@@ -143,11 +143,13 @@ describe("handoffProblems", () => {
   it("bounds topN to 1-10 and requires VOTE for it, mirroring the backend", () => {
     const rule = (topN: number, types: ("VOTE" | "VERDICT")[] = ["VOTE"]) => ({
       targets: [{ alias: "desk", groupId: "g" }],
-      onDecision: [{ target: "desk", decisionTypes: types, subjectTemplate: "s", topN }],
+      onDecision: [{ target: "desk", decisionTypes: types, subjectTemplate: "Research {decision.candidate}", topN }],
     });
     for (const ok of [1, 5, 10]) expect(handoffProblems(rule(ok))).toEqual([]);
     for (const bad of [0, 11, 2.5]) expect(handoffProblems(rule(bad)).map((p) => p.code)).toEqual(["ruleTopN"]);
     expect(handoffProblems(rule(3, ["VERDICT"])).map((p) => p.code)).toEqual(["ruleTopN"]);
+    const sameText = { targets: [{ alias: "desk", groupId: "g" }], onDecision: [{ target: "desk", decisionTypes: ["VOTE" as const], subjectTemplate: "Research {decision.winner}", topN: 3 }] };
+    expect(handoffProblems(sameText).map((p) => p.code)).toEqual(["ruleTopN"]);
   });
 
   it("does not check that a target group exists (an imported agent may name one this instance lacks)", () => {

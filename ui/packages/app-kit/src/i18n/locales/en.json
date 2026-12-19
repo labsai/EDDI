@@ -1156,7 +1156,7 @@
       "problemRole": "Name the role that may hand off.",
       "problemRuleSubject": "Decision rule {{n}}: the subject is required.",
       "problemRuleTarget": "Decision rule {{n}}: pick one of the teams listed above.",
-      "problemRuleTopN": "Decision rule {{n}}: ranked handoff needs VOTE among the decision types and a number from 1 to 10.",
+      "problemRuleTopN": "Decision rule {{n}}: ranked handoff needs VOTE among the decision types, a number from 1 to 10, and {decision.candidate} in the subject or description.",
       "problemRuleTypes": "Decision rule {{n}}: pick at least one decision type.",
       "problemSource": "Accepted source {{n}} must be agent:<id> or group:<id> (an exact id, no wildcard).",
       "problemSourceTwice": "Accepted source {{n}} is listed twice.",

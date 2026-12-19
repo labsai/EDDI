@@ -30,6 +30,12 @@ import java.util.Set;
  */
 public final class HandoffConfigValidator {
 
+    /**
+     * The placeholder a ranked ({@code topN}) rule must use to tell its tasks
+     * apart.
+     */
+    static final String CANDIDATE_PLACEHOLDER = "{decision.candidate}";
+
     private HandoffConfigValidator() {
     }
 
@@ -132,6 +138,15 @@ public final class HandoffConfigValidator {
         if (!rule.decisionTypes().contains(DecisionType.VOTE.name())) {
             throw new IllegalArgumentException(at + ".topN ranks the options of a VOTE, but decisionTypes does not include VOTE");
         }
+        if (!mentionsCandidate(rule.subjectTemplate()) && !mentionsCandidate(rule.descriptionTemplate())) {
+            // Without it every ranked task would carry the same text.
+            throw new IllegalArgumentException(at + ".topN files one task per option, but neither subjectTemplate nor descriptionTemplate uses "
+                    + CANDIDATE_PLACEHOLDER + ", so every task would read the same");
+        }
+    }
+
+    private static boolean mentionsCandidate(String template) {
+        return template != null && template.contains(CANDIDATE_PLACEHOLDER);
     }
 
     private static boolean isDecisionType(String type) {
