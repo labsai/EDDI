@@ -26,6 +26,7 @@ import org.jboss.logging.Logger;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.net.URI;
@@ -846,6 +847,11 @@ public class RestWorkflowStore implements IRestWorkflowStore {
                 createDocumentDescriptorForDuplicate(documentDescriptorStore, resourceAccessGuard, oldResourceId.getId(), oldResourceId.getVersion(),
                         newResourceLocation);
             }
+        } catch (WebApplicationException refused) {
+            // A store's own answer (a 403 from CallerTokenAuthorPolicy for a caller-token
+            // configuration, a 404) keeps its status: wrapped, a deep copy the caller
+            // may not make answered 500 where the shallow copy answered 403.
+            throw refused;
         } catch (Exception e) {
             throw new ServiceException(e.getLocalizedMessage(), e);
         }

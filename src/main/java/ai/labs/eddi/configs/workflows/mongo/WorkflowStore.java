@@ -23,6 +23,7 @@ import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.RuntimeUtilities;
 
@@ -74,6 +75,14 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
      */
     private final Provider<IResourceClientLibrary> resourceClientLibrary;
 
+    /**
+     * Who may write a workflow that runs {@code ${caller:token}}, and the mark
+     * every version gets. Field-injected so the constructor keeps its shape; null
+     * in stores built by hand in tests.
+     */
+    @Inject
+    CallerTokenChainPolicy callerTokenChainPolicy;
+
     @Inject
     public WorkflowStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder, IDocumentDescriptorStore documentDescriptorStore,
             Provider<IResourceClientLibrary> resourceClientLibrary) {
@@ -101,6 +110,7 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
         WorkflowConfigSaveValidator.validate(workflowConfiguration);
         trimReferenceUris(workflowConfiguration);
         refuseDocumentIndexSteps(workflowConfiguration);
+        applyCallerTokenChainPolicy(null, workflowConfiguration);
         return super.create(workflowConfiguration);
     }
 
@@ -179,7 +189,34 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
         WorkflowConfigSaveValidator.validate(workflowConfiguration);
         trimReferenceUris(workflowConfiguration);
         refuseDocumentIndexSteps(workflowConfiguration);
+        // Only the current version can be updated (the historized store refuses any
+        // other), so this is the version the new one replaces.
+        applyCallerTokenChainPolicy(callerTokenChainPolicy == null ? null : read(id, version), workflowConfiguration);
         return super.update(id, version, workflowConfiguration);
+    }
+
+    /**
+     * Who wrote this version decides whether it may release {@code ${caller:token}}
+     * ({@link CallerTokenChainPolicy}). Here, below every path that writes a
+     * workflow, so none of them can skip it: refuse a non-author's workflow that
+     * runs a caller-token configuration, then stamp {@code callerTokenAuthor} from
+     * the writer — never from the body — except that a version the agent cascade
+     * writes, in which only reference versions moved, carries {@code previous}'s
+     * mark forward and never a higher one
+     * ({@link CallerTokenChainPolicy#workflowMark}). Without the policy (a store
+     * built by hand in a test) the mark is false, which only ever withholds a
+     * token.
+     *
+     * @param previous
+     *            the version being replaced; {@code null} for a create
+     */
+    private void applyCallerTokenChainPolicy(WorkflowConfiguration previous, WorkflowConfiguration workflowConfiguration) {
+        if (callerTokenChainPolicy == null) {
+            workflowConfiguration.setCallerTokenAuthor(Boolean.FALSE);
+            return;
+        }
+        callerTokenChainPolicy.requireMayAssembleWorkflow(workflowConfiguration);
+        workflowConfiguration.setCallerTokenAuthor(callerTokenChainPolicy.workflowMark(previous));
     }
 
     @Override

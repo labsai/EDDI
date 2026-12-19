@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -161,6 +162,17 @@ public class LoopbackCallerAuthFilter implements ClientRequestFilter {
     private String currentToken() {
         try {
             CallerIdentity bound = callerIdentityContext.current();
+            if ((bound != null && bound.credentialsWithheld()) || CallerIdentityContext.isCredentialsWithheld()) {
+                // Withheld, not missing — and checked before the binding's own token: the
+                // paths that bind an identity strip it while withheld, but this filter
+                // does not rely on that. Falling back to the live request below would
+                // hand this turn the very token it may not use. The inner call goes out
+                // without one and an authenticated store answers 401; say why here,
+                // where it is known.
+                LOGGER.infof("A call from a tool back into EDDI goes out without the caller's token, so it is unauthenticated: %s",
+                        CallerTokenChainPolicy.WITHHELD_EXPLANATION);
+                return null;
+            }
             if (bound != null && bound.hasToken()) {
                 return bound.token();
             }
