@@ -20,6 +20,10 @@ Other template roots: `{memory.current.input}`, `{context.<key>}`, `{snippets.<n
 `{vars.<key>}`, `{userInfo.userId}`, `{conversationInfo.conversationId}`,
 `{conversationLog}`.
 
+A `{snippets.<name>}` whose snippet does not exist renders empty. Check with
+`list_prompt_snippets`, and create a missing one with `create_prompt_snippet`
+(names are `[a-z0-9_]+`).
+
 ## 2. Every behavior rule needs an `actionmatcher` on `lastStep`
 
 A rule with only an `inputmatcher` fires whenever the input matches, at any point in the
