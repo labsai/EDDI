@@ -100,7 +100,7 @@ class OrgHandOffGuardTest {
             "JetStreamEventBus", "KnowledgeBaseReembedService", "KvLeaseManager", "LlmConfiguration", "LlmTask",
             "McpToolProviderManager", "MetricsScrapeRoute", "MongoEmailMessageLedger", "NatsClusterRpc", "NatsConnectionManager",
             "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel", "OffloadingScheduler", "OpenAiConversationBridge",
-            "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook", "PostgresAuditStore", "PostgresConversationMemoryStore",
+            "OutboundHttp", "OutputMatchHook", "PostgresAuditStore", "PostgresConversationMemoryStore",
             "PostgresEmailMessageLedger", "PostgresFieldIndexSwaps", "PostgresSubstringSearchIndexes", "ProgressLogger",
             "RestA2AEndpoint", "RestAgentEngineStreaming", "RestAgentHealth", "RestAlertEvents", "RestApprovalAnalytics",
             "RestAttachmentUpload", "RestClusterAdmin", "RestConversationRatingAdmin", "RestCoordinatorAdmin",

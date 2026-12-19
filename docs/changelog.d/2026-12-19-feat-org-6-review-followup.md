@@ -15,3 +15,7 @@
   `OrgJobs` check. A test pins the pattern for one, several and non-startup observers.
 - **Two startup observers that main added are bound through OrgJobs:** PageRenderAvailability and
   DiscordMetrics, which OrgEntryPointBindingTest found unbound after the merge.
+- **Three guards that only failed together with newer main are met:** `IngestionPipeline` charges and
+  checks the tenant budget under `OrgQuotaKeys.current`, `CallerTokenChainStartupCheck` binds its
+  startup observer through `OrgJobs`, and `OperatorRevisionCheck` leaves `OrgHandOffGuardTest`'s
+  not-yet-propagating list now that its worker carries the org.
