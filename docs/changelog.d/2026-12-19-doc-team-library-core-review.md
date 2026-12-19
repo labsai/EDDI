@@ -16,7 +16,6 @@
   removed team documents are visible to their contributor and administrators only.
 - **Merged main:** `DocumentJobSweeper` keeps main's runner and `Pass` structure; the team's lowered
   concurrency is applied inside it.
-- **A move or a promote into a library refuses to write once its locks have lapsed.** GridFS moveOwner/promote read the team's limits before taking the locks, and check they still hold both locks before the lineage rekey and again before the root update (
 - **A move or a promote into a library re-checks its locks before it writes.** GridFS `moveOwner` and
   `promote` read the team's limits before taking the locks and check that they still hold both locks
   before the lineage rekey and again before the root update (`requireHolding`). A mover that had
