@@ -650,7 +650,7 @@ starts or continues is tainted too:
 | Route | What ends up tainted |
 |---|---|
 | `POST /agents/{id}/start`, `POST /agents/{conversationId}` (and the streaming, `/v1` and A2A variants); MCP `chat_with_agent`, `create_conversation`, `talk_to_agent`, `chat_managed` | the conversation, for good |
-| `POST`/`PUT /schedulestore/schedules`; MCP `create_schedule` | the schedule (`metadata.turnOrigin`), so every fire runs tainted; an edit never removes a stored taint |
+| `POST`/`PUT /schedulestore/schedules`; MCP `create_schedule` | the schedule (`metadata.turnOrigin`), so every fire runs tainted; an edit never removes a stored taint. The schedule also gets the fail-closed email approval gate (`metadata.emailApprovalGate`, see [the approval gate](#the-approval-gate-of-a-target)) |
 | `POST …/schedules/{id}/fire`, the dead-letter retry and dismissal, enabling a schedule; MCP `fire_schedule_now`, `retry_failed_schedule` | the fire, and the schedule itself (setting `metadata.turnOrigin` alone, so a concurrent edit is kept; only once the fire, retry or enable is allowed, so a refused one changes nothing); a fire also takes the taint of the stored row it claimed |
 | team cadences and lesson-consolidation schedules; MCP `create_team_cadence`, `schedule_lesson_consolidation` | the schedule, so its discussions start tainted |
 | `POST /groups/{id}/conversations` (and streaming); MCP `discuss_with_group`, `start_group_discussion` | the discussion and every member conversation |
@@ -831,8 +831,19 @@ everything the one before it does.
   tool overlay and the rule-call refusal apply from `CONVERSATION_START` on, and the conversation records the gate. Under
   `everyTurn` the **scheduled message** waits for approval before the agent runs, like any later turn; the start turn
   itself does not, because it holds nothing a mail wrote. The message stays on the held step and runs once, after the
-  approval. A gate that cannot be read fails closed. Editing the schedule keeps its gate. Schedules created through the
-  schedule API or MCP rather than `schedule_followup` are tainted but carry no gate.
+  approval. A gate that cannot be read fails closed. Editing the schedule keeps its gate.
+- **A schedule created or edited through the schedule API.** A mail-tainted request that creates a schedule
+  (`POST /schedulestore/schedules`, MCP `create_schedule`, an httpcall, a ZIP import whose schedule says
+  `turnOrigin: email`) stores it with `metadata.emailApprovalGate` as well as the taint. Only the taint crosses the HTTP
+  hop into the schedule API, not the gate of the turn behind it, so that gate is unknown there and the schedule gets
+  the **fail-closed** gate: `actions` with no `readOnlyTools` — every tool call of its fires waits for approval and
+  rule-driven calls are refused, whatever the mail's target says (an `approvalPolicy: none` target included). A gate the
+  request body names is dropped, so a body cannot ungate a schedule. A `PUT` from a mail-tainted request to a schedule
+  that has no armed gate (none at all, or `none`) gates it the same way, because the edit can rewrite the message; a
+  stored armed gate is kept. A `persistent` schedule whose conversation does not record the schedule's gate (it was
+  started before the gate was set) starts a new conversation under the gate on its next fire, without carrying the old
+  one's properties. Under a sender role's tool ceiling `create_schedule` is refused outright (see
+  [sender roles](#sender-roles)).
 
 ### Waiting before the agent runs
 

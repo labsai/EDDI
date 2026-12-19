@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
@@ -31,6 +33,8 @@ import java.util.function.UnaryOperator;
 public class InMemoryDocumentJobStore implements IDocumentJobStore {
 
     private final Map<String, DocumentJob> jobs = new LinkedHashMap<>();
+    /** Daily page counts by user, then day. */
+    private final Map<String, Map<LocalDate, Long>> pages = new LinkedHashMap<>();
 
     private static DocumentJob with(DocumentJob j, State state, String claimedBy, Instant heartbeatAt, int attempts, Progress progress,
                                     String reason, ActingAs actingAs, String requestedBy) {
@@ -70,6 +74,9 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         }
         DocumentJob reopened = with(j, State.QUEUED, null, null, 0, Progress.NONE, null, actingAs == null ? ActingAs.NOBODY : actingAs,
                 requestedBy);
+        reopened = new DocumentJob(reopened.id(), reopened.ownerScope(), reopened.ownerKey(), reopened.rootRef(), reopened.stages(),
+                reopened.configHash(), reopened.state(), reopened.actingAs(), reopened.requestedBy(), reopened.claimedBy(), reopened.heartbeatAt(),
+                reopened.attempts(), reopened.claims(), reopened.progress(), reopened.reason(), reopened.createdAt(), now);
         jobs.put(jobId, reopened);
         return Optional.of(reopened);
     }
@@ -136,6 +143,16 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         return updateWhere(j -> j.id().equals(jobId) && active(j), j -> cancelled(j, reason)) > 0;
     }
 
+    @Override
+    public synchronized boolean cancelQueued(String jobId, Instant updatedAt, String reason) {
+        return updateWhere(j -> j.id().equals(jobId) && j.state() == State.QUEUED && j.updatedAt().equals(updatedAt), j -> cancelled(j, reason)) > 0;
+    }
+
+    @Override
+    public synchronized boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
+        return updateWhere(j -> j.id().equals(jobId) && held(j, instanceId, claim), j -> cancelled(j, reason)) > 0;
+    }
+
     private static boolean stale(DocumentJob j, Instant staleBefore) {
         return j.state() == State.RUNNING && j.heartbeatAt() != null && j.heartbeatAt().isBefore(staleBefore);
     }
@@ -180,7 +197,68 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public synchronized long deleteByUser(String userId) {
-        return removeWhere(j -> ofUser(j, userId));
+        Map<LocalDate, Long> counts = userId == null ? null : pages.remove(userId);
+        return removeWhere(j -> ofUser(j, userId)) + (counts == null ? 0 : counts.size());
+    }
+
+    @Override
+    public synchronized boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt) {
+        DocumentJob j = jobs.get(jobId);
+        if (!held(j, instanceId, claim)) {
+            return false;
+        }
+        int attempts = countsAsAttempt ? j.attempts() : Math.max(0, j.attempts() - 1);
+        jobs.put(jobId, with(j, State.QUEUED, null, j.heartbeatAt(), attempts, progress, j.reason(), j.actingAs(), j.requestedBy()));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean chargePages(String userId, LocalDate day, int count, long limit) {
+        if (userId == null || day == null || count <= 0) {
+            return true;
+        }
+        Map<LocalDate, Long> days = pages.computeIfAbsent(userId, u -> new TreeMap<>());
+        long now = days.getOrDefault(day, 0L);
+        if (days.containsKey(day) && now >= limit) {
+            return false;
+        }
+        days.put(day, now + count);
+        return true;
+    }
+
+    @Override
+    public synchronized void refundPages(String userId, LocalDate day, int count) {
+        Map<LocalDate, Long> days = userId == null ? null : pages.get(userId);
+        if (days == null || day == null || count <= 0 || !days.containsKey(day)) {
+            return;
+        }
+        long left = days.get(day) - count;
+        if (left <= 0) {
+            days.remove(day);
+        } else {
+            days.put(day, left);
+        }
+    }
+
+    @Override
+    public synchronized long pagesCharged(String userId, LocalDate day) {
+        return userId == null ? 0L : pages.getOrDefault(userId, Map.of()).getOrDefault(day, 0L);
+    }
+
+    @Override
+    public synchronized long prunePageCounts(LocalDate before) {
+        long removed = 0;
+        for (Map<LocalDate, Long> days : pages.values()) {
+            long size = days.size();
+            days.keySet().removeIf(day -> day.isBefore(before));
+            removed += size - days.size();
+        }
+        return removed;
+    }
+
+    @Override
+    public synchronized Map<LocalDate, Long> pageCountsOfUser(String userId) {
+        return userId == null ? Map.of() : new LinkedHashMap<>(pages.getOrDefault(userId, Map.of()));
     }
 
     private long removeWhere(Predicate<DocumentJob> filter) {

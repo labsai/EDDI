@@ -531,4 +531,77 @@ class EmailApprovalGateTest {
             assertTrue(EmailApprovalGate.refusedAsReadOnlyOnly(null, result).isEmpty());
         }
     }
+
+    @Nested
+    @DisplayName("schedules created or edited through the schedule API")
+    static class ApiSchedules {
+
+        private final Map<String, Object> failClosed = Map.of("policy", "actions", "readOnlyTools", List.of());
+
+        @Test
+        @DisplayName("a tainted schedule whose gate is unknown is gated fail-closed, exactly")
+        void unknownGateFailsClosed() {
+            var gated = EmailApprovalGate.gateCreatedSchedule(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL), null);
+            assertEquals(failClosed, gated.get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+        }
+
+        @Test
+        @DisplayName("a known gate is stored as given, an explicit none included")
+        void knownGateIsStored() {
+            Map<String, Object> carried = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"));
+            assertEquals(carried, EmailApprovalGate.gateCreatedSchedule(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL), carried)
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            assertEquals(Map.of("policy", "none"), EmailApprovalGate
+                    .gateCreatedSchedule(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL), Map.of("policy", "none"))
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+        }
+
+        @Test
+        @DisplayName("a body gate never survives: replaced when tainted, dropped when not")
+        void bodyGateNeverSurvives() {
+            Map<String, Object> forged = Map.of("policy", "none");
+            assertEquals(failClosed, EmailApprovalGate.gateCreatedSchedule(
+                    Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, forged), null)
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            var untainted = EmailApprovalGate.gateCreatedSchedule(Map.of("note", "kept", EmailApprovalGate.SCHEDULE_METADATA_KEY, forged), null);
+            assertFalse(untainted.containsKey(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            assertEquals("kept", untainted.get("note"));
+            Map<String, Object> plain = Map.of("note", "kept");
+            assertSame(plain, EmailApprovalGate.gateCreatedSchedule(plain, null), "nothing to change, nothing copied");
+            assertNull(EmailApprovalGate.gateCreatedSchedule(null, null));
+        }
+
+        @Test
+        @DisplayName("a tainted edit gates a schedule without an armed gate and keeps an armed one")
+        void editGatesWhatIsUngated() {
+            assertEquals(failClosed, EmailApprovalGate.gateEditedSchedule(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL), true, null)
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            assertEquals(failClosed, EmailApprovalGate.gateEditedSchedule(
+                    Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none")), true, null)
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            Map<String, Object> armed = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"));
+            assertEquals(armed, EmailApprovalGate.gateEditedSchedule(
+                    Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, armed), true, null)
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+        }
+
+        @Test
+        @DisplayName("an untainted edit adds no gate, even to a tainted schedule")
+        void untaintedEditAddsNothing() {
+            Map<String, Object> kept = Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL);
+            assertSame(kept, EmailApprovalGate.gateEditedSchedule(kept, false, null));
+            assertNull(EmailApprovalGate.gateEditedSchedule(null, true, null));
+        }
+
+        @Test
+        @DisplayName("a conversation records a gate when policy, read-only tools and replies match; preRun does not count")
+        void recordsComparesTheStickyForm() {
+            Map<String, Object> carried = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"));
+            assertTrue(EmailApprovalGate.records(Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"), "preRun", true), carried));
+            assertFalse(EmailApprovalGate.records(null, carried));
+            assertFalse(EmailApprovalGate.records(Map.of("policy", "none"), carried));
+            assertFalse(EmailApprovalGate.records(Map.of("policy", "everyTurn", "readOnlyTools", List.of("*")), carried));
+            assertTrue(EmailApprovalGate.records(null, Map.of("policy", "none")));
+        }
+    }
 }

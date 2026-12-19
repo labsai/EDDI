@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -118,6 +119,28 @@ public interface IDocumentJobStore {
     boolean cancel(String jobId, String reason);
 
     /**
+     * Cancels a job only while it is still the {@code QUEUED} row the caller read:
+     * same {@code updatedAt}. A cancel followed by a reopen (possibly for another
+     * actor) rewrites the row and moves {@code updatedAt}, so a decision made on
+     * the earlier snapshot, such as "this actor is restricted", must not cancel the
+     * successor, which {@link #cancel} by id alone would.
+     *
+     * @return whether it was cancelled now
+     */
+    boolean cancelQueued(String jobId, Instant updatedAt, String reason);
+
+    /**
+     * Cancels a job only while the caller still holds the claim it got from
+     * {@link #claim}: {@code RUNNING}, same instance, same {@code claims} counter.
+     * A runner that lost its claim (the job was re-queued, claimed again or
+     * re-opened) must not cancel the successor's run, which {@link #cancel} by id
+     * alone would.
+     *
+     * @return whether it was cancelled now
+     */
+    boolean cancelClaimed(String jobId, String instanceId, int claim, String reason);
+
+    /**
      * Puts back in the queue every {@code RUNNING} job whose heartbeat is older
      * than {@code staleBefore} and that has been claimed fewer than
      * {@code maxAttempts} times. Its claim is cleared; its attempts are kept.
@@ -158,7 +181,10 @@ public interface IDocumentJobStore {
      */
     int cancelByUser(String userId);
 
-    /** Deletes every job a user acts as or requested; returns how many. */
+    /**
+     * Deletes every job a user acts as or requested, and the user's daily page
+     * counts ({@link #chargePages}); returns how many rows of both.
+     */
     long deleteByUser(String userId);
 
     /**
@@ -191,6 +217,52 @@ public interface IDocumentJobStore {
      * owner key).
      */
     long countForTeam(String teamOwnerKey, State state);
+
+    // --- WP-4.3b: the runner's writes and the daily page counts ---
+
+    /**
+     * Puts a running job back in the queue on its runner's behalf, if the caller
+     * still holds the claim: {@code RUNNING → QUEUED}, the claim cleared, the
+     * progress recorded. Unless {@code countsAsAttempt}, the claim is given back
+     * ({@code attempts − 1}), so a job that waits for a limit to free up is not
+     * failed for it by {@link #failStale}. {@code claims} is never decremented.
+     *
+     * @return false when the caller no longer holds the claim
+     */
+    boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt);
+
+    /**
+     * Adds {@code pages} to a user's count for {@code day}, if that count is below
+     * {@code limit}; one atomic step, so concurrent runners on several nodes never
+     * both pass a full count. The count may end above the limit by at most one
+     * charge: a window is charged whole.
+     *
+     * @return whether the pages were counted
+     */
+    boolean chargePages(String userId, LocalDate day, int pages, long limit);
+
+    /**
+     * Takes back a charge that must not stand: {@code pages} off the user's count
+     * for {@code day}, the row deleted when it reaches zero. Never creates a row,
+     * so it cannot resurrect a count an erasure just deleted. A runner calls it
+     * when, after charging, it finds it no longer holds its claim (the user was
+     * erased or restricted, the job cancelled): the erasure deletes the user's jobs
+     * before the counts, so a charge that lands after the counts were deleted is
+     * always followed by a failed claim check, and is undone here.
+     */
+    void refundPages(String userId, LocalDate day, int pages);
+
+    /** A user's page count for {@code day}; 0 when none. */
+    long pagesCharged(String userId, LocalDate day);
+
+    /**
+     * Deletes every daily page count of a day before {@code before}; returns how
+     * many.
+     */
+    long prunePageCounts(LocalDate before);
+
+    /** A user's daily page counts, oldest day first (for an export). */
+    Map<LocalDate, Long> pageCountsOfUser(String userId);
 
     /**
      * The round-robin interleave of {@link #queuedRoundRobin}, over jobs already

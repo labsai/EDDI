@@ -1963,6 +1963,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          # Two commits: the pull_request merge ref and its first parent (the PR's
+          # base), for the operator revision check below; the merge-queue and push
+          # variant fetches its base commit itself.
+          fetch-depth: 2
 
       - name: Set up Node ${{ env.NODE_VERSION }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -1999,6 +2004,82 @@ jobs:
 
       - name: Type check
         run: npm run typecheck
+
+      # A change to what operator provisioning builds (prompt, allow-list, approval
+      # gate) must add a note under src/lib/operator/revisions/, or no deployed
+      # operator is told to upgrade. Renders the provisioning source at HEAD^1 and
+      # HEAD out of git; see scripts/check-operator-revision.mjs and the README there.
+      # On a pull request HEAD is GitHub's merge commit and HEAD^1 the PR's base.
+      # After a rebase merge HEAD^1 is not a PR's base, so the integration boundary
+      # below compares explicit shas instead.
+      - name: Operator revision note
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-operator-revision.mjs HEAD^1 HEAD
+
+      # The integration boundary: the merge queue's entry (main plus the queued PRs)
+      # and every push to main, over the whole range that landed. Each PR passed
+      # alone against the main it was written on; this is the check on what they
+      # produce together (a change that renders differently with no note, a note
+      # or fragment lost in a merge, or a path that bypassed the PR step). Only the
+      # base commit is fetched, shallow: the check reads its tree, not its history.
+      - name: Operator revision note (integrated)
+        if: github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+        run: |
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "No base commit for this event; nothing to compare."
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          node scripts/check-operator-revision.mjs "$BASE_SHA" "$HEAD_SHA" --integrated
+
+      # A release tag: the range since the previous release tag reachable from it.
+      # A maintainer can tag an RC on one commit and the release on a later one;
+      # the queue and push checks above see each landed range, not what lies between
+      # two tags, so a change to the provisioning source after the RC that brought no
+      # note of its own would ship with no revision bump. (A range check, not one per
+      # commit: a render costs about 15 s, and a release range can hold hundreds.)
+      # Needs history and tags, so unshallow first; tag runs are rare and full anyway.
+      - name: Operator revision note (since the previous release tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags --unshallow --quiet origin || true
+          git fetch --tags --quiet origin
+          # Same shape as RELEASE_TAG_PATTERN in the docker job.
+          PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'
+          if ! [[ "$TAG" =~ $PATTERN ]]; then
+            echo "Not a release tag; nothing to compare."
+            exit 0
+          fi
+          # The predecessor is the nearest reachable release tag that was PUBLISHED: a
+          # GitHub Release exists (the pipeline creates it last, after every gate), not
+          # merely a tag. A tag this very check rejected has no release, so it cannot
+          # become the baseline of the next attempt. A lookup that fails for any
+          # reason but "not found" fails the step rather than guessing.
+          PREV=""
+          for T in $(git tag --merged "${TAG}^" --list '[0-9]*.[0-9]*.[0-9]*' --sort=-creatordate | head -40); do
+            [ "$T" = "$TAG" ] && continue
+            [[ "$T" =~ $PATTERN ]] || continue
+            if OUT=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${T}" --jq '.draft' 2>&1); then
+              if [ "$OUT" = "false" ]; then PREV="$T"; break; fi
+            elif [[ "$OUT" == *"HTTP 404"* ]]; then
+              echo "$T has no published release (skipped as a baseline)."
+            else
+              echo "Cannot look up the release of $T: $OUT"
+              exit 1
+            fi
+          done
+          if [ -z "$PREV" ]; then
+            echo "No published release tag reachable from $TAG; nothing to compare."
+            exit 0
+          fi
+          echo "Comparing $PREV..$TAG"
+          node scripts/check-operator-revision.mjs "$(git rev-parse "$PREV^{commit}")" "$(git rev-parse "$TAG^{commit}")" --integrated
 
       # The Vitest suite runs in ui-manager-unit (three shards) and
       # ui-manager-unit-merge (coverage thresholds), beside this job.
