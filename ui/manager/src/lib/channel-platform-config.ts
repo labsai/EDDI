@@ -94,17 +94,29 @@ const APPROVAL_FIELDS = ["approvalPolicy", "readOnlyTools", "rejectedReply", "se
  * The user's targets with, for every target the store already holds (same name,
  * type and agent), the approval fields as stored: they are applied on their own in
  * the Mail control tab, and the draft's old values would write that change back.
+ *
+ * A field the user changed in Settings since the baseline, while the stored value
+ * is still the baseline's, is the user's deliberate edit and is kept. A field both
+ * sides changed takes the stored value: the Apply was acknowledged, and the editor
+ * sees the stored policy in Mail control before the next Save.
  */
-function withStoredApproval(draftTargets: unknown, storedTargets: unknown): unknown {
+function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedTargets: unknown): unknown {
   if (!Array.isArray(draftTargets) || !Array.isArray(storedTargets)) return draftTargets;
   type Row = Record<string, unknown>;
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const find = (rows: unknown, target: Row): Row | undefined =>
+    Array.isArray(rows)
+      ? (rows as Row[]).find((row) => row.name === target.name && row.type === target.type && row.targetId === target.targetId)
+      : undefined;
   return (draftTargets as Row[]).map((target) => {
-    const match = (storedTargets as Row[]).find(
-      (row) => row.name === target.name && row.type === target.type && row.targetId === target.targetId,
-    );
+    const match = find(storedTargets, target);
     if (!match) return target;
+    const base = find(baseTargets, target);
     const merged: Row = { ...target };
     for (const field of APPROVAL_FIELDS) {
+      const userEdited = !!base && !same(target[field], base[field]);
+      const storedChanged = !base || !same(match[field], base[field]);
+      if (userEdited && !storedChanged) continue;
       if (field in match) merged[field] = match[field];
       else delete merged[field];
     }
@@ -133,7 +145,16 @@ export function adoptStoredVersion<
     if (key === "platformConfig") continue;
     const k = key as keyof T;
     if (ROUTING.includes(key)) {
-      if (routingEdited) next[key] = key === "targets" ? withStoredApproval(draft[k], (stored as Record<string, unknown>).targets) : draft[k];
+      // The stored approval fields are restored only onto an email draft: another type's
+      // targets carry none (the type change stripped them) and the store refuses them.
+      const draftType = (draft as Record<string, unknown>).channelType;
+      const emailDraft = draftType == null || String(draftType).toLowerCase() === "email";
+      if (routingEdited) {
+        next[key] =
+          key === "targets" && emailDraft
+            ? withStoredApproval(draft[k], (base as Record<string, unknown>).targets, (stored as Record<string, unknown>).targets)
+            : draft[k];
+      }
       continue;
     }
     if (!same(draft[k], base[k])) next[key] = draft[k];

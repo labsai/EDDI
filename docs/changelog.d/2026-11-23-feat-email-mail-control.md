@@ -83,3 +83,10 @@ roles themselves changed meanwhile, so another administrator's change is still a
 - The approval gate and gate settings save the copy `readChannel` returns, as the page's own **Save** does: for a
   non-admin, a document whose copy came back redacted would be refused by the redaction-marker guard. Not checked
   against a live non-admin account.
+
+### Review follow-up (2026-12-19)
+
+- `adoptStoredVersion` keeps a Settings approval edit (`approvalPolicy`, `readOnlyTools`, `rejectedReply`,
+  `sendOutTarget`) that the user made since the baseline when the stored value is still the baseline's; a field both
+  sides changed takes the stored value. Stored approval fields are restored only onto an email draft, so a type switch
+  no longer makes the next Save send fields the store refuses.
