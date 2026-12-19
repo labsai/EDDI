@@ -837,10 +837,15 @@ public interface AttachmentStoreContract {
         assertEquals("table:t3.1:CSV", recorded.unitId());
         assertEquals(3, recorded.page());
         assertEquals(jsonView.storageRef(), store().findDerived(root, Derivation.Kind.TABLE, "table:t3.1:JSON", OWNER).orElseThrow().storageRef());
-        assertEquals(2, store().listDerived(root, Derivation.Kind.TABLE, OWNER).size());
+        byte[] markdown = text("| Region | Total |\n| --- | --- |\n| North | 10 |\n");
+        Attachment mdView = store().storeDerived(markdown, "text/markdown", "table-t3.1.md",
+                Derivation.of(root, Derivation.Kind.TABLE, "table:t3.1:MARKDOWN").withPage(3), OWNER);
+        assertEquals("text/markdown", store().getMetadata(mdView.storageRef(), OWNER).mimeType());
+        assertArrayEquals(markdown, store().load(mdView.storageRef(), OWNER));
+        assertEquals(3, store().listDerived(root, Derivation.Kind.TABLE, OWNER).size());
 
-        setQuotas(0, 5 + csv.length + json.length + 3, 0, 0);
-        assertNotNull(upload(OWNER, "123"), "the two table files count toward the owner's bytes, exactly once");
+        setQuotas(0, 5 + csv.length + json.length + markdown.length + 3, 0, 0);
+        assertNotNull(upload(OWNER, "123"), "the three table files count toward the owner's bytes, exactly once");
         assertThrows(AttachmentQuotaExceededException.class, () -> upload(OWNER, "1"));
     }
 

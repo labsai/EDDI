@@ -12,10 +12,13 @@ import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
 import ai.labs.eddi.modules.ingestion.extract.document.TableBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
+import org.apache.pdfbox.Loader;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -216,6 +219,78 @@ class PdfStructureExtractorTablesTest {
         List<Block> blocks = extractor.blocks(RenderFixtures.tablesOnEveryPage(5), unit(5), BlockOptions.of(null, null, TABLES),
                 ExtractionLimits.defaults().withMaxCharacters(60));
         assertTrue(blocks.getLast().page() < 5, "the read stops early: " + blocks);
+    }
+
+    @Test
+    @DisplayName("an open-sided ruled table that is not sure stays text as a whole: no half of it becomes an unruled table")
+    void openSided() {
+        List<Block> blocks = read(TableFixtures.openSided(), 1, BlockOptions.of(null, null, TABLES));
+        assertTrue(tables(blocks).isEmpty(), blocks.toString());
+        String text = text(blocks);
+        for (String[] row : TableFixtures.labels(5, 4)) {
+            for (String label : row) {
+                assertTrue(text.contains(label), label + " is lost: " + text);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("no character is lost or added: with tables on, text plus cells hold exactly what the text alone held")
+    void conservation() {
+        List<byte[]> fixtures = List.of(RenderFixtures.ruledTable(), TableFixtures.mergedCells(), TableFixtures.unruled(),
+                TableFixtures.proseInColumns(), TableFixtures.acrossPages(), TableFixtures.textOverRules(), TableFixtures.openSided(),
+                TableFixtures.midPageThenTop(), TableFixtures.sparseGridThenText());
+        for (int i = 0; i < fixtures.size(); i++) {
+            byte[] pdf = fixtures.get(i);
+            int pages = pages(pdf);
+            long off = visible(read(pdf, pages, BlockOptions.textOnly()));
+            long on = visible(read(pdf, pages, BlockOptions.of(null, null, TABLES)));
+            // the one intended difference: a continued table's repeated header row is
+            // dropped
+            long dropped = pdf == fixtures.get(4) ? "ItemQtyPrice".length() : 0;
+            assertEquals(off - dropped, on, "fixture " + i);
+        }
+    }
+
+    private static int pages(byte[] pdf) {
+        try (var document = Loader.loadPDF(pdf)) {
+            return document.getNumberOfPages();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Visible characters of the text blocks and the table cells; notes left out.
+     */
+    private static long visible(List<Block> blocks) {
+        StringBuilder all = new StringBuilder();
+        for (Block block : blocks) {
+            if (block instanceof TextBlock t) {
+                all.append(t.text());
+            } else if (block instanceof TableBlock table) {
+                table.rows().forEach(row -> row.forEach(cell -> all.append(cell.text())));
+            }
+        }
+        return all.chars().filter(ch -> !Character.isWhitespace(ch) && !Character.isISOControl(ch)).count();
+    }
+
+    @Test
+    @DisplayName("empty cells count toward the character cap too: a large sparse grid stops the read")
+    void sparseGridCharged() {
+        List<Block> blocks = extractor.blocks(TableFixtures.sparseGridThenText(), unit(2), BlockOptions.of(null, null, TABLES),
+                ExtractionLimits.defaults().withMaxCharacters(500));
+        assertEquals(1, tables(blocks).size(), blocks.toString());
+        assertFalse(text(blocks).contains("Second page text."), blocks.toString());
+    }
+
+    @Test
+    @DisplayName("a table whose cells would be cut (maxCellChars) stays text: its cells must hold every character its lines held")
+    void cutCellStaysText() {
+        var tiny = new BlockOptions.Tables(0.7f, false, 1_000, 64, 20_000, 2, 100);
+        List<Block> blocks = read(RenderFixtures.ruledTable(), 1, BlockOptions.of(null, null, tiny));
+        assertTrue(tables(blocks).isEmpty(), blocks.toString());
+        assertTrue(text(blocks).contains("R2C3"), blocks.toString());
     }
 
     @Test

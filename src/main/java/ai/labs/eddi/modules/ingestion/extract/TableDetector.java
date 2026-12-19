@@ -453,16 +453,20 @@ public final class TableDetector {
     /**
      * Unruled tables among {@code glyphs}: runs of at least
      * {@value #STREAM_MIN_ROWS} rows, each with two or more runs of text separated
-     * by wide gaps, whose runs fall into the same columns. Glyphs inside
-     * {@code taken} (the page's ruled tables) are not looked at.
+     * by wide gaps, whose runs fall into the same columns. Glyphs inside a ruled
+     * region ({@code ruled}: the whole cluster of its strokes, not only the cells
+     * its vertical rules bound) are not looked at: a ruled region whose grid is not
+     * sure stays text as a whole, rather than half of it becoming an unruled table.
      */
-    public static List<Detected> stream(List<Glyph> glyphs, List<Detected> taken, float pageWidth, float pageHeight, Limits limits) {
+    public static List<Detected> stream(List<Glyph> glyphs, List<Grid> ruled, float pageWidth, float pageHeight, Limits limits) {
         Objects.requireNonNull(limits, "limits");
         List<Glyph> free = new ArrayList<>();
         for (Glyph glyph : glyphs) {
             boolean inside = false;
-            for (Detected table : taken) {
-                if (table.contains(glyph.centreX(), glyph.centreY())) {
+            for (Grid grid : ruled) {
+                float x = glyph.centreX();
+                float y = glyph.centreY();
+                if (x >= grid.left() - MARGIN && x <= grid.right() + MARGIN && y >= grid.top() - MARGIN && y <= grid.bottom() + MARGIN) {
                     inside = true;
                     break;
                 }

@@ -74,11 +74,11 @@ public class DocumentTableTools {
     /** Pages read from the table's first page on, to take its continuation. */
     static final int MAX_PAGES_READ = 10;
 
-    /** Rows of the table shown in the reply. */
-    static final int PREVIEW_ROWS = 5;
-
-    /** Characters of the preview at most. */
-    static final int PREVIEW_CHARS = 2_000;
+    /**
+     * Characters of the rows shown in the reply at most; the rows shown are at most
+     * the task's {@code tables.maxInlineRows}.
+     */
+    static final int PREVIEW_CHARS = 20_000;
 
     /** Tables a page listing names at most. */
     static final int MAX_LISTED = 20;
@@ -119,8 +119,8 @@ public class DocumentTableTools {
     }
 
     @Tool("Stores one table of a PDF in this conversation as a file (CSV, JSON or MARKDOWN) and records it as a file of this "
-            + "conversation, named in the result, so that it can be read whole or handed to another agent (converseWithAgent "
-            + "attachments). Name the table by its id as the document's content shows it (e.g. t12.1, the first table on page 12), "
+            + "conversation, named in the result, so that it can be handed to another agent (converseWithAgent "
+            + "attachments); the result shows the table's first rows. Name the table by its id as the document's content shows it (e.g. t12.1, the first table on page 12), "
             + "or by its page (e.g. p12) to export that page's only table or list its tables. JSON keeps merged cells; CSV and "
             + "MARKDOWN put a merged cell's text in its first column. A table found with too little confidence is read as text and "
             + "cannot be exported.")
@@ -201,7 +201,9 @@ public class DocumentTableTools {
             return "Table " + chosenTable.tableId() + " of '" + root.displayName() + "' was not exported: " + stored.refusal() + ".";
         }
         String name = root.displayName() + " — table " + chosenTable.tableId() + chosen.extension();
-        record(name, stored, root.rootRef());
+        // Identical tables share one stored file: the name it was recorded under first
+        // is the one the listing shows.
+        name = record(name, stored, root.rootRef());
 
         int columns = TableText.width(chosenTable);
         int rows = chosenTable.rows().size();
@@ -212,7 +214,7 @@ public class DocumentTableTools {
                         : "pages " + chosenTable.firstPage() + "–" + chosenTable.lastPage())
                 .append(", ").append(rows).append(rows == 1 ? " row" : " rows").append(" × ").append(columns)
                 .append(columns == 1 ? " column" : " columns").append(") as ").append(chosen.name()).append(", recorded as \"")
-                .append(name).append("\". Read it with readAttachment, or hand it to another agent by this name.\n");
+                .append(name).append("\". Hand it to another agent by this name (converseWithAgent attachments).\n");
         if (stored.truncated()) {
             out.append("The table is larger than one file may hold; the file has its first part only.\n");
         }
@@ -224,10 +226,11 @@ public class DocumentTableTools {
             out.append("It has merged cells: their text stands in their first column and row. JSON keeps the spans.\n");
         }
         out.append(DocumentTools.DATA_HEADER).append(" (the first rows)\n");
-        out.append("<<<table>>>\n").append(TableText.write(chosenTable, TableText.Format.MARKDOWN, PREVIEW_ROWS, PREVIEW_CHARS))
+        int previewRows = tables.maxInlineRows() > 0 ? tables.maxInlineRows() : 60;
+        out.append("<<<table>>>\n").append(TableText.write(chosenTable, TableText.Format.MARKDOWN, previewRows, PREVIEW_CHARS))
                 .append("\n<<<end of table>>>");
-        if (rows > PREVIEW_ROWS) {
-            out.append("\n").append(rows - PREVIEW_ROWS).append(" more rows are in the file.");
+        if (rows > previewRows) {
+            out.append("\n").append(rows - previewRows).append(" more rows are in the file.");
         }
         return out.toString();
     }
@@ -284,12 +287,15 @@ public class DocumentTableTools {
 
     /**
      * Appends the table file to the current step's {@link MemoryKeys#ATTACHMENTS},
-     * marked derived, once per step.
+     * marked derived, once per step and file.
+     *
+     * @return the name the file is listed under: {@code name}, or the name it was
+     *         recorded under already this turn (identical tables share one file)
      */
-    private void record(String name, DocumentStructureService.StoredTable stored, String rootRef) {
+    private String record(String name, DocumentStructureService.StoredTable stored, String rootRef) {
         IWritableConversationStep step = memory.getCurrentStep();
         if (step == null) {
-            return;
+            return name;
         }
         IData<List<?>> existing = step.getData(MemoryKeys.ATTACHMENTS);
         List<Object> all = new ArrayList<>();
@@ -298,7 +304,7 @@ public class DocumentTableTools {
         }
         for (Attachment present : AttachmentContextExtractor.attachmentsFrom(all)) {
             if (AttachmentContextExtractor.isRecordedDerived(present) && stored.storageRef().equalsIgnoreCase(present.getStorageRef())) {
-                return;
+                return present.getFileName() != null ? present.getFileName() : name;
             }
         }
         Attachment entry = new Attachment(stored.mimeType(), name, stored.sizeBytes(), stored.storageRef());
@@ -308,5 +314,6 @@ public class DocumentTableTools {
         Data<List<?>> data = new Data<>(MemoryKeys.ATTACHMENTS.key(), all);
         data.setPublic(existing == null || existing.isPublic());
         step.storeData(data);
+        return name;
     }
 }

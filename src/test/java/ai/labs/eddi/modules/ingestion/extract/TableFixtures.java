@@ -199,6 +199,72 @@ public final class TableFixtures {
     }
 
     /**
+     * One page: a table of 4 columns × 5 rows ruled open-sided — horizontal rules
+     * across all four columns, vertical rules only between the columns, none at the
+     * outer edges — on a compact 16-point row pitch; then a line of text.
+     */
+    public static byte[] openSided() {
+        return build(document -> {
+            var page = new PDPage(PDRectangle.LETTER);
+            document.addPage(page);
+            try (var content = new PDPageContentStream(document, page)) {
+                text(content, 72, 720, 12, "An open-sided table follows.");
+                float x = 80;
+                float top = 680;
+                float w = 110;
+                float h = 16;
+                int rows = 5;
+                content.setLineWidth(0.5f);
+                for (int r = 0; r <= rows; r++) {
+                    line(content, x, top - r * h, x + 4 * w, top - r * h);
+                }
+                for (int c = 1; c < 4; c++) {
+                    line(content, x + c * w, top, x + c * w, top - rows * h);
+                }
+                content.stroke();
+                String[][] labels = labels(rows, 4);
+                for (int r = 0; r < rows; r++) {
+                    for (int c = 0; c < 4; c++) {
+                        text(content, x + c * w + 4, top - (r + 1) * h + 4, 9, labels[r][c]);
+                    }
+                }
+                text(content, 72, 560, 12, "The text after it.");
+            }
+        });
+    }
+
+    /**
+     * Two pages. Page 1: a ruled grid of 40 rows × 10 columns, only its first
+     * column filled ("r1".."r40"). Page 2: one line of text.
+     */
+    public static byte[] sparseGridThenText() {
+        return build(document -> {
+            var first = new PDPage(PDRectangle.LETTER);
+            document.addPage(first);
+            try (var content = new PDPageContentStream(document, first)) {
+                float w = 50;
+                float h = 16;
+                content.setLineWidth(0.5f);
+                for (int r = 0; r <= 40; r++) {
+                    line(content, 40, 760 - r * h, 40 + 10 * w, 760 - r * h);
+                }
+                for (int c = 0; c <= 10; c++) {
+                    line(content, 40 + c * w, 760, 40 + c * w, 760 - 40 * h);
+                }
+                content.stroke();
+                for (int r = 0; r < 40; r++) {
+                    text(content, 44, 760 - (r + 1) * h + 4, 8, "r" + (r + 1));
+                }
+            }
+            var second = new PDPage(PDRectangle.LETTER);
+            document.addPage(second);
+            try (var content = new PDPageContentStream(document, second)) {
+                text(content, 72, 720, 12, "Second page text.");
+            }
+        });
+    }
+
+    /**
      * Two pages, each with the same 3-column grid: on page 1 in the middle of the
      * page (nothing below it), on page 2 at the very top. Two tables, not one.
      */

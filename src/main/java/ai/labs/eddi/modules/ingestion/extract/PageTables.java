@@ -30,9 +30,11 @@ import java.util.Set;
  * <p>
  * A table below {@link BlockOptions.Tables#minConfidence()} is left alone: its
  * lines stay text. So is a table whose lines run out past its box (text beside
- * it on the same baseline cannot be told apart from its last column), a page
- * that is turned, and a page with more than {@value #MAX_GLYPHS_PER_PAGE}
- * glyphs. A fault in detection costs the page its tables, never the read.
+ * it on the same baseline cannot be told apart from its last column), a table
+ * whose cells do not hold every visible character of the lines it would take
+ * out of the text (a cut cell, text outside its cells), a page that is turned,
+ * and a page with more than {@value #MAX_GLYPHS_PER_PAGE} glyphs. A fault in
+ * detection costs the page its tables, never the read.
  *
  * <p>
  * One per read; holds plain data and carries the join across windows.
@@ -139,15 +141,13 @@ final class PageTables {
 
     private Result find(int page, List<Line> lines, RuledRegionFinder.PageRegions regions, float pageWidth, float pageHeight) {
         List<Candidate> candidates = new ArrayList<>();
-        List<Detected> ruled = new ArrayList<>();
         for (int i = 0; i < regions.grids().size(); i++) {
             Detected table = TableDetector.lattice(regions.grids().get(i), glyphs, pageWidth, pageHeight, limits);
             if (table != null) {
                 candidates.add(new Candidate(table, i));
-                ruled.add(table);
             }
         }
-        for (Detected table : TableDetector.stream(glyphs, ruled, pageWidth, pageHeight, limits)) {
+        for (Detected table : TableDetector.stream(glyphs, regions.grids(), pageWidth, pageHeight, limits)) {
             candidates.add(new Candidate(table, -1));
         }
         if (candidates.isEmpty()) {
@@ -173,7 +173,11 @@ final class PageTables {
                     straddles |= line.x() < table.left() - STRADDLE || line.xEnd() > table.right() + STRADDLE;
                 }
             }
-            boolean isSure = table.confidence() >= options.minConfidence() && !straddles && !own.isEmpty()
+            // Nothing may go missing: the lines the table takes out of the text must hold
+            // exactly the characters its cells hold (a cut cell, or text the grid did not
+            // place, makes it unsure).
+            boolean conserved = visible(own) == visibleCells(table.rows());
+            boolean isSure = table.confidence() >= options.minConfidence() && !straddles && !own.isEmpty() && conserved
                     && turnedIntoBlocks < options.maxTables();
             if (!isSure) {
                 if (candidate.ruledIndex() < 0) {
@@ -206,11 +210,7 @@ final class PageTables {
                 }
                 if (rows.size() + more.size() <= options.maxRows()) {
                     rows.addAll(more);
-                    for (List<Cell> row : more) {
-                        for (Cell cell : row) {
-                            joinedCharacters += cell.text().length();
-                        }
-                    }
+                    joinedCharacters = charge(more);
                     TableBlock previous = open.table();
                     joined = new TableBlock(previous.page(), previous.y(), previous.order(), previous.tableId(), rows,
                             Math.min(previous.confidence(), first.confidence()), previous.firstPage(), page);
@@ -233,6 +233,56 @@ final class PageTables {
             }
         }
         return new Result(text, blocks, joined, joinedCharacters, sureRuled, unsure);
+    }
+
+    /**
+     * What a table counts toward a read's character cap: its text, plus
+     * {@value #CHARGE_PER_CELL} per cell and one per row for the separators every
+     * format writes — so a large grid of empty cells is not free.
+     */
+    static long charge(List<List<Cell>> rows) {
+        long total = rows.size();
+        for (List<Cell> row : rows) {
+            for (Cell cell : row) {
+                total += cell.text().length() + CHARGE_PER_CELL;
+            }
+        }
+        return total;
+    }
+
+    /** Characters charged per cell beyond its text. */
+    static final int CHARGE_PER_CELL = 3;
+
+    /**
+     * Characters of lines that are not white space, control or format characters.
+     */
+    static long visible(List<Line> lines) {
+        long n = 0;
+        for (Line line : lines) {
+            n += visible(line.text());
+        }
+        return n;
+    }
+
+    private static long visibleCells(List<List<Cell>> rows) {
+        long n = 0;
+        for (List<Cell> row : rows) {
+            for (Cell cell : row) {
+                n += visible(cell.text());
+            }
+        }
+        return n;
+    }
+
+    private static long visible(String text) {
+        long n = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (!Character.isWhitespace(ch) && !Character.isISOControl(ch) && Character.getType(ch) != Character.FORMAT) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /** {@code t<page>.<n>}: the n-th table found on the page, top to bottom. */

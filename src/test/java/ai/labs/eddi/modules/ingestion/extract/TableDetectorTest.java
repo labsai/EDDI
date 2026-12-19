@@ -211,9 +211,11 @@ class TableDetectorTest {
         void skipsRuled() {
             String[][] data = {{"a", "b"}, {"c", "d"}, {"e", "f"}};
             List<Glyph> glyphs = rows(data, new float[]{72, 220}, 100, 14);
-            Detected ruled = new Detected(List.of(List.of(Cell.of("x"))), 1, 1f, true, 0, 0, 600, 200, new float[]{0, 600},
-                    new PdfPageRenderer.Region(0, 0, 600, 200));
+            // the whole cluster of a ruled region's strokes, wider than its vertical rules
+            Grid ruled = new Grid(0, 0, 600, 200, List.of(new Rule(0, 0, 600), new Rule(200, 0, 600)),
+                    List.of(new Rule(150, 0, 200), new Rule(300, 0, 200)));
             assertTrue(TableDetector.stream(glyphs, List.of(ruled), 612, 792, Limits.DEFAULTS).isEmpty());
+            assertEquals(1, TableDetector.stream(glyphs, List.of(), 612, 792, Limits.DEFAULTS).size());
         }
     }
 

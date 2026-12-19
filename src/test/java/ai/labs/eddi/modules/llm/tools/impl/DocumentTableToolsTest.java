@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -117,6 +119,27 @@ class DocumentTableToolsTest {
         assertEquals(1, store.derivedRefs(REPORT, Derivation.Kind.TABLE).size());
         assertEquals(1, recorded().size());
         assertTrue(tools.exportTable("report.pdf", "t1.1", "CSV").contains("merged cells"));
+    }
+
+    @Test
+    @DisplayName("the recorded file is an entry of the conversation's listing under the name the reply gives; the reply makes no readAttachment promise")
+    void listedByName() {
+        open(RenderFixtures.ruledTable());
+        String out = tools(EffectiveDocumentsConfig.TableFormat.CSV, 3).exportTable("report.pdf", "t1.1", null);
+        ConversationListing listing = ConversationListing.of(CONV, store, Set.of(), AttachmentContextExtractor.recordedDerived(memory));
+        assertTrue(listing.displayNames().contains("report.pdf — table t1.1.csv"), listing.displayNames().toString());
+        assertFalse(out.contains("readAttachment"), out);
+    }
+
+    @Test
+    @DisplayName("identical tables share one stored file: the second export names the file as it is listed")
+    void identicalTables() {
+        open(RenderFixtures.tablesOnEveryPage(2));
+        var tools = tools(EffectiveDocumentsConfig.TableFormat.CSV, 3);
+        assertTrue(tools.exportTable("report.pdf", "t1.1", null).contains("recorded as \"report.pdf — table t1.1.csv\""));
+        String second = tools.exportTable("report.pdf", "t2.1", null);
+        assertTrue(second.contains("recorded as \"report.pdf — table t1.1.csv\""), second);
+        assertEquals(1, recorded().size());
     }
 
     @Test

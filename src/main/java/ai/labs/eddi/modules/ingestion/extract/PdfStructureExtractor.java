@@ -1744,8 +1744,7 @@ public class PdfStructureExtractor {
         return switch (block) {
             case TextBlock text -> text.text().length();
             case NoteBlock note -> note.text().length();
-            case TableBlock table -> (int) Math.min(Integer.MAX_VALUE, table.rows().stream().flatMap(List::stream)
-                    .mapToLong(cell -> cell.text().length()).sum());
+            case TableBlock table -> (int) Math.min(Integer.MAX_VALUE, PageTables.charge(table.rows()));
             default -> 0;
         };
     }
