@@ -208,4 +208,56 @@ class McpApiToolBuilderArgumentSchemaTest {
     void textBody() {
         assertEquals("string", schemaOf("setNote").at("/properties/requestBody/type").asText());
     }
+
+    /**
+     * o25~2-1: each body was bounded by MAX_NODES, but the spec is converted once
+     * per operation, so operations that all point their body at the same heavy
+     * component multiplied that bound by their number. Twenty of them here made
+     * 200,000 nodes; one spec now stays within MAX_SPEC_NODES.
+     */
+    @Test
+    @DisplayName("all argument schemas of one spec share one node budget")
+    void oneSpecSharesOneNodeBudget() {
+        int operations = 20;
+        var spec = new StringBuilder("""
+                {"openapi":"3.0.3","info":{"title":"t","version":"1"},"servers":[{"url":"https://t.example.com"}],"paths":{""");
+        for (int op = 0; op < operations; op++) {
+            spec.append(op == 0 ? "" : ",").append("\"/x").append(op).append("\":{\"post\":{\"operationId\":\"op").append(op)
+                    .append("\",\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/L0\"}}}},")
+                    .append("\"responses\":{\"200\":{\"description\":\"ok\"}}}}");
+        }
+        spec.append("},\"components\":{\"schemas\":{");
+        int levels = 11;
+        for (int level = 0; level < levels; level++) {
+            spec.append(level == 0 ? "" : ",").append("\"L").append(level).append("\":{\"type\":\"object\",\"properties\":{");
+            if (level + 1 < levels) {
+                for (int fan = 0; fan < 4; fan++) {
+                    spec.append(fan == 0 ? "" : ",").append("\"p").append(fan).append("\":{\"$ref\":\"#/components/schemas/L").append(level + 1)
+                            .append("\"}");
+                }
+            } else {
+                spec.append("\"leaf\":{\"type\":\"string\"}");
+            }
+            spec.append("}}");
+        }
+        spec.append("}}}");
+
+        var result = McpApiToolBuilder.parseAndBuild(spec.toString(), null, null, null);
+        List<ApiCall> calls = result.configsByGroup().values().stream().flatMap(c -> c.getHttpCalls().stream()).toList();
+
+        assertEquals(operations, calls.size(), "every operation still becomes a tool");
+        int total = calls.stream().mapToInt(c -> countNodes(MAPPER.valueToTree(c.getArgumentSchema()).at("/properties/requestBody"))).sum();
+        assertTrue(total <= OpenApiArgumentSchemas.MAX_SPEC_NODES, "bounded per spec: " + total);
+    }
+
+    private static int countNodes(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return 0;
+        }
+        int count = 1;
+        for (JsonNode child : node.path("properties")) {
+            count += countNodes(child);
+        }
+        return count + countNodes(node.get("items"));
+    }
 }

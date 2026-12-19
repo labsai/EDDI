@@ -20,7 +20,8 @@ class InMemoryIngestionStateStoreTest
         implements
             IngestionStateStoreContract,
             IngestionWorkQueueContract,
-            IngestionChangeFeedContract {
+            IngestionChangeFeedContract,
+            IngestionCursorStoreContract {
 
     @Override
     public void forceClaimedBy(String sourceId, String documentId, String claimer) {

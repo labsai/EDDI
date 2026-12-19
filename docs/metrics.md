@@ -1589,10 +1589,27 @@ eddi_ingestion_errors_total                 # Pages that failed to fetch, conver
 eddi_ingestion_files_stored_total           # Files accepted onto an upload source
 eddi_ingestion_files_rejected_total         # Files an upload source refused, with a reason
 eddi_ingestion_files_deleted_total          # Files removed from an upload source
+eddi_ingestion_cursor_resets_total          # Partitions listed in full instead of resuming their change cursor, by reason
+eddi_ingestion_cursor_held_total            # Partitions whose change cursor stayed at its last checkpoint for the rest of a run (a document not recorded, or a cursor too long to store)
+eddi_ingestion_throttled_total              # Throttles: documents left for later because the embedding provider or the source throttled, and listings a source throttled past its retry budget
+eddi_ingestion_budget_exhausted_total       # Runs stopped by a cost ceiling, by scope
 eddi_rag_vector_space_refused_total         # Retrievals, ingests and runs refused because the vector store holds another embedding space
-eddi_ingestion_throttled_total              # Documents a run left for later because the embedding provider throttled
 eddi_provider_throttle_wait_seconds         # Waits sat out on an embedding provider's rate limit (timer, tag provider)
 ```
+
+Every `eddi_ingestion_*` meter a run records (all but the three `files` meters) carries `knowledgeBase`,
+`source` and `sourceType` (`web`, `upload`, …). `budget_exhausted` adds `scope`: `sourceMonthly`
+(the source's `maxCostPerMonthUsd`) or `tenantMonthly` (the tenant's budget). A throttled or
+budget-stopped run is not a failure: its stop reason says which, and the next run resumes. A budget
+stop deletes nothing; a run whose queued downloads were throttled after a complete listing still
+removes what that listing no longer saw.
+
+The cursor resets also carry a `reason`:
+`invalid` (the provider rejected the cursor, so the partition was listed again in the same
+run), `resync` (`fullResyncEveryDays` passed), `partition_removed` (the source stopped listing
+a partition), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
+held on every run has a document that fails transiently each time; see
+[rag.md](rag.md#source-connectors-for-contributors).
 
 `eddi_rag_vector_space_refused_total` carries `reason` alone — `space` (another model's vectors),
 `dimension` (vectors of another size) or `maintenance` (the knowledge base is being re-embedded, or a
@@ -1606,8 +1623,8 @@ rate is the signal. A `space` or `dimension` rate that does not fall means a kno
 A re-embed removes the documents sent through `POST /ingest`, which EDDI keeps no copy of: send them again
 (the answer's `notReEmbedded` names them; see [Changing the embedding model](rag.md#changing-the-embedding-model)).
 
-The first two carry `knowledgeBase` (the RAG configuration's name) and `source` (the
-ingestion source's name). Unchanged pages are not counted, so a scheduled re-crawl of a
+`knowledgeBase` is the RAG configuration's name and `source` the ingestion source's name. For the
+first two, unchanged pages are not counted, so a scheduled re-crawl of a
 static site stores nothing.
 
 The three `files` counters carry `source` alone and belong to sources of type `upload`.

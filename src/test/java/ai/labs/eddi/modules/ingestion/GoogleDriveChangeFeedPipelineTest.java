@@ -162,7 +162,7 @@ class GoogleDriveChangeFeedPipelineTest {
     }
 
     private Optional<String> cursor() {
-        return stateStore.changeCursor(key());
+        return stateStore.cursors(key()).stream().map(IIngestionStateStore.PartitionCursor::cursor).findFirst();
     }
 
     private long listingRequestsSince(int from) {
@@ -598,11 +598,22 @@ class GoogleDriveChangeFeedPipelineTest {
         // Make the last complete listing 31 days old.
         String aged = stored.replaceFirst("\"l\":\\d+", "\"l\":" + Instant.now().minusSeconds(31L * 86_400)
                 .toEpochMilli());
-        assertTrue(stateStore.recordChangeCursor(key(), stored, aged));
+        var partition = stateStore.cursors(key()).getFirst();
+        String claimed = stateStore.startRun(key()).orElseThrow();
+        assertTrue(stateStore.saveCursor(key(), partition.partitionId(), aged, partition.listingStartedAt(), claimed));
+        stateStore.finishRun(new IngestionRun(claimed, key(), IngestionRun.Status.COMPLETED, Instant.EPOCH, Instant.EPOCH, 0, 0, 0, 0, 0, 0,
+                0.0, null));
 
-        run();
+        // The claim above is a run row of its own: let the clock move so the real run
+        // sorts after it.
+        try {
+            Thread.sleep(20);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        IngestionReport relist = run();
 
-        assertEquals("APPLIED_THEN_LISTED", lastRun().changeFeed());
+        assertEquals("APPLIED_THEN_LISTED", lastRun().changeFeed(), String.valueOf(relist) + " / " + stateStore.cursors(key()));
         assertFalse(cursor().orElseThrow().equals(aged));
         run();
         assertEquals("APPLIED", lastRun().changeFeed(), "and the clock restarts");

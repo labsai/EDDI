@@ -33,6 +33,24 @@ export interface UploadSource {
   maxTotalBytes?: number;
 }
 
+/**
+ * A `sitemap` source: exactly the pages the sitemaps list, no link followed
+ * (`IngestionSource.SitemapSource`). The site is the origin of the first sitemap.
+ */
+export interface SitemapSource {
+  sitemapUrls?: string[];
+  sameSiteOnly?: boolean;
+  includeSubdomains?: boolean;
+  pathPrefix?: string;
+  excludePatterns?: string[];
+  /** Pages one run reads, 1–5000; the server's default is 2000. */
+  maxUrls?: number;
+  requestDelayMs?: number;
+  timeoutSeconds?: number;
+  userAgent?: string;
+  respectRobots?: boolean;
+}
+
 /** The formats a `googleDrive` source may list in `mimeTypes` (`GoogleDriveSource.FORMATS`). */
 export const GOOGLE_DRIVE_FORMATS = [
   "google-docs",
@@ -98,6 +116,12 @@ export interface IngestionSettings {
   tombstoneAfterMissedRuns?: number;
   maxSegmentsPerRun?: number;
   costPerThousandSegments?: number;
+  /** USD per million embedding tokens; overrides the model price catalog. */
+  costPerMillionTokens?: number;
+  /** The most the source may spend on embedding per calendar month (UTC), in USD. */
+  maxCostPerMonthUsd?: number;
+  /** For sources that keep a change cursor: days between full listings (default 7). */
+  fullResyncEveryDays?: number;
   maxBytesPerPage?: number;
   timeBudgetMinutes?: number;
 }
@@ -108,12 +132,14 @@ export interface IngestionSource {
   name?: string;
   enabled?: boolean;
   /**
-   * `web` crawls a site; `upload` reads files stored on the source;
-   * `googleDrive` reads a Google Shared Drive.
+   * `web` crawls a site; `upload` reads files stored on the source; `sitemap`
+   * reads exactly the pages a site's sitemaps list; `googleDrive` reads a Google
+   * Shared Drive.
    */
   type?: string;
   web?: WebSource;
   upload?: UploadSource;
+  sitemap?: SitemapSource;
   googleDrive?: GoogleDriveSource;
   settings?: IngestionSettings;
   /** Standard cron; absent means the source only runs when triggered by hand. */

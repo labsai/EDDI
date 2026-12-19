@@ -2721,7 +2721,18 @@
       "switchTypeTitle": "Transformer en source de site web ?",
       "switchTypeDescription": "À l'enregistrement, les fichiers téléversés de cette source et tout ce que la base de connaissances en a appris sont supprimés. Cette action est irréversible.",
       "switchTypeConfirm": "Passer au site web",
-      "filesLoadFailed": "Impossible de charger les fichiers : {{error}}"
+      "filesLoadFailed": "Impossible de charger les fichiers : {{error}}",
+      "typeSitemap": "Plan de site",
+      "typeSitemapHint": "Lire exactement les pages que listent les plans de site, sans suivre aucun lien",
+      "pathPrefixSitemapHint": "Ne lire que les pages listées sous ce chemin",
+      "maxUrls": "Pages max.",
+      "maxUrlsHint": "Pages lues par exécution, 5000 au maximum",
+      "maxCostPerMonth": "Plafond de coût mensuel (USD)",
+      "maxCostPerMonthHint": "Une exécution s'arrête avant l'embedding qui le dépasserait ; vide signifie aucun plafond pour cette source",
+      "noCeiling": "Aucun plafond",
+      "sitemapUrlsSitemapHint": "Obligatoire, séparés par des virgules. Le site est l'origine du premier plan ; les plans de robots.txt et les index de plans sont aussi lus",
+      "switchTypeTitleOther": "Changer le type de cette source ?",
+      "switchTypeConfirmOther": "Changer le type"
     },
     "chunkStrategyLegacy": "{{value}} (enregistré comme Récursif)",
     "saveBeforeIngest": "Enregistrez d'abord vos modifications : les documents sont ingérés avec le stockage et le modèle d'embedding de la base de connaissances enregistrée, pas avec les modifications à l'écran.",
@@ -2800,7 +2811,8 @@
       "stopThrottledUntil": "Mis en pause par la limite de débit du fournisseur — il accepte à nouveau les requêtes à partir de {{time}}. La limitation n'arrête que l'intégration ; le reste est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
-      "seconds": "{{seconds}} s"
+      "seconds": "{{seconds}} s",
+      "stopBudgetExhausted": "En pause : un plafond de coût mensuel a été atteint ; le reste attend une exécution ultérieure, rien n'a été considéré comme supprimé"
     },
     "schedule": {
       "presetCustom": "Cron personnalisé…",

@@ -151,7 +151,7 @@ class IngestionWorkTableTest {
                     new WorkItem.Citation("T-" + id, "doc:" + id, FOLDERS))));
             deletes.forEach(id -> context.accept(WorkItem.delete(id, context.partition())));
             return new DiscoveryResult(coverage == Coverage.PARTIAL ? StopReason.TIME_LIMIT : StopReason.COMPLETED,
-                    coverage, null, coverage == Coverage.PARTIAL ? "stopped early" : null, null);
+                    coverage, coverage == Coverage.PARTIAL ? "stopped early" : null, null, null);
         }
 
         @Override

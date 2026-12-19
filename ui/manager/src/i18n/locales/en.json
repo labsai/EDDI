@@ -2776,7 +2776,18 @@
       "switchTypeTitle": "Turn this into a website source?",
       "switchTypeDescription": "When you save, this source's uploaded files and everything the knowledge base learned from them are deleted. This cannot be undone.",
       "switchTypeConfirm": "Switch to website",
-      "filesLoadFailed": "Could not load the files: {{error}}"
+      "filesLoadFailed": "Could not load the files: {{error}}",
+      "typeSitemap": "Sitemap",
+      "typeSitemapHint": "Read exactly the pages a site's sitemaps list, following no link",
+      "pathPrefixSitemapHint": "Only read listed pages under this path",
+      "maxUrls": "Max pages",
+      "maxUrlsHint": "Pages one run reads, at most 5000",
+      "maxCostPerMonth": "Monthly cost ceiling (USD)",
+      "maxCostPerMonthHint": "A run stops before the embedding that would cross it; empty means no ceiling for this source",
+      "noCeiling": "No ceiling",
+      "sitemapUrlsSitemapHint": "Required, comma separated. The site is the first sitemap's origin; robots.txt sitemaps and sitemap indexes are read too",
+      "switchTypeTitleOther": "Change this source's type?",
+      "switchTypeConfirmOther": "Change type"
     },
     "chunkStrategyLegacy": "{{value}} (saved as Recursive)",
     "saveBeforeIngest": "Save your changes first — documents are ingested with the saved knowledge base's store and embedding model, not the edits on screen.",
@@ -2855,7 +2866,8 @@
       "stopThrottledUntil": "Paused by the provider's rate limit — it takes requests again from {{time}}. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
-      "seconds": "{{seconds}} s"
+      "seconds": "{{seconds}} s",
+      "stopBudgetExhausted": "Paused — a monthly cost ceiling was reached; the rest waits for a later run, nothing was treated as deleted"
     },
     "schedule": {
       "presetCustom": "Custom cron…",

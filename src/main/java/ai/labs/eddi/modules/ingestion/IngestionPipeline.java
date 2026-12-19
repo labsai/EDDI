@@ -4,11 +4,13 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PartitionCursor;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
@@ -31,6 +33,7 @@ import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
 import ai.labs.eddi.modules.ingestion.connector.SourceError;
 import ai.labs.eddi.modules.ingestion.connector.SourceException;
+import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
 import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
@@ -48,6 +51,9 @@ import ai.labs.eddi.modules.rag.OperatorFailureException;
 import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
+import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
+import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
+import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.llm.impl.ProviderBillingException;
 import ai.labs.eddi.modules.llm.impl.ProviderRetryHints;
 import ai.labs.eddi.modules.llm.impl.ProviderThrottledException;
@@ -76,6 +82,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -127,6 +135,61 @@ public class IngestionPipeline {
      * it.
      */
     static final String SWEEP_MARKER = "eddi:orphan-sweep";
+
+    /**
+     * The {@code reason} tag of {@code eddi.ingestion.cursor.resets}: why a run
+     * listed a partition in full instead of resuming its cursor.
+     */
+    static final String CURSOR_RESET_INVALID = "invalid";
+    static final String CURSOR_RESET_RESYNC = "resync";
+    static final String CURSOR_RESET_PARTITION_REMOVED = "partition_removed";
+    static final String CURSOR_RESET_OPERATOR = "operator";
+
+    /**
+     * The {@code scope} tag of {@code eddi.ingestion.budget.exhausted}: which cost
+     * ceiling stopped a run.
+     */
+    static final String BUDGET_SOURCE_MONTHLY = "sourceMonthly";
+    static final String BUDGET_TENANT_MONTHLY = "tenantMonthly";
+
+    /**
+     * The tenant's budget, when the deployment has one: checked before each
+     * embedding and charged after it. Null when the pipeline is built by hand
+     * (tests).
+     */
+    private TenantQuotaService tenantQuota;
+
+    @Inject
+    void setTenantQuotaService(TenantQuotaService tenantQuota) {
+        this.tenantQuota = tenantQuota;
+    }
+
+    /**
+     * Tokens a batch of segments is charged as when the provider reports none: four
+     * characters to a token, rounded up per segment — the estimate the large-scale
+     * ingestion plan prices text with.
+     */
+    static long estimateTokens(List<TextSegment> segments) {
+        long tokens = 0;
+        for (TextSegment segment : segments) {
+            String text = segment.text();
+            tokens += text == null ? 0 : (text.length() + 3) / 4;
+        }
+        return tokens;
+    }
+
+    /**
+     * The knowledge base's embedding model name, under either key it may be set
+     * with.
+     */
+    static String embeddingModelName(RagConfiguration knowledgeBase) {
+        Map<String, String> parameters = knowledgeBase.getEmbeddingParameters();
+        if (parameters == null) {
+            return null;
+        }
+        String model = parameters.get(EmbeddingParameters.MODEL);
+        return model != null && !model.isBlank() ? model : parameters.get(EmbeddingParameters.MODEL_NAME);
+    }
 
     /** Runs since a purge beyond which the sweep declines to guess. */
     private static final int SWEEP_RUN_LIMIT = 1000;
@@ -1736,6 +1799,42 @@ public class IngestionPipeline {
     }
 
     /**
+     * Forgets every cursor of a source under its run claim, so a run in flight
+     * cannot write a checkpoint back over the reset.
+     *
+     * @return false when a run holds the source, and nothing was reset
+     */
+    public boolean resetCursors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        Optional<String> claim = claimForMaintenance(ragConfigId, source);
+        if (claim.isEmpty()) {
+            return false;
+        }
+        try {
+            stateStore.clearCursors(stateKey(ragConfigId, source));
+        } finally {
+            releaseClaim(ragConfigId, source, claim.get());
+        }
+        meterRegistry.counter("eddi.ingestion.cursor.resets",
+                meterTags(knowledgeBase.getName() != null ? knowledgeBase.getName() : ragConfigId, source).and(
+                        "reason", CURSOR_RESET_OPERATOR))
+                .increment();
+        LOGGER.infof("The change cursors of source '%s' were reset; its next run lists it in full",
+                LogSanitizer.sanitize(source.getName()));
+        return true;
+    }
+
+    /**
+     * The tags every {@code eddi.ingestion.*} meter of a run carries. One builder
+     * for all of them, because Prometheus rejects a second registration of a meter
+     * name with a different set of tag keys, and a simple registry in a test does
+     * not.
+     */
+    static Tags meterTags(String knowledgeBaseId, IngestionSource source) {
+        String type = source.getType() == null || source.getType().isBlank() ? IngestionSource.TYPE_WEB : source.getType();
+        return Tags.of("knowledgeBase", String.valueOf(knowledgeBaseId), "source", String.valueOf(source.getName()), "sourceType", type);
+    }
+
+    /**
      * How long a claim taken now on {@code source} lasts without renewal — the
      * deadline {@link #claimForMaintenance} records is at most this far ahead of a
      * clock read before the call.
@@ -1826,38 +1925,122 @@ public class IngestionPipeline {
      */
     private SourceRun discover(SourceConnector connector, SourceContext context, IngestionSource source, Mode mode,
                                Collector collector) {
-        DiscoveryResult result;
+        String sourceKey = context.sourceKey();
+        Instant runStart = clock.get();
         Instant deadline = context.deadline();
+        List<Partition> partitions;
         try {
-            List<Partition> partitions = connector.listPartitions(context);
-            if (partitions.size() != 1) {
-                // Several partitions need a cursor each and a coverage per partition,
-                // which arrive with the work queue. Refused rather than half-run.
-                throw new OperatorFailureException("Source type '" + connector.type() + "' lists "
-                        + partitions.size() + " partitions; this version runs exactly one per source");
-            }
-            Partition partition = partitions.get(0);
-            connector.verifyAccess(context, partition);
-            Discovery discovery = new Discovery(connector, context, partition, deadline, collector, stateStore,
-                    mode == Mode.INGEST, queueWork);
-            result = connector.discover(discovery);
-            collector.changeFeed = result.changeFeed();
-            if (result.nextCursor() != null) {
-                // After everything the connector accepted is queued — commitCursor
-                // flushes first — and never for a run that lost its source.
-                discovery.commitCursor(result.nextCursor());
-            }
+            partitions = connector.listPartitions(context);
         } catch (SourceException e) {
             // A connector's own words about its own failure.
             throw new OperatorFailureException(e.getMessage(), e);
         }
+        if (partitions.isEmpty()) {
+            // Nothing to list is not "everything is gone": an empty partition list is
+            // far likelier a credential that lost its grants than a source emptied on
+            // purpose, and believing it would tombstone the whole knowledge base.
+            throw new IllegalStateException("Source type '" + connector.type() + "' lists no partitions");
+        }
+
+        Map<String, PartitionCursor> stored = storedCursors(source, sourceKey, partitions, mode, collector);
+
+        DiscoveryResult first = null;
+        SourceException firstFailure = null;
+        int failedPartitions = 0;
+        boolean covered = true;
+        boolean incremental = false;
+        boolean partial = false;
+        StopReason stopReason = StopReason.COMPLETED;
+        String incompleteReason = null;
+        for (Partition partition : partitions) {
+            if (partition != partitions.get(0) && collector.isCancelled()) {
+                // The partitions not reached this run were not looked at, so nothing in
+                // them may be concluded deleted.
+                partial = true;
+                covered = false;
+                if (stopReason == StopReason.COMPLETED) {
+                    stopReason = StopReason.CANCELLED;
+                }
+                break;
+            }
+            // Per partition: a partition behind a bot challenge learned nothing, whatever
+            // an earlier partition of the same run ingested.
+            int usableBefore = collector.ingested + collector.unchanged;
+            int definitiveBefore = collector.definitive;
+            DiscoveryResult result;
+            try {
+                result = discoverPartition(connector, context, partition, stored.get(partition.id()), runStart,
+                        deadline, mode, collector);
+            } catch (SourceException e) {
+                if (e.error() instanceof SourceError.Throttled throttled) {
+                    // The provider asked us to come back later, past every retry. Not a
+                    // failure: a clean stop like a budget, with the cursor at its last
+                    // checkpoint, nothing concluded deleted, and no further partition
+                    // asked of a provider that is already pushing back — not the drain either.
+                    collector.listingThrottled(throttled);
+                    LOGGER.infof("Source '%s' was throttled on partition '%s' and stops here; the next run resumes (%s)",
+                            LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(partition.id()),
+                            LogSanitizer.sanitize(throttled.reason()));
+                    partial = true;
+                    covered = false;
+                    stopReason = StopReason.THROTTLED;
+                    first = first == null ? DiscoveryResult.of(StopReason.THROTTLED, Coverage.PARTIAL) : first;
+                    break;
+                }
+                if (partitions.size() == 1) {
+                    // A connector's own words about its own failure.
+                    throw new OperatorFailureException(e.getMessage(), e);
+                }
+                // One unreadable partition does not stop the others, and says nothing
+                // about its documents: the run cannot reconcile deletions by absence.
+                failedPartitions++;
+                firstFailure = firstFailure == null ? e : firstFailure;
+                collector.onFailure(null, e.error());
+                LOGGER.warnf("Partition '%s' of source '%s' could not be read: %s",
+                        LogSanitizer.sanitize(partition.id()), LogSanitizer.sanitize(source.getName()),
+                        LogSanitizer.sanitize(e.getMessage()));
+                partial = true;
+                covered = false;
+                continue;
+            }
+            first = first == null ? result : first;
+            boolean partitionCovered = switch (result.coverage()) {
+                case FULL_LISTING -> true;
+                case FULL_TRAVERSAL -> learnedSomething(collector, usableBefore, definitiveBefore);
+                case INCREMENTAL, PARTIAL -> false;
+            };
+            covered &= partitionCovered;
+            incremental |= result.coverage() == Coverage.INCREMENTAL;
+            partial |= result.coverage() == Coverage.PARTIAL;
+            if (stopReason == StopReason.COMPLETED && result.stopReason() != StopReason.COMPLETED) {
+                stopReason = result.stopReason();
+            }
+            if (incompleteReason == null) {
+                incompleteReason = result.incompleteReason();
+            }
+        }
+        if (collector.partitionDropped) {
+            // A drive that a transient permission or paging glitch left out of the list
+            // must not have all its documents counted as missed.
+            partial = true;
+            covered = false;
+        }
+        if (failedPartitions == partitions.size()) {
+            // Every partition failed: the source as a whole could not be read, which
+            // ends the run as it always has for a single-partition source.
+            throw new OperatorFailureException(firstFailure.getMessage(), firstFailure);
+        }
+        String summary = first == null ? null : first.summary();
+        // A scope is a single-partition source's (a Drive folder set); several
+        // partitions record none, and a scope change then reconciles as any absence.
+        String scopeSignature = first != null && partitions.size() == 1 ? first.scopeSignature() : null;
         if (collector.throttle != null) {
             // Not the connector's verdict: a throttle on the last document leaves a
             // connector reporting COMPLETED over a full listing, and one that does not
             // poll isCancelled never notices at all. The documents left for later were
             // not looked at, so nothing may be concluded deleted.
             return new SourceRun(WebCrawler.StopReason.THROTTLED, Coverage.PARTIAL, false,
-                    "the embedding provider's rate limit stopped the run", result.summary(), null);
+                    "the embedding provider's rate limit stopped the run", summary, null);
         }
         if (collector.providerRefused != null || collector.interrupted) {
             // The same reasoning: the documents after the stop were not looked at.
@@ -1865,15 +2048,160 @@ public class IngestionPipeline {
                     collector.interrupted
                             ? "the run was interrupted while waiting on the embedding provider"
                             : "the embedding provider refused the account",
-                    result.summary(), null);
+                    summary, null);
         }
-        boolean covered = switch (result.coverage()) {
-            case FULL_LISTING -> true;
-            case FULL_TRAVERSAL -> learnedSomething(collector);
-            case INCREMENTAL, PARTIAL -> false;
-        };
-        return new SourceRun(WebCrawler.StopReason.valueOf(result.stopReason().name()), result.coverage(), covered,
-                result.incompleteReason(), result.summary(), result.scopeSignature());
+
+        Coverage coverage;
+        if (first == null || partial) {
+            coverage = Coverage.PARTIAL;
+        } else if (incremental) {
+            // Some partitions listed in full and others applied a change feed: absence
+            // in a fed partition means nothing, and document rows do not record which
+            // partition they belong to, so no absence is trusted anywhere this run.
+            coverage = Coverage.INCREMENTAL;
+        } else {
+            coverage = first.coverage();
+        }
+        if (collector.costCeiling != null) {
+            // The connector saw only "stop" and reports CANCELLED — or, when the last
+            // document was the one deferred, nothing at all. The run history says which
+            // it was, so an operator looks at the budget, not at the source; and a
+            // budget stop concludes nothing about deletions, whatever the connector
+            // reported.
+            stopReason = StopReason.BUDGET_EXHAUSTED;
+            coverage = Coverage.PARTIAL;
+            covered = false;
+        }
+        return new SourceRun(WebCrawler.StopReason.valueOf(stopReason.name()), coverage, covered, incompleteReason,
+                summary, scopeSignature);
+    }
+
+    /**
+     * The cursors this run resumes from, by partition — empty for a partition that
+     * lists in full this run.
+     *
+     * <p>
+     * Three reasons to ignore what is stored:
+     * <ul>
+     * <li>the store this run writes to is not the one the source's state describes
+     * ({@link Collector#reembedAll}), so every document has to be read again — on a
+     * real run {@link IIngestionStateStore#invalidateContent} has already cleared
+     * the cursors, and a preview must not resume either;</li>
+     * <li>a full resync is due: the oldest listing a cursor continues began more
+     * than {@code fullResyncEveryDays} ago. Every partition lists in full together,
+     * because absence is only trusted when every partition was listed in full in
+     * the same run;</li>
+     * <li>a partition the source no longer lists. Its cursor is dropped, or adding
+     * the partition back would resume a change feed whose earlier documents were
+     * tombstoned meanwhile, and they would never be ingested again.</li>
+     * </ul>
+     */
+    private Map<String, PartitionCursor> storedCursors(IngestionSource source, String sourceKey,
+                                                       List<Partition> partitions, Mode mode, Collector collector) {
+        if (collector.reembedAll) {
+            return Map.of();
+        }
+        Set<String> listed = new HashSet<>();
+        partitions.forEach(partition -> listed.add(partition.id()));
+        Map<String, PartitionCursor> stored = new HashMap<>();
+        for (PartitionCursor cursor : stateStore.cursors(sourceKey)) {
+            if (listed.contains(cursor.partitionId())) {
+                stored.put(cursor.partitionId(), cursor);
+                continue;
+            }
+            collector.partitionDropped = true;
+            if (mode == Mode.INGEST) {
+                stateStore.clearCursor(sourceKey, cursor.partitionId());
+                collector.cursorReset(CURSOR_RESET_PARTITION_REMOVED);
+            }
+        }
+        if (stored.isEmpty()) {
+            return stored;
+        }
+        Instant resyncBefore = Instant.now().minus(Duration.ofDays(source.settings().fullResyncEveryDaysOrDefault()));
+        boolean resyncDue = stored.values().stream()
+                .anyMatch(cursor -> cursor.listingStartedAt() == null || cursor.listingStartedAt().isBefore(resyncBefore));
+        if (!resyncDue) {
+            return stored;
+        }
+        LOGGER.infof("Source '%s' lists in full this run: its change cursors continue a listing older than %d "
+                + "days (fullResyncEveryDays)", LogSanitizer.sanitize(source.getName()),
+                source.settings().fullResyncEveryDaysOrDefault());
+        if (mode == Mode.INGEST) {
+            // Cleared, not merely ignored. A partition that cannot be read this run
+            // would otherwise keep its old cursor, keep the resync due, and send every
+            // healthy partition back to the start of a full listing on every run. Without
+            // a cursor, a partition lists in full anyway, and a new listing starts the
+            // clock again from its first checkpoint.
+            for (String partitionId : stored.keySet()) {
+                stateStore.clearCursor(sourceKey, partitionId);
+            }
+            collector.cursorReset(CURSOR_RESET_RESYNC);
+        }
+        return Map.of();
+    }
+
+    /**
+     * Discovers one partition from its stored cursor, storing where it got to.
+     *
+     * <p>
+     * A cursor the provider no longer accepts is expected, not an error — change
+     * tokens expire. The partition's cursor is cleared and discovery starts again
+     * from nothing in the same run, once; a connector that rejects its own fresh
+     * start fails the partition.
+     */
+    private DiscoveryResult discoverPartition(SourceConnector connector, SourceContext context, Partition partition,
+                                              PartitionCursor stored, Instant runStart, Instant deadline, Mode mode,
+                                              Collector collector)
+            throws SourceException {
+        connector.verifyAccess(context, partition);
+        String sourceKey = context.sourceKey();
+        Discovery discovery = new Discovery(connector, context, partition, deadline, collector,
+                stored == null ? null : stored.cursor(),
+                stored == null ? runStart : stored.listingStartedAt(), mode, queueWork);
+        DiscoveryResult result;
+        try {
+            result = connector.discover(discovery);
+        } catch (SourceException e) {
+            if (!(e.error() instanceof SourceError.CursorInvalid) || stored == null) {
+                throw e;
+            }
+            LOGGER.infof("The cursor of partition '%s' of source '%s' is no longer valid (%s); listing it in full",
+                    LogSanitizer.sanitize(partition.id()), LogSanitizer.sanitize(context.source().getName()),
+                    LogSanitizer.sanitize(e.error().reason()));
+            if (mode == Mode.INGEST) {
+                stateStore.clearCursor(sourceKey, partition.id());
+                collector.cursorReset(CURSOR_RESET_INVALID);
+            }
+            discovery = new Discovery(connector, context, partition, deadline, collector, null, runStart, mode, queueWork);
+            result = connector.discover(discovery);
+        }
+        if (collector.throttledFetch != null) {
+            // The connector saw only "stop" and says CANCELLED, or nothing if the
+            // throttled document was its last. The run stops as for a throttled listing:
+            // the cursor at its last checkpoint, nothing concluded deleted.
+            throw new SourceException(collector.throttledFetch);
+        }
+        if (result.nextCursor() != null) {
+            // A change-feed connector that could not list everything returns a cursor that
+            // owes a
+            // full listing: stored even when a document of this run was not recorded, which
+            // is
+            // what the owed listing is for.
+            discovery.storeFinal(result.nextCursor(), result.changeFeed() != null);
+        }
+        collector.changeFeed = result.changeFeed();
+        if (discovery.cursor != null && result.changeFeed() == null
+                && (result.coverage() == Coverage.FULL_LISTING || result.coverage() == Coverage.FULL_TRAVERSAL)) {
+            // A discovery that resumed from a cursor saw only what came after it, however
+            // the connector labels it. Counting it as a full listing would count every
+            // document of the earlier runs as missed, and tombstone them.
+            LOGGER.debugf("Source type '%s' reported %s for partition '%s' resumed from a cursor; treated as "
+                    + "INCREMENTAL", connector.type(), result.coverage(), LogSanitizer.sanitize(partition.id()));
+            result = new DiscoveryResult(result.stopReason(), Coverage.INCREMENTAL, result.incompleteReason(),
+                    result.nextCursor(), result.summary(), result.scopeSignature());
+        }
+        return result;
     }
 
     /**
@@ -1909,6 +2237,10 @@ public class IngestionPipeline {
                     // reported throttled for another source's quota. A queued deletion
                     // needs no provider: it is applied all the same.
                     for (WorkClaim claim : batch) {
+                        if (!clock.get().isBefore(collector.deadline)) {
+                            // The cooldown exception is for DELETE work only; the deadline still binds it.
+                            break;
+                        }
                         WorkItem item = WorkPayloads.decode(claim);
                         if (item != null && item.action() == WorkItem.Action.DELETE
                                 && processed.add(claim.documentId())) {
@@ -2016,6 +2348,14 @@ public class IngestionPipeline {
      * met is the run's, even after a complete listing.
      */
     private static SourceRun afterDrain(SourceRun listing, Collector collector) {
+        if (collector.costCeiling != null) {
+            // The drain embeds and charges the queued documents, so it is where a cost
+            // ceiling is usually met. Coverage stays the listing's: the reconciliation
+            // already judged it, and a budget stop says nothing about what exists.
+            return new SourceRun(WebCrawler.StopReason.BUDGET_EXHAUSTED, listing.coverage(),
+                    listing.coveredWholeSource(), listing.incompleteReason(), listing.summary(),
+                    listing.scopeSignature());
+        }
         if (collector.throttle != null || collector.sourceThrottledUntil != null) {
             return new SourceRun(WebCrawler.StopReason.THROTTLED, listing.coverage(), listing.coveredWholeSource(),
                     listing.incompleteReason(), listing.summary(), listing.scopeSignature());
@@ -2122,9 +2462,9 @@ public class IngestionPipeline {
      * Applying a crawler's caution to it would leave a deleted document answering
      * questions for ever, because an upload source has no next crawl to correct it.
      */
-    private static boolean learnedSomething(Collector collector) {
-        boolean nothingUsable = collector.ingested + collector.unchanged == 0;
-        return !(nothingUsable && collector.definitive == 0);
+    private static boolean learnedSomething(Collector collector, int usableBefore, int definitiveBefore) {
+        boolean nothingUsable = collector.ingested + collector.unchanged == usableBefore;
+        return !(nothingUsable && collector.definitive == definitiveBefore);
     }
 
     /**
@@ -2151,36 +2491,47 @@ public class IngestionPipeline {
      * The framework's side of a discovery: what the connector asks, answered from
      * the run's state, and what it finds, handed to the run's collector.
      */
-    private static final class Discovery implements DiscoveryContext {
+    private final class Discovery implements DiscoveryContext {
 
         private final SourceConnector connector;
         private final SourceContext context;
         private final Partition partition;
         private final Instant deadline;
         private final Collector collector;
-        private final IIngestionStateStore stateStore;
-        private final boolean writesState;
+        private final String cursor;
+        /** When the listing the stored cursor continues began; see saveCursor. */
+        private final Instant listingStartedAt;
+        private final Mode mode;
         /**
-         * A real run whose documents go to the work table: only then may a cursor move
-         * past them.
+         * {@link Collector#unsettled} when this partition's discovery began. Any
+         * movement means something this partition handed over was not durably recorded,
+         * and the cursor must not pass it.
+         */
+        private final int settledMark;
+        private boolean held;
+        /**
+         * A document {@link #accept} processed inline was left unsettled: the feed
+         * moves no further.
+         */
+        private boolean acceptUnsettled;
+        /**
+         * A real run whose documents go to the work table: only then may a connector
+         * that reads a change feed move its cursor past them ({@link #commitCursor}).
          */
         private final boolean keepsCursor;
-        /** The cursor as last read or committed — what the next commit compares. */
-        private String committedCursor;
-        /** Set once a commit failed: this run no longer moves the cursor. */
-        private boolean cursorLost;
 
         private Discovery(SourceConnector connector, SourceContext context, Partition partition, Instant deadline,
-                Collector collector, IIngestionStateStore stateStore, boolean writesState, boolean keepsCursor) {
+                Collector collector, String cursor, Instant listingStartedAt, Mode mode, boolean queueWork) {
             this.connector = connector;
             this.context = context;
             this.partition = partition;
             this.deadline = deadline;
             this.collector = collector;
-            this.stateStore = stateStore;
-            this.writesState = writesState;
-            this.keepsCursor = writesState && keepsCursor;
-            this.committedCursor = this.keepsCursor ? stateStore.changeCursor(context.sourceKey()).orElse(null) : null;
+            this.cursor = cursor;
+            this.listingStartedAt = listingStartedAt;
+            this.mode = mode;
+            this.settledMark = collector.unsettled();
+            this.keepsCursor = mode == Mode.INGEST && queueWork;
         }
 
         @Override
@@ -2189,36 +2540,80 @@ public class IngestionPipeline {
         }
 
         @Override
-        public boolean commitCursor(String cursor) {
-            if (!keepsCursor || cursorLost || cursor == null) {
+        public boolean commitCursor(String next) {
+            // A document the feed could not place is reported and set aside with a listing
+            // owed, so
+            // only one processed inline and left unsettled keeps the cursor from moving.
+            return keepsCursor && !acceptUnsettled && store(next, false);
+        }
+
+        @Override
+        public void checkpoint(String next) {
+            store(next, true);
+        }
+
+        /**
+         * The connector's final cursor. A change-feed connector answers for what it
+         * could not place itself (its cursor owes a full listing), so only a document
+         * processed inline and left unsettled holds it back.
+         */
+        void storeFinal(String next, boolean changeFeed) {
+            if (changeFeed && acceptUnsettled) {
+                return;
+            }
+            store(next, !changeFeed);
+        }
+
+        /**
+         * Writes everything accepted so far to the work table, then the cursor — unless
+         * this partition handed over a document that was not durably recorded, or this
+         * run lost the source.
+         *
+         * @return whether the cursor now holds {@code next}
+         */
+        private boolean store(String next, boolean honourUnsettled) {
+            if (mode != Mode.INGEST || next == null || (honourUnsettled && held)) {
                 return false;
             }
-            // Durable first, cursor second: a crash in between reads the same changes
-            // again, which the idempotent queue absorbs. The other order loses them.
+            if (honourUnsettled && (collector.unsettled() != settledMark || collector.superseded
+                    || collector.storeRefused != null)) {
+                // Frozen for the rest of the run, not only for this page: the document
+                // that did not land is behind every later checkpoint too.
+                held = true;
+                collector.cursorHeld();
+                LOGGER.infof("The cursor of partition '%s' of source '%s' stays at its last checkpoint: a document "
+                        + "of this run could not be recorded, and the next run replays from there",
+                        LogSanitizer.sanitize(partition.id()), LogSanitizer.sanitize(context.source().getName()));
+                return false;
+            }
+            if (next.length() > IIngestionStateStore.MAX_CURSOR_LENGTH) {
+                held = true;
+                // Cleared, so the log tells the truth: left in place, the next run would
+                // resume from an older checkpoint and stall there every time.
+                stateStore.clearCursor(context.sourceKey(), partition.id());
+                collector.cursorHeld();
+                LOGGER.warnf("Source type '%s' returned a cursor of %d characters for partition '%s'; it is not "
+                        + "stored, and the next run lists the partition in full", connector.type(), next.length(),
+                        LogSanitizer.sanitize(partition.id()));
+                return false;
+            }
+            // The documents this partition queued so far are written before the cursor
+            // passes them: a cursor saved first, then a crash, would point past work
+            // nobody recorded, and a change feed never reports it again. Once written,
+            // the work table holds them, so a document queued here no longer holds the
+            // cursor — its download and embedding are the drain's, retried on their own.
             collector.flushQueue();
             if (collector.fencedWork || !collector.stillOwnsRun(true)) {
-                // Something this run discovered was not queued: moving past it would
-                // lose it for good.
-                cursorLost = true;
+                // Something this run discovered was not queued: moving past it would lose it.
+                held = true;
                 return false;
             }
-            if (cursor.equals(committedCursor)) {
-                return true;
-            }
-            if (!stateStore.recordChangeCursor(context.sourceKey(), committedCursor, cursor)) {
-                LOGGER.warnf("The change cursor of source '%s' was moved by another run; run %s stops reading "
-                        + "changes", LogSanitizer.sanitize(context.source().getName()),
-                        LogSanitizer.sanitize(context.runId()));
-                cursorLost = true;
-                return false;
-            }
-            committedCursor = cursor;
-            return true;
+            return stateStore.saveCursor(context.sourceKey(), partition.id(), next, listingStartedAt, context.runId());
         }
 
         @Override
         public boolean cursorWithheld() {
-            return keepsCursor && committedCursor != null && collector.reembedAll;
+            return cursor != null && collector.reembedAll;
         }
 
         @Override
@@ -2252,7 +2647,7 @@ public class IngestionPipeline {
 
         @Override
         public void recordResolvedScope(String resolvedScope) {
-            if (writesState) {
+            if (mode == Mode.INGEST) {
                 stateStore.recordResolvedScope(context.sourceKey(), resolvedScope);
             }
         }
@@ -2274,9 +2669,7 @@ public class IngestionPipeline {
          */
         @Override
         public Optional<String> cursor() {
-            return keepsCursor && !cursorLost && !collector.reembedAll
-                    ? Optional.ofNullable(committedCursor)
-                    : Optional.empty();
+            return cursor != null && !collector.reembedAll ? Optional.of(cursor) : Optional.empty();
         }
 
         @Override
@@ -2296,12 +2689,18 @@ public class IngestionPipeline {
 
         @Override
         public void accept(WorkItem item) {
-            int unsettled = collector.inconclusive + collector.throttled;
-            collector.process(item, connector, context);
-            if (collector.inconclusive + collector.throttled > unsettled) {
-                // Processed here rather than queued, and not settled: the feed must be
-                // read again from before it, so this run moves the cursor no further.
-                cursorLost = true;
+            int unsettledBefore = collector.inconclusive + collector.throttled;
+            try {
+                collector.process(item, connector, context);
+                if (collector.inconclusive + collector.throttled > unsettledBefore) {
+                    acceptUnsettled = true;
+                }
+            } catch (RuntimeException e) {
+                // The document may not be recorded — a state store that threw midway. A
+                // connector that catches per-item exceptions and carries on must not be
+                // able to checkpoint past it.
+                collector.unsettled++;
+                throw e;
             }
         }
 
@@ -2446,6 +2845,15 @@ public class IngestionPipeline {
          */
         private int discardedSegments;
         private int tombstoned;
+        /**
+         * Documents handed over that were not durably recorded and whose change a
+         * provider's feed will not report again: a transient failure, an embedding or
+         * removal that did not land, an unverified ownership, a deferral to the next
+         * run. A cursor never moves past one — see {@link Discovery#checkpoint}. Not
+         * {@link #inconclusive}, which also counts a document that can never fit the
+         * segment budget; holding the cursor for that one would hold it for ever.
+         */
+        private int unsettled;
         private boolean replaceUnsupported;
         /**
          * Set by {@code embed} when the superseded chunks could not be removed because
@@ -2470,6 +2878,20 @@ public class IngestionPipeline {
          */
         private boolean unreachableMarkLost;
         private boolean budgetExhausted;
+        /**
+         * The first fetch the provider throttled past every retry. Discovery stops
+         * there, as for a throttled listing: a provider that answered 429 is asked
+         * nothing more this run, because every further request extends the throttle
+         * (and SharePoint blocks an app that keeps going).
+         */
+        private SourceError.Throttled throttledFetch;
+        /**
+         * A partition that held a cursor is no longer listed. Document rows do not
+         * record their partition, so the run that first misses it cannot tell its
+         * documents from deleted ones; it concludes nothing, and a partition that stays
+         * gone is reconciled from the next run on.
+         */
+        private boolean partitionDropped;
         /**
          * The run no longer owns its source: it was reaped, or the source was purged or
          * removed under it. Everything it would still write belongs to nobody.
@@ -2563,7 +2985,8 @@ public class IngestionPipeline {
         private int poisoned;
         /**
          * When the source's own API takes calls again, once it throttled a fetch in the
-         * drain — Google Drive's quota, not the embedding provider's.
+         * drain or the listing — Google Drive's or Graph's quota, not the embedding
+         * provider's.
          */
         private Instant sourceThrottledUntil;
         /** The run's deadline, set when discovery starts. */
@@ -2590,7 +3013,7 @@ public class IngestionPipeline {
             this.mode = mode;
             // Tagged by source: a single global error counter tells an operator that
             // something is failing but not which source, which is the part they need.
-            this.metricTags = Tags.of("knowledgeBase", knowledgeBaseId, "source", String.valueOf(source.getName()));
+            this.metricTags = meterTags(knowledgeBaseId, source);
         }
 
         EmbeddingStore<TextSegment> store() {
@@ -2671,14 +3094,46 @@ public class IngestionPipeline {
                     .map(state -> new KnownVersion(state.contentHash(), state.etag(), state.lastModified()));
         }
 
+        int unsettled() {
+            return unsettled;
+        }
+
+        void cursorReset(String reason) {
+            meterRegistry.counter("eddi.ingestion.cursor.resets", metricTags.and("reason", reason)).increment();
+        }
+
+        void cursorHeld() {
+            meterRegistry.counter("eddi.ingestion.cursor.held", metricTags).increment();
+        }
+
+        /**
+         * The listing was throttled past the connector's retries. The drain that
+         * follows would ask the same API for every queued download, so it does not
+         * start; the queued documents wait for the continuation, armed for when the
+         * source takes calls again. No document is counted as throttled: none was
+         * fetched.
+         */
+        void listingThrottled(SourceError.Throttled throttled) {
+            Instant until = clock.get().plus(throttled.retryAfter()
+                    .filter(delay -> !delay.isNegative() && !delay.isZero())
+                    .orElse(throttleCooldown));
+            if (sourceThrottledUntil == null || until.isAfter(sourceThrottledUntil)) {
+                sourceThrottledUntil = until;
+            }
+            if (resumeAfter == null || until.isAfter(resumeAfter)) {
+                resumeAfter = until;
+            }
+            meterRegistry.counter("eddi.ingestion.throttled", metricTags).increment();
+        }
+
         /** See {@link DiscoveryContext#storedByEarlierRun}. */
         boolean storedByEarlierRun(String documentId) {
             return stateStore.lookup(sourceKey, documentId).filter(state -> !state.tombstoned()).isPresent();
         }
 
         boolean isCancelled() {
-            return budgetExhausted || storeRefused != null || throttle != null || providerRefused != null
-                    || interrupted || sourceThrottledUntil != null || !stillOwnsRun(false);
+            return budgetExhausted || throttledFetch != null || storeRefused != null || throttle != null
+                    || providerRefused != null || interrupted || sourceThrottledUntil != null || !stillOwnsRun(false);
         }
 
         /**
@@ -2778,9 +3233,156 @@ public class IngestionPipeline {
             }
         }
 
+        /**
+         * What the run has cost: priced from tokens when the embedding model has a
+         * price (spent, or in a preview projected), otherwise the old per-segment rate.
+         */
         private double currentCost() {
+            if (pricePerMillionTokens() != null) {
+                return tokenSpend;
+            }
             Double rate = source.settings().getCostPerThousandSegments();
             return rate != null && rate > 0 ? ((segments + discardedSegments) / 1000.0) * rate : 0.0;
+        }
+
+        /** USD the run spent on embedding, or in a preview would spend; from tokens. */
+        private double tokenSpend;
+        /**
+         * The source's month-to-date spend before this run, per month it was read for.
+         */
+        private YearMonth spendMonth;
+        private double spendBeforeRun;
+        private double spendThisMonthByRun;
+        /**
+         * Which ceiling stopped the run, for the stop reason and the log; null while
+         * none has.
+         */
+        private String costCeiling;
+        private boolean priceResolved;
+        private boolean unpricedCeilingWarned;
+        private Double price;
+
+        /**
+         * The embedding price in USD per million tokens: the source's own
+         * {@code costPerMillionTokens}, else the model price catalog's input price for
+         * the knowledge base's embedding model, else null — unpriced, and only the
+         * segment rate reports a cost.
+         */
+        Double pricePerMillionTokens() {
+            if (!priceResolved) {
+                priceResolved = true;
+                Double configured = source.settings().getCostPerMillionTokens();
+                if (configured != null) {
+                    price = configured;
+                } else {
+                    String model = embeddingModelName(knowledgeBase);
+                    price = model == null
+                            ? null
+                            : ModelPriceResolver.resolve(knowledgeBase.getEmbeddingProvider(), model)
+                                    .map(ModelPriceEntry::inputPricePer1M).orElse(null);
+                }
+                if (price != null && (!Double.isFinite(price) || price < 0)) {
+                    // A catalog entry that is not a price prices nothing, rather than turning
+                    // every cost into NaN.
+                    price = null;
+                }
+            }
+            return price;
+        }
+
+        private double priceOf(long tokens) {
+            Double perMillion = pricePerMillionTokens();
+            return perMillion == null ? 0.0 : tokens / 1_000_000.0 * perMillion;
+        }
+
+        /**
+         * Whether embedding a document that costs {@code estimate} keeps the source and
+         * the tenant within their monthly ceilings. Checked before the provider is
+         * paid. A refusal stops the run like the segment budget: the document is not
+         * embedded, not recorded, and holds the cursor — see {@link #deferForCost}.
+         */
+        private String ceilingCrossedBy(double estimate) {
+            Double cap = source.settings().getMaxCostPerMonthUsd();
+            if (estimate <= 0) {
+                if (cap != null && pricePerMillionTokens() == null && !unpricedCeilingWarned) {
+                    unpricedCeilingWarned = true;
+                    LOGGER.warnf("Source '%s' has a maxCostPerMonthUsd, but its embedding model has no price (set "
+                            + "costPerMillionTokens or add the model to the price catalog), so the ceiling cannot be applied",
+                            LogSanitizer.sanitize(source.getName()));
+                }
+            } else if (cap != null) {
+                YearMonth month = YearMonth.now(ZoneOffset.UTC);
+                if (!month.equals(spendMonth)) {
+                    // Read first, publish after: a read that throws must leave the month unset,
+                    // or the next document would check the ceiling against a balance of zero.
+                    double stored = stateStore.monthlySpend(sourceKey, month);
+                    spendBeforeRun = stored;
+                    spendThisMonthByRun = 0.0;
+                    spendMonth = month;
+                }
+                if (spendBeforeRun + spendThisMonthByRun + estimate > cap) {
+                    return BUDGET_SOURCE_MONTHLY;
+                }
+            }
+            // Asked even when this document costs nothing this run can price: a tenant
+            // already past its budget (LLM spend counts too) ingests nothing more, as an
+            // LLM call of an unpriced model is refused once the month's budget is spent.
+            if (tenantQuota != null
+                    && !tenantQuota.checkCostBudget(tenantQuota.getDefaultTenantId(), Math.max(0.0, estimate)).allowed()) {
+                return BUDGET_TENANT_MONTHLY;
+            }
+            return null;
+        }
+
+        /** Records what an embedding call cost, wherever it is counted. */
+        private void charge(double usd) {
+            if (!(usd > 0) || !Double.isFinite(usd)) {
+                return;
+            }
+            // The provider has been paid: nothing here may throw, or the spend goes
+            // unrecorded and the document is embedded, and paid for, again next run.
+            tokenSpend += usd;
+            YearMonth month = YearMonth.now(ZoneOffset.UTC);
+            if (month.equals(spendMonth)) {
+                spendThisMonthByRun += usd;
+            } else {
+                // No ceiling read this month yet, or the month turned during the run: the
+                // next ceiling check reads the stored total, which includes this charge.
+                spendMonth = null;
+            }
+            try {
+                stateStore.addSpend(sourceKey, month, usd);
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not record the embedding spend of source '%s'", LogSanitizer.sanitize(source.getName()));
+            }
+            if (tenantQuota != null) {
+                try {
+                    tenantQuota.recordCost(tenantQuota.getDefaultTenantId(), usd);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf(e, "Could not record the embedding spend of source '%s' against the tenant budget",
+                            LogSanitizer.sanitize(source.getName()));
+                }
+            }
+        }
+
+        /**
+         * A document whose embedding would cross a cost ceiling: the run stops here,
+         * exactly as at the segment budget, and the document waits for the next run —
+         * next month for a monthly ceiling.
+         */
+        private void deferForCost(String documentId, boolean known, String ceiling) {
+            if (known) {
+                stateStore.recordUnreachable(sourceKey, documentId, runId);
+            }
+            unsettled++;
+            budgetExhausted = true;
+            if (costCeiling == null) {
+                costCeiling = ceiling;
+                meterRegistry.counter("eddi.ingestion.budget.exhausted", metricTags.and("scope", ceiling)).increment();
+                LOGGER.warnf("Ingestion of source '%s' stopped: its %s cost ceiling is reached; the remaining documents wait",
+                        LogSanitizer.sanitize(source.getName()),
+                        BUDGET_SOURCE_MONTHLY.equals(ceiling) ? "monthly (maxCostPerMonthUsd)" : "tenant's monthly");
+            }
         }
 
         /**
@@ -2856,6 +3458,13 @@ public class IngestionPipeline {
                         mode == Mode.INGEST && stateStore.lookup(sourceKey, item.documentId()).isPresent())) {
                     return;
                 }
+                if (throttledFetch != null) {
+                    // A connector that checks isCancelled only between pages still hands
+                    // over the rest of its page: none of it is fetched, and the cursor
+                    // stays before it.
+                    unsettled++;
+                    return;
+                }
                 try {
                     document = connector.fetch(item, context);
                 } catch (SourceException e) {
@@ -2866,6 +3475,13 @@ public class IngestionPipeline {
                         return;
                     }
                     onFailure(item.documentId(), e.error());
+                    // Listing only: a document fetched where it was found (a preview, or an
+                    // item that could not be queued) stops the run and holds the cursor
+                    // before it. In the drain, onFailure has deferred the row to the time
+                    // the source asked for, and the drain stops on that.
+                    if (!draining && e.error() instanceof SourceError.Throttled throttled && throttledFetch == null) {
+                        throttledFetch = throttled;
+                    }
                     return;
                 }
                 if (!item.documentId().equals(document.documentId())) {
@@ -3256,6 +3872,10 @@ public class IngestionPipeline {
             workOutcome = WorkOutcome.DONE_OUTCOME;
             failed++;
             inconclusive++;
+            // A change feed does not report this document again, so the cursor must not
+            // pass
+            // it: only the next listing, from the older checkpoint, refreshes its citation.
+            unsettled++;
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
             if (mode == Mode.INGEST) {
                 stateStore.recordSeen(sourceKey, documentId, runId);
@@ -3292,6 +3912,7 @@ public class IngestionPipeline {
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
             if (contentUnknown) {
                 inconclusive++;
+                unsettled++;
             } else {
                 definitive++;
             }
@@ -3355,7 +3976,13 @@ public class IngestionPipeline {
          * {@link #reconcileDeletions}.
          */
         void onDeleted(String documentId) {
-            if (mode != Mode.INGEST || !stillOwnsRun(true)) {
+            if (mode != Mode.INGEST) {
+                return;
+            }
+            if (!stillOwnsRun(true)) {
+                // The deletion was not applied, and a change feed reports it only once:
+                // the cursor must stay before it.
+                unsettled++;
                 return;
             }
             // The indexed version is cleared before the vectors go, as withdrawBlanked
@@ -3369,6 +3996,10 @@ public class IngestionPipeline {
             if (known != null) {
                 try {
                     stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+                } catch (IngestionStateStoreException e) {
+                    // A state-store outage is not the document's fault: left to processClaim, which
+                    // releases the claim without charging an attempt.
+                    throw e;
                 } catch (RuntimeException e) {
                     failed++;
                     inconclusive++;
@@ -3405,6 +4036,7 @@ public class IngestionPipeline {
                 // call threw, and a file that returns must then be embedded again.
                 failed++;
                 inconclusive++;
+                unsettled++;
                 meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
                 LOGGER.warnf(e, "Could not remove the chunks of deleted document '%s' of source '%s'; they stay live",
                         LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
@@ -3580,6 +4212,7 @@ public class IngestionPipeline {
                 LOGGER.warnf(e, "Could not remove the superseded chunks of file '%s' of source '%s'",
                         LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;
+                unsettled++;
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
                 return;
             }
@@ -3654,6 +4287,7 @@ public class IngestionPipeline {
             workOutcome = storeRefused != null ? WorkOutcome.RELEASE : WorkOutcome.retry(describe(e));
             failed++;
             inconclusive++;
+            unsettled++;
             if (mode == Mode.INGEST && documentId != null) {
                 // A document that was there but could not be stored this time keeps its
                 // previous vectors; the run still saw it, so it must not count as a miss
@@ -3732,6 +4366,11 @@ public class IngestionPipeline {
 
             if (mode == Mode.PREVIEW) {
                 ingested++;
+                if (pricePerMillionTokens() != null) {
+                    // What the run would pay: splitting is local and free, so a preview
+                    // can price exactly what it would send.
+                    tokenSpend += priceOf(estimateTokens(split(documentId, url, title, markdown)));
+                }
                 return;
             }
             if (providerUnavailable() && leaveForLater(documentId, existing.isPresent())) {
@@ -3754,6 +4393,11 @@ public class IngestionPipeline {
                 // documented as a hard ceiling, and a check after embedding let the
                 // document that crossed it through whole.
                 deferOverBudget(documentId, existing.isPresent(), textSegments.size(), budget);
+                return;
+            }
+            String ceiling = ceilingCrossedBy(priceOf(estimateTokens(textSegments)));
+            if (ceiling != null) {
+                deferForCost(documentId, existing.isPresent(), ceiling);
                 return;
             }
 
@@ -3853,8 +4497,10 @@ public class IngestionPipeline {
             try {
                 stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
             } catch (RuntimeException e) {
-                // Nothing removed: the row still describes the chunks that are there.
+                // Nothing removed: the row still describes the chunks that are there. The
+                // cursor stays behind it: a change feed would not report the page again.
                 inconclusive++;
+                unsettled++;
                 LOGGER.warnf(e, "Could not withdraw a document of source '%s' that now has no text; the next run tries again",
                         LogSanitizer.sanitize(source.getName()));
                 return;
@@ -3878,10 +4524,12 @@ public class IngestionPipeline {
                 // would be embedded next to them.
                 restoreContentVersion(documentId, known);
                 inconclusive++;
+                unsettled++;
                 recordGrantRefusal(e);
                 return;
             } catch (RuntimeException e) {
                 inconclusive++;
+                unsettled++;
                 LOGGER.warnf(e, "Could not remove the chunks of a document of source '%s' that now has no text; the next run tries "
                         + "again", LogSanitizer.sanitize(source.getName()));
                 return;
@@ -3917,6 +4565,7 @@ public class IngestionPipeline {
         private void ownershipUnverified(String documentId, boolean known) {
             workOutcome = WorkOutcome.RELEASE;
             inconclusive++;
+            unsettled++;
             unverifiedDocuments.add(documentId);
             if (known && mode == Mode.INGEST) {
                 try {
@@ -4026,6 +4675,9 @@ public class IngestionPipeline {
                 // this
                 // run must not treat them as orphans.
                 inconclusive++;
+                // Not unsettled: it will never fit, so holding the cursor back for it
+                // would stop the source's change feed for good. Like any permanent
+                // per-document failure, the next full resync retries it.
                 meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
                 LOGGER.warnf("Document '%s' of source '%s' was not ingested: it splits into %d segments, more than the "
                         + "source's maxSegmentsPerRun (%d)", LogSanitizer.sanitize(documentId),
@@ -4033,6 +4685,9 @@ public class IngestionPipeline {
                 return;
             }
             budgetExhausted = true;
+            // Neither embedded nor recorded: the cursor must stay before it, or a change
+            // feed would never hand it over again.
+            unsettled++;
             LOGGER.warnf("Ingestion of source '%s' stopped at its segment budget (%d); the remaining documents wait "
                     + "for the next run", LogSanitizer.sanitize(source.getName()), budget);
         }
@@ -4097,7 +4752,13 @@ public class IngestionPipeline {
             // narrowed in between would fail the run after the embedding was already paid
             // for.
             EmbeddingModel embedder = model();
-            var embeddings = embedder.embedAll(textSegments).content();
+            var response = embedder.embedAll(textSegments);
+            var embeddings = response.content();
+            // The provider's count when it reports one; many embedding APIs do not.
+            Integer reported = response.tokenUsage() == null ? null : response.tokenUsage().inputTokenCount();
+            // Charged the moment the provider has answered: paid for whether or not the
+            // vectors are then kept, and before anything below can throw past it.
+            charge(priceOf(reported != null && reported > 0 ? reported : estimateTokens(textSegments)));
             try {
                 // The store's grant, after the embedding call and before anything below
                 // records the knowledge base's model or vector size: a grant narrowed
@@ -4235,9 +4896,12 @@ public class IngestionPipeline {
                 outcome = IngestionReport.Outcome.FAILED;
             } else if (mode == Mode.PREVIEW) {
                 outcome = IngestionReport.Outcome.PREVIEW;
-            } else if (throttle != null || sourceThrottledUntil != null) {
+            } else if ((throttle != null || sourceThrottledUntil != null)
+                    && stopReason != WebCrawler.StopReason.BUDGET_EXHAUSTED) {
                 // Not FAILED, and not the error column either, which the Manager shows
-                // as an alert: the stop reason and resumeAfter say it.
+                // as an alert: the stop reason and resumeAfter say it. A budget stop wins
+                // over a throttle met after it, as in afterDrain: the outcome and the stop
+                // reason must not disagree.
                 outcome = IngestionReport.Outcome.THROTTLED;
             } else {
                 outcome = IngestionReport.Outcome.COMPLETED;

@@ -765,6 +765,7 @@ There are three kinds, set by `type`:
 | --- | --- | --- |
 | `web` (default) | A crawl of a website | `web` |
 | `upload` | Files an operator uploaded, held by EDDI | `upload` (optional) |
+| `sitemap` | Exactly the pages a site's sitemaps list, no link followed ([below](#sitemap-only-type-sitemap)) | `sitemap` |
 | `googleDrive` | A Google Shared Drive, read with a service account | `googleDrive` — see [Google Shared Drive](#google-shared-drive-type-googledrive) |
 
 Everything that is not about *fetching* is the same for all of them: `settings`, `cron`, run history,
@@ -853,9 +854,12 @@ down gracefully are closed as `CANCELLED` rather than left to be reaped.
 | `visibleTextOnly` | upload: `true`, crawl: `false` | Leave out text the document hides from a reader — see [Hidden text](#hidden-text) |
 | `maxBytesPerPage` | `5242880` | Cap on one response body. Must be between 1 and 52428800 (50 MB) — a non-positive value would read as "no cap", and the page is held in memory up to the cap. Saving a larger value is refused; importing one (an archive from an earlier release) lowers it to the ceiling with a warning, and a source stored with one before the ceiling existed still runs, clamped to it |
 | `maxSegmentsPerRun` | `20000` | Hard ceiling on embedded chunks per run: the cost control. Checked before a document is embedded: a document that would cross it waits for the next run, and one that alone needs more chunks than the ceiling is reported as failed rather than embedded in part |
-| `costPerThousandSegments` | unset | Optional rate used to report a run's cost in the run history |
+| `costPerThousandSegments` | unset | Optional rate used to report a run's cost in the run history, when the embedding model has no token price (below) |
+| `costPerMillionTokens` | unset | The embedding model's price in USD per million input tokens, for this source. Unset means the [model price catalog](model-pricing.md#the-deployment-price-catalog)'s input price for the knowledge base's `embeddingProvider` and `embeddingParameters.model`; with neither, the run is unpriced and only `costPerThousandSegments` reports a cost. Zero for a local model |
+| `maxCostPerMonthUsd` | unset | The most this source may spend on embedding in one calendar month (UTC). Checked before each document is embedded; a run that would cross it stops with stop reason `BUDGET_EXHAUSTED`, and the remaining documents wait for a later run. Purging the source does not reset it. It needs a price (`costPerMillionTokens` or a catalog entry for the model): with none, it cannot be applied and a warning is logged once per run. The check uses an estimate of four characters to a token and the charge uses the provider's count when it reports one, so a single document can overshoot it by the difference |
 | `tombstoneAfterMissedRuns` | `2` | Consecutive complete runs a document may be missing before its vectors go |
 | `timeBudgetMinutes` | `10` | Wall-clock ceiling for one run, 1–1440 |
+| `fullResyncEveryDays` | `7` | For a source type that keeps a change cursor: once the listing a cursor continues is older than this, the next run ignores the cursors and lists every partition in full, which is the only run that reconciles deletions by absence. 1–365. Ignored by `web` and `upload`, which list in full every run |
 
 `enabled` (default `true`) is on the source itself: a disabled source keeps its configuration and its
 history, loses its schedule, and is **refused** by a manual run with a 409 — rather than accepted and
@@ -1189,6 +1193,53 @@ next. Sources that share a name are matched in the order they are listed.
 the knowledge base it names, and a fire refuses a schedule whose name does not match that metadata.
 Without those, anyone who could create a schedule could have the server crawl, re-embed and delete from
 a knowledge base they have no access to.
+
+### Sitemap only (`type: "sitemap"`)
+
+A `sitemap` source ingests exactly the pages a site's sitemaps list and follows no link. On a site
+with generated or faceted navigation, following links is how a crawl multiplies into thousands of
+near-identical URLs; a sitemap is the site's own list of what it holds.
+
+```json
+{
+  "name": "product-docs",
+  "type": "sitemap",
+  "sitemap": {
+    "sitemapUrls": ["https://docs.example.com/sitemap.xml"],
+    "pathPrefix": "/docs/",
+    "excludePatterns": ["/docs/archive/**"],
+    "maxUrls": 2000
+  },
+  "settings": { "timeBudgetMinutes": 30 },
+  "cron": "0 3 * * *"
+}
+```
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `sitemapUrls` | — | Required, 1–20 http(s) URLs. The sitemaps robots.txt names are read too. The site is the origin of the first one: its host scopes the run and its robots.txt is read, but it is not itself a page unless a sitemap lists it. Put a sitemap on the site's own host first: one on a CDN host would scope the run to the CDN |
+| `pathPrefix`, `excludePatterns`, `sameSiteOnly`, `includeSubdomains` | as for `web` | The same scope a crawled link is held to; a sitemap is written by the site, not by the operator |
+| `maxUrls` | `2000` | Pages one run reads, at most 5,000 (the most the crawler takes from sitemaps) |
+| `requestDelayMs`, `timeoutSeconds`, `userAgent`, `respectRobots` | as for `web` | Politeness, unchanged |
+
+It is the web crawler with its seed page, its link-following and its `rel=canonical` deferral turned off: a listed page is stored under the URL it ends at after redirects, as a crawled page is, not under a canonical link it declares. Every sitemap form in
+[Sitemaps](#sitemaps) is read, a page is re-fetched with a conditional request when it has validators,
+and its text is compared by hash.
+
+**Deletions.** A run that read every sitemap completely and within its limits treats a page no longer
+listed as missing; `tombstoneAfterMissedRuns` such runs remove it. The pages are still crawled, so
+this holds only when the run learned something about a page (`FULL_TRAVERSAL`, as for `web`): a
+listing that names every page while robots.txt disallows them all, every page redirects off the
+site, or a challenge page answers each one, yields nothing and removes nothing. A run also concludes
+nothing when:
+
+- a sitemap could not be read, answered 404, came back empty, or was cut short or capped;
+- a limit was reached;
+- the sitemaps listed no page at all. An empty listing is far likelier a sitemap that moved or now
+  answers 404 than a site with no pages, and believing it would empty the knowledge base.
+
+A sitemap's `<lastmod>` is not used yet. The conditional request and the content hash decide
+whether a page changed.
 
 ### Uploaded files (`type: "upload"`)
 
@@ -1816,7 +1867,7 @@ deletion (`{"a":"delete"}`) as an upsert, and its complete listings withdraw que
 
 | What happened | What the run does |
 | --- | --- |
-| `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial; nothing is concluded deleted |
+| `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial (outcome `THROTTLED`); nothing is concluded deleted, and the drain does not start: what the listing queued waits for the continuation, armed for when Drive takes calls again |
 | A listing or an access check (`drives.get`, `files.get`) answers `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
 | A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
 | A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |
@@ -1886,6 +1937,7 @@ out unchanged.
 | ------ | ---- | ------ | ------- |
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/run?version=N` | EDIT | Start a run (202 with its `runId`, or 409 if one is in flight) |
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/preview?version=N` | EDIT | Crawl and report what would change, embedding nothing. Capped at 2 minutes and a small page count, and at three previews per instance — the rest get 429 with `Retry-After`. A `googleDrive` preview downloads nothing and returns a listing summary (files by format, bytes, skips) as its `message` |
+| `POST` | `/ragstore/rags/{id}/sources/{sourceId}/reset-cursor?version=N` | EDIT | Forget the source's change cursors, so its next run lists it in full (200, or 409 while a run is in flight). For a change feed suspected of having missed something; embeds nothing by itself |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/drive/folders?version=N&parentId=root&pageToken=` | EDIT | A `googleDrive` source's folder picker: one level of folders of its Shared Drive, at most 200 a page, through its own connection — never a file (see [Scoping by folder](#scoping-by-folder)) |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/runs?version=N&limit=20` | VIEW | Run history with counters, cost and errors — including the run in flight, whose counters move while it works |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/work?version=N` | VIEW | The source's [work table](#the-work-table) by state: `queued`, `deferred`, `inFlight`, `done`, `failed`, and `nextAttemptAt` — when the next deferred document is due |
@@ -2054,8 +2106,9 @@ including a short backoff after a 5xx or a timeout — because langchain4j's ret
 and ignores the delay the provider asked for. `azure-openai`, `vertex`, `bedrock` and `cohere` keep
 their SDK's retries; a throttle EDDI recognises after them is still waited out or stopped on as above.
 
-Two meters show it: `eddi.ingestion.throttled` counts documents left for later (tags `knowledgeBase`,
-`source`), and `eddi.provider.throttle.wait` times each wait (tag `provider`).
+Two meters show it: `eddi.ingestion.throttled` counts documents left for later, and listings a source
+throttled (tags `knowledgeBase`, `source`, `sourceType`), and `eddi.provider.throttle.wait` times each
+wait (tag `provider`).
 
 A source with a `cron` gets a schedule named `rag-ingestion:{ragConfigId}:{sourceId}`, kept in step with
 the configuration whenever the knowledge base is saved and removed when it is deleted. `{sourceId}` is
@@ -2267,16 +2320,16 @@ Each source `type` is served by one **source connector**, a CDI bean implementin
 same for every source: run claims, change detection, text extraction, embedding, chunk replacement,
 deletion reconciliation, budgets and run history. It never names a provider. A connector owns how to
 list the source, how to read one document, and what the provider's failures mean. `web`
-(`WebSourceConnector`, around the crawler), `upload` (`UploadSourceConnector`, over the file store) and
-`googleDrive` (`GoogleDriveSourceConnector`, over the Drive v3 API through `OutboundHttp`) are the three
-today. A new source type is one bean: `SourceConnectors` collects them by `type()` and
+(`WebSourceConnector`, around the crawler), `sitemap` (`SitemapSourceConnector`, the crawler without links),
+`upload` (`UploadSourceConnector`, over the file store) and `googleDrive` (`GoogleDriveSourceConnector`, over the
+Drive v3 API through `OutboundHttp`) are built in. A new source type is one bean: `SourceConnectors` collects them by `type()` and
 refuses two beans for one type at startup.
 
 | Part | What it is |
 | --- | --- |
 | `discover(DiscoveryContext)` | Lists one partition from its cursor and hands each document to `context.accept(WorkItem)` as it is found, streamed rather than returned. Downloads nothing it does not have to. Returns a `DiscoveryResult`: the stop reason, the `Coverage`, and the next cursor |
 | `fetch(WorkItem, SourceContext)` | Reads one document as a `SourceDocument`. Not called for an item that arrived `prefetched`, which is what a crawler does, since it reads the page to find the next link |
-| `listPartitions` / `verifyAccess` | Drives, sites, mailboxes. The default is one implicit partition that is always accessible. **This version runs exactly one partition per source** |
+| `listPartitions` / `verifyAccess` | Drives, sites, mailboxes. The default is one implicit partition that is always accessible. A run discovers every partition in turn, each from its own cursor. A partition that cannot be read is logged and skipped, and the run then concludes nothing from absence; when every partition fails, the run fails. Absence is trusted only when every partition was listed in full in the same run, because document rows do not record their partition. An empty partition list fails the run |
 | `WorkItem` | `documentId`, `versionToken`, `action` (`UPSERT`, `UNCHANGED` meaning the provider confirmed the stored version, e.g. an HTTP 304, or `DELETE`), `partitionId`, connector-private `hints`, an optional prefetched document, and an optional `citation` (the title and URL `fetch` will put on the document). When a not-yet-fetched item carries a `versionToken` equal to the stored one, it is unchanged and never fetched; when it also carries a `citation` that differs from the one its chunks carry, their title and URL are updated without fetching |
 | `SourceDocument` | `content`, which is one of three kinds: `HtmlPage` (page converter; blank text means navigation and is skipped), `FileBytes` (extracted by MIME type; no text means a definitive failure that retires older chunks) or `Text`. It also carries `versionToken` (the change key when present, otherwise the text hash), HTTP `validators`, `truncated` and `metadata` under `SourceMetadataKeys` |
 | `Coverage` | `FULL_LISTING`: an authoritative listing, where absence means deletion, even when the listing is empty. `FULL_TRAVERSAL`: a crawl; absence means deletion only if the run learned something definitive. `INCREMENTAL`: a change feed; absence means nothing, and deletions arrive as `DELETE` items. `PARTIAL`: nothing is concluded |
@@ -2284,10 +2337,61 @@ refuses two beans for one type at startup.
 | `SourceContext.credentials()` | A `SourceCredentials`: the header for one request to an authenticated provider, resolved for that request's exact URL through `ConnectionResolver` with no principal. Only `SERVICE`-bound connections are accepted — `PER_USER` and `CALLER_SUPPLIED` are refused before anything is resolved — and the connection's `baseUrlAllowlist` is checked on every request. The context never holds a token |
 | `reportSkipped` / `DiscoveryResult.summary` | A document discovery chose not to hand over (unreadable type, filtered out, too large) is counted as skipped rather than failed. A connector may describe its listing in one line; a preview returns it as its `message`, a run logs it |
 | Cursor | Opaque to the framework: one string per source, JSON by convention, versioned and read by the connector, stored in the source's ingestion state. `keepsCursor()` says whether this run keeps one (a real run whose documents are queued durably — never a preview); `commitCursor(next)` writes everything accepted so far to the work table, then moves the stored cursor by compare-and-set, and answers false when it could not (another run moved it, or this one lost the source). Commit after a page's last document, never before. `cursor()` is empty when every document must be embedded again. `isKnown`, `folderChainOf` and `documentsUnderFolder` let a change feed decide removals |
+| Cursor | Opaque to the framework: one string per partition (at most 8 KB), JSON by convention, versioned and read by the connector. Stored per source and partition (`rag_ingestion_cursors` on PostgreSQL, the source's `rag_ingestion_sources` row on MongoDB) and handed back as `DiscoveryContext.cursor()`. Details below the table |
+| `checkpoint(String)` | Called by a connector after each listing or change-feed page, once every document of the page went through `accept`; `DiscoveryResult.nextCursor` is the final one. Makes a backfill longer than one run resumable. The documents the page queued for download are written to the work table first, so once a cursor passes a document, the drain owns it and retries it on its own |
 
 The connector chooses its own discovery style: (A) a listing plus a change feed, (B) a single delta
-call, or (C) a listing only, as `web` and `upload` do. The framework depends only on the coverage the
+call, or (C) a listing only, as `web`, `sitemap` and `upload` do. The framework depends only on the coverage the
 connector reports.
+
+**How the framework treats a cursor.**
+
+- **It advances only past work that is durably recorded.** A checkpoint first writes the documents
+  its page queued to the [work table](#the-work-table); from there the drain
+  downloads and embeds them, retries a failure with a backoff and shows it in `GET …/work`, so a
+  queued document never holds the cursor. A document processed where it was found (a crawled page, a
+  preview, an item too large to queue) must have been embedded and recorded, or failed for good
+  (`NOT_FOUND`, `PERMANENT`, or a document larger than `maxSegmentsPerRun`). After a transient
+  failure, an embedding or chunk removal that did not land, or a document deferred by the segment
+  budget, the cursor stays at its last checkpoint for the rest of the run, because a change feed never
+  reports that document again. The next run replays from there. Documents already recorded come
+  back unchanged and are not embedded again. `eddi.ingestion.cursor.held` counts the partitions held. A
+  document that fails transiently on every run holds its partition's cursor until it reads, or until
+  the next full resync.
+- **Writes are fenced on the run, the first one included.** A reaped or finished run cannot move
+  a cursor, and an operator reset takes the run slot first, so a run in flight cannot write over it.
+- **It is ignored and the partition listed in full** in these cases:
+  - The connector throws `CURSOR_INVALID`, for an expired token or Graph's `410 Gone`.
+    The partition is listed again in the same run, once.
+  - `fullResyncEveryDays` has passed since the listing began. Every partition is listed in full
+    together. A backfill still unfinished by then starts over too; what it already recorded comes
+    back unchanged, and a connector with version tokens does not download it again, so the new
+    listing passes it quickly.
+  - The vector store this run writes to is not the one the source's state describes (a restart of
+    an in-memory store, a changed embedding configuration). `invalidateContent` clears the cursors
+    with the hashes.
+  - The source was purged or its cursors reset.
+  - The partition dropped out of `listPartitions`. Its cursor is deleted, so adding it back lists it
+    in full instead of resuming past documents tombstoned meanwhile. Document rows do not record
+    their partition, so the run that first misses one concludes nothing about deletions: a drive
+    left out by a transient permission or paging fault is not deleted. A partition still missing
+    in the next run is reconciled as usual.
+
+  `eddi.ingestion.cursor.resets{reason}` counts each: `invalid`, `resync`, `partition_removed`,
+  `operator`.
+- **A resumed listing is `INCREMENTAL`, not `FULL_LISTING`**, whatever the connector reports: the
+  framework downgrades it. A backfill that spans runs saw only part of the partition in any one of
+  them, so it reconciles deletions through explicit `DELETE` items only. Absence is reconciled only
+  when a full listing finishes within one run.
+- **A throttled download stops the run**, as a throttled listing does: nothing more is asked of
+  the provider that run. After a throttled listing the drain does not start; what the listing
+  queued waits for the continuation, armed for the time the source asked for. In the drain, the document is deferred to the time the source asked for,
+  like any throttle (see [Deferring is not failing](#the-work-table)). A
+  document downloaded where it was found holds the cursor before it, and nothing is concluded
+  deleted. A provider that answered 429 and is asked again extends the throttle, and SharePoint
+  blocks an app that keeps going.
+- **A resync clears the stale cursors** when it starts, so a partition that cannot be read does not
+  keep the resync due and send the healthy partitions back to the start on every run.
 
 `SourceMetadataKeys` also reserves `acl.principals`, a list of namespaced principals such as
 `google:user:a@x.com`, `entra:group:<object-id>`, `link:organization` or `anyone`. It is schema only,

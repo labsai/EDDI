@@ -2721,7 +2721,18 @@
       "switchTypeTitle": "¿Convertir en una fuente de sitio web?",
       "switchTypeDescription": "Al guardar, se eliminan los archivos subidos de esta fuente y todo lo que la base de conocimiento aprendió de ellos. Esta acción no se puede deshacer.",
       "switchTypeConfirm": "Cambiar a sitio web",
-      "filesLoadFailed": "No se pudieron cargar los archivos: {{error}}"
+      "filesLoadFailed": "No se pudieron cargar los archivos: {{error}}",
+      "typeSitemap": "Mapa del sitio",
+      "typeSitemapHint": "Leer exactamente las páginas que enumeran los mapas del sitio, sin seguir ningún enlace",
+      "pathPrefixSitemapHint": "Leer solo las páginas listadas bajo esta ruta",
+      "maxUrls": "Páginas máx.",
+      "maxUrlsHint": "Páginas que lee una ejecución, 5000 como máximo",
+      "maxCostPerMonth": "Límite de coste mensual (USD)",
+      "maxCostPerMonthHint": "Una ejecución se detiene antes del embedding que lo superaría; vacío significa sin límite para esta fuente",
+      "noCeiling": "Sin límite",
+      "sitemapUrlsSitemapHint": "Obligatorio, separados por comas. El sitio es el origen del primer mapa; también se leen los mapas de robots.txt y los índices",
+      "switchTypeTitleOther": "¿Cambiar el tipo de esta fuente?",
+      "switchTypeConfirmOther": "Cambiar tipo"
     },
     "chunkStrategyLegacy": "{{value}} (se guarda como Recursivo)",
     "saveBeforeIngest": "Guarde primero sus cambios: los documentos se ingieren con el almacén y el modelo de embeddings de la base de conocimiento guardada, no con los cambios en pantalla.",
@@ -2800,7 +2811,8 @@
       "stopThrottledUntil": "En pausa por el límite de tasa del proveedor — acepta solicitudes de nuevo desde {{time}}. La limitación solo detiene la incrustación; el resto se retoma después y nada falla por ello. Si el listado estaba completo, se eliminaron los documentos que salieron de la fuente o de su ámbito",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
-      "seconds": "{{seconds}} s"
+      "seconds": "{{seconds}} s",
+      "stopBudgetExhausted": "En pausa: se alcanzó un límite de coste mensual; el resto espera a una ejecución posterior y nada se trató como eliminado"
     },
     "schedule": {
       "presetCustom": "Cron personalizado…",

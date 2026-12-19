@@ -8,6 +8,7 @@ import {
   FolderUp,
   Globe,
   HardDrive,
+  ListTree,
   Loader2,
   Play,
   Plus,
@@ -37,7 +38,7 @@ import { SourceContents } from "@/components/editors/ingestion-source-contents";
 import { DriveFolderScope } from "@/components/editors/drive-folder-scope";
 import { describeCron } from "@/lib/ingestion-schedule";
 import { GOOGLE_DRIVE_FORMATS } from "@/lib/api/ingestion-sources";
-import type { IngestionReport, IngestionSource } from "@/lib/api/ingestion-sources";
+import type { IngestionReport, IngestionSource, WebSource } from "@/lib/api/ingestion-sources";
 
 export interface IngestionSourcesPanelProps {
   sources: IngestionSource[];
@@ -53,6 +54,11 @@ export interface IngestionSourcesPanelProps {
    */
   hasUnsavedChanges?: boolean;
 }
+
+/** What a web and a sitemap source share. */
+type CrawlPatch = Partial<
+  Pick<WebSource, "sitemapUrls" | "excludePatterns" | "pathPrefix" | "respectRobots" | "includeSubdomains">
+>;
 
 /** The server's default `settings.timeBudgetMinutes` (`IngestionSource.Settings`). */
 const DEFAULT_TIME_BUDGET_MINUTES = 10;
@@ -123,6 +129,14 @@ export function IngestionSourcesPanel({
     );
   };
 
+  const updateSitemap = (index: number, patch: Partial<NonNullable<IngestionSource["sitemap"]>>) => {
+    onChange(
+      sources.map((source, i) =>
+        i === index ? { ...source, sitemap: { ...source.sitemap, ...patch } } : source,
+      ),
+    );
+  };
+
   const addSource = () => {
     onChange([...sources, { ...DEFAULT_SOURCE, web: { ...DEFAULT_SOURCE.web } }]);
     setExpanded(String(sources.length));
@@ -163,6 +177,7 @@ export function IngestionSourcesPanel({
             onChange={(patch) => update(index, patch)}
             onChangeWeb={(patch) => updateWeb(index, patch)}
             onChangeUpload={(patch) => updateUpload(index, patch)}
+            onChangeSitemap={(patch) => updateSitemap(index, patch)}
             onChangeGoogleDrive={(patch) => updateGoogleDrive(index, patch)}
             onRemove={() => removeSource(index)}
             kbId={kbId}
@@ -191,6 +206,7 @@ function SourceCard({
   onChange,
   onChangeWeb,
   onChangeUpload,
+  onChangeSitemap,
   onChangeGoogleDrive,
   onRemove,
   kbId,
@@ -205,6 +221,7 @@ function SourceCard({
   onChange: (patch: Partial<IngestionSource>) => void;
   onChangeWeb: (patch: Partial<NonNullable<IngestionSource["web"]>>) => void;
   onChangeUpload: (patch: Partial<NonNullable<IngestionSource["upload"]>>) => void;
+  onChangeSitemap: (patch: Partial<NonNullable<IngestionSource["sitemap"]>>) => void;
   onChangeGoogleDrive: (patch: Partial<NonNullable<IngestionSource["googleDrive"]>>) => void;
   onRemove: () => void;
   kbId?: string;
@@ -216,7 +233,7 @@ function SourceCard({
   const { t } = useTranslation();
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  /** The type an upload source is to become, once the operator confirms. */
+  /** The type a saved upload source is about to become, while the operator confirms. */
   const [pendingType, setPendingType] = useState<IngestionSource["type"] | null>(null);
   const [preview, setPreview] = useState<IngestionReport | null>(null);
   // A preview describes the configuration it ran against. Once that changes, it is
@@ -228,9 +245,14 @@ function SourceCard({
   }, [hasUnsavedChanges]);
 
   const isUpload = source.type === "upload";
+  const isSitemap = source.type === "sitemap";
   const isDrive = source.type === "googleDrive";
   // An absent type is a website: the server's default.
-  const isWeb = !isUpload && !isDrive;
+  const isWeb = !isUpload && !isSitemap && !isDrive;
+  // The scope and politeness fields a web and a sitemap source share, read from and
+  // written to whichever block the type uses.
+  const crawl = isSitemap ? source.sitemap : source.web;
+  const onChangeCrawl = (patch: CrawlPatch) => (isSitemap ? onChangeSitemap(patch) : onChangeWeb(patch));
 
   // Runtime actions need a saved source: the id is what the endpoints address.
   const isSaved = Boolean(kbId && source.id);
@@ -242,7 +264,7 @@ function SourceCard({
    * already asked first; switching its type did the same damage silently.
    */
   const requestType = (next: IngestionSource["type"]) => {
-    if (next === source.type) return;
+    if (next === currentType) return;
     if (isUpload && source.id) {
       setPendingType(next);
       return;
@@ -250,7 +272,21 @@ function SourceCard({
     applyType(next);
   };
 
+  /** What a type starts with when a source is switched to it. */
   const applyType = (next: IngestionSource["type"]) => {
+    if (next === "sitemap" && !source.sitemap) {
+      onChange({
+        type: next,
+        // A website source's sitemaps carry over: they are exactly what this type reads.
+        sitemap: {
+          sitemapUrls: source.web?.sitemapUrls ?? [],
+          pathPrefix: source.web?.pathPrefix ?? "/",
+          maxUrls: 2000,
+          respectRobots: source.web?.respectRobots ?? true,
+        },
+      });
+      return;
+    }
     // A Drive source cannot be saved without its block, so it starts with one —
     // empty fields the server names when they are left that way.
     onChange(
@@ -260,8 +296,9 @@ function SourceCard({
     );
   };
 
-  const typeOrder: NonNullable<IngestionSource["type"]>[] = ["web", "upload", "googleDrive"];
-  const currentType = isUpload ? "upload" : isDrive ? "googleDrive" : "web";
+  /** The source types, in the order the type choice shows them and the arrow keys move. */
+  const typeOrder: NonNullable<IngestionSource["type"]>[] = ["web", "upload", "sitemap", "googleDrive"];
+  const currentType = isUpload ? "upload" : isSitemap ? "sitemap" : isDrive ? "googleDrive" : "web";
 
   // Not `isSaved && isOpen`: a disabled query keeps its cached data, so collapsing
     // a card froze its "Running" badge for ever and a scheduled run never showed one.
@@ -302,6 +339,8 @@ function SourceCard({
         >
           {isUpload ? (
             <FolderUp className="h-4 w-4 shrink-0 text-sky-500" />
+          ) : isSitemap ? (
+            <ListTree className="h-4 w-4 shrink-0 text-sky-500" />
           ) : isDrive ? (
             <HardDrive className="h-4 w-4 shrink-0 text-sky-500" />
           ) : (
@@ -352,9 +391,11 @@ function SourceCard({
             hint={
               isUpload
                 ? t("ragEditor.sources.typeUploadHint", "Read files you upload here")
-                : isDrive
-                  ? t("ragEditor.sources.typeGoogleDriveHint", "Read a Google Shared Drive with a service account")
-                  : t("ragEditor.sources.typeWebHint", "Crawl a website")
+                : isSitemap
+                  ? t("ragEditor.sources.typeSitemapHint", "Read exactly the pages a site's sitemaps list, following no link")
+                  : isDrive
+                    ? t("ragEditor.sources.typeGoogleDriveHint", "Read a Google Shared Drive with a service account")
+                    : t("ragEditor.sources.typeWebHint", "Crawl a website")
             }
           >
             <div
@@ -365,7 +406,8 @@ function SourceCard({
                 // A radiogroup moves between its options with the arrow keys.
                 // Without this the only way to change the type is a pointer.
                 if (readOnly) return;
-                if (["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(event.key)) {
+                const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+                if (forward || event.key === "ArrowLeft" || event.key === "ArrowUp") {
                   event.preventDefault();
                   const step = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
                   const at = typeOrder.indexOf(currentType);
@@ -388,6 +430,14 @@ function SourceCard({
                 disabled={readOnly}
                 onSelect={() => requestType("upload")}
                 testId={`${testId}-type-upload`}
+              />
+              <TypeChoice
+                label={t("ragEditor.sources.typeSitemap", "Sitemap")}
+                icon={ListTree}
+                selected={isSitemap}
+                disabled={readOnly}
+                onSelect={() => requestType("sitemap")}
+                testId={`${testId}-type-sitemap`}
               />
               <TypeChoice
                 label={t("ragEditor.sources.typeGoogleDrive", "Google Drive")}
@@ -470,6 +520,55 @@ function SourceCard({
                 </Field>
               </>
             )}
+            {isSitemap && (
+              <>
+                <Field
+                  label={t("ragEditor.sources.pathPrefix", "Path prefix")}
+                  hint={t("ragEditor.sources.pathPrefixSitemapHint", "Only read listed pages under this path")}
+                >
+                  <Input
+                    value={source.sitemap?.pathPrefix ?? "/"}
+                    onChange={(e) => onChangeSitemap({ pathPrefix: e.target.value })}
+                    disabled={readOnly}
+                    data-testid={`${testId}-sitemap-path-prefix`}
+                  />
+                </Field>
+                <Field
+                  label={t("ragEditor.sources.maxUrls", "Max pages")}
+                  hint={t("ragEditor.sources.maxUrlsHint", "Pages one run reads, at most 5000")}
+                >
+                  <Input
+                    type="number"
+                    min={1}
+                    max={5000}
+                    value={source.sitemap?.maxUrls ?? 2000}
+                    onChange={(e) => onChangeSitemap({ maxUrls: numberOrUndefined(e.target.value) })}
+                    disabled={readOnly}
+                    data-testid={`${testId}-max-urls`}
+                  />
+                </Field>
+              </>
+            )}
+            <Field
+              label={t("ragEditor.sources.maxCostPerMonth", "Monthly cost ceiling (USD)")}
+              hint={t(
+                "ragEditor.sources.maxCostPerMonthHint",
+                "A run stops before the embedding that would cross it; empty means no ceiling for this source",
+              )}
+            >
+              <Input
+                type="number"
+                min={0}
+                step="0.01"
+                value={source.settings?.maxCostPerMonthUsd ?? ""}
+                onChange={(e) =>
+                  onChange({ settings: { ...source.settings, maxCostPerMonthUsd: numberOrUndefined(e.target.value) } })
+                }
+                disabled={readOnly}
+                placeholder={t("ragEditor.sources.noCeiling", "No ceiling")}
+                data-testid={`${testId}-max-cost-per-month`}
+              />
+            </Field>
             {isUpload && (
               <>
                 <Field
@@ -606,7 +705,7 @@ function SourceCard({
                 testId={`${testId}-drive-include-subfolders`}
               />
             )}
-            {isWeb && (
+            {(isWeb || isSitemap) && (
               <>
                 <Toggle
                   label={t("ragEditor.sources.respectRobots", "Respect robots.txt")}
@@ -614,15 +713,15 @@ function SourceCard({
                     "ragEditor.sources.respectRobotsHint",
                     "Turn off only for a site you own",
                   )}
-                  checked={source.web?.respectRobots !== false}
-                  onChange={(checked) => onChangeWeb({ respectRobots: checked })}
+                  checked={crawl?.respectRobots !== false}
+                  onChange={(checked) => onChangeCrawl({ respectRobots: checked })}
                   disabled={readOnly}
                   testId={`${testId}-respect-robots`}
                 />
                 <Toggle
                   label={t("ragEditor.sources.includeSubdomains", "Include subdomains")}
-                  checked={source.web?.includeSubdomains === true}
-                  onChange={(checked) => onChangeWeb({ includeSubdomains: checked })}
+                  checked={crawl?.includeSubdomains === true}
+                  onChange={(checked) => onChangeCrawl({ includeSubdomains: checked })}
                   disabled={readOnly}
                   testId={`${testId}-include-subdomains`}
                 />
@@ -680,7 +779,7 @@ function SourceCard({
             </>
           )}
 
-          {isWeb && (
+          {(isWeb || isSitemap) && (
             <Field
               label={t("ragEditor.sources.excludePatterns", "Exclude patterns")}
               hint={t(
@@ -689,25 +788,32 @@ function SourceCard({
               )}
             >
               <PatternListInput
-                patterns={source.web?.excludePatterns ?? []}
-                onCommit={(patterns) => onChangeWeb({ excludePatterns: patterns })}
+                patterns={crawl?.excludePatterns ?? []}
+                onCommit={(patterns) => onChangeCrawl({ excludePatterns: patterns })}
                 disabled={readOnly}
                 testId={`${testId}-exclude-patterns`}
               />
             </Field>
           )}
 
-          {isWeb && (
+          {(isWeb || isSitemap) && (
             <Field
               label={t("ragEditor.sources.sitemapUrls", "Sitemaps")}
-              hint={t(
-                "ragEditor.sources.sitemapUrlsHint",
-                "Sitemap URLs to discover pages from, comma separated. Only needed when robots.txt does not list them; sitemap indexes are followed",
-              )}
+              hint={
+                isSitemap
+                  ? t(
+                      "ragEditor.sources.sitemapUrlsSitemapHint",
+                      "Required, comma separated. The site is the first sitemap's origin; robots.txt sitemaps and sitemap indexes are read too",
+                    )
+                  : t(
+                      "ragEditor.sources.sitemapUrlsHint",
+                      "Sitemap URLs to discover pages from, comma separated. Only needed when robots.txt does not list them; sitemap indexes are followed",
+                    )
+              }
             >
               <PatternListInput
-                patterns={source.web?.sitemapUrls ?? []}
-                onCommit={(urls) => onChangeWeb({ sitemapUrls: urls })}
+                patterns={crawl?.sitemapUrls ?? []}
+                onCommit={(urls) => onChangeCrawl({ sitemapUrls: urls })}
                 disabled={readOnly}
                 testId={`${testId}-sitemap-urls`}
               />
@@ -932,25 +1038,29 @@ function SourceCard({
         open={pendingType != null}
         onOpenChange={(open) => !open && setPendingType(null)}
         title={
-          pendingType === "googleDrive"
-            ? t("ragEditor.sources.switchTypeDriveTitle", "Turn this into a Google Drive source?")
-            : t("ragEditor.sources.switchTypeTitle", "Turn this into a website source?")
+          pendingType === "web"
+            ? t("ragEditor.sources.switchTypeTitle", "Turn this into a website source?")
+            : pendingType === "googleDrive"
+              ? t("ragEditor.sources.switchTypeDriveTitle", "Turn this into a Google Drive source?")
+              : t("ragEditor.sources.switchTypeTitleOther", "Change this source's type?")
         }
         description={t(
           "ragEditor.sources.switchTypeDescription",
           "When you save, this source's uploaded files and everything the knowledge base learned from them are deleted. This cannot be undone.",
         )}
         confirmLabel={
-          pendingType === "googleDrive"
-            ? t("ragEditor.sources.switchTypeDriveConfirm", "Switch to Google Drive")
-            : t("ragEditor.sources.switchTypeConfirm", "Switch to website")
+          pendingType === "web"
+            ? t("ragEditor.sources.switchTypeConfirm", "Switch to website")
+            : pendingType === "googleDrive"
+              ? t("ragEditor.sources.switchTypeDriveConfirm", "Switch to Google Drive")
+              : t("ragEditor.sources.switchTypeConfirmOther", "Change type")
         }
         cancelLabel={t("common.cancel", "Cancel")}
         variant="destructive"
         onConfirm={() => {
-          const next = pendingType ?? "web";
+          const next = pendingType;
           setPendingType(null);
-          applyType(next);
+          if (next) applyType(next);
         }}
       />
 
