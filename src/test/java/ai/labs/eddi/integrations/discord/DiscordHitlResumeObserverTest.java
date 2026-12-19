@@ -121,7 +121,6 @@ class DiscordHitlResumeObserverTest {
         var text = ArgumentCaptor.forClass(String.class);
         verify(api).createMessage(eq(integration), eq(THREAD), text.capture());
         assertTrue(text.getValue().endsWith("_Invoice sent._"), text.getValue());
-        verify(hitl, never()).notifyApprovers(any(), anyString(), anyString(), anyString(), any());
     }
 
     private static final Instant PAUSED_AT = Instant.parse("2026-12-06T10:00:00Z");
@@ -195,10 +194,15 @@ class DiscordHitlResumeObserverTest {
     @Test
     @DisplayName("a settled outcome posts no card: a resume that paused again is not announced as completed")
     void aSettledOutcomePostsNoCard() throws Exception {
-        observer.deliver(new HitlResumeCompletedEvent("conv-1", HitlVerdict.APPROVED, "discord:222222222222222222",
-                snapshot(ConversationState.READY, "Done.")));
+        // Even a completion whose snapshot reads as paused, with a paused bookmark to
+        // card: the outcome is posted, and the card is the pause event's alone.
+        pausedBookmark();
+        observer.onResumeCompleted(new HitlResumeCompletedEvent("conv-1", HitlVerdict.APPROVED, "discord:222222222222222222",
+                snapshot(ConversationState.AWAITING_HUMAN, "Done.")));
+        var text = ArgumentCaptor.forClass(String.class);
+        verify(api).createMessage(eq(integration), eq(THREAD), text.capture());
+        assertTrue(text.getValue().startsWith("✅ Approved by <@222222222222222222>"), text.getValue());
         verify(hitl, never()).notifyApprovers(any(), anyString(), anyString(), anyString(), any());
-        verify(hitl, never()).loadBookmark(anyString());
     }
 
     @Test

@@ -60,6 +60,31 @@ public class AgentGroupConfiguration {
     private String description;
 
     /**
+     * {@code true} when whoever saved this version held one of
+     * {@code eddi.caller-identity.author-roles}, {@code false} otherwise, absent
+     * only on a version saved before 6.8. Owned by {@code AgentGroupStore}, which
+     * sets it on every create and update and ignores what the body says.
+     * <p>
+     * The group decides where its members' answers go — the moderator and every
+     * later speaker read the transcript — so a member turn runs with the chatting
+     * user's credentials only when an author saved the group
+     * ({@code CallerTokenChainPolicy}); otherwise its {@code ${caller:token}} calls
+     * fail closed.
+     *
+     * @since 6.8.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean callerTokenAuthor;
+
+    public Boolean getCallerTokenAuthor() {
+        return callerTokenAuthor;
+    }
+
+    public void setCallerTokenAuthor(Boolean callerTokenAuthor) {
+        this.callerTokenAuthor = callerTokenAuthor;
+    }
+
+    /**
      * Whether this group appears in the end-user catalog
      * ({@code GET /catalog/groups}). Opt-in, default {@code false}, exactly like
      * {@code AgentConfiguration.listed}: listing decides what is offered, the

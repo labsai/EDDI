@@ -643,6 +643,18 @@ public class GroupConversation {
     private transient AgentGroupConfiguration.DynamicAgentConfig dynamicAgentConfig;
 
     /**
+     * Transient: the group configuration the running leg executes, as the group
+     * store returned it. Set by
+     * {@code GroupConversationService.executeDiscussion()} (and by a tie-break
+     * resume before its moderator turn), because a leg keeps executing the
+     * configuration it loaded whatever is saved meanwhile, and
+     * {@code CallerTokenChainPolicy} has to judge the version a member turn really
+     * runs. {@code null} outside a leg. Never persisted or serialized.
+     */
+    @JsonIgnore
+    private transient volatile AgentGroupConfiguration governingConfig;
+
+    /**
      * Transient attachments for this discussion. Set at fan-out by
      * {@code GroupConversationService} — inline files are materialized into the
      * blob store (owned by this group conversation) and each member conversation is
@@ -2053,6 +2065,16 @@ public class GroupConversation {
 
     public void setDynamicAgentConfig(AgentGroupConfiguration.DynamicAgentConfig dynamicAgentConfig) {
         this.dynamicAgentConfig = dynamicAgentConfig;
+    }
+
+    @JsonIgnore
+    public AgentGroupConfiguration getGoverningConfig() {
+        return governingConfig;
+    }
+
+    @JsonIgnore
+    public void setGoverningConfig(AgentGroupConfiguration governingConfig) {
+        this.governingConfig = governingConfig;
     }
 
     public Map<String, String> getMemberDisplayNames() {

@@ -24,6 +24,7 @@ import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -95,6 +96,28 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
     @Inject
     ApprovedResultActionValidation approvedResultActionValidation;
 
+    /**
+     * Who may save a group with a member that runs {@code ${caller:token}}, and the
+     * mark every version gets. Field-injected like the two above; null (a store
+     * built by hand) marks every version false, which only withholds credentials.
+     */
+    @Inject
+    CallerTokenChainPolicy callerTokenChainPolicy;
+
+    /**
+     * Refuses a non-author's group with a member that runs a caller-token
+     * configuration, then stamps {@code callerTokenAuthor} from the writer, never
+     * from the body. Here, below every path that writes a group.
+     */
+    private void applyCallerTokenChainPolicy(AgentGroupConfiguration groupConfiguration) {
+        if (callerTokenChainPolicy == null) {
+            groupConfiguration.setCallerTokenAuthor(Boolean.FALSE);
+            return;
+        }
+        callerTokenChainPolicy.requireMayAssembleGroup(groupConfiguration);
+        groupConfiguration.setCallerTokenAuthor(callerTokenChainPolicy.authorMark());
+    }
+
     @Inject
     public AgentGroupStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder) {
         super(storageFactory, "groups", documentBuilder, AgentGroupConfiguration.class);
@@ -124,6 +147,7 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         noteDebateVerdictSynthesis(groupConfiguration);
         noteBuiltInToolPrerequisite(groupConfiguration);
         TeamBudgetConfigValidator.validate(null, groupConfiguration);
+        applyCallerTokenChainPolicy(groupConfiguration);
         return super.create(groupConfiguration);
     }
 
@@ -154,6 +178,7 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         noteDebateVerdictSynthesis(groupConfiguration);
         noteBuiltInToolPrerequisite(groupConfiguration);
         TeamBudgetConfigValidator.validate(id, groupConfiguration);
+        applyCallerTokenChainPolicy(groupConfiguration);
         return super.update(id, version, groupConfiguration);
     }
 
