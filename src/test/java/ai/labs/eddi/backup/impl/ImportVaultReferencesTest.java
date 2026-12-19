@@ -9,7 +9,9 @@ import ai.labs.eddi.secrets.model.SecretReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -76,5 +78,18 @@ class ImportVaultReferencesTest {
         String finding = ImportRedactedPlaceholders.find("X", many.append("]").toString()).get(0);
         assertTrue(finding.contains("$[9] and 2 more"), finding);
         assertFalse(finding.contains("$[10]"), finding);
+    }
+
+    @Test
+    @DisplayName("a path the import overwrites anyway (a schedule's server-assigned id) is not reported")
+    void ignoredPathIsNotReported() throws Exception {
+        var schedule = new LinkedHashMap<String, Object>();
+        schedule.put("id", "${vault:REDACTED}");
+        assertTrue(ImportRedactedPlaceholders.findIn(schedule, Set.of("$.id")).isEmpty());
+
+        schedule.put("message", "${vault:REDACTED}");
+        List<String> found = ImportRedactedPlaceholders.findIn(schedule, Set.of("$.id"));
+        assertEquals(1, found.size());
+        assertTrue(found.get(0).contains(" at $.message is "), found.get(0));
     }
 }

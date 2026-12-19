@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Finds the export placeholder {@code ${vault:REDACTED}} in a configuration an
@@ -47,16 +48,18 @@ final class ImportRedactedPlaceholders {
     }
 
     /**
-     * {@link #find(String, String)} for a document object, named by its class.
+     * {@link #find(String, String)} for a document object, named by its class, not
+     * reporting the given JSON paths &mdash; fields the import overwrites anyway (a
+     * schedule's {@code $.id}, which the server assigns).
      *
      * @throws Exception
      *             when the document cannot be serialized
      */
-    static List<String> find(Object document) throws Exception {
+    static List<String> findIn(Object document, Set<String> ignoredPaths) throws Exception {
         if (document == null) {
             return List.of();
         }
-        return find(document.getClass().getSimpleName(), MAPPER.writeValueAsString(document));
+        return find(document.getClass().getSimpleName(), MAPPER.writeValueAsString(document), ignoredPaths);
     }
 
     /**
@@ -68,6 +71,10 @@ final class ImportRedactedPlaceholders {
      *         empty list
      */
     static List<String> find(String kind, String serializedConfig) {
+        return find(kind, serializedConfig, Set.of());
+    }
+
+    private static List<String> find(String kind, String serializedConfig, Set<String> ignoredPaths) {
         if (serializedConfig == null || !serializedConfig.contains(SecretScrubber.REDACTED)) {
             return List.of();
         }
@@ -77,6 +84,7 @@ final class ImportRedactedPlaceholders {
         } catch (Exception unreadable) {
             paths.add("(unparsed)");
         }
+        paths.removeAll(ignoredPaths);
         if (paths.isEmpty()) {
             return List.of();
         }

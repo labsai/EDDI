@@ -584,13 +584,10 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
   cause, e.g. a \${vault:…} reference that names no secret in the tenant it was
   looked up in (\${vault:name} always means tenant \`default\`; another tenant
   needs \${vault:tenant/name}), or a secret sent to a host its allowedHosts does
-  not list, or a secret an LLM task uses that no longer exists. That is the
-  agent's configuration to fix, not a server fault. A START answering 403
-  \`"error": "secret_not_granted"\` hit a vault grant that leaves the agent
-  out; its message names the grant call that fixes it (an admin action). 503
-  \`secret_changing\` is transient: retry once. A 500
-  is not classified by this: with grant enforcement off an unresolved LLM
-  parameter can still answer 500, so read the available diagnostic (the log line,
+  not list, or a deleted secret. That is the agent's configuration to fix, not
+  a server fault. 403 \`secret_not_granted\`: a vault grant leaves the agent
+  out; the message names the admin fix. 503 \`secret_changing\`: retry once.
+  A 500 is not classified by this, so read the available diagnostic (the log line,
   the error text) before deciding whether it is the agent's configuration or
   the server. \`"error": "agent_start_failed"\` (also 422, no conversation) is
   a start turn that failed otherwise; its text is fixed, the cause is in the

@@ -30,17 +30,21 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
   database connection". It now runs the datastore-type check first.
 - **Import flags `${vault:REDACTED}` in every config type, for every caller.** 6.7.1 exports scrubbed
   httpcall paths and bodies to the placeholder; the import scanned LLM configs only, for admins only, and
-  answered a silent 201. `ImportRedactedPlaceholders` checks every created or merged document (and created
-  snippets) and adds an import warning naming the config type and JSON paths. Warn, not refuse: a current
-  export of a config holding a literal key carries the placeholder too, and the #1492 intent is "not
-  silently". The missing-vault-reference scan no longer repeats the placeholder as a missing secret.
+  answered a silent 201. `ImportRedactedPlaceholders` checks every created or merged document, created
+  snippets and imported schedules (not a schedule's `$.id`, which the import assigns), and adds an import
+  warning naming the config type and JSON paths. Connections are not checked: an archive carries only their
+  references. Warn, not refuse: a current export of a config holding a literal key carries the placeholder
+  too, and the #1492 intent is "not silently". The missing-vault-reference scan no longer repeats the
+  placeholder as a missing secret. Seen while testing, not fixed here: a current export still scrubs a
+  schedule's UUID `id` and, in one case, a snippet's `content` to the placeholder.
 - **Channel migration warns about an unregistered legacy type.** `ChannelConnectorMigration` copies the
   type as declared (guessing `eddi://ai.labs.channel.slack` → `slack` would change the routing key) and
   now logs a WARN naming the type and the registered ones.
 - **A tenant quota PUT that leaves out a field is refused.** Absent limits were stored as `0`
   (`maxAgentsPerTenant: 0` blocked every deploy with a 429) and an absent `enabled` as `false`. The PUT
   body is now `TenantQuotaUpdate`; every limit and `enabled` are required and a missing one answers 400
-  naming it. Absent-as-unlimited was rejected: it would silently lift a cap. See
+  naming it. Absent-as-unlimited was rejected: it would silently lift a cap. `enabled` is required too,
+  because an absent one silently switched enforcement off. See
   [tenant-quotas.md](../tenant-quotas.md#quota-shape).
 
 **Docs.** secrets-vault.md (start-turn answers), troubleshooting.md (N5 sentence), rest-api-reference.md
@@ -50,4 +54,6 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
 texts verbatim, provider body after a reference, truncated body), `VaultGrantServiceTest.dryRunKeepsAllowedHosts`,
 `DataLayoutGuardTest` (no read, no sleep on an unknown type), `RestImportServiceUnresolvableReferenceTest`
 (non-admin import of a scrubbed httpcall path), `ImportVaultReferencesTest`, `ChannelConnectorMigrationTest`,
-`RestTenantQuotaTest` (body through Jackson). Each new test was run once with its fix reverted and failed.
+`RestTenantQuotaTest` (body through Jackson). Mutation check: eight mutants, one per fix, each killed by its
+test (the F2 mutant accepts any brace span as JSON). The operator prompt-size test was not run locally (no
+`node_modules` in the worktree); the prompt grew by about 130 characters.

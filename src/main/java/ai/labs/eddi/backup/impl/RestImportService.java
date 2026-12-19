@@ -3437,6 +3437,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // and a 201 saying it all landed. Consuming the match sends the second one
             // down the create path instead, where nothing existing is touched.
             String matchedId = existingByName.remove(schedule.getName());
+            // $.id is assigned here (or by the store), whatever the archive carried; an
+            // export scrubs a schedule's UUID id to the placeholder, which is harmless.
+            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id")));
             ScheduleConfiguration overwritten = matchedId != null ? readScheduleForRollback(matchedId) : null;
             if (matchedId != null && overwritten != null) {
                 final String existingId = matchedId;
@@ -4525,13 +4528,20 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * caller sent and names no secret of this instance.
      */
     private List<String> redactedPlaceholders(Object document) {
+        return redactedPlaceholders(document, Set.of());
+    }
+
+    private List<String> redactedPlaceholders(Object document, Set<String> ignoredPaths) {
         if (document == null) {
             return List.of();
         }
         try {
-            return ImportRedactedPlaceholders.find(document);
+            return ImportRedactedPlaceholders.findIn(document, ignoredPaths);
         } catch (Exception e) {
-            LOGGER.debugf("Could not check an imported document for export placeholders: %s", LogSanitizer.sanitize(e.getMessage()));
+            // Not silent: a document that could not be checked is exactly the case the
+            // check exists for.
+            LOGGER.warnf("Could not check an imported %s for export placeholders (${vault:REDACTED}): %s",
+                    document.getClass().getSimpleName(), LogSanitizer.sanitize(e.getMessage()));
             return List.of();
         }
     }
