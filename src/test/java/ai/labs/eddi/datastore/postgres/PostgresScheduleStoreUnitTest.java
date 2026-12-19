@@ -318,14 +318,27 @@ class PostgresScheduleStoreUnitTest {
         sut.updateSchedule("sched-1", config);
 
         // fire_status, fail_count and then enabled left the SET list, so every
-        // parameter from next_fire on shifted down; metadata is then bound twice (the
-        // CASE that keeps a stored taint), which shifts everything after it up one.
-        verify(preparedStatement).setString(14, "changed");
-        verify(preparedStatement).setString(16, "Europe/Vienna");
-        verify(preparedStatement).setString(17, "test");
-        verify(preparedStatement).setInt(18, 3);
-        verify(preparedStatement).setBoolean(19, true);
-        verify(preparedStatement).setString(20, "sched-1");
+        // parameter from next_fire on shifted down; metadata is then bound four times
+        // (the CASEs that keep a stored taint and a stored gate), which shifts
+        // everything after it up three.
+        verify(preparedStatement).setString(16, "changed");
+        verify(preparedStatement).setString(18, "Europe/Vienna");
+        verify(preparedStatement).setString(19, "test");
+        verify(preparedStatement).setInt(20, 3);
+        verify(preparedStatement).setBoolean(21, true);
+        verify(preparedStatement).setString(22, "sched-1");
+    }
+
+    @Test
+    void updateSchedule_keepsAStoredEmailApprovalGateInTheSameUpdate() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        sut.updateSchedule("sched-1", newScheduleConfig());
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().contains("jsonb_build_object('emailApprovalGate', metadata->'emailApprovalGate')"),
+                "a PUT whose copy predates the gate must not write it away: " + sql.getValue());
     }
 
     /**
