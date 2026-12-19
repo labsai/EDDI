@@ -39,6 +39,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -118,8 +119,9 @@ class VerifyAuditCheckpointsToolTest {
             byte[] statement = AuditCheckpointFormat.statement(checkpoint);
             CheckpointView view = new CheckpointView(checkpoint, new String(statement, StandardCharsets.US_ASCII),
                     AuditCheckpointFormat.sha256Hex(statement));
-            Files.writeString(dir.resolve("checkpoints").resolve(String.format("%012d.json", checkpoint.number())), JSON.writeValueAsString(view));
-            Files.writeString(dir.resolve("checkpoints").resolve(String.format("%012d.leaves.json", checkpoint.number())),
+            Files.writeString(dir.resolve("checkpoints").resolve(String.format(Locale.ROOT, "%012d.json", checkpoint.number())),
+                    JSON.writeValueAsString(view));
+            Files.writeString(dir.resolve("checkpoints").resolve(String.format(Locale.ROOT, "%012d.leaves.json", checkpoint.number())),
                     JSON.writeValueAsString(checkpoints.leaves(checkpoint.id(), 0, 100_000)));
         }
         Files.writeString(dir.resolve("ledger").resolve("conversation-all.json"), JSON.writeValueAsString(ledger.rows()));
@@ -145,11 +147,11 @@ class VerifyAuditCheckpointsToolTest {
     }
 
     private Path checkpointFile(long number) {
-        return export.resolve("checkpoints").resolve(String.format("%012d.json", number));
+        return export.resolve("checkpoints").resolve(String.format(Locale.ROOT, "%012d.json", number));
     }
 
     private Path leavesFile(long number) {
-        return export.resolve("checkpoints").resolve(String.format("%012d.leaves.json", number));
+        return export.resolve("checkpoints").resolve(String.format(Locale.ROOT, "%012d.leaves.json", number));
     }
 
     private void edit(Path file, String from, String to) throws IOException {
@@ -368,10 +370,36 @@ class VerifyAuditCheckpointsToolTest {
     private int launch(String... args) throws Exception {
         List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), SOURCE.toString()));
         command.addAll(List.of(args));
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(2, TimeUnit.MINUTES));
-        return process.exitValue();
+        // Output goes to a file: reading the pipe to its end would block past the
+        // timeout while
+        // a stalled child keeps it open.
+        Path log = Files.createTempFile("verifier", ".log");
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            if (!process.waitFor(2, TimeUnit.MINUTES)) {
+                process.destroyForcibly();
+                output = Files.readString(log);
+                throw new AssertionError("the verifier did not finish in time: " + output);
+            }
+            output = Files.readString(log);
+            return process.exitValue();
+        } finally {
+            Files.deleteIfExists(log);
+        }
+    }
+
+    @Test
+    @DisplayName("fetch refuses to send a bearer token over plain http to a non-loopback host")
+    void tokenIsNeverSentOverPlainHttp() throws Exception {
+        Path tokenFile = Files.createTempFile("token", ".txt");
+        Files.writeString(tokenFile, "secret-token");
+        try {
+            assertEquals(2, launch("fetch", "--url", "http://eddi.example.invalid", "--out",
+                    export.resolveSibling("fetch-out").toString(), "--token-file", tokenFile.toString()), output);
+            assertTrue(output.contains("plain http"), output);
+        } finally {
+            Files.deleteIfExists(tokenFile);
+        }
     }
 
     // === JSON strictness ===

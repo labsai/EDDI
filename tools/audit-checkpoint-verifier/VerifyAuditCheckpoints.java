@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -133,6 +134,10 @@ public class VerifyAuditCheckpoints {
             }
         }
         String token = token(args);
+        if (token != null && baseUri.getScheme().equals("http") && !isLoopback(baseUri.getHost())) {
+            throw new UsageException("refusing to send a bearer token over plain http to " + baseUri.getHost()
+                    + "; use an https --url (plain http is accepted only for a loopback address)");
+        }
         Http http = new Http(base, token);
         Files.createDirectories(dir.resolve("checkpoints"));
 
@@ -197,6 +202,10 @@ public class VerifyAuditCheckpoints {
         return 0;
     }
 
+    private static boolean isLoopback(String host) {
+        return host != null && (host.equals("localhost") || host.equals("127.0.0.1") || host.equals("[::1]") || host.equals("::1"));
+    }
+
     private static String token(Args args) throws IOException {
         if (args.one("--token-file") != null) {
             return Files.readString(Path.of(args.one("--token-file"))).strip();
@@ -210,11 +219,11 @@ public class VerifyAuditCheckpoints {
     }
 
     static String checkpointFile(long number) {
-        return String.format("%012d.json", number);
+        return String.format(Locale.ROOT, "%012d.json", number);
     }
 
     static String leavesFile(long number) {
-        return String.format("%012d.leaves.json", number);
+        return String.format(Locale.ROOT, "%012d.leaves.json", number);
     }
 
     private static String encode(String value) {
@@ -546,7 +555,7 @@ public class VerifyAuditCheckpoints {
                     Map<String, Object> entry = Json.object(row, "ledger row");
                     String id = Json.string(entry, "id");
                     Map<String, Object> earlier = rows.putIfAbsent(id, entry);
-                    if (earlier != null && !Objects.equals(earlier.get("hmac"), entry.get("hmac"))) {
+                    if (earlier != null && !earlier.equals(entry)) {
                         report.fail("ledger: two different rows for entry " + id);
                     }
                 }
