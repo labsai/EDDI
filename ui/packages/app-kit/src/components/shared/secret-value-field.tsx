@@ -62,11 +62,20 @@ export function SecretValueField({
   const onPaste = (e: ClipboardEvent<HTMLInputElement>) => {
     const pasted = e.clipboardData.getData("text/plain") || e.clipboardData.getData("text");
     if (!/[\r\n]/.test(pasted)) return;
-    // The input would drop the line breaks: take the text as pasted instead.
     e.preventDefault();
     const input = e.currentTarget;
     const start = input.selectionStart ?? value.length;
     const end = input.selectionEnd ?? value.length;
+    // A key copied with a line break around it (a triple-click, a terminal, a
+    // password manager's copy button) is still one line: it is inserted without
+    // the breaks, as the input always did, or it would be stored as "sk-…\n" and
+    // fail every call. Only a break INSIDE the text (a PEM) makes it multi-line,
+    // and then it is kept exactly as pasted.
+    const core = pasted.replace(/^[\r\n]+|[\r\n]+$/g, "");
+    if (!/[\r\n]/.test(core)) {
+      onChange(value.slice(0, start) + core + value.slice(end));
+      return;
+    }
     onChange(value.slice(0, start) + pasted + value.slice(end));
     setMultiline(true);
   };

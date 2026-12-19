@@ -114,3 +114,9 @@ was sent and the starters went away. A cancel after a failed turn left `EXECUTIO
 title search (`/conversationstore/conversations/search`) has no `excludeGroupMembers` filter, so a
 titled member conversation could still turn up in sidebar search; after a reload the failed turn's
 "Task … failed" reply is not shown (F12's side note).
+
+**Review follow-ups.** A single-line value pasted with a line break around it (a key copied by
+triple-click, from a terminal or a password manager) stays one line and loses the break, as the input
+always did; only a break inside the text switches to the text area, which keeps it exactly as pasted.
+And the widget's `applyAccentColor` clears its CSS variables when there is no accent (or an unsafe
+one): returning early kept the first agent's colour on the next target.

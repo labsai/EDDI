@@ -15,6 +15,29 @@ function Host() {
 }
 
 describe("SecretValueField", () => {
+  // A key copied with a trailing line break (triple-click, terminal, a password
+  // manager) went to the text area and was stored as "sk-…\n", failing every call.
+  it("pastes a single-line value with a trailing line break as one line, without the break", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Host />);
+    await user.click(screen.getByTestId("v"));
+    await user.paste("sk-test-123\r\n");
+    const field = screen.getByTestId("v");
+    expect(field.tagName).toBe("INPUT");
+    expect(field).toHaveValue("sk-test-123");
+    expect(screen.getByTestId("v-multiline")).not.toBeChecked();
+  });
+
+  it("keeps a PEM exactly as pasted, trailing break included", async () => {
+    const pem = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n";
+    const user = userEvent.setup();
+    renderWithProviders(<Host />);
+    await user.click(screen.getByTestId("v"));
+    await user.paste(pem);
+    expect(screen.getByTestId("v").tagName).toBe("TEXTAREA");
+    expect(screen.getByTestId("v")).toHaveValue(pem);
+  });
+
   it("keeps the text area while the person empties it, and resets on the host's reset", async () => {
     const user = userEvent.setup();
     renderWithProviders(<Host />);
