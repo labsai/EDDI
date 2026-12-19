@@ -536,6 +536,7 @@ class GoogleDriveChangeFeedPipelineTest {
 
         IngestionReport second = run();
 
+        assertEquals(2, lastRun().changesSeen(), "the edit comes before the move on the page: " + lastRun());
         assertFalse(live("s2"), "its folder left the scope, so it did: " + second);
         assertTrue(live("s1"), "its sibling in Sales stays");
     }
@@ -554,7 +555,7 @@ class GoogleDriveChangeFeedPipelineTest {
 
         IngestionReport second = run();
 
-        assertFalse(lastRun().changeFeed().equals("APPLIED"), "a listing settles it, not the feed alone: " + lastRun());
+        assertEquals("APPLIED_THEN_LISTED", lastRun().changeFeed(), "a listing settles it, not the feed alone: " + lastRun());
         assertFalse(stateStore.lookup(key(), "s2").orElseThrow().deletionPending(),
                 "nothing was concluded about the document: " + second);
         assertTrue(live("s2"), "the vectors are not removed on a guess: " + second);
@@ -574,6 +575,13 @@ class GoogleDriveChangeFeedPipelineTest {
         assertNull(after.contentHash(), "the delete may have reached the store: " + after);
         assertTrue(live("s1"), "the vectors are still there");
         assertTrue(after.deletionPending(), "the deletion stays queued for a retry");
+
+        // The store recovers and the file comes back with the same content: it must be
+        // embedded again.
+        embeddingStore.withWorkingRemoval();
+        drive.restore("s1");
+        IngestionReport third = run();
+        assertEquals(1, third.documentsIngested(), "the returning file is embedded again, not judged unchanged: " + third);
     }
 
     @Test
