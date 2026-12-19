@@ -2632,6 +2632,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         String rootRef = canonicalRef(found);
         String oldOwnerKey;
         LibraryEntry entry;
+        // Read before the locks, as moveOwner does.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         List<String[]> held = new ArrayList<>();
         try {
             lockAll(List.of(LibraryStoreSupport.bucketLock(newOwner.scope(), newOwner.ownerKey()),
@@ -2649,10 +2651,11 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             }
             oldOwnerKey = meta(root, META_OWNER_KEY) != null ? meta(root, META_OWNER_KEY) : conversationId;
             long[] usage = libraryUsage(newOwner.scope(), newOwner.ownerKey());
-            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef),
-                    libraryLimits(newOwner.scope(), newOwner.ownerKey()));
+            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), limits);
             String slug = LibraryStoreSupport.uniqueSlug(meta.slug(), candidate -> slugTaken(newOwner.ownerKey(), candidate));
+            requireHolding(held);
             rekeyLineage(rootRef, newOwner);
+            requireHolding(held);
             Date now = new Date();
             var moved = filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), CONVERSATION_OWNED), Updates.combine(
                     Updates.set("metadata." + META_OWNER_SCOPE, newOwner.scope().name()),
@@ -2700,6 +2703,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         String rootRef = canonicalRef(found);
         LibraryEntry entry;
+        // The team's settings come from another store: read before the locks, so a slow
+        // read does not eat into the lease the writes below depend on.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         List<String[]> held = new ArrayList<>();
         try {
             lockAll(List.of(LibraryStoreSupport.bucketLock(newOwner.scope(), newOwner.ownerKey()),
@@ -2709,10 +2715,15 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 throw new AttachmentNotFoundException("Library document not found: " + storageRef);
             }
             long[] usage = libraryUsage(newOwner.scope(), newOwner.ownerKey());
-            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef),
-                    libraryLimits(newOwner.scope(), newOwner.ownerKey()));
+            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), limits);
             String slug = LibraryStoreSupport.uniqueSlug(meta(root, META_LIBRARY_SLUG), candidate -> slugTaken(newOwner.ownerKey(), candidate));
+            // Still the holder of both locks? The usage above is only true while they are
+            // held: a mover that stalled past its lease may have been taken over by one
+            // that filled the team since. Checked again before the root is rewritten, so
+            // neither the lineage rekey nor the root update runs on a lapsed claim.
+            requireHolding(held);
             rekeyLineage(rootRef, newOwner);
+            requireHolding(held);
             var moved = filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), libraryRoots(oldOwnerKey)), Updates.combine(
                     Updates.set("metadata." + META_OWNER_SCOPE, newOwner.scope().name()),
                     Updates.set("metadata." + META_OWNER_KEY, newOwner.ownerKey()),
@@ -3125,6 +3136,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 Thread.currentThread().interrupt();
                 throw new AttachmentStoreException("Interrupted while waiting for the attachment quota lock", e);
             }
+        }
+    }
+
+    /**
+     * Refuses a write whose locks have lapsed: another writer may have taken them
+     * over.
+     */
+    private void requireHolding(List<String[]> held) throws AttachmentStoreException {
+        if (!holdsAll(held)) {
+            throw new AttachmentStoreException("The library was being changed concurrently. Please retry.");
         }
     }
 
