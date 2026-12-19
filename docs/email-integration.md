@@ -416,8 +416,11 @@ refused on every other channel type. Absent or empty, nothing changes: a named t
 - a target of the agent the mail runs with, one that **admits this sender**, lists it in `consultable`;
 - the named target's own `allowedSenders` admit the sender too: a consultation is one more path to that agent
   ([Per-target senders](#per-target-senders)).
+- the sender's role sets no `tools` list and admits the named target. A role with a `tools` ceiling requests no target
+  at all, and a target the role does not admit is never requested ([Sender roles](#sender-roles)).
 
-Anything else stays as before: on a continued conversation, `mail.route.redirectRefused`.
+Anything else stays as before: on a continued conversation, `mail.route.redirectRefused` (a role with a `tools` ceiling
+  therefore gets the refusal even when both targets admit the sender).
 
 **The agent needs the tool.** The consulting agent's LLM task needs `enableBuiltInTools: true` and
 `converse_with_agent` in `builtInToolsWhitelist`; the save warns `email.consult-not-enabled` otherwise. Tell the

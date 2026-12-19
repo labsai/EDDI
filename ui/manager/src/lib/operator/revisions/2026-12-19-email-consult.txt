@@ -1,1 +1,1 @@
-Knows that an email target can list consultable targets (another agent the mail turn may consult through converse_with_agent) and the warning email.consult-not-enabled; the full list is in docs/email-integration.md.
+Knows that an email target can list consultable targets (docs/email-integration.md) and the warning email.consult-not-enabled.

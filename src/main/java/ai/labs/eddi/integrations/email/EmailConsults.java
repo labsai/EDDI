@@ -96,7 +96,7 @@ public final class EmailConsults {
                     || candidate.getTargetId() == null || candidate.getTargetId().equals(runAgentId)) {
                 continue;
             }
-            if (!consultable.contains(candidate.getName().trim().toLowerCase(Locale.ROOT))) {
+            if (!consultable.contains(candidate.getName().toLowerCase(Locale.ROOT))) {
                 continue;
             }
             if (!EmailInboundProcessor.mayReach(candidate, sender, true) || !permitted.test(candidate)) {
@@ -134,7 +134,7 @@ public final class EmailConsults {
             }
             for (String name : target.getConsultable()) {
                 if (name != null) {
-                    names.add(name.trim().toLowerCase(Locale.ROOT));
+                    names.add(name.toLowerCase(Locale.ROOT));
                 }
             }
         }
@@ -146,7 +146,7 @@ public final class EmailConsults {
             return null;
         }
         for (ChannelTarget target : integration.getTargets()) {
-            if (target != null && target.getName() != null && name.trim().equalsIgnoreCase(target.getName().trim())) {
+            if (target != null && target.getName() != null && name.equalsIgnoreCase(target.getName())) {
                 return target;
             }
         }

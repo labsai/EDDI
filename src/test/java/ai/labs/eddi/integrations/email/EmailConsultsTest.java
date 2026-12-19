@@ -44,4 +44,17 @@ class EmailConsultsTest {
         assertEquals(List.of(),
                 EmailConsults.requested(integration, "agent-intake", route, "alice@x.com", true, t -> false));
     }
+    @Test
+    @DisplayName("targets whose names differ only by surrounding spaces are different targets: the one named is the one consulted")
+    void namesAreMatchedExactly() {
+        var intake = target("intake", "agent-intake");
+        intake.setConsultable(List.of(" legal "));
+        var legal = target("legal", "agent-legal");
+        var spaced = target(" legal ", "agent-other");
+        var integration = new ChannelIntegrationConfiguration();
+        integration.setTargets(List.of(intake, legal, spaced));
+        var route = new RouteDecision(intake, Source.MENTION, List.of(" legal "));
+
+        assertEquals(List.of(spaced), EmailConsults.requested(integration, "agent-intake", route, "alice@x.com", true));
+    }
 }
