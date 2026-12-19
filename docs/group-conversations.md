@@ -2084,10 +2084,10 @@ the state it ended in (`CANCELLED`, `COMPLETED`, `FAILED`, …).
 |---|---|---|
 | `POST` | `/groupstore/groups` | Create group config |
 | `GET` | `/groupstore/groups/descriptors` | List group configs (`filter`, `index`, `limit`) |
-| `GET` | `/groupstore/groups/{id}` | Read group config |
-| `PUT` | `/groupstore/groups/{id}` | Update group config |
+| `GET` | `/groupstore/groups/{id}?version=` | Read group config (`version` is required) |
+| `PUT` | `/groupstore/groups/{id}?version=` | Update group config (`version` is required) |
 | `POST` | `/groupstore/groups/{id}?version=` | Duplicate a group config (new id) |
-| `DELETE` | `/groupstore/groups/{id}` | Delete group config (`?permanent=true` also deletes the standing-team workspace) |
+| `DELETE` | `/groupstore/groups/{id}?version=` | Delete group config (`version` is required; `&permanent=true` also deletes the standing-team workspace) |
 | `GET` | `/groupstore/groups/styles` | List discussion styles |
 | `POST` | `/groups/{groupId}/conversations` | Start discussion |
 | `GET` | `/groups/{groupId}/conversations/{id}` | Read transcript |

@@ -1,8 +1,9 @@
 # Upgrading from EDDI 6.5
 
-This guide is for an existing **EDDI 6.5.x deployment** moving to 6.6 or 6.7. Everything up to
-[Changes in 6.7](#changes-in-67) applies from 6.6 on; the last section adds what 6.7 changes on top. It
-collects the changes that a working 6.5 client notices. It is written as the changes land, so
+This guide is for an existing **EDDI 6.5.x deployment** moving to 6.6, 6.7 or 6.8, and for a 6.6 or
+6.7 deployment moving on. Everything up to [Changes in 6.7](#changes-in-67) applies from 6.6 on; that
+section adds what 6.7 changes on top, and [Changes after 6.7.0](#changes-after-670) what 6.7.1 and 6.8
+change after it. It collects the changes that a working 6.5 client notices. It is written as the changes land, so
 read it again before you upgrade. For an older deployment, start with
 [Upgrading from 6.4](upgrading-from-6.4.md).
 
@@ -324,27 +325,6 @@ Applies only if you run more than one node.
   alert rule): the log shows `Created the alerts-maintenance system schedule`, and the schedule is listed
   again under Schedules.
 
-### Slack channels still declared on an agent
-
-Applies only if a deployed agent still carries the deprecated `channels` list
-([Slack integration](slack-integration.md)). The startup migration that turns those connectors into
-channel integrations runs once more on the first 6.7 start, because the configs it created before
-were never listed: Slack kept routing through the legacy connector, and the integrations did not
-appear in the Manager, the REST listing or `list_channel_integrations`. After this start each
-channel has one integration, owned like the agent it routes to by default (its visibility narrowed
-to `space` unless the agent is `private`), and Slack routes through it: the default target is the
-first agent by id (or, if that agent's connector sets a `groupId`, that group), and every other
-agent sharing the channel is reached through its trigger keyword, the slug of its name. An agent
-whose name slugs to the reserved `help` gets no trigger; give it another one. The configs the
-earlier run created stay in the database unreferenced; nothing reads them. A channel that already
-has an integration is left alone.
-
-If the default agent has no descriptor, the integration is unowned, and under the default `shared`
-legacy policy other editors can read its configuration (literal Slack credentials are redacted for
-non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; explicit grants still
-apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
-startup continues: check the migration log, fix the cause and restart to retry.
-
 ### New opt-in features
 
 None of these changes behaviour until configured; each has its own page.
@@ -616,3 +596,94 @@ path, where the missing agent is refused, and, after `eddi.schedule.max-retries`
   is not run as the checkpoint job and not adopted at startup. A schedule that holds the reserved name
   `audit-checkpoints` without being the server's row blocks creation: EDDI logs a warning and writes no
   checkpoints until you rename or delete it.
+
+### Slack channels still declared on an agent
+
+Applies only if a deployed agent still carries the deprecated `channels` list
+([Slack integration](slack-integration.md)). The startup migration that turns those connectors into
+channel integrations runs once more on the first 6.8 start, because the configs it created before
+were never listed: Slack kept routing through the legacy connector, and the integrations did not
+appear in the Manager, the REST listing or `list_channel_integrations`. After this start each
+channel has one integration, owned like the agent it routes to by default (its visibility narrowed
+to `space` unless the agent is `private`), and Slack routes through it: the default target is the
+first agent by id (or, if that agent's connector sets a `groupId`, that group), and every other
+agent sharing the channel is reached through its trigger keyword, the slug of its name. An agent
+whose name slugs to the reserved `help` gets no trigger; give it another one. The configs the
+earlier run created stay in the database unreferenced; nothing reads them. A channel that already
+has an integration is left alone.
+
+If the default agent has no descriptor, the integration is unowned, and under the default `shared`
+legacy policy other editors can read its configuration (literal Slack credentials are redacted for
+non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; explicit grants still
+apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
+startup continues: check the migration log, fix the cause and restart to retry.
+
+### Vault grants are checked at every resolution: knowledge-base keys must be open to every agent
+
+6.7 checked a secret's `allowedAgents` grant only when an agent was deployed. It is now checked again
+whenever the secret is resolved ([Deploy time and resolution time](secrets-vault.md#deploy-time-and-resolution-time)).
+Under `eddi.vault.grant-enforcement=enforce`, the default, a deployment that worked on 6.7 notices it in two ways:
+
+- **Knowledge bases whose keys are granted to particular agents stop working outside a conversation.** The
+  standalone knowledge-base endpoints (ingestion with `POST /ragstore/rags/{id}/ingest`, search, document
+  chunks, and the source run, preview, files and history endpoints) and scheduled source runs resolve the
+  knowledge base's embedding and vector-store secrets for no agent, so they admit only a grant open to every
+  agent: `["*"]`, or an empty or absent list. A secret whose `allowedAgents` names particular agents is refused
+  there whoever calls, an administrator included. Search answers `403` naming the secret; ingestion still
+  answers `202`, and the ingestion's status then reads `failed: Vault secret … is not resolved for knowledge
+  base ingestion …`. The same rule now covers the other work that runs without an agent: re-embedding, the
+  MCP discovery probe of the configuration editor, and group-level models such as team lesson consolidation
+  and group window and stance summaries (the SERVICE convergence judge already required it). Grant such a key
+  to every agent (`PUT /secretstore/secrets/{tenantId}/{keyName}/grant` with `{"allowedAgents": ["*"]}`) and
+  restrict where it may be sent with [`allowedHosts`](secrets-vault.md#destination-allow-list-allowedhosts)
+  instead. Retrieval inside a conversation runs for the agent and still needs only that agent on the grant.
+- **A narrowed grant cuts off agents that are already deployed.** On 6.7 an agent kept resolving a secret
+  whose grant was narrowed until it was redeployed. Now its next turn that needs the secret is refused as soon
+  as the narrowed grant reaches the node's cache: at once through the cluster's secret-changed event, at the
+  latest after the cache TTL. An LLM task, an HTTP call or a connection then fails the turn; an MCP server or
+  A2A peer is left out of the agent's tools. Before narrowing a grant, send it with `?dryRun=true`: the answer
+  names the deployed agents that would lose access. Add one back with
+  `POST /secretstore/secrets/{tenantId}/{keyName}/grant/agents/{agentId}`.
+
+To find the affected keys before the upgrade, list each tenant's secrets (`GET /secretstore/secrets/{tenantId}`,
+for example `default`) and look for keys whose `allowedAgents` is neither `["*"]` nor empty and that a
+knowledge-base (RAG) configuration references, directly or through a `${vars:…}` or `${connection:…}`. Under
+`warn` such uses are logged instead of refused; under `off` neither check runs.
+
+### Start-up now needs the database, and this release is the floor for organizations
+
+EDDI now reads a data-layout record before anything else at start-up and refuses to start on a layout it
+does not support.
+
+- **Start-up needs the database.** If the database cannot be reached, or refuses the read, EDDI retries for
+  `eddi.org.layout-guard.wait` (default `PT60S`) and then **exits non-zero**. 6.7 started anyway and stayed
+  not ready until the database came back. On Kubernetes a database outage at pod start now shows as restarts
+  rather than a not-ready pod. Raise the wait if your database routinely becomes reachable after EDDI does
+  ([configuration reference](configuration-reference.md)).
+- **A record it cannot interpret is refused at once**, without retrying.
+- **The floor release.** This is the first release that checks the layout, and every later release does too.
+  Nothing writes a raised layout yet and organizations cannot be enabled in this release, so an upgrade from
+  6.7 writes no layout record and a rollback to 6.7 still works. Once a later release has enabled
+  organizations, rolling back below this release is not supported: an older binary has no check, and on
+  MongoDB it would read every organization's data without org filters.
+
+### Export again: backups made with 6.7.1 or earlier can carry `${vault:REDACTED}`
+
+The export's secret scrubber in 6.7.1 and earlier mistook some ordinary values for keys and wrote
+`${vault:REDACTED}` in their place: dotted template paths such as a behavior rule's `valuePath` or an LLM
+task's `postResponse.qrBuildInstructions[].pathToTargetArray`, relative httpcall request paths, and an httpcall
+`request.body` template that also carried a `${vault:…}` reference. Only the ZIP was affected; the stored
+configurations are intact. An agent imported from such a ZIP carries the placeholder instead of the value and
+does not work. Search old export ZIPs for `${vault:REDACTED}`, and after the upgrade export the agents again
+from the running instance instead of relying on those files. The scrubber still redacts a few values that are
+not secrets (model names offered as quick replies, an OAuth `clientId` placeholder), so check a new export for
+`${vault:REDACTED}` as well. See [Import and export](import-export-an-agent.md).
+
+### The Chat UI widget shows HTML in replies as text unless the agent enables it
+
+Up to 6.7.1 the Chat UI widget rendered HTML in every agent's replies (through its sanitizer). Agents now
+carry `conversationControls`, and the widget follows `conversationControls.rawHtml`, which defaults to
+`false`: HTML in a reply of an agent that does not set it appears as literal text, while markdown renders as
+before. If an agent's replies are meant to contain HTML, set `"conversationControls": { "rawHtml": true }` on
+it and deploy the new version. See
+[Chat UI embedding](chat-ui-embedding.md#upgrading-html-in-replies-is-off-by-default).
