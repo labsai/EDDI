@@ -40,6 +40,7 @@ class DocumentToolsReadingOrderTest {
     private static final String ROWS = "6560a1b2c3d4e5f6a7b8c9e0";
     private static final String BOOK = "6560a1b2c3d4e5f6a7b8c9e1";
     private static final String BROKEN = "6560a1b2c3d4e5f6a7b8c9e2";
+    private static final String COLUMNS = "6560a1b2c3d4e5f6a7b8c9e3";
 
     private InMemoryAttachmentStore store;
     private DocumentStructureService structure;
@@ -50,12 +51,14 @@ class DocumentToolsReadingOrderTest {
         store = new InMemoryAttachmentStore()
                 .put(ROWS, "rows.pdf", "application/pdf", PdfFixtures.rowsDrawnBottomUp(), CONV)
                 .put(BOOK, "book.pdf", "application/pdf", PdfFixtures.outlined(4, 3), CONV)
-                .put(BROKEN, "broken.pdf", "application/pdf", "this is not a PDF at all".getBytes(StandardCharsets.US_ASCII), CONV);
+                .put(BROKEN, "broken.pdf", "application/pdf", "this is not a PDF at all".getBytes(StandardCharsets.US_ASCII), CONV)
+                .put(COLUMNS, "columns.pdf", "application/pdf", PdfFixtures.twoColumn(), CONV);
         structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
         memory = new ConversationMemory(CONV, "agent-a", 1, "user-1");
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
                 List.of(new Attachment("application/pdf", "rows.pdf", 1, ROWS), new Attachment("application/pdf", "book.pdf", 1, BOOK),
-                        new Attachment("application/pdf", "broken.pdf", 1, BROKEN))));
+                        new Attachment("application/pdf", "broken.pdf", 1, BROKEN),
+                        new Attachment("application/pdf", "columns.pdf", 1, COLUMNS))));
     }
 
     private DocumentTools tools() {
@@ -103,5 +106,15 @@ class DocumentToolsReadingOrderTest {
         assertFalse(described.contains(".."), described);
         assertTrue(described.endsWith("."), described);
         assertFalse(read.contains(".."), read);
+    }
+
+    @Test
+    @DisplayName("a page in columns carries the note the part form gives it, since its lines alternate")
+    void columnsAreNoted() {
+        String page1 = tools().readDocumentUnit("columns.pdf", "p1");
+        String page2 = tools().readDocumentUnit("columns.pdf", "p2");
+
+        assertTrue(page1.contains("[Page 1 has text in columns; it is read top to bottom across them, so their lines alternate.]"), page1);
+        assertFalse(page2.contains("has text in columns"), page2);
     }
 }

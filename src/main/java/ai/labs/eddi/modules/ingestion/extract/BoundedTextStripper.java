@@ -418,7 +418,13 @@ public final class BoundedTextStripper extends PDFTextStripper {
             setLineListener(previous);
         }
         StringBuilder out = new StringBuilder();
-        for (List<PageLayout.Line> lines : pages.values()) {
+        for (Map.Entry<Integer, List<PageLayout.Line>> page : pages.entrySet()) {
+            List<PageLayout.Line> lines = page.getValue();
+            if (PageLayout.multiColumn(lines, PageLayout.bodySize(lines))) {
+                // The note the part form's blocks carry for the same page.
+                out.append("[Page ").append(page.getKey())
+                        .append(" has text in columns; it is read top to bottom across them, so their lines alternate.]\n");
+            }
             for (PageLayout.Line line : PageLayout.readingOrder(lines)) {
                 String text = line.text().strip();
                 if (!text.isEmpty()) {
