@@ -840,7 +840,8 @@ class MemberTurnExecutorTest {
         when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
                 .thenReturn(new IConversationService.ConversationResult("conv-1", null));
 
-        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        executor.executeAgentTurn(member(), gc, "input", new ProtocolConfig(1, MemberFailurePolicy.SKIP, 0, MemberUnavailablePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null);
 
         assertFalse(gc.getMemberShares().get(0).deliveredTo().contains("conv-1"));
         assertFalse(gc.getMemberShares().get(1).deliveredTo().contains("conv-1"));
