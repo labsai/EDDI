@@ -63,3 +63,7 @@ Chat UI and one backend path.
   ([Secrets vault](../secrets-vault.md#agent-grants-allowedagents)); all three now say so, in every
   locale. The Discard dialog of a config editor and the workflow page offered "Discard & Leave" though
   discarding stays on the page; it now reads Discard / Keep editing.
+- **The parser editor no longer asks for a schema that does not exist (F8).** `IRestParserStore` serves
+  no `/jsonSchema`, so the Input Parser step requested `/parserstore/parsers/jsonSchema`, which the
+  store read as a parser id and answered `400` on every open. The parser resource type is marked
+  `jsonSchema: false`, like test suites. Pre-existing.
