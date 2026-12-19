@@ -60,10 +60,19 @@ class DelegateToGroupToolTest {
         final List<String> sources = new ArrayList<>();
         final List<String> users = new ArrayList<>();
         List<Attachment> attachments;
+        final List<int[]> shareHops = new ArrayList<>();
         int maxDepth = 3;
         Callable<GroupConversation> behaviour;
         GroupConversationState state = GroupConversationState.COMPLETED;
         boolean fireStart = true;
+
+        @Override
+        public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
+                                                   GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                                   String sourceConversationId, int shareDepth, int shareDepthMax) {
+            shareHops.add(new int[]{shareDepth, shareDepthMax});
+            return prepare(groupId, question, userId, depth, listener, attachments, sourceConversationId);
+        }
 
         @Override
         public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
@@ -365,6 +374,28 @@ class DelegateToGroupToolTest {
 
         assertTrue(tool().delegateToGroup(GROUP, "x").startsWith("⚠️ Delegating to a group is not enabled"));
         assertTrue(launcher.groups.isEmpty());
+    }
+
+    @Test
+    @DisplayName("handed-on files keep their hop state: the start gets the consumed depth plus one and the ceiling they arrived with")
+    void fileHopStateTravelsWithTheDiscussion() {
+        var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE);
+        var binding = new AttachmentShareBinding(memoryWithReport(), new AttachmentShareService(store, null, null), store, policy(5, 3, 1));
+
+        tool((id, user) -> true, 0, binding).delegate(GROUP, "x", List.of("report.pdf"));
+
+        assertEquals(1, launcher.shareHops.size());
+        assertEquals(2, launcher.shareHops.get(0)[0]);
+        assertEquals(3, launcher.shareHops.get(0)[1]);
+    }
+
+    @Test
+    @DisplayName("no file handed on: the start carries no hop state")
+    void noFilesNoHopState() {
+        tool().delegateToGroup(GROUP, "x");
+
+        assertEquals(-1, launcher.shareHops.get(0)[0]);
+        assertEquals(-1, launcher.shareHops.get(0)[1]);
     }
 
     @Test

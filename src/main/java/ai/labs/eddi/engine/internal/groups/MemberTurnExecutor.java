@@ -37,6 +37,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.tenancy.QuotaRefusal;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -489,6 +490,16 @@ public class MemberTurnExecutor {
         // members started (a continuation from a tainted turn) taints them too.
         if (gc.getOrigin() != null) {
             context.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, gc.getOrigin()));
+        }
+        // Files handed to this discussion by delegate_to_group keep their hop state:
+        // the
+        // member's share policy starts from the hops already travelled and the ceiling
+        // the files arrived with, not from 0 under its own limit.
+        if (gc.getInheritedShareDepth() != null && gc.getInheritedShareDepthMax() != null) {
+            context.put(ClientContextGuard.KEY_ATTACHMENT_SHARE_DEPTH,
+                    new Context(Context.ContextType.string, String.valueOf(gc.getInheritedShareDepth())));
+            context.put(ClientContextGuard.KEY_ATTACHMENT_SHARE_DEPTH + "Max",
+                    new Context(Context.ContextType.string, String.valueOf(gc.getInheritedShareDepthMax())));
         }
 
         // Share discussion attachments with this member on its first turn: grant the
@@ -1185,8 +1196,13 @@ public class MemberTurnExecutor {
             int childTurns = claimedTurns != null ? claimedTurns : 0;
             try {
                 subConversation = TurnOrigin.callWith(gc.getOrigin(),
-                        () -> groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                                attachments, remainingBudget, gc.getId(), parentToken, claimedTurns));
+                        () -> gc.getInheritedShareDepth() == null
+                                ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
+                                // The files this discussion was handed keep their hop state in its sub-groups.
+                                : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
+                                        gc.getInheritedShareDepth(), gc.getInheritedShareDepthMax()));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {

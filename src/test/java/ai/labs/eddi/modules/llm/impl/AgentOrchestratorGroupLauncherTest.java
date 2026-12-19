@@ -63,10 +63,11 @@ class AgentOrchestratorGroupLauncherTest {
         when(service.maxDepth()).thenReturn(4);
         var gc = new GroupConversation();
         AtomicReference<String> originOnWorker = new AtomicReference<>();
-        when(service.discussDelegated(anyString(), anyString(), anyString(), anyInt(), any(), any(), anyString())).thenAnswer(inv -> {
-            originOnWorker.set(TurnOrigin.current());
-            return gc;
-        });
+        when(service.discussDelegated(anyString(), anyString(), anyString(), anyInt(), any(), any(), anyString(), anyInt(), anyInt()))
+                .thenAnswer(inv -> {
+                    originOnWorker.set(TurnOrigin.current());
+                    return gc;
+                });
         GroupDiscussionLauncher launcher = AgentOrchestrator.groupDiscussionLauncher(instance(service, true), null);
         var listener = new GroupDiscussionEventListener() {
         };
@@ -84,7 +85,7 @@ class AgentOrchestratorGroupLauncherTest {
 
         assertSame(gc, result);
         assertEquals(TurnOrigin.EMAIL, originOnWorker.get());
-        verify(service).discussDelegated(eq(GROUP), eq("summarize"), eq("user-1"), eq(2), eq(listener), eq(files), eq(SOURCE));
+        verify(service).discussDelegated(eq(GROUP), eq("summarize"), eq("user-1"), eq(2), eq(listener), eq(files), eq(SOURCE), eq(-1), eq(-1));
         assertEquals(4, launcher.maxDepth());
     }
 }

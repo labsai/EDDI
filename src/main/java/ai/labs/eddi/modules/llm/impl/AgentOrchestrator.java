@@ -1557,11 +1557,18 @@ class AgentOrchestrator implements IAgentOrchestrator {
             @Override
             public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
                                                        GroupDiscussionEventListener listener, List<Attachment> attachments,
-                                                       String sourceConversationId) {
+                                                       String sourceConversationId, int shareDepth, int shareDepthMax) {
                 String origin = TurnOrigin.current();
-                Callable<GroupConversation> work = () -> TurnOrigin.callWith(origin,
-                        () -> service.discussDelegated(groupId, question, userId, depth, listener, attachments, sourceConversationId));
+                Callable<GroupConversation> work = () -> TurnOrigin.callWith(origin, () -> service.discussDelegated(groupId, question, userId,
+                        depth, listener, attachments, sourceConversationId, shareDepth, shareDepthMax));
                 return identityContext != null ? identityContext.propagate(work) : work;
+            }
+
+            @Override
+            public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
+                                                       GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                                       String sourceConversationId) {
+                return prepare(groupId, question, userId, depth, listener, attachments, sourceConversationId, -1, -1);
             }
 
             @Override

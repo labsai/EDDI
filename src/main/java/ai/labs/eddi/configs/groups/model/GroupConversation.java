@@ -112,7 +112,8 @@ public class GroupConversation {
     // v8: delegated (delegate_to_group). Resume-consumed: chargesTeamBudget()
     // decides team-budget metering on every leg, so a pod that drops the flag
     // would stop charging the target team. Identity hop: a v7 document was never
-    // delegated and reads false.
+    // delegated and reads false. Also v8: inheritedShareDepth(Max), the file hop
+    // state members inherit; resume-consumed, null reads as no files handed on.
     public static final int CURRENT_SCHEMA_VERSION = 8;
     /**
      * The version a stored document claims when its JSON carries no
@@ -240,6 +241,15 @@ public class GroupConversation {
      * {@link #inheritedCostCeiling}: it belongs to the run.
      */
     private Integer inheritedMaxTurns;
+    /**
+     * File-share hop state of the files {@code delegate_to_group} handed to this
+     * discussion (and, passed on, its sub-groups): the hops they have travelled and
+     * the ceiling they arrived with. Every member turn is given them, so a member's
+     * share policy starts from them instead of from 0 under its own limit.
+     * {@code null}: no files were handed on. Resume-consumed (schema 8).
+     */
+    private Integer inheritedShareDepth;
+    private Integer inheritedShareDepthMax;
     /**
      * The running leg's turn counter and its current cap — runtime only, never
      * persisted. Lets a nested GROUP member's turn hand the parent's remaining
@@ -1643,6 +1653,22 @@ public class GroupConversation {
      */
     public boolean hasAnsweredRound() {
         return answeredRounds != null ? answeredRounds > 0 : round > 1;
+    }
+
+    public Integer getInheritedShareDepth() {
+        return inheritedShareDepth;
+    }
+
+    public void setInheritedShareDepth(Integer inheritedShareDepth) {
+        this.inheritedShareDepth = inheritedShareDepth;
+    }
+
+    public Integer getInheritedShareDepthMax() {
+        return inheritedShareDepthMax;
+    }
+
+    public void setInheritedShareDepthMax(Integer inheritedShareDepthMax) {
+        this.inheritedShareDepthMax = inheritedShareDepthMax;
     }
 
     public Integer getInheritedMaxTurns() {

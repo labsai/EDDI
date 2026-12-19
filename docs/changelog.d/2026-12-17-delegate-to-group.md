@@ -67,3 +67,5 @@
   `dynamicAgents` keys on save).
 
 **Schema:** `GroupConversation.CURRENT_SCHEMA_VERSION` is now 8 (identity hop from 7) because `delegated` is resume-consumed: a pod that predates it now refuses such a document instead of re-saving it without the flag and dropping the team-budget charge.
+
+**File hop limit across groups:** `delegate_to_group` now hands the consumed share depth and the inherited `maxDepth` ceiling to the discussion (`GroupConversation.inheritedShareDepth` / `inheritedShareDepthMax`, part of schema 8); every member turn, and those of its sub-groups, carries them in `attachmentShareDepth` / `attachmentShareDepthMax`, so `documents.sharing.maxDepth` holds across group hops as it does for `converse_with_agent`. Replaces the earlier documented-limit wording.

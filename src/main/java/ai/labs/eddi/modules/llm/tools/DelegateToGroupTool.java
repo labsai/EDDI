@@ -214,7 +214,8 @@ public class DelegateToGroupTool {
             // the discussion runs on its own thread: carry this turn's org binding across
             // the hand-off
             Callable<GroupConversation> work = OrgPropagation.wrap(
-                    launcher.prepare(target, instruction, userId, nextDepth, listener, handed, sourceConversationId));
+                    launcher.prepare(target, instruction, userId, nextDepth, listener, handed, sourceConversationId,
+                            handed.isEmpty() ? -1 : shareBinding.currentDepth() + 1, handed.isEmpty() ? -1 : shareBinding.maxDepth()));
             CompletableFuture<GroupConversation> future = new CompletableFuture<>();
             Thread.ofVirtual().name("delegate-to-group").start(() -> {
                 try {

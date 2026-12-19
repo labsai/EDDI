@@ -2557,6 +2557,8 @@ own turn, which the calling group bounds with `protocol.agentTimeoutSeconds` (18
 default): keep `delegationTimeoutSeconds` below it, or the member's turn ends before
 the tool can answer.
 
+A delegated discussion runs one level deep, so it is a nested discussion for user events: a pause for approval or human input emits no event to the user and cannot be continued or followed up as a nested child; the tool's PAUSED answer is the only signal, and a person must act on it through the group conversation itself.
+
 **Files.** When the agent's [`documents.sharing.delegation`](langchain.md#handing-files-to-a-delegated-agent)
 is on and the conversation holds a stored file, the tool takes a third argument,
 `attachments`: names of files of the conversation, as `listAttachments` shows them
@@ -2564,11 +2566,10 @@ is on and the conversation holds a stored file, the tool takes a third argument,
 conversation: names are resolved against the conversation's own listing, and the
 rules of a delegation share apply — withheld files are not offered,
 `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` and the
-part resolution hold. `sharing.maxDepth` limits hops within the delegating
-conversation's own chain only: members of the receiving group start at share depth 0
-with their own ceiling, so a member of the group that is itself allowed to share files
-can pass a file on even when the delegating agent's `maxDepth` is 1 — do not rely on it
-as a cross-group ceiling. The discussion receives the files as stored references taken
+part resolution hold. `sharing.maxDepth` holds across the group hop: the
+discussion's members (and the members of its sub-groups) are given the hops the files
+have already travelled and the ceiling they arrived with, so a member that may share
+files onward applies the stricter of that and its own `maxDepth`. The discussion receives the files as stored references taken
 from the calling conversation, which it accepts only when that conversation can
 read them (as for a nested group), and every member is granted them. The result
 names what was handed on, what was refused and why, and anything the discussion did

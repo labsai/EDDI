@@ -34,6 +34,20 @@ public interface GroupDiscussionLauncher {
     Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
                                         GroupDiscussionEventListener listener, List<Attachment> attachments, String sourceConversationId);
 
+    /**
+     * As
+     * {@link #prepare(String, String, String, int, GroupDiscussionEventListener, List, String)},
+     * with the file-share hop state the discussion's members inherit: how many hops
+     * the files have travelled by arriving, and the ceiling they arrived with
+     * ({@code -1} for both: no files handed on). Without it a receiving member
+     * would start at hop 0 under its own limit.
+     */
+    default Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
+                                                GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                                String sourceConversationId, int shareDepth, int shareDepthMax) {
+        return prepare(groupId, question, userId, depth, listener, attachments, sourceConversationId);
+    }
+
     /** {@code eddi.groups.max-depth}: the deepest discussion that may run. */
     int maxDepth();
 }

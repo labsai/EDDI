@@ -704,7 +704,22 @@ public class GroupConversationService implements IGroupConversationService, User
                                            String attachmentSourceConversationId, DiscussionControlToken parentToken, Integer inheritedMaxTurns)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         return runDiscussion(groupId, question, userId, depth, false, listener, attachments, inheritedCostCeiling,
-                attachmentSourceConversationId, parentToken, inheritedMaxTurns);
+                attachmentSourceConversationId, parentToken, inheritedMaxTurns, null, null);
+    }
+
+    /**
+     * As
+     * {@link #discussNested(String, String, String, int, GroupDiscussionEventListener, List, Double, String, DiscussionControlToken, Integer)},
+     * for a sub-group of a discussion whose files arrived by
+     * {@code delegate_to_group}: its members inherit the same file-share hop state.
+     */
+    public GroupConversation discussNested(String groupId, String question, String userId, int depth,
+                                           GroupDiscussionEventListener listener, List<Attachment> attachments, Double inheritedCostCeiling,
+                                           String attachmentSourceConversationId, DiscussionControlToken parentToken, Integer inheritedMaxTurns,
+                                           Integer shareDepth, Integer shareDepthMax)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, false, listener, attachments, inheritedCostCeiling,
+                attachmentSourceConversationId, parentToken, inheritedMaxTurns, shareDepth, shareDepthMax);
     }
 
     /**
@@ -718,13 +733,29 @@ public class GroupConversationService implements IGroupConversationService, User
                                               GroupDiscussionEventListener listener, List<Attachment> attachments,
                                               String attachmentSourceConversationId)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
-        return runDiscussion(groupId, question, userId, depth, true, listener, attachments, null, attachmentSourceConversationId, null, null);
+        return discussDelegated(groupId, question, userId, depth, listener, attachments, attachmentSourceConversationId, -1, -1);
+    }
+
+    /**
+     * As above, carrying the file-share hop state of the handed-on files: every
+     * member turn is given {@code shareDepth} (the hops the files have travelled)
+     * and {@code shareDepthMax} (the ceiling they arrived with), so a member's own
+     * share policy starts from them and the sender's {@code maxDepth} holds across
+     * the group hop. Negative: no files were handed on.
+     */
+    public GroupConversation discussDelegated(String groupId, String question, String userId, int depth,
+                                              GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                              String attachmentSourceConversationId, int shareDepth, int shareDepthMax)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, true, listener, attachments, null, attachmentSourceConversationId, null, null,
+                shareDepth >= 0 ? shareDepth : null, shareDepthMax >= 0 ? shareDepthMax : null);
     }
 
     private GroupConversation runDiscussion(String groupId, String question, String userId, int depth, boolean delegated,
                                             GroupDiscussionEventListener listener, List<Attachment> attachments,
                                             Double inheritedCostCeiling, String attachmentSourceConversationId,
-                                            DiscussionControlToken parentToken, Integer inheritedMaxTurns)
+                                            DiscussionControlToken parentToken, Integer inheritedMaxTurns, Integer shareDepth,
+                                            Integer shareDepthMax)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
 
         if (depth > maxDepth) {
@@ -773,6 +804,8 @@ public class GroupConversationService implements IGroupConversationService, User
         requireEveryPartDelivered(gc, attachments);
         gc.setInheritedCostCeiling(inheritedCostCeiling);
         gc.setInheritedMaxTurns(inheritedMaxTurns);
+        gc.setInheritedShareDepth(shareDepth);
+        gc.setInheritedShareDepthMax(shareDepthMax);
         Runnable unlinkParent = () -> {
         };
         DiscussionControlToken installedToken = null;
