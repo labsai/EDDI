@@ -59,6 +59,6 @@ An export made by other means works as long as it has this layout.
 
 The REST API serves JSON, and an export that keeps the served bytes can be compared with what the deployment answered. The JDK has no JSON parser, so the file carries a small strict one: it fails closed on anything malformed, on duplicate member names, on trailing characters, on lone surrogate escapes, on digits other than ASCII `0`–`9`, and on numbers that do not fit a 64-bit integer where one is expected. A line-oriented format would have needed a conversion step that is itself trusted.
 
-`fetch` uses the JDK's HTTP client, follows no redirects (so the token goes nowhere else) and reads the token from the `EDDI_TOKEN` variable, `--token-env` or `--token-file`, never from the command line.
+`fetch` uses the JDK's HTTP client, follows no redirects (so the token goes nowhere else) and reads the token from the `EDDI_TOKEN` variable, `--token-env` or `--token-file`, never from the command line. A token is refused over plain `http` unless the host is this machine (`localhost`, `127.0.0.0/8`, `::1`); use an `https` URL.
 
 The tests in `src/test/java/ai/labs/eddi/engine/audit/checkpoint/VerifyAuditCheckpointsToolTest.java` run this file against checkpoints signed by EDDI's own `AuditCheckpointService`, untouched and tampered.

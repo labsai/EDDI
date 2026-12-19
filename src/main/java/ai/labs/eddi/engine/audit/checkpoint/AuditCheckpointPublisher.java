@@ -215,6 +215,10 @@ public class AuditCheckpointPublisher {
                     + "the sink received. The stored checkpoints are delivered from " + (number + 1) + " on"
                     + (outOfBudget ? " (no unchanged delivery within the last " + maxRewind + " numbers, so from the start)." : ".");
             failed(sink, "superseded", message);
+            // The deliveries above the resume point describe checkpoints that are gone.
+            // Dropping them makes the replay the newest state, so a capped pass resumes
+            // after what it replayed instead of rewinding to the same place again.
+            publicationStore.deleteAbove(sink.name(), number);
         }
         return number + 1;
     }

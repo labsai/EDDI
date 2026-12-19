@@ -22,6 +22,7 @@ import org.jboss.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
@@ -193,6 +194,19 @@ class CheckpointPublicationSinksTest {
         PublicationException unreachable = assertThrows(PublicationException.class,
                 () -> webhook("https://audit.example.com/c", null).publish(CHECKPOINT, "s", "h"));
         assertFalse(unreachable.getMessage().contains("secret-host"));
+    }
+
+    @Test
+    @DisplayName("the receiver's answer body is not read, so only its status decides the delivery")
+    void theResponseBodyIsNotRead() throws Exception {
+        answer(200);
+
+        webhook("https://audit.example.com/c", null).publish(CHECKPOINT, "s", "h");
+
+        ArgumentCaptor<BodyMode<?>> mode = ArgumentCaptor.forClass(BodyMode.class);
+        verify(http).send(any(), mode.capture());
+        assertEquals(BodyMode.discard().maxBytes(), mode.getValue().maxBytes());
+        assertEquals(0, mode.getValue().maxBytes());
     }
 
     @Test

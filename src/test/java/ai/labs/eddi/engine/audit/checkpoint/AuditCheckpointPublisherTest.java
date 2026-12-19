@@ -251,8 +251,8 @@ class AuditCheckpointPublisherTest {
     }
 
     @Test
-    @DisplayName("delivered checkpoints that are gone from the store are reported on every pass until the chain is back")
-    void deletedCheckpointsAreReportedOnEveryPass() {
+    @DisplayName("a delivered checkpoint that is gone from the store is reported, and its stale delivery record is dropped")
+    void deletedCheckpointsAreReportedAndTheirRecordsDropped() {
         webhook.enabled = false;
         checkpoints(3); // 0, 1, 2 delivered
         checkpoints.remove(2);
@@ -260,9 +260,10 @@ class AuditCheckpointPublisherTest {
         publisher.publishPending(service::publicationRefusal);
         publisher.publishPending(service::publicationRefusal);
 
-        assertEquals(2, count("log", "superseded"));
+        assertEquals(1, count("log", "superseded"), "reported once; the state then matches the store");
         assertEquals(List.of(0L, 1L, 2L), log.numbers, "nothing is sent again");
-        assertTrue(publisher.status().getFirst().lastProblem().contains("2 to 2"));
+        assertTrue(publisher.status().getFirst().lastProblem().contains("2 to 2"), "the problem stays visible until a delivery succeeds");
+        assertEquals(1, deliveries.latest("log").orElseThrow().number());
     }
 
     @Test
@@ -390,6 +391,27 @@ class AuditCheckpointPublisherTest {
 
         assertEquals(List.of(0L, 1L, 2L, 3L, 0L, 1L, 2L, 3L), log.numbers);
         assertEquals(1, count("log", "superseded"));
+    }
+
+    @Test
+    @DisplayName("a replay that restarts from the beginning and is capped continues where it stopped on the next pass")
+    void aCappedReplayAdvancesAcrossPasses() {
+        webhook.enabled = false;
+        checkpoints(5); // 0..4 delivered
+        for (long number = 0; number <= 4; number++) {
+            deliveries.record(new AuditCheckpointDelivery("log", number, "00".repeat(32), 0));
+        }
+        service.publisher = null;
+        AuditCheckpointPublisher capped = publisher(2);
+        capped.maxRewind = 2; // fewer than the five stale records, so every pass starts from 0
+
+        capped.publishPending(service::publicationRefusal);
+        capped.publishPending(service::publicationRefusal);
+        capped.publishPending(service::publicationRefusal);
+
+        assertEquals(List.of(0L, 1L, 2L, 3L, 4L, 0L, 1L, 2L, 3L, 4L), log.numbers, "the replay is delivered once, in order, across the passes");
+        assertEquals(4, deliveries.latest("log").orElseThrow().number());
+        assertEquals(storedHash(4), deliveries.latest("log").orElseThrow().hash());
     }
 
 }

@@ -65,6 +65,11 @@ public class MongoAuditCheckpointPublicationStore implements IAuditCheckpointPub
         publications.replaceOne(Filters.eq(F_ID, doc.get(F_ID)), doc, new ReplaceOptions().upsert(true));
     }
 
+    @Override
+    public void deleteAbove(String sink, long number) {
+        publications.deleteMany(Filters.and(Filters.eq(F_SINK, sink), Filters.gt(F_NUMBER, number)));
+    }
+
     private static String id(String sink, long number) {
         return sink + ":" + number;
     }

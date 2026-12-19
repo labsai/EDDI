@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -133,6 +134,9 @@ public class VerifyAuditCheckpoints {
             }
         }
         String token = token(args);
+        if (token != null && baseUri.getScheme().equals("http") && !isLoopback(baseUri.getHost())) {
+            throw new UsageException("a bearer token is never sent over plain http; use an https --url (http is accepted only for a loopback host)");
+        }
         Http http = new Http(base, token);
         Files.createDirectories(dir.resolve("checkpoints"));
 
@@ -197,6 +201,15 @@ public class VerifyAuditCheckpoints {
         return 0;
     }
 
+    /** Whether the host is this machine, where a token cannot be read on the way. */
+    static boolean isLoopback(String host) {
+        if (host == null) {
+            return false;
+        }
+        String h = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+        return h.equalsIgnoreCase("localhost") || h.equals("::1") || h.matches("127(\\.\\d{1,3}){3}");
+    }
+
     private static String token(Args args) throws IOException {
         if (args.one("--token-file") != null) {
             return Files.readString(Path.of(args.one("--token-file"))).strip();
@@ -210,11 +223,11 @@ public class VerifyAuditCheckpoints {
     }
 
     static String checkpointFile(long number) {
-        return String.format("%012d.json", number);
+        return String.format(Locale.ROOT, "%012d.json", number);
     }
 
     static String leavesFile(long number) {
-        return String.format("%012d.leaves.json", number);
+        return String.format(Locale.ROOT, "%012d.leaves.json", number);
     }
 
     private static String encode(String value) {
@@ -539,15 +552,20 @@ public class VerifyAuditCheckpoints {
             report.fail("ledger: --ledger was given, but the export has no ledger directory (fetch with --ledger-conversation or --ledger-agent)");
             return;
         }
-        Map<String, Map<String, Object>> rows = new LinkedHashMap<>();
+        // Every copy of a row is kept: the same entry can be in a conversation export and
+        // an agent export, and a bad second copy must not hide behind a good first one.
+        Map<String, List<Map<String, Object>>> rows = new LinkedHashMap<>();
         try (Stream<Path> files = Files.list(ledgerDir)) {
             for (Path file : files.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().toList()) {
                 for (Object row : Json.array(Json.parse(Files.readAllBytes(file)), file.getFileName().toString())) {
                     Map<String, Object> entry = Json.object(row, "ledger row");
                     String id = Json.string(entry, "id");
-                    Map<String, Object> earlier = rows.putIfAbsent(id, entry);
-                    if (earlier != null && !Objects.equals(earlier.get("hmac"), entry.get("hmac"))) {
+                    List<Map<String, Object>> copies = rows.computeIfAbsent(id, k -> new ArrayList<>());
+                    if (!copies.isEmpty() && !Objects.equals(copies.getFirst().get("hmac"), entry.get("hmac"))) {
                         report.fail("ledger: two different rows for entry " + id);
+                    }
+                    if (!copies.contains(entry)) {
+                        copies.add(entry);
                     }
                 }
             }
@@ -557,12 +575,23 @@ public class VerifyAuditCheckpoints {
         for (Map.Entry<Long, List<Leaf>> checkpoint : leavesByNumber.entrySet()) {
             for (Leaf leaf : checkpoint.getValue()) {
                 covered.add(leaf.entryId());
-                Map<String, Object> row = rows.get(leaf.entryId());
-                if (row == null) {
+                List<Map<String, Object>> copies = rows.get(leaf.entryId());
+                if (copies == null) {
                     notExported++;
                     continue;
                 }
-                switch (matchLeaf(leaf, row)) {
+                String verdict = null;
+                for (Map<String, Object> row : copies) {
+                    String copyVerdict = matchLeaf(leaf, row);
+                    if (!copyVerdict.equals("intact") && !copyVerdict.equals("redacted")) {
+                        verdict = copyVerdict;
+                        break;
+                    }
+                    if (verdict == null) {
+                        verdict = copyVerdict;
+                    }
+                }
+                switch (verdict) {
                     case "intact" -> intact++;
                     case "redacted" -> redacted++;
                     default -> {
@@ -590,13 +619,13 @@ public class VerifyAuditCheckpoints {
         // not make any checkpoint invalid.
         long newer = 0;
         long uncovered = 0;
-        for (Map.Entry<String, Map<String, Object>> row : rows.entrySet()) {
+        for (Map.Entry<String, List<Map<String, Object>>> row : rows.entrySet()) {
             if (covered.contains(row.getKey())) {
                 continue;
             }
             long timestamp;
             try {
-                timestamp = Instant.parse(Json.string(row.getValue(), "timestamp")).toEpochMilli();
+                timestamp = Instant.parse(Json.string(row.getValue().getFirst(), "timestamp")).toEpochMilli();
             } catch (RuntimeException unreadable) {
                 report.fail("ledger: entry " + row.getKey() + " has no readable ISO-8601 timestamp, so its window cannot be checked");
                 continue;

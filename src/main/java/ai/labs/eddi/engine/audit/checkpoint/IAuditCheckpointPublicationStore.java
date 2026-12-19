@@ -32,4 +32,12 @@ public interface IAuditCheckpointPublicationStore {
      * again).
      */
     void record(AuditCheckpointDelivery delivery);
+
+    /**
+     * Removes this sink's deliveries of numbers above {@code number} (all of them
+     * for a negative number). Used when the stored chain no longer matches what was
+     * delivered, so that the replay of the stored chain is what the next pass
+     * resumes from.
+     */
+    void deleteAbove(String sink, long number);
 }

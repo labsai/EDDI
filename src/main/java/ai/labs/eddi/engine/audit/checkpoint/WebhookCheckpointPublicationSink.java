@@ -51,9 +51,6 @@ public class WebhookCheckpointPublicationSink implements AuditCheckpointPublicat
 
     static final String NAME = "webhook";
 
-    /** How much of the receiver's answer is read (and then discarded). */
-    static final long MAX_RESPONSE_BYTES = 16 * 1024;
-
     static final String IDEMPOTENCY_HEADER = "Idempotency-Key";
     static final String NUMBER_HEADER = "X-Eddi-Checkpoint-Number";
 
@@ -104,9 +101,11 @@ public class WebhookCheckpointPublicationSink implements AuditCheckpointPublicat
         if (authValue != null) {
             request.header(settings.webhookAuthHeader(), authValue);
         }
-        OutboundResponse<byte[]> response;
+        OutboundResponse<Void> response;
         try {
-            response = http.send(request.build(), BodyMode.bytes(MAX_RESPONSE_BYTES, BodyMode.OnOverflow.TRUNCATE));
+            // Only the status counts: the answer's body is never read, so a failure while
+            // reading it cannot turn an accepted delivery into a failed one.
+            response = http.send(request.build(), BodyMode.discard());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new PublicationException("Interrupted while calling the checkpoint webhook");

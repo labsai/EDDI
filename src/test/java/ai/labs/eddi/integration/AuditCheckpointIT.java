@@ -251,7 +251,9 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
         JsonPath status = given().get(CHECKPOINTS + "/status").then().statusCode(200).extract().jsonPath();
         assertTrue(status.getBoolean("publications.find { it.sink == 'log' }.enabled"));
         assertEquals(Boolean.FALSE, status.get("publications.find { it.sink == 'webhook' }.enabled"));
-        long head = status.getLong("latest.number");
+        // The newest checkpoint the log sink has published: a run since the poll above
+        // may have made a newer one that has not been published yet.
+        long head = status.getLong("publications.find { it.sink == 'log' }.lastDeliveredNumber");
         String headHash = given().get(CHECKPOINTS + "/" + head).then().statusCode(200).extract().jsonPath().getString("hash");
 
         Path work = Files.createTempDirectory("checkpoint-verifier-it");
@@ -270,9 +272,18 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
         List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "tools/audit-checkpoint-verifier/VerifyAuditCheckpoints.java"));
         command.addAll(List.of(args));
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(3, TimeUnit.MINUTES), output);
+        // The output goes to a file, so that a child that stalls with its output open
+        // is stopped at the deadline instead of blocking the read.
+        Path log = Files.createTempFile("verifier-output", ".log");
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        boolean finished = process.waitFor(3, TimeUnit.MINUTES);
+        if (!finished) {
+            process.destroyForcibly();
+            process.waitFor(10, TimeUnit.SECONDS);
+        }
+        String output = Files.readString(log, StandardCharsets.UTF_8);
+        Files.deleteIfExists(log);
+        assertTrue(finished, output);
         System.out.println("VerifyAuditCheckpoints " + args[0] + " exited " + process.exitValue() + ":\n" + output);
         return process.exitValue();
     }

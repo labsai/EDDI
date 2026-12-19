@@ -86,6 +86,19 @@ public class PostgresAuditCheckpointPublicationStore implements IAuditCheckpoint
         }
     }
 
+    @Override
+    public void deleteAbove(String sink, long number) {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("DELETE FROM audit_checkpoint_publications WHERE sink = ? AND number > ?")) {
+            ps.setString(1, sink);
+            ps.setLong(2, number);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Could not remove superseded audit checkpoint publications", e);
+        }
+    }
+
     private Optional<AuditCheckpointDelivery> query(String sql, String sink, Long number) {
         ensureSchema();
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {

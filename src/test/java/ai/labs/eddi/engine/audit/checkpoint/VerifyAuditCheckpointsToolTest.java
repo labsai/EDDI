@@ -39,10 +39,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -118,8 +120,9 @@ class VerifyAuditCheckpointsToolTest {
             byte[] statement = AuditCheckpointFormat.statement(checkpoint);
             CheckpointView view = new CheckpointView(checkpoint, new String(statement, StandardCharsets.US_ASCII),
                     AuditCheckpointFormat.sha256Hex(statement));
-            Files.writeString(dir.resolve("checkpoints").resolve(String.format("%012d.json", checkpoint.number())), JSON.writeValueAsString(view));
-            Files.writeString(dir.resolve("checkpoints").resolve(String.format("%012d.leaves.json", checkpoint.number())),
+            Files.writeString(dir.resolve("checkpoints").resolve(String.format(Locale.ROOT, "%012d.json", checkpoint.number())),
+                    JSON.writeValueAsString(view));
+            Files.writeString(dir.resolve("checkpoints").resolve(String.format(Locale.ROOT, "%012d.leaves.json", checkpoint.number())),
                     JSON.writeValueAsString(checkpoints.leaves(checkpoint.id(), 0, 100_000)));
         }
         Files.writeString(dir.resolve("ledger").resolve("conversation-all.json"), JSON.writeValueAsString(ledger.rows()));
@@ -145,11 +148,11 @@ class VerifyAuditCheckpointsToolTest {
     }
 
     private Path checkpointFile(long number) {
-        return export.resolve("checkpoints").resolve(String.format("%012d.json", number));
+        return export.resolve("checkpoints").resolve(String.format(Locale.ROOT, "%012d.json", number));
     }
 
     private Path leavesFile(long number) {
-        return export.resolve("checkpoints").resolve(String.format("%012d.leaves.json", number));
+        return export.resolve("checkpoints").resolve(String.format(Locale.ROOT, "%012d.leaves.json", number));
     }
 
     private void edit(Path file, String from, String to) throws IOException {
@@ -196,6 +199,18 @@ class VerifyAuditCheckpointsToolTest {
         Path other = temp.resolve("other.pem");
         Files.writeString(other, pem(CheckpointTestSupport.keys().signingKey(1)));
         assertEquals(0, verify("--key", other.toString()), output);
+    }
+
+    @Test
+    @DisplayName("the right key is found whatever its position among the pinned keys")
+    void theRightKeyMayComeAfterAWrongOne() throws Exception {
+        Path other = temp.resolve("other.pem");
+        Files.writeString(other, pem(CheckpointTestSupport.keys().signingKey(1)));
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        int code = (int) run.invoke(null, new String[]{"verify", "--dir", export.toString(), "--key", other.toString(), "--key", pem.toString()},
+                new PrintStream(buffer, true, StandardCharsets.UTF_8));
+        output = buffer.toString(StandardCharsets.UTF_8);
+        assertEquals(0, code, output);
     }
 
     // === what fails ===
@@ -347,6 +362,35 @@ class VerifyAuditCheckpointsToolTest {
     }
 
     @Test
+    @DisplayName("a second, different copy of a ledger row in another export file is checked too")
+    void aBadSecondCopyOfARowFails() throws Exception {
+        AuditEntry row = ledger.rows().get(4);
+        String copy = JSON.writeValueAsString(List.of(row)).replace("\"sequence\":" + row.sequence(), "\"sequence\":" + (row.sequence() + 7));
+        assertNotEquals(JSON.writeValueAsString(List.of(row)), copy, "the copy differs");
+        // The good copy (conversation-all.json) sorts after this one, and before "zz".
+        Files.writeString(export.resolve("ledger").resolve("agent-copy.json"), copy);
+        assertEquals(1, verify("--ledger"), output);
+        assertTrue(output.contains("entry " + row.id()), output);
+        Files.move(export.resolve("ledger").resolve("agent-copy.json"), export.resolve("ledger").resolve("zz-copy.json"));
+        assertEquals(1, verify("--ledger"), "the order of the files does not matter: " + output);
+    }
+
+    @Test
+    @DisplayName("fetch refuses to send a bearer token over plain http to a host that is not this machine, before any request")
+    void aTokenIsNeverSentOverPlainHttp() throws Exception {
+        Path tokenFile = temp.resolve("token");
+        Files.writeString(tokenFile, "secret-token");
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        int code = (int) run.invoke(null,
+                new String[]{"fetch", "--url", "http://audit.invalid", "--out", temp.resolve("fetched").toString(), "--token-file",
+                        tokenFile.toString()},
+                new PrintStream(buffer, true, StandardCharsets.UTF_8));
+        output = buffer.toString(StandardCharsets.UTF_8);
+        assertEquals(2, code, output);
+        assertTrue(output.contains("never sent over plain http"), output);
+    }
+
+    @Test
     @DisplayName("malformed JSON is an input error, not a pass")
     void malformedJsonIsAnError() throws Exception {
         Files.writeString(checkpointFile(0), Files.readString(checkpointFile(0)) + " trailing");
@@ -368,10 +412,22 @@ class VerifyAuditCheckpointsToolTest {
     private int launch(String... args) throws Exception {
         List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), SOURCE.toString()));
         command.addAll(List.of(args));
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(2, TimeUnit.MINUTES));
-        return process.exitValue();
+        // The output goes to a file, so that a child that stalls with its output open
+        // is stopped at the deadline instead of blocking the read.
+        Path log = Files.createTempFile("verify-output", ".log");
+        try {
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            boolean finished = process.waitFor(2, TimeUnit.MINUTES);
+            if (!finished) {
+                process.destroyForcibly();
+                process.waitFor(10, TimeUnit.SECONDS);
+            }
+            output = Files.readString(log, StandardCharsets.UTF_8);
+            assertTrue(finished, output);
+            return process.exitValue();
+        } finally {
+            Files.deleteIfExists(log);
+        }
     }
 
     // === JSON strictness ===

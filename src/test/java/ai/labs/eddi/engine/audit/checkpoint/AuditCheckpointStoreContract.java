@@ -133,6 +133,25 @@ public interface AuditCheckpointStoreContract {
         assertEquals(7, store.latest("webhook").orElseThrow().number());
     }
 
+    @Test
+    default void deletingAboveANumber_dropsOnlyThatSinksHigherDeliveries() {
+        IAuditCheckpointPublicationStore store = publicationStore();
+        for (long number = 0; number < 4; number++) {
+            store.record(new AuditCheckpointDelivery("log", number, "aa".repeat(32), 1_000L));
+        }
+        store.record(new AuditCheckpointDelivery("webhook", 3, "bb".repeat(32), 1_000L));
+
+        store.deleteAbove("log", 1);
+
+        assertEquals(1, store.latest("log").orElseThrow().number());
+        assertTrue(store.byNumber("log", 2).isEmpty());
+        assertEquals(3, store.latest("webhook").orElseThrow().number(), "another sink is untouched");
+
+        store.deleteAbove("log", -1);
+
+        assertTrue(store.latest("log").isEmpty(), "a negative number drops every delivery of the sink");
+    }
+
     // === The checkpoint store ===
 
     @Test

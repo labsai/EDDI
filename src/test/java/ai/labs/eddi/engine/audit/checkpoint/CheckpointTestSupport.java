@@ -253,6 +253,14 @@ public final class CheckpointTestSupport {
         public synchronized void record(AuditCheckpointDelivery delivery) {
             deliveries.computeIfAbsent(delivery.sink(), k -> new TreeMap<>()).put(delivery.number(), delivery);
         }
+
+        @Override
+        public synchronized void deleteAbove(String sink, long number) {
+            TreeMap<Long, AuditCheckpointDelivery> bySink = deliveries.get(sink);
+            if (bySink != null) {
+                bySink.tailMap(number, false).clear();
+            }
+        }
     }
 
     /** A checkpoint store in memory, with the real store's commit rule. */
