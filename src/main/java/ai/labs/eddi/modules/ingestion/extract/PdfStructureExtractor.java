@@ -1475,7 +1475,7 @@ public class PdfStructureExtractor {
             filesEnumerated += listing.files().size();
             filesTruncated |= listing.truncated();
             for (Block block : PdfEmbeddedFileCollector.takeAudio(listing.files(), audio, audioAllowance,
-                    limits.maxUncompressedBytes(), last, deadline)) {
+                    limits.maxUncompressedBytes(), to, deadline)) {
                 if (block instanceof AudioBlock taken && taken.y() == Float.MAX_VALUE
                         || block instanceof TextBlock note && note.y() == Float.MAX_VALUE) {
                     trailingAudio.add(block);

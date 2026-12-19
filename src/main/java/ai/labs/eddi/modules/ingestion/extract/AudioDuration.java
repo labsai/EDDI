@@ -170,6 +170,12 @@ final class AudioDuration {
                     return frames <= 0 ? null : (double) frames * samplesPerFrame / rate;
                 }
             }
+            // VBRI (Fraunhofer) tag: a fixed 32 bytes after the header, frame count at +14.
+            int vbri = i + 4 + 32;
+            if (matches(b, vbri, "VBRI") && vbri + 18 <= b.length) {
+                long frames = be32(b, vbri + 14);
+                return frames <= 0 ? null : (double) frames * samplesPerFrame / rate;
+            }
             if (total <= 0) {
                 return null;
             }

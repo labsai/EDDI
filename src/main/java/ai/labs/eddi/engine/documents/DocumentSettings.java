@@ -642,7 +642,7 @@ public class DocumentSettings {
      * default; explicit settings ({@link #of}, {@link #none}) return the default.
      */
     public int embeddedFilesMaxEnumerated() {
-        if (bounds != null) {
+        if (explicit) {
             return DEFAULT_EMBEDDED_FILES_MAX_ENUMERATED;
         }
         try {
@@ -659,7 +659,7 @@ public class DocumentSettings {
      * a number falls back to the default. Explicit settings return the default.
      */
     public int estimateTokensPerAudioSecond() {
-        if (bounds != null) {
+        if (explicit) {
             return DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND;
         }
         try {

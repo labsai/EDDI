@@ -42,6 +42,18 @@ class AudioDurationTest {
     }
 
     @Test
+    @DisplayName("MP3 with a VBRI frame count uses it, not the first frame's bitrate")
+    void mp3Vbri() {
+        byte[] frame = new byte[417];
+        frame[0] = (byte) 0xFF;
+        frame[1] = (byte) 0xFB;
+        frame[2] = (byte) 0x10; // 32 kbps first frame, 44.1 kHz
+        System.arraycopy("VBRI".getBytes(StandardCharsets.US_ASCII), 0, frame, 36, 4);
+        frame[53] = (byte) 200; // frame count, big endian, at +14
+        assertEquals(200 * 1152 / 44100.0, AudioDuration.seconds("audio/mpeg", frame, 100_000), 0.001);
+    }
+
+    @Test
     @DisplayName("MP3 without a frame count and an unknown size has no duration")
     void mp3UnknownSize() {
         assertNull(AudioDuration.seconds("audio/mpeg", EmbeddedFileFixtures.mp3(1), -1));

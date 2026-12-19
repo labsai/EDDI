@@ -138,14 +138,16 @@ final class PdfEmbeddedFileCollector {
             PDPage pdPage = document.getPage(page - 1);
             int n = 0;
             for (Attached attached : attachments(pdPage)) {
-                if (found.size() >= max) {
-                    truncated = true;
-                    break;
-                }
                 n++;
                 COSStream stream = embeddedStream(attached.spec);
                 if (stream == null) {
                     continue;
+                }
+                // Only a real embedded stream counts toward the cap: an annotation that
+                // names an external file is not an omitted file.
+                if (found.size() >= max) {
+                    truncated = true;
+                    break;
                 }
                 annotated.add(Key.of(stream));
                 found.add(new Found("a-" + page + "-" + n, name(attached.spec, null), page,
@@ -207,7 +209,10 @@ final class PdfEmbeddedFileCollector {
             Double seconds = null;
             if (mime != null && mime.startsWith("audio/")) {
                 long total = head.more() ? file.declaredBytes() : head.bytes().length;
-                seconds = AudioDuration.seconds(mime, head.bytes(), total);
+                // A damaged head, or a partial read of a format whose duration sits at its
+                // end (Ogg), proves nothing about the length, whatever size is declared.
+                boolean partialOgg = head.more() && mime.equals("audio/ogg");
+                seconds = head.damaged() || partialOgg ? null : AudioDuration.seconds(mime, head.bytes(), total);
             }
             described.add(new EmbeddedFileInfo(file.name(), mime, file.declaredBytes(), file.page(), seconds));
         }

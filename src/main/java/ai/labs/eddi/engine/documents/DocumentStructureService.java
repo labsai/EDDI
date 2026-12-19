@@ -436,7 +436,10 @@ public class DocumentStructureService {
         DocumentManifest manifest = manifestOfRoot(store, root, conversationId, config);
         DocumentUnit unit = unitFor(selector, root, conversationId, config, manifest);
         boolean withImages = images != null && images.mode() != null;
-        if (!withImages) {
+        // Stored text parts hold text and notes only: a read that takes audio goes to
+        // the file.
+        boolean audioRead = audio != null && audio.extract();
+        if (!withImages && !audioRead) {
             Optional<UnitBlocks> fromParts = blocksFromParts(store, root, conversationId, unit, manifest.pageCount(),
                     limits != null ? limits : ExtractionLimits.defaults());
             if (fromParts.isPresent()) {
