@@ -493,9 +493,14 @@ public final class FakeDrive implements DriveTransport {
         if (offset < 0 || offset > changeLog.size()) {
             return error(400, "invalid", "Invalid Value");
         }
-        int size = query.containsKey("pageSize")
-                ? Math.min(changePageSize, Integer.parseInt(query.get("pageSize")))
-                : changePageSize;
+        int size = changePageSize;
+        if (query.containsKey("pageSize")) {
+            try {
+                size = Math.min(changePageSize, Integer.parseInt(query.get("pageSize")));
+            } catch (NumberFormatException e) {
+                return error(400, "invalid", "Invalid pageSize");
+            }
+        }
         int end = Math.min(changeLog.size(), offset + size);
         ObjectNode page = JSON.createObjectNode();
         ArrayNode changes = page.putArray("changes");

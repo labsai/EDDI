@@ -1,0 +1,1 @@
+Knows that a Google Drive source reads the change feed between full listings (and re-lists in full on an expired token, a scope change or every fullRelistEveryDays), the changeFeed switch, and the changeFeed and changesSeen fields of a Drive run.

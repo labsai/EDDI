@@ -310,7 +310,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                         feedStatus = ChangeFeed.Status.RESET;
                         cursor = cursor.at(cursor.token(), true);
                         // Before the listing: whatever changes while it runs is in the feed.
-                        baseline = api.getStartPageToken(drive.getSharedDriveId());
+                        baseline = takeBaseline(api, drive);
                     }
                     case DRAINED -> {
                         FeedCursor drained = cursor.at(outcome.newStartToken(), outcome.relistOwed());
@@ -331,7 +331,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                         ? ChangeFeed.Status.STARTED
                         : ChangeFeed.Status.RESET;
                 cursor = null;
-                baseline = api.getStartPageToken(drive.getSharedDriveId());
+                baseline = takeBaseline(api, drive);
             }
         }
         Instant listingStarted = clock.get();
@@ -367,7 +367,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
         Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
         String nextCursor = null;
-        if (feed) {
+        if (feed && baseline != null) {
             // A complete listing settles what is owed and restarts the clock of the
             // periodic one; an incomplete one leaves it owed, and the next run reads the
             // feed from the baseline and lists again.
@@ -386,6 +386,27 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         return new DiscoveryResult(stopReason, coverage, coverage == Coverage.PARTIAL ? incompleteReason : null,
                 nextCursor, listing.summary(visited.size(), api.requests(), outOfScope.size(), scope.warnings()), signature,
                 feed ? new ChangeFeed(feedStatus, changes) : null);
+    }
+
+    /**
+     * Drive's start page token for the feed, taken before a listing. A failure to
+     * read it that does not stop listing (a server error, a throttle) costs only
+     * the cursor: the source is listed in full without publishing one, and the next
+     * run takes a baseline again. Anything else (access, a rejected request) still
+     * fails.
+     */
+    private static String takeBaseline(DriveApi api, GoogleDriveSource drive) throws SourceException {
+        try {
+            return api.getStartPageToken(drive.getSharedDriveId());
+        } catch (SourceException e) {
+            SourceError.Kind kind = e.error().kind();
+            if (kind == SourceError.Kind.TRANSIENT || kind == SourceError.Kind.THROTTLED) {
+                LOGGER.warnf("Google Drive did not give a start page token (%s); the source is listed without a change cursor",
+                        LogSanitizer.sanitize(e.error().reason()));
+                return null;
+            }
+            throw e;
+        }
     }
 
     /**

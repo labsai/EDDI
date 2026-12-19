@@ -3446,15 +3446,51 @@ public class IngestionPipeline {
             if (mode != Mode.INGEST || !stillOwnsRun(true)) {
                 return;
             }
+            // The indexed version is cleared before the vectors go, as withdrawBlanked
+            // does:
+            // were the removal to succeed and the tombstone write fail, a restored file
+            // with
+            // the same content would otherwise be judged unchanged and never embedded
+            // again.
+            DocumentState known = stateStore.lookup(sourceKey, documentId).filter(state -> !state.tombstoned())
+                    .orElse(null);
+            if (known != null) {
+                try {
+                    stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+                } catch (RuntimeException e) {
+                    failed++;
+                    inconclusive++;
+                    workOutcome = WorkOutcome.retry(describe(e));
+                    return;
+                }
+            }
             try {
-                store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                var vectors = store();
+                // Acquiring the store can block (a grant check, a connection): ownership is
+                // read
+                // again at the destructive boundary, so a replacement run that took over while
+                // waiting is not undone by this worker's removal.
+                if (!stillOwnsRun(true)) {
+                    if (known != null) {
+                        restoreContentVersion(documentId, known);
+                    }
+                    inconclusive++;
+                    return;
+                }
+                vectors.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             } catch (UnsupportedFeatureException e) {
                 replaceUnsupported = true;
             } catch (SecretResolver.SecretNotGrantedException e) {
+                if (known != null) {
+                    restoreContentVersion(documentId, known);
+                }
                 recordGrantRefusal(e);
                 return;
             } catch (RuntimeException e) {
+                // The version stays cleared: the delete may have reached the store even though
+                // the
+                // call threw, and a file that returns must then be embedded again.
                 failed++;
                 inconclusive++;
                 meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();

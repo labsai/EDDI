@@ -568,6 +568,15 @@ final class DriveScope {
         return node != null && !node.path("trashed").asBoolean(false);
     }
 
+    /**
+     * Forgets what this run read of a folder, so that the next read asks Drive: a
+     * change page reports the folder as it is now, which a read made earlier in the
+     * run may no longer describe (a move).
+     */
+    void refresh(String folderId) {
+        metadata.remove(folderId);
+    }
+
     /** {@code files.get}, once per folder per run. */
     private JsonNode meta(String folderId) throws SourceException {
         JsonNode known = metadata.get(folderId);

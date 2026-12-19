@@ -109,3 +109,8 @@ file inside it that moves is judged by its real ancestry.
 ```decision-log
 | 2026-11-23 | A Drive change feed decides scope with the retrieval predicate on the chain each document row records, and a folder entry finds its documents by that chain | Drive does not report the files below a moved folder; one predicate keeps the feed and retrieval from disagreeing | A full listing on every folder entry (as slow as no feed in a busy drive); trusting Drive to report descendants |
 ```
+
+- *Test pinned:* a deletion listed after a queued change of the same document wins. The work row is replaced by the deletion, so the document is never fetched again and its chunks are gone (IngestionWorkTableTest).
+
+- *Review round.* A poisoned deletion still reads as a queued deletion, so a restored file is queued over it instead of judged unchanged. A change whose parent folder cannot be read keeps a known file and owes a full listing, rather than deleting it. A folder move reads the folder afresh from Drive, not from the run's cache. A start-page-token request that keeps failing now costs only the cursor: the source is still listed in full.
+- *Two more.* A file moved into scope is no longer removed when the folder it left is trashed later on the same change page, and a queued deletion reads run ownership again after acquiring the vector store, just before it removes anything.

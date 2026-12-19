@@ -679,7 +679,10 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
 
     /** Whether a row's work, read from its columns, is a queued deletion. */
     private static boolean deletionPending(String workState, String workToken) {
-        return ("PENDING".equals(workState) || "CLAIMED".equals(workState)) && DELETE_TOKEN.equals(workToken);
+        // A poisoned deletion counts: a retry re-arms it unchanged, so a restored file
+        // must be queued over it.
+        return ("PENDING".equals(workState) || "CLAIMED".equals(workState) || "POISON".equals(workState))
+                && DELETE_TOKEN.equals(workToken);
     }
 
     @Override

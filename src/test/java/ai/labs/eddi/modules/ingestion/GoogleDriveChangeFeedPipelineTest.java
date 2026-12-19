@@ -278,6 +278,21 @@ class GoogleDriveChangeFeedPipelineTest {
     }
 
     @Test
+    @DisplayName("a file moved into the scope stays when its old folder is trashed later in the same page")
+    void movedFileSurvivesItsOldFoldersTrashing() {
+        backfill();
+        assertTrue(live("s2"));
+        drive.move("s2", "fLegal").trash("fArchive");
+
+        IngestionReport second = run();
+
+        assertEquals("APPLIED", lastRun().changeFeed());
+        assertTrue(live("s2"), "still in scope under Legal: not removed with the folder it left");
+        assertFalse(stateStore.lookup(key(), "s2").orElseThrow().tombstoned());
+        assertEquals(0, second.documentsTombstoned(), String.valueOf(second));
+    }
+
+    @Test
     @DisplayName("a trashed file and a deleted file are removed")
     void trashAndDeleteRemove() {
         backfill();
