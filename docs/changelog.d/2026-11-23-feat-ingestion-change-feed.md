@@ -49,7 +49,7 @@ from the stored token and queue only what changed.
   nothing.
 - **Run history.** `IngestionRun.changeFeed` (`STARTED`, `APPLIED`, `APPLIED_THEN_LISTED`, `RESET`,
   `STOPPED`) and `changesSeen` on both stores; the Manager's run details say it in 11 locales. The
-  Platform Operator learns the feed (revision 133, after the rebase onto main at 130).
+  The Platform Operator's prompt is unchanged: it is at its size budget, so the feed is described in docs/rag.md, which the operator reads on demand.
 - **Docs:** `docs/rag.md` → "The change feed", the two new fields, the run record and the connector SPI.
 
 ### After review
