@@ -35,8 +35,14 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
   warning naming the config type and JSON paths. Connections are not checked: an archive carries only their
   references. Warn, not refuse: a current export of a config holding a literal key carries the placeholder
   too, and the #1492 intent is "not silently". The missing-vault-reference scan no longer repeats the
-  placeholder as a missing secret. Seen while testing, not fixed here: a current export still scrubs a
-  schedule's UUID `id` and, in one case, a snippet's `content` to the placeholder.
+  placeholder as a missing secret. A current export also scrubbed generated ids; see the next item.
+- **An export keeps the ids EDDI generated.** A UUID scores over the scrubber's entropy threshold about half
+  the time, so an export wrote a schedule's `id` and, on PostgreSQL, its `persistentConversationId` as
+  `${vault:REDACTED}` (the imported schedule lost the conversation it continues). `SecretScrubber` now
+  exempts a value of exactly UUID or ObjectId shape in a field named `id`, `…Id`, `…_id` or `…-id` — never
+  in a credential-named field, a header or query map, an embedded document or the strict view used by
+  `containsCredential`. A random token in such a field is still judged. A snippet `content` scrubbed in
+  the same upgrade test could not be reproduced from a freshly created snippet on either database.
 - **Channel migration warns about an unregistered legacy type.** `ChannelConnectorMigration` copies the
   type as declared (guessing `eddi://ai.labs.channel.slack` → `slack` would change the routing key) and
   now logs a WARN naming the type and the registered ones.
@@ -50,10 +56,12 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
 **Docs.** secrets-vault.md (start-turn answers), troubleshooting.md (N5 sentence), rest-api-reference.md
 (403/503 rows, 422 row), tenant-quotas.md (required fields). Operator prompt updated with a revision note.
 
-**Tests.** `RestAgentEngineConfigurationRefusalTest` (403/422/503), `LifecycleManagerTest` (both refusal
+**Tests.** `SecretScrubberResourceIdTest` (uses a UUID the live export scrubbed, and first asserts that the
+entropy heuristic flags it outside an id field, so the test cannot pass on a low-scoring value),
+`RestAgentEngineConfigurationRefusalTest` (403/422/503), `LifecycleManagerTest` (both refusal
 texts verbatim, provider body after a reference, truncated body), `VaultGrantServiceTest.dryRunKeepsAllowedHosts`,
 `DataLayoutGuardTest` (no read, no sleep on an unknown type), `RestImportServiceUnresolvableReferenceTest`
 (non-admin import of a scrubbed httpcall path), `ImportVaultReferencesTest`, `ChannelConnectorMigrationTest`,
-`RestTenantQuotaTest` (body through Jackson). Mutation check: eight mutants, one per fix, each killed by its
+`RestTenantQuotaTest` (body through Jackson). Mutation check: nine mutants, one per fix, each killed by its
 test (the F2 mutant accepts any brace span as JSON). The operator prompt-size test was not run locally (no
 `node_modules` in the worktree); the prompt grew by about 130 characters.

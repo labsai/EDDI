@@ -191,6 +191,13 @@ public class SecretScrubber {
     private static final Pattern WORD_IDENTIFIER = Pattern.compile("[A-Za-z]++(?:[_.\\-][A-Za-z]++){0,64}+");
 
     /**
+     * The exact shape of an id EDDI generates: a canonical UUID or a 24-digit
+     * MongoDB ObjectId. See {@link #isWordIdentifierId}.
+     */
+    private static final Pattern RESOURCE_ID = Pattern
+            .compile("[0-9a-fA-F]{8}+-[0-9a-fA-F]{4}+-[0-9a-fA-F]{4}+-[0-9a-fA-F]{4}+-[0-9a-fA-F]{12}+|[0-9a-fA-F]{24}+");
+
+    /**
      * A path segment of four characters or more that mixes letters and digits. One
      * in a relative path ({@link #RELATIVE_URL_PATH}) means the path is judged
      * whole, as a single token, rather than segment by segment: segments under
@@ -1204,8 +1211,30 @@ public class SecretScrubber {
         // Only the configuration's own identifier, never a caller-defined parameter of
         // the same name: an "id" in a query-parameter or header map, or inside a
         // string-embedded document, is outbound data and is judged by entropy.
-        return !strict && !embedded && !isRequestMaterial(fieldName, parentFieldName) && !isQueryParamContainer(parentFieldName) && fieldName != null
-                && "id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches();
+        if (strict || embedded || isRequestMaterial(fieldName, parentFieldName) || isQueryParamContainer(parentFieldName) || fieldName == null) {
+            return false;
+        }
+        if ("id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches()) {
+            return true;
+        }
+        // A resource id EDDI generated itself: a UUID (every id on PostgreSQL, and a
+        // schedule's id on both stores) or a MongoDB ObjectId, in a field named as an
+        // id. A UUID scores over the entropy threshold about half the time, so an
+        // export scrubbed a schedule's id and, on PostgreSQL, its
+        // persistentConversationId to the placeholder: the imported schedule lost the
+        // conversation it continues. The exact shape is required, so a random token
+        // in such a field is still judged.
+        return isIdFieldName(fieldName) && RESOURCE_ID.matcher(value).matches();
+    }
+
+    /**
+     * {@code id}, or a name ending in {@code Id}, {@code _id} or {@code -id}
+     * ({@code agentId}, {@code persistentConversationId}) — not every name ending
+     * in "id" ({@code paid}, {@code valid}).
+     */
+    private static boolean isIdFieldName(String fieldName) {
+        return "id".equalsIgnoreCase(fieldName) || fieldName.endsWith("Id") || fieldName.endsWith("ID") || fieldName.endsWith("_id")
+                || fieldName.endsWith("-id");
     }
 
     /**
