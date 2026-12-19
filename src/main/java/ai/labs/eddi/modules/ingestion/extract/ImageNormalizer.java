@@ -207,66 +207,15 @@ public final class ImageNormalizer {
         }
         PdfDecodeBudget.requireNotExceeded();
         requireBefore(deadline);
-        COSDictionary dictionary = placement.dictionary();
-        boolean inline = placement.inline();
-        List<String> filters = filters(dictionary, inline);
-        if (filters.contains("JPXDecode")) {
-            return new Refused(Reason.UNSUPPORTED_FORMAT);
-        }
-        boolean jbig2 = filters.contains("JBIG2Decode");
-        if (jbig2 && (inline || !filters.equals(List.of("JBIG2Decode")) || !jbig2Available.getAsBoolean())) {
-            return new Refused(Reason.UNSUPPORTED_FORMAT);
-        }
-        if (inline && placement.inlineData() == null) {
-            return new Refused(Reason.INLINE_TOO_LARGE);
-        }
-        var declared = ImageDecodeGuard.declared(dictionary, inline, placement.resources());
-        if (declared.isEmpty()) {
-            return new Refused(Reason.BAD_DIMENSIONS);
-        }
-        int subsampling = subsampling(declared.get(), bounds.maxEdgePx());
-        var refusal = ImageDecodeGuard.check(dictionary, inline, filters, placement.resources(), bounds.maxPixels(),
-                remaining, subsampling);
-        if (refusal.isPresent()) {
-            return new Refused(reason(refusal.get()));
-        }
         try {
-            if (jbig2) {
-                // The JBIG2 decoder sizes its bitmaps from the stream's own segment headers,
-                // not the dictionary: they must agree with it and fit what is left
-                var jbig2Refusal = Jbig2Guard.check(placement.stream(), declared.get().width(), declared.get().height(),
-                        bounds.maxPixels(), PdfDecodeBudget.remaining());
-                if (jbig2Refusal.isPresent()) {
-                    return new Refused(jbig2Refusal.get());
-                }
+            Checked checked = check(placement, bounds, remaining, 0);
+            if (checked.refused() != null) {
+                return checked.refused();
             }
-            JpegHeader header = null;
-            Reason maskRefusal = checkJpegMasks(placement, bounds);
-            if (maskRefusal != null) {
-                return new Refused(maskRefusal);
-            }
-            if (filters.contains("DCTDecode")) {
-                // The JPEG decoder sizes its raster from the frame header, not the
-                // dictionary: the two must agree, and the header must pass the guard too —
-                // at full size for an inline image, which PDFBox decodes without subsampling
-                if (filters.indexOf("DCTDecode") != filters.size() - 1 || (inline && filters.size() > 1)) {
-                    return new Refused(Reason.UNSUPPORTED_FORMAT);
-                }
-                header = JpegHeader.read(jpegHead(placement, filters));
-                if (header == null || header.components() < 1 || header.components() > 4) {
-                    return new Refused(Reason.UNDECODABLE);
-                }
-                if (header.width() != declared.get().width() || header.height() != declared.get().height()) {
-                    return new Refused(Reason.BAD_DIMENSIONS);
-                }
-                var frame = new ImageDecodeGuard.Declared(header.width(), header.height(), header.components(), 8);
-                var frameRefusal = ImageDecodeGuard.check(frame, bounds.maxPixels(), PdfDecodeBudget.remaining(),
-                        inline ? 1 : subsampling);
-                if (frameRefusal.isPresent()) {
-                    return new Refused(reason(frameRefusal.get()));
-                }
-            }
-            Encoded passed = header == null ? null : passThrough(placement, filters, declared.get(), header, bounds);
+            List<String> filters = checked.filters();
+            JpegHeader header = checked.header();
+            int subsampling = checked.subsampling();
+            Encoded passed = header == null ? null : passThrough(placement, filters, checked.declared(), header, bounds);
             if (passed != null) {
                 return passed;
             }
@@ -286,6 +235,92 @@ public final class ImageNormalizer {
             PdfDecodeBudget.requireNotExceeded();
             return new Refused(Reason.UNDECODABLE);
         }
+    }
+
+    /**
+     * What {@link #normalize} checks before anything is decoded, and what it learnt
+     * doing so: refused, or the image's filters, declared size, JPEG frame header
+     * (null when it is no JPEG) and subsampling.
+     */
+    record Checked(Refused refused, List<String> filters, ImageDecodeGuard.Declared declared, JpegHeader header, int subsampling) {
+        static Checked refusedFor(Reason reason) {
+            return new Checked(new Refused(reason), List.of(), null, null, 1);
+        }
+    }
+
+    /**
+     * Every check an image must pass before PDFBox may decode it: its format, its
+     * declared size against the pixel cap and the decode budget, a JBIG2 stream's
+     * segment headers, a JPEG's frame header and its masks' frames. Nothing is
+     * decoded. Also asked by the page renderer, whose PDFBox decodes the images a
+     * page draws at full size ({@code fixedSubsampling} 1).
+     *
+     * @param remaining
+     *            what the thread's decode budget has left
+     * @param fixedSubsampling
+     *            the subsampling the image will be decoded at, or 0 to choose it
+     *            from {@code bounds.maxEdgePx()}
+     */
+    Checked check(Placement placement, ImageLimits bounds, long remaining, int fixedSubsampling) throws IOException {
+        COSDictionary dictionary = placement.dictionary();
+        boolean inline = placement.inline();
+        List<String> filters = filters(dictionary, inline);
+        if (filters.contains("JPXDecode")) {
+            return Checked.refusedFor(Reason.UNSUPPORTED_FORMAT);
+        }
+        boolean jbig2 = filters.contains("JBIG2Decode");
+        if (jbig2 && (inline || !filters.equals(List.of("JBIG2Decode")) || !jbig2Available.getAsBoolean())) {
+            return Checked.refusedFor(Reason.UNSUPPORTED_FORMAT);
+        }
+        if (inline && placement.inlineData() == null) {
+            return Checked.refusedFor(Reason.INLINE_TOO_LARGE);
+        }
+        var declared = ImageDecodeGuard.declared(dictionary, inline, placement.resources());
+        if (declared.isEmpty()) {
+            return Checked.refusedFor(Reason.BAD_DIMENSIONS);
+        }
+        int subsampling = fixedSubsampling > 0 ? fixedSubsampling : subsampling(declared.get(), bounds.maxEdgePx());
+        var refusal = ImageDecodeGuard.check(dictionary, inline, filters, placement.resources(), bounds.maxPixels(),
+                remaining, subsampling);
+        if (refusal.isPresent()) {
+            return Checked.refusedFor(reason(refusal.get()));
+        }
+        if (jbig2) {
+            // The JBIG2 decoder sizes its bitmaps from the stream's own segment headers,
+            // not the dictionary: they must agree with it and fit what is left
+            var jbig2Refusal = Jbig2Guard.check(placement.stream(), declared.get().width(), declared.get().height(),
+                    bounds.maxPixels(), PdfDecodeBudget.remaining());
+            if (jbig2Refusal.isPresent()) {
+                return Checked.refusedFor(jbig2Refusal.get());
+            }
+        }
+        JpegHeader header = null;
+        Reason maskRefusal = checkJpegMasks(placement, bounds);
+        if (maskRefusal != null) {
+            return Checked.refusedFor(maskRefusal);
+        }
+        if (filters.contains("DCTDecode")) {
+            // The JPEG decoder sizes its raster from the frame header, not the
+            // dictionary: the two must agree, and the header must pass the guard too —
+            // at full size for an inline image, which PDFBox decodes without subsampling
+            if (filters.indexOf("DCTDecode") != filters.size() - 1 || (inline && filters.size() > 1)) {
+                return Checked.refusedFor(Reason.UNSUPPORTED_FORMAT);
+            }
+            header = JpegHeader.read(jpegHead(placement, filters));
+            if (header == null || header.components() < 1 || header.components() > 4) {
+                return Checked.refusedFor(Reason.UNDECODABLE);
+            }
+            if (header.width() != declared.get().width() || header.height() != declared.get().height()) {
+                return Checked.refusedFor(Reason.BAD_DIMENSIONS);
+            }
+            var frame = new ImageDecodeGuard.Declared(header.width(), header.height(), header.components(), 8);
+            var frameRefusal = ImageDecodeGuard.check(frame, bounds.maxPixels(), PdfDecodeBudget.remaining(),
+                    inline ? 1 : subsampling);
+            if (frameRefusal.isPresent()) {
+                return Checked.refusedFor(reason(frameRefusal.get()));
+            }
+        }
+        return new Checked(null, filters, declared.get(), header, subsampling);
     }
 
     private static Reason reason(Refusal refusal) {
@@ -571,7 +606,7 @@ public final class ImageNormalizer {
         return scaled;
     }
 
-    private static byte[] png(BufferedImage image) throws IOException {
+    static byte[] png(BufferedImage image) throws IOException {
         var out = new ByteArrayOutputStream();
         try (var stream = new MemoryCacheImageOutputStream(out)) {
             if (!ImageIO.write(image, "png", stream)) {
@@ -581,7 +616,7 @@ public final class ImageNormalizer {
         return out.toByteArray();
     }
 
-    private static byte[] jpeg(BufferedImage image) throws IOException {
+    static byte[] jpeg(BufferedImage image) throws IOException {
         BufferedImage opaque = image;
         if (image.getType() != BufferedImage.TYPE_INT_RGB && image.getType() != BufferedImage.TYPE_BYTE_GRAY) {
             opaque = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_RGB);

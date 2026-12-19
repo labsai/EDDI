@@ -169,6 +169,22 @@ class AdminActionAuditFilterTest {
         verify(ledger, never()).noteDigest(any(), any());
     }
 
+    @Test
+    @DisplayName("a body-addressed route's subject is recorded pseudonymised, never raw")
+    void pseudonymisesABodyAddressedSubject() {
+        when(request.getMethod()).thenReturn("POST");
+        when(uriInfo.getPath()).thenReturn("/admin/gdpr-subject/erase");
+        when(response.getStatus()).thenReturn(200);
+        filter.subject = new AdminActionSubject();
+        filter.subject.set("DOMAIN\\user");
+
+        filter.filter(request, response);
+
+        String path = (String) recorded().input().get("path");
+        assertFalse(path.contains("DOMAIN"), path);
+        assertTrue(path.startsWith("/admin/gdpr-subject/erase/gdpr-erased:"), path);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"POST /descriptorstore/descriptors/d1/shares", "PUT /descriptorstore/descriptors/d1/shares",
             "DELETE /descriptorstore/descriptors/d1/shares/grant-1", "POST /groupstore/templates/t1/instantiate",

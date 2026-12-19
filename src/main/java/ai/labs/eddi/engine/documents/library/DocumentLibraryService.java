@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -55,6 +56,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>Withheld (I3b):</b> whether a file is withheld is conversation-memory
  * state the store cannot see, so {@link #save} and {@link #open} take the
  * acting conversation's withheld roots as a required argument and refuse them.
+ * <p>
+ * <b>Memory cards (WP-5a.3):</b> saving a document writes its card
+ * ({@link DocumentCardWriter}), opening it rewrites the card (so recall, most
+ * recently written first, follows use), removing it deletes the card and
+ * {@link #restore} writes it again. A card is never worth failing the library
+ * operation for: the writer logs and goes on.
  * <p>
  * Meters: {@value #METER_DOCUMENTS}{@code {scope}} counts documents put into
  * libraries, {@value #METER_REFUSED}{@code {reason}} the refusals. Tags are the
@@ -209,6 +216,12 @@ public class DocumentLibraryService {
     private final IAttachmentStore directStore;
     private final MeterRegistry meterRegistry;
 
+    /** CDI: the memory card writer (WP-5a.3). */
+    @Inject
+    Instance<DocumentCardWriter> cardWriterInstance;
+    /** Tests: the memory card writer, or {@code null} for none. */
+    private DocumentCardWriter directCardWriter;
+
     @Inject
     public DocumentLibraryService(Instance<IAttachmentStore> attachmentStore, MeterRegistry meterRegistry) {
         this.storeInstance = attachmentStore;
@@ -226,6 +239,24 @@ public class DocumentLibraryService {
         this.storeInstance = null;
         this.directStore = attachmentStore;
         this.meterRegistry = meterRegistry != null ? meterRegistry : new SimpleMeterRegistry();
+    }
+
+    /**
+     * Direct construction with a memory card writer, for tests.
+     *
+     * @param cardWriter
+     *            the writer, or {@code null}: no cards
+     */
+    public DocumentLibraryService(IAttachmentStore attachmentStore, MeterRegistry meterRegistry, DocumentCardWriter cardWriter) {
+        this(attachmentStore, meterRegistry);
+        this.directCardWriter = cardWriter;
+    }
+
+    private DocumentCardWriter cards() {
+        if (directCardWriter != null) {
+            return directCardWriter;
+        }
+        return cardWriterInstance != null && cardWriterInstance.isResolvable() ? cardWriterInstance.get() : null;
     }
 
     private IAttachmentStore store() {
@@ -366,6 +397,21 @@ public class DocumentLibraryService {
      */
     public LibraryEntry save(Caller caller, String rootRef, Set<String> withheldRootRefs, Scope scope, String title, String fileName)
             throws LibraryRefusal {
+        return save(caller, rootRef, withheldRootRefs, scope, title, fileName, true, null);
+    }
+
+    /**
+     * {@link #save(Caller, String, Set, Scope, String, String)}, saying whether the
+     * document gets a memory card: the agent's {@code library.memoryCard}.
+     *
+     * @param origin
+     *            the origin taint of the saving conversation
+     *            ({@code TurnOrigin#ofConversation}), which the card carries;
+     *            {@code null} when no mail started it
+     */
+    public LibraryEntry save(Caller caller, String rootRef, Set<String> withheldRootRefs, Scope scope, String title, String fileName,
+                             boolean memoryCard, String origin)
+            throws LibraryRefusal {
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
         }
@@ -405,6 +451,9 @@ public class DocumentLibraryService {
             throw refuse(Reason.UNAVAILABLE, "The file could not be saved to the library right now.");
         }
         meterRegistry.counter(METER_DOCUMENTS, "scope", effectiveScope.wire()).increment();
+        if (memoryCard) {
+            writeCard(caller.user(), saved, origin, caller.agentId());
+        }
         return saved;
     }
 
@@ -422,6 +471,20 @@ public class DocumentLibraryService {
      *            refused (I3b)
      */
     public LibraryEntry open(Caller caller, String name, Set<String> withheldRootRefs) throws LibraryRefusal {
+        return open(caller, name, withheldRootRefs, true, null);
+    }
+
+    /**
+     * {@link #open(Caller, String, Set)}, saying whether the document's memory card
+     * is rewritten (which puts it first in the recall order): the agent's
+     * {@code library.memoryCard}.
+     *
+     * @param origin
+     *            the origin taint of the opening conversation, added to the card's
+     *            own (never clearing it); {@code null} when no mail started it
+     */
+    public LibraryEntry open(Caller caller, String name, Set<String> withheldRootRefs, boolean memoryCard, String origin)
+            throws LibraryRefusal {
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
         }
@@ -447,6 +510,9 @@ public class DocumentLibraryService {
             // Retention then counts from the previous opening; the grant stands.
             LOGGER.debugf("Could not record the opening of a library document: %s", e.getClass().getSimpleName());
         }
+        if (memoryCard) {
+            writeCard(caller.user(), entry, origin, caller.agentId());
+        }
         return entry;
     }
 
@@ -471,7 +537,47 @@ public class DocumentLibraryService {
         if (!hidden) {
             throw notFound();
         }
+        // Hidden documents have no card; restore writes it again.
+        DocumentCardWriter cards = cards();
+        if (cards != null) {
+            cards.remove(caller.user().userId(), caller.user().ownerKey(), entry.storageRef());
+        }
         return entry;
+    }
+
+    // ------------------------------------------------------------------ restore
+
+    /**
+     * Brings a soft-removed document of {@code user}'s library back, and writes its
+     * memory card again — for the surfaces that restore (REST, the Manager); a
+     * model never restores. The reference must be one the caller resolved under
+     * this user's own owner key.
+     *
+     * @return whether a removed document was restored
+     */
+    public boolean restore(LibraryUser user, String storageRef) {
+        if (user == null || storageRef == null || storageRef.isBlank()) {
+            return false;
+        }
+        IAttachmentStore store = store();
+        if (store == null || !store.restore(user.ownerKey(), storageRef)) {
+            return false;
+        }
+        try {
+            // The library entry records no origin, so a card a mail-started turn wrote
+            // comes back untainted unless this request is tainted itself.
+            store.getLibraryEntry(user.ownerKey(), storageRef).ifPresent(entry -> writeCard(user, entry, TurnOrigin.current(), null));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not read a restored library document to write its memory card: %s", e.getClass().getSimpleName());
+        }
+        return true;
+    }
+
+    private void writeCard(LibraryUser user, LibraryEntry entry, String origin, String writerAgentId) {
+        DocumentCardWriter cards = cards();
+        if (cards != null) {
+            cards.write(user.userId(), entry, origin, writerAgentId);
+        }
     }
 
     // ------------------------------------------------------------------ helpers

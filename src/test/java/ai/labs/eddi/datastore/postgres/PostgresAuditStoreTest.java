@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
+import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
@@ -312,6 +313,33 @@ class PostgresAuditStoreTest extends PostgresTestBase {
             assertEquals(store.maxSequence(id), maxima.get(id), "agrees with maxSequence for " + id);
         }
         assertTrue(store.maxSequences(List.of()).isEmpty());
+    }
+
+    /**
+     * One read answers both seed questions: no row at all is NO_ENTRIES (the ledger
+     * then skips the count), a row without a sequence is UNSEQUENCED (the ledger
+     * still counts), and maxSequence keeps reporting UNSEQUENCED for both.
+     */
+    @Test
+    @DisplayName("maxSequenceOrNoEntries tells a conversation with no rows from one with unsequenced rows")
+    void maxSequenceOrNoEntriesTellsNoRowsFromLegacyRows() {
+        store.appendEntry(createEntry("conv_a", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(0L));
+        store.appendEntry(createEntry("conv_a", "agent1", 1, "user1", "llm", "langchain", 0, 1, 10L).withSequence(3L));
+        store.appendEntry(createEntry("conv_legacy", "agent1", 1, "user1", "parser", "input", 0, 0, 10L));
+
+        assertEquals(3L, store.maxSequenceOrNoEntries("conv_a"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_legacy"));
+        assertEquals(IAuditStore.NO_ENTRIES, store.maxSequenceOrNoEntries("conv_none"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv_none"), "maxSequence's contract is unchanged");
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv_legacy"));
+        assertEquals(3L, store.maxSequence("conv_a"));
+
+        // a corrupt or hand-edited row holding the sentinel value, or below it, is
+        // counted
+        store.appendEntry(createEntry("conv_minus2", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(-2L));
+        store.appendEntry(createEntry("conv_minus5", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(-5L));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_minus2"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_minus5"));
     }
 
     // ─── Helpers ────────────────────────────────────────────────

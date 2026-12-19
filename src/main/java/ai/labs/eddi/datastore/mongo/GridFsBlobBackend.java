@@ -58,9 +58,9 @@ import java.util.stream.StreamSupport;
  * {@link #list} therefore reports the keys of such orphan chunks as well, and
  * {@link #delete} removes both documents and chunks.
  * <p>
- * Every read goes to the primary: the client reads {@code nearest}, and a
- * lagging secondary would answer "absent" for an object {@code put} just wrote.
- * This backend is not wired into the attachment store yet.
+ * Every read goes to the primary, named explicitly whatever the client default:
+ * a lagging secondary would answer "absent" for an object {@code put} just
+ * wrote. This backend is not wired into the attachment store yet.
  */
 @ApplicationScoped
 public class GridFsBlobBackend implements BlobBackend {

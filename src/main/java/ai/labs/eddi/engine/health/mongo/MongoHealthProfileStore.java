@@ -127,8 +127,8 @@ public class MongoHealthProfileStore implements IHealthProfileStore {
         }
         long changed = 0;
         try {
-            // Read what has committed, on the primary: a lagging secondary (the client
-            // default is nearest) could miss a profile the person saved a moment ago,
+            // Read what has committed, on the primary: a lagging secondary (whatever the
+            // client default) could miss a profile the person saved a moment ago,
             // and the erasure would leave their name on it.
             for (Document d : profiles.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY)
                     .find(eq(FIELD_UPDATED_BY, userId))) {

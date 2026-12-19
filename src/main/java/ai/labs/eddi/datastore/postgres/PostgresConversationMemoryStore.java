@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.PreviousConversationState;
 import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
 import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
@@ -1247,6 +1248,36 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             ps.setString(2, conversationState.name());
             ps.setString(3, conversationId);
             ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to set conversation state", e);
+        }
+    }
+
+    /**
+     * One statement: the row is locked by the sub-select, so the state it returns
+     * is the one the update replaced.
+     */
+    @Override
+    public ConversationState swapConversationState(String conversationId, ConversationState conversationState) {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return null;
+        }
+        ensureSchema();
+        String sql = "WITH previous AS (SELECT id, conversation_state FROM conversation_memories WHERE id = ?::uuid FOR UPDATE) "
+                + "UPDATE conversation_memories c SET conversation_state = ?, "
+                + "data = jsonb_set(c.data, '{conversationState}', to_jsonb(?::text)) "
+                + "FROM previous WHERE c.id = previous.id RETURNING previous.conversation_state";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, conversationId);
+            ps.setString(2, conversationState.name());
+            ps.setString(3, conversationState.name());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    // Already written: an unknown value must not fail the end after the fact.
+                    return PreviousConversationState.parse(rs.getString(1), conversationId, conversationState);
+                }
+                return null;
+            }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set conversation state", e);
         }

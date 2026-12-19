@@ -101,8 +101,8 @@ public class MongoScheduleStore implements IScheduleStore {
      * guarantee rests on: {@link #logFire}'s post-insert existence probe and
      * {@link #deleteFireLogsOfSchedulesMatching}'s id resolution.
      * <p>
-     * Everything else may read wherever it is cheapest — the client is built with
-     * {@code ReadPreference.nearest()} ({@code PersistenceModule}), and a stale
+     * Everything else reads through the client default (the primary,
+     * {@code PersistenceModule}); were it ever moved to a secondary, a stale
      * schedule list merely delays a fire, which the CAS claim already tolerates.
      * These two cannot tolerate it. Both reason about a delete that has just
      * committed on the primary, so a lagging secondary answers with the world as it
@@ -235,9 +235,9 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     /**
-     * Through {@link #schedulePrimaryReadCollection}: the client reads the nearest
-     * member, and a lagging secondary would answer "missing" for a row the primary
-     * already holds.
+     * Through {@link #schedulePrimaryReadCollection}: named explicitly whatever the
+     * client default: a lagging secondary would answer "missing" for a row the
+     * primary already holds.
      */
     @Override
     public ScheduleConfiguration readScheduleFromPrimary(String scheduleId)
@@ -1301,11 +1301,11 @@ public class MongoScheduleStore implements IScheduleStore {
      * <p>
      * That argument holds only if W2 observes D2, so W2 goes through
      * {@link #schedulePrimaryReadCollection} and asks for the primary EXPLICITLY.
-     * It is not enough that the delete used {@code WriteConcern.MAJORITY}: the
-     * client is built with {@code ReadPreference.nearest()}, applied after the
-     * connection string, so an unqualified read here could be answered by a lagging
-     * secondary that still holds the just-deleted schedule — W3 would not fire, and
-     * the log would survive its schedule carrying the erased user's conversationId.
+     * It is not enough that the delete used {@code WriteConcern.MAJORITY}: an
+     * unqualified read follows the client default, and if that ever left the
+     * primary it could be answered by a lagging secondary that still holds the
+     * just-deleted schedule — W3 would not fire, and the log would survive its
+     * schedule carrying the erased user's conversationId.
      * <p>
      * A failure of the compensating delete is reported rather than swallowed — the
      * schedule is gone by then, so the caller has to be able to tell a written log
