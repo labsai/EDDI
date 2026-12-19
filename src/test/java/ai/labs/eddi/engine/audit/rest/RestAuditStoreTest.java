@@ -46,6 +46,9 @@ class RestAuditStoreTest {
     @BeforeEach
     void setUp() {
         auditStore = mock(IAuditStore.class);
+        // Chain verification reads in chain order; the interface's default delegates to
+        // getEntries, which the tests below stub.
+        when(auditStore.getEntriesInChainOrder(anyString(), anyInt(), anyInt())).thenCallRealMethod();
         auditLedgerService = mock(AuditLedgerService.class);
         when(auditLedgerService.isSigningEnabled()).thenReturn(true);
         // The sweep asks the service for one budget and passes it to every entry.
@@ -158,6 +161,25 @@ class RestAuditStoreTest {
                 "a pre-v4 INVALID is usually unrecoverable legacy payload, not tampering");
         assertEquals("v4", report.problems().get(1).hmacVersion(),
                 "a v4 INVALID is the alarm — something touched a row this release wrote");
+    }
+
+    /**
+     * scheduling-alerts-audit-2: chain verification pages in sequence order. With
+     * the interface default stubbed through to getEntries, reverting the store call
+     * to timestamp-ordered getEntries failed no test.
+     */
+    @Test
+    @DisplayName("conversation verification reads in chain order, never in timestamp order")
+    void verificationReadsInChainOrder() {
+        var entry = entryAt("id-1", 0);
+        reset(auditStore);
+        when(auditStore.getEntriesInChainOrder("conv-1", 0, 1000)).thenReturn(List.of(entry));
+        when(auditStore.countByConversation("conv-1")).thenReturn(1L);
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertEquals(1, report.entriesChecked());
+        verify(auditStore, never()).getEntries(anyString(), anyInt(), anyInt());
     }
 
     /**
