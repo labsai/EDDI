@@ -79,6 +79,12 @@ import java.util.function.Supplier;
  * are authoritative; a unit without pages becomes the pages of that unit under
  * the given split; a unit carrying another split's hash and no pages is an
  * error.
+ * <p>
+ * <b>Documents a background job read</b> ({@link DocumentParts}): a manifest
+ * not stored yet under a split is assembled from the job's parts once they
+ * cover every page, and a unit's text is taken from the job's text parts — in
+ * both cases without opening the PDF, which for a large document cannot be
+ * loaded at all.
  *
  * @since 6.7.0
  */
@@ -375,13 +381,20 @@ public class DocumentStructureService {
         requirePdf(store, root, conversationId);
         DocumentManifest manifest = manifestOfRoot(store, root, conversationId, config);
         DocumentUnit unit = unitFor(selector, root, conversationId, config, manifest);
+        boolean withImages = images != null && images.mode() != null;
+        if (!withImages) {
+            Optional<UnitBlocks> fromParts = blocksFromParts(store, root, conversationId, unit, manifest.pageCount(),
+                    limits != null ? limits : ExtractionLimits.defaults());
+            if (fromParts.isPresent()) {
+                return fromParts.get();
+            }
+        }
         byte[] bytes;
         try {
             bytes = store.load(root, conversationId);
         } catch (AttachmentStoreException e) {
             throw notFound(e);
         }
-        boolean withImages = images != null && images.mode() != null;
         if (withImages && !manifest.imagesCounted()) {
             manifest = countImages(store, root, conversationId, config, manifest, bytes);
         }
@@ -494,6 +507,24 @@ public class DocumentStructureService {
         keep(store, root, conversationId, config, disabled);
         LOGGER.infof("Rendering timed out for a stored PDF in conversation '%s'; its pages are no longer rendered",
                 LogSanitizer.sanitize(conversationId));
+    }
+
+    /**
+     * A unit's text from the text parts a background job stored, when they cover
+     * the pages to read; empty otherwise. Never opens the PDF.
+     */
+    private static Optional<UnitBlocks> blocksFromParts(IAttachmentStore store, String root, String conversationId, DocumentUnit unit,
+                                                        int pageCount, ExtractionLimits limits) {
+        int last = (int) Math.min(unit.lastPage(), (long) unit.firstPage() + limits.maxParts() - 1);
+        Optional<List<Block>> text = DocumentParts.text(store, root, conversationId, unit.firstPage(), last);
+        if (text.isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(new UnitBlocks(PdfStructureExtractor.blocksFromText(unit, text.get(), pageCount, limits), Map.of(), List.of()));
+        } catch (UnreadableDocumentException e) {
+            throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);
+        }
     }
 
     /**
@@ -807,8 +838,12 @@ public class DocumentStructureService {
         String unitId = MANIFEST_UNIT_PREFIX + hash;
         DocumentManifest manifest = loadStored(store, root, conversationId, unitId, hash);
         if (manifest == null) {
-            requirePdf(store, root, conversationId);
-            manifest = extract(store, root, conversationId, config);
+            // A job's parts first: assembling them never opens the file.
+            manifest = DocumentParts.manifest(store, root, conversationId, config, extractor).orElse(null);
+            if (manifest == null) {
+                requirePdf(store, root, conversationId);
+                manifest = extract(store, root, conversationId, config);
+            }
             persist(store, root, conversationId, unitId, hash, manifest);
         }
         DocumentManifest refless = withRoot(manifest, null);

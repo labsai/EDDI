@@ -342,8 +342,11 @@ class McpClientCacheBoundsTest {
         String url = "http://busy.example/mcp";
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        // Idle eviction after 50 ms: the call below outlasts it.
-        var manager = manager(16, 50, c -> toolClient(c.getUrl(), () -> {
+        // Idle eviction after 500 ms: the call below outlasts it. A shorter window
+        // raced the
+        // call's own lease on a slow runner (the entry expired before the call took
+        // it).
+        var manager = manager(16, 500, c -> toolClient(c.getUrl(), () -> {
             entered.countDown();
             await(release);
         }));
