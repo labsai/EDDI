@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion.drive;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.IngestionSource.GoogleDriveSource;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.modules.ingestion.ContentHashes;
 import ai.labs.eddi.modules.ingestion.connector.ChangeFeed;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
@@ -16,6 +17,7 @@ import ai.labs.eddi.modules.ingestion.connector.Partition;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnector;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
+import ai.labs.eddi.modules.ingestion.media.MediaTypes;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.ResponseValidators;
 import ai.labs.eddi.modules.ingestion.connector.SourceError;
@@ -258,7 +260,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     LogSanitizer.sanitize(warning));
         }
         String signature = scope.signature();
-        String filters = filterSignature(drive);
+        String filters = filterSignature(drive, source.mediaModalities(), source.mediaSignature());
 
         // The change feed: only for a run whose discovered documents are queued
         // durably, never for a preview, and not when the operator turned it off.
@@ -413,6 +415,24 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * file they now refuse or admit, so the source is listed in full.
      */
     static String filterSignature(GoogleDriveSource drive) {
+        return filterSignature(drive, Set.of());
+    }
+
+    /**
+     * As above, with the media the source reads: switching images on or off admits
+     * or refuses files the feed would report nothing for. Left out while media is
+     * off, so a cursor written before media existed stays valid.
+     */
+    static String filterSignature(GoogleDriveSource drive, Set<MediaModality> media) {
+        return filterSignature(drive, media, null);
+    }
+
+    /**
+     * As above, with the fingerprint of the media settings that shape an image's
+     * entries (vector mode, companion model): changing them re-embeds the images
+     * already stored, which a feed that reports nothing would never do.
+     */
+    static String filterSignature(GoogleDriveSource drive, Set<MediaModality> media, String mediaSignature) {
         StringBuilder text = new StringBuilder("formats=")
                 .append(String.join(",", new TreeSet<>(drive.formatsOrDefault())))
                 .append("\nexclude=");
@@ -421,6 +441,13 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             patterns.add(pattern.toLowerCase(Locale.ROOT));
         }
         text.append(String.join("\n", patterns)).append("\nmaxFileBytes=").append(drive.maxFileBytesOrDefault());
+        if (media != null && !media.isEmpty()) {
+            text.append("\nmedia=").append(String.join(",",
+                    new TreeSet<>(media.stream().map(MediaModality::id).toList())));
+            if (mediaSignature != null) {
+                text.append("\nmediaSettings=").append(mediaSignature);
+            }
+        }
         return "drive-filters:" + ContentHashes.sha256(text.toString()).substring(0, 32);
     }
 
@@ -742,6 +769,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 case GOOGLE_SHEETS -> new Content.FileBytes(response.body(), DriveFormat.XLSX_MIME);
                 default -> new Content.FileBytes(response.body(), "text/plain");
             };
+        } else if (format.isMedia()) {
+            content = mediaFile(response.body());
         } else {
             String detectedMime = storedFileMime(response.body(), name, format);
             DriveFormat detected = DriveFormat.of(baseMime(detectedMime));
@@ -1059,6 +1088,18 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
         }
         return -1;
+    }
+
+    /**
+     * An image, confirmed from its bytes like any stored file; the pipeline
+     * segments it.
+     */
+    private static Content mediaFile(byte[] bytes) throws SourceException {
+        String media = MediaTypes.detect(bytes);
+        if (media == null) {
+            throw new SourceException(new SourceError.Permanent("This file is not an image EDDI can read"));
+        }
+        return new Content.FileBytes(bytes, media);
     }
 
     /**
@@ -1458,6 +1499,9 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         private final DriveScope scope;
         private final Set<String> formats;
         private final String formatTag;
+        /** Whether the source's {@code settings.media} reads images. */
+        private final boolean readsImages;
+        private final long maxMediaBytes;
         private final List<String> excluded;
         private final Partition partition;
         private final Set<String> seenFiles = new HashSet<>();
@@ -1487,6 +1531,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             this.scope = scope;
             this.formats = drive.formatsOrDefault();
             this.formatTag = formatTag(formats);
+            this.readsImages = context.source().mediaModalities().contains(MediaModality.IMAGE);
+            this.maxMediaBytes = context.source().source().settings().mediaOrDefault().maxMediaBytesOrDefault();
             this.excluded = drive.getExcludeNamePatterns().stream().map(p -> p.toLowerCase(Locale.ROOT)).toList();
             this.partition = context.partition();
         }
@@ -1568,6 +1614,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             if (!seenFiles.add(file.id())) {
                 return true;
             }
+            DriveFormat listedFormat = DriveFormat.of(file.mimeType());
+            if (listedFormat != null && listedFormat.isMedia() && !readsImages
+                    && context.knownVersion(file.id()).isPresent()) {
+                // Media switched off: the image is out of what the source indexes, a
+                // change of scope. Deleted now, not left to the miss counter, which a
+                // run that reads only the change feed never moves.
+                context.accept(WorkItem.delete(file.id(), partition));
+                return true;
+            }
             if (!readable(file, name)) {
                 return true;
             }
@@ -1584,12 +1639,17 @@ public class GoogleDriveSourceConnector implements SourceConnector {
          */
         boolean readable(DriveFile file, String name) {
             DriveFormat format = DriveFormat.of(file.mimeType());
+            if (format != null && format.isMedia() && !readsImages) {
+                // Media off: an image is the unsupported type it always was, counted the
+                // same way, so nothing about a media-off source changes.
+                format = null;
+            }
             if (format == null) {
                 unsupportedByMime.merge(String.valueOf(file.mimeType()), 1, Integer::sum);
                 context.reportSkipped(file.id(), "files of type " + file.mimeType() + " are not read");
                 return false;
             }
-            if (!formats.contains(format.key())) {
+            if (!format.isMedia() && !formats.contains(format.key())) {
                 skippedFormat++;
                 context.reportSkipped(file.id(), "format " + format.key() + " is not in googleDrive.mimeTypes");
                 return false;
@@ -1602,6 +1662,13 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             if (!format.isNative() && file.size() != null && file.size() > drive.maxFileBytesOrDefault()) {
                 skippedSize++;
                 context.reportSkipped(file.id(), "larger than googleDrive.maxFileBytes");
+                return false;
+            }
+            if (format.isMedia() && file.size() != null && file.size() > maxMediaBytes) {
+                // From the listing's size, so an oversized image is never downloaded —
+                // on this run or any other.
+                skippedSize++;
+                context.reportSkipped(file.id(), "larger than settings.media.maxMediaBytes");
                 return false;
             }
             return true;
@@ -1622,6 +1689,9 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
             Map<String, String> hints = hints(file, name, folder.child(name), drive.maxFileBytesOrDefault());
             hints.put(HINT_PARENT, folder.id());
+            if (format.isMedia()) {
+                hints.put(WorkItem.HINT_MEDIA, MediaModality.IMAGE.id());
+            }
             if (folder.chain() != null) {
                 hints.put(HINT_FOLDERS, folder.chain());
                 String version = hints.get(HINT_VERSION);
@@ -1660,6 +1730,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 version = "rev:" + file.headRevisionId();
             } else {
                 return null;
+            }
+            if (format.isMedia()) {
+                // Not the text-format filter: an image is never judged against
+                // googleDrive.mimeTypes after its download, so changing that list must not
+                // fetch, embed and caption every image again — that is paid work.
+                return version + FORMATS_SEPARATOR + format.key();
             }
             return version + FORMATS_SEPARATOR + format.key() + FORMAT_FILTER_SEPARATOR + formatTag;
         }

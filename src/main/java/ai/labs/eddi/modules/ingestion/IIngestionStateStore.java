@@ -1046,6 +1046,37 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      * @param changesSeen
      *            the change-feed entries the run read
      */
+    /**
+     * What a run did with media files.
+     *
+     * @param segments
+     *            media segments stored — one per image, whatever its entry count
+     * @param companionFailed
+     *            segments stored without their companion text under {@code BOTH},
+     *            because the companion model could not describe them
+     * @param skipped
+     *            media files not indexed: over {@code maxMediaBytes}, or of a
+     *            modality neither the embedding model nor a companion model reads
+     * @param captionsPending
+     *            segments stored by their native vector with the caption owed — the
+     *            companion model was throttled or failed transiently; the next run
+     *            writes it
+     * @param nativeEmbeds
+     *            native media embeddings requested — paid, and not priced by
+     *            {@code costPerThousandSegments}
+     * @param captionCalls
+     *            companion-model calls made — paid, and not priced by
+     *            {@code costPerThousandSegments}
+     */
+    record MediaCounts(int segments, int companionFailed, int skipped, int captionsPending, int nativeEmbeds,
+            int captionCalls) {
+        public static final MediaCounts NONE = new MediaCounts(0, 0, 0);
+
+        public MediaCounts(int segments, int companionFailed, int skipped) {
+            this(segments, companionFailed, skipped, 0, 0, 0);
+        }
+    }
+
     record IngestionRun(
             String runId,
             String sourceId,
@@ -1066,7 +1097,24 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
             int documentsThrottled,
             Instant resumeAfter,
             String changeFeed,
-            int changesSeen) {
+            int changesSeen,
+            MediaCounts media) {
+
+        public IngestionRun {
+            media = media == null ? MediaCounts.NONE : media;
+        }
+
+        /** A run as recorded before its media was. */
+        public IngestionRun(String runId, String sourceId, Status status, Instant startedAt, Instant finishedAt,
+                int documentsSeen, int documentsIngested, int documentsUnchanged, int documentsFailed,
+                int documentsTombstoned, int segmentsStored, double costUsd, String error, int documentsSkipped,
+                String stopReason, Trigger trigger, int documentsThrottled, Instant resumeAfter, String changeFeed,
+                int changesSeen) {
+            this(runId, sourceId, status, startedAt, finishedAt, documentsSeen, documentsIngested,
+                    documentsUnchanged, documentsFailed, documentsTombstoned, segmentsStored, costUsd, error,
+                    documentsSkipped, stopReason, trigger, documentsThrottled, resumeAfter, changeFeed, changesSeen,
+                    MediaCounts.NONE);
+        }
 
         /** A run as recorded before its change feed was. */
         public IngestionRun(String runId, String sourceId, Status status, Instant startedAt, Instant finishedAt,

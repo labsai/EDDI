@@ -684,7 +684,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 run.stopReason() != null ? run.stopReason() : existing.stopReason(),
                 run.trigger() != null ? run.trigger() : existing.trigger(),
                 run.documentsThrottled(), run.resumeAfter(),
-                run.changeFeed() != null ? run.changeFeed() : existing.changeFeed(), run.changesSeen()));
+                run.changeFeed() != null ? run.changeFeed() : existing.changeFeed(), run.changesSeen(),
+                run.media()));
     }
 
     @Override
@@ -698,7 +699,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 progress.documentsUnchanged(), progress.documentsFailed(), progress.documentsTombstoned(),
                 progress.segmentsStored(), progress.costUsd(), existing.error(), progress.documentsSkipped(),
                 existing.stopReason(), progress.trigger() != null ? progress.trigger() : existing.trigger(),
-                progress.documentsThrottled(), existing.resumeAfter()));
+                progress.documentsThrottled(), existing.resumeAfter(), existing.changeFeed(), existing.changesSeen(),
+                progress.media()));
     }
 
     @Override

@@ -185,6 +185,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_RESUME_AFTER = "resumeAfter";
     private static final String FIELD_CHANGE_FEED = "changeFeed";
     private static final String FIELD_CHANGES_SEEN = "changesSeen";
+    private static final String FIELD_MEDIA_SEGMENTS = "mediaSegments";
+    private static final String FIELD_MEDIA_COMPANION_FAILED = "mediaCompanionFailed";
+    private static final String FIELD_MEDIA_SKIPPED = "mediaSkipped";
+    private static final String FIELD_MEDIA_CAPTIONS_PENDING = "mediaCaptionsPending";
+    private static final String FIELD_MEDIA_NATIVE_EMBEDS = "mediaNativeEmbeds";
+    private static final String FIELD_MEDIA_CAPTION_CALLS = "mediaCaptionCalls";
     /** On the source row: the change-feed cursor. */
     private static final String FIELD_CHANGE_CURSOR = "changeCursor";
     /** On a document row: the folder chain it was last listed under. */
@@ -1161,6 +1167,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
      */
     private static List<Bson> counterUpdates(IngestionRun run) {
         List<Bson> updates = new ArrayList<>(List.of(
+                Updates.set(FIELD_MEDIA_SEGMENTS, run.media().segments()),
+                Updates.set(FIELD_MEDIA_COMPANION_FAILED, run.media().companionFailed()),
+                Updates.set(FIELD_MEDIA_SKIPPED, run.media().skipped()),
+                Updates.set(FIELD_MEDIA_CAPTIONS_PENDING, run.media().captionsPending()),
+                Updates.set(FIELD_MEDIA_NATIVE_EMBEDS, run.media().nativeEmbeds()),
+                Updates.set(FIELD_MEDIA_CAPTION_CALLS, run.media().captionCalls()),
                 Updates.set(FIELD_DOCS_SEEN, run.documentsSeen()),
                 Updates.set(FIELD_DOCS_INGESTED, run.documentsIngested()),
                 Updates.set(FIELD_DOCS_UNCHANGED, run.documentsUnchanged()),
@@ -1768,7 +1780,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 intOrZero(document, FIELD_DOCS_THROTTLED),
                 toInstant(document.getDate(FIELD_RESUME_AFTER)),
                 document.getString(FIELD_CHANGE_FEED),
-                intOrZero(document, FIELD_CHANGES_SEEN));
+                intOrZero(document, FIELD_CHANGES_SEEN),
+                new MediaCounts(intOrZero(document, FIELD_MEDIA_SEGMENTS),
+                        intOrZero(document, FIELD_MEDIA_COMPANION_FAILED), intOrZero(document, FIELD_MEDIA_SKIPPED),
+                        intOrZero(document, FIELD_MEDIA_CAPTIONS_PENDING), intOrZero(document, FIELD_MEDIA_NATIVE_EMBEDS),
+                        intOrZero(document, FIELD_MEDIA_CAPTION_CALLS)));
     }
 
     private static int intOrZero(Document document, String field) {

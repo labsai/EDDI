@@ -80,7 +80,7 @@ class RestRagIngestionFilesTest {
         when(sourceIngestionService.activeRun(anyString(), any())).thenReturn(Optional.empty());
         when(ingestedFileService.listWithStatus(anyString(), any())).thenReturn(List.of(
                 new IngestedFileService.FileStatus(storedFile(), IngestedFileService.IndexState.INDEXED)));
-        when(ingestedFileService.upload(anyString(), any(), any()))
+        when(ingestedFileService.upload(anyString(), any(), any(), any()))
                 .thenReturn(new IngestedFileService.UploadOutcome(List.of(storedFile()), List.of()));
         when(ingestedFileService.delete(anyString(), any(), any(), anyString()))
                 .thenReturn(IngestedFileService.DeleteOutcome.DELETED);
@@ -143,7 +143,7 @@ class RestRagIngestionFilesTest {
         var file = part("a.txt", "hello");
         assertThrows(ForbiddenException.class,
                 () -> rest.uploadSourceFiles(KB_ID, UPLOAD_SOURCE, 1, List.of(file)));
-        verify(ingestedFileService, never()).upload(anyString(), any(), any());
+        verify(ingestedFileService, never()).upload(anyString(), any(), any(), any());
     }
 
     @Test
@@ -159,7 +159,7 @@ class RestRagIngestionFilesTest {
     @Test
     @DisplayName("reports what was stored and what was refused")
     void reportsBothOutcomes() throws IOException {
-        when(ingestedFileService.upload(anyString(), any(), any())).thenReturn(
+        when(ingestedFileService.upload(anyString(), any(), any(), any())).thenReturn(
                 new IngestedFileService.UploadOutcome(
                         List.of(storedFile()),
                         List.of(new IngestedFileService.RejectedFile("locked.pdf", "This PDF is encrypted."))));
@@ -179,7 +179,7 @@ class RestRagIngestionFilesTest {
     @Test
     @DisplayName("a batch where nothing could be stored is a 400 that says why")
     void nothingStoredIsABadRequest() throws IOException {
-        when(ingestedFileService.upload(anyString(), any(), any())).thenReturn(
+        when(ingestedFileService.upload(anyString(), any(), any(), any())).thenReturn(
                 new IngestedFileService.UploadOutcome(List.of(),
                         List.of(new IngestedFileService.RejectedFile("chart.png", "Images hold no text."))));
 
@@ -196,7 +196,7 @@ class RestRagIngestionFilesTest {
         Response response = rest.uploadSourceFiles(KB_ID, UPLOAD_SOURCE, 1, List.of());
 
         assertEquals(400, response.getStatus());
-        verify(ingestedFileService, never()).upload(anyString(), any(), any());
+        verify(ingestedFileService, never()).upload(anyString(), any(), any(), any());
     }
 
     @Test
@@ -208,7 +208,7 @@ class RestRagIngestionFilesTest {
         // and telling the caller it is missing sends them looking for a bug
         // somewhere else.
         assertEquals(409, response.getStatus());
-        verify(ingestedFileService, never()).upload(anyString(), any(), any());
+        verify(ingestedFileService, never()).upload(anyString(), any(), any(), any());
     }
 
     @Test

@@ -194,6 +194,27 @@ public class IngestionSource {
         return upload == null ? new UploadSource() : upload;
     }
 
+    /**
+     * The media this source reads at run time: none for a source type that does not
+     * read media, and none without the acknowledgements — whatever validation a
+     * stored configuration skipped (an import).
+     *
+     * @param requirePaidTierAck
+     *            {@code eddi.rag.multimodal.require-paid-tier-ack}: the second
+     *            acknowledgement is required too
+     */
+    public Set<MediaModality> mediaModalities(MultimodalSettings knowledgeBase, boolean requirePaidTierAck) {
+        String sourceType = typeOrDefault();
+        if (!TYPE_UPLOAD.equals(sourceType) && !TYPE_GOOGLE_DRIVE.equals(sourceType)) {
+            return Set.of();
+        }
+        MediaSourceSettings media = settings().mediaOrDefault();
+        if (requirePaidTierAck && !media.isAcknowledgePaidTier()) {
+            return Set.of();
+        }
+        return media.modalitiesWithin(knowledgeBase);
+    }
+
     /** Whether this source's documents come from uploaded files. */
     public boolean isUpload() {
         return TYPE_UPLOAD.equals(type);
@@ -1711,6 +1732,9 @@ public class IngestionSource {
          */
         private Boolean visibleTextOnly;
 
+        /** The source's opt-in to media; absent means off. */
+        private MediaSourceSettings media;
+
         void validate(String sourceName) {
             validate(sourceName, true);
         }
@@ -1859,6 +1883,19 @@ public class IngestionSource {
 
         public void setMaxBytesPerPage(Long maxBytesPerPage) {
             this.maxBytesPerPage = maxBytesPerPage;
+        }
+
+        /** Never null — an absent media block means media is off. */
+        public MediaSourceSettings mediaOrDefault() {
+            return media == null ? new MediaSourceSettings() : media;
+        }
+
+        public MediaSourceSettings getMedia() {
+            return media;
+        }
+
+        public void setMedia(MediaSourceSettings media) {
+            this.media = media;
         }
 
         public Integer getTimeBudgetMinutes() {

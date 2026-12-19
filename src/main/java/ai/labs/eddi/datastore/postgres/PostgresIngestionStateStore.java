@@ -234,7 +234,14 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS folder_ids TEXT[] "
                     + "GENERATED ALWAYS AS (string_to_array(btrim(folder_chain, '/'), '/')) STORED",
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS change_feed VARCHAR(32)",
-            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS changes_seen INTEGER NOT NULL DEFAULT 0"};
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS changes_seen INTEGER NOT NULL DEFAULT 0",
+            // What a run did with media files.
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_segments INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_companion_failed INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_skipped INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_captions_pending INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_native_embeds INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_caption_calls INTEGER NOT NULL DEFAULT 0"};
 
     /**
      * The claim's index: only rows with work to claim, by due time. Partial, so the
@@ -1316,7 +1323,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                        segments_stored = ?, cost_usd = ?, error = ?, documents_skipped = ?,
                        stop_reason = COALESCE(?, stop_reason), run_trigger = COALESCE(?, run_trigger),
                        documents_throttled = ?, resume_after = ?,
-                       change_feed = COALESCE(?, change_feed), changes_seen = ?
+                       change_feed = COALESCE(?, change_feed), changes_seen = ?,
+                       media_segments = ?, media_companion_failed = ?, media_skipped = ?,
+                       media_captions_pending = ?, media_native_embeds = ?, media_caption_calls = ?
                  WHERE run_id = ? AND status = 'RUNNING'
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -1337,7 +1346,13 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setTimestamp(15, run.resumeAfter() == null ? null : Timestamp.from(run.resumeAfter()));
             statement.setString(16, run.changeFeed());
             statement.setInt(17, run.changesSeen());
-            statement.setString(18, run.runId());
+            statement.setInt(18, run.media().segments());
+            statement.setInt(19, run.media().companionFailed());
+            statement.setInt(20, run.media().skipped());
+            statement.setInt(21, run.media().captionsPending());
+            statement.setInt(22, run.media().nativeEmbeds());
+            statement.setInt(23, run.media().captionCalls());
+            statement.setString(24, run.runId());
             if (statement.executeUpdate() == 0) {
                 // Reaped while it was still working: the reaper already declared it
                 // dead and another run may have started since, so this result is
@@ -1373,7 +1388,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                    SET documents_seen = ?, documents_ingested = ?, documents_unchanged = ?,
                        documents_failed = ?, documents_tombstoned = ?, documents_skipped = ?,
                        segments_stored = ?, cost_usd = ?, run_trigger = COALESCE(?, run_trigger),
-                       documents_throttled = ?
+                       documents_throttled = ?,
+                       media_segments = ?, media_companion_failed = ?, media_skipped = ?,
+                       media_captions_pending = ?, media_native_embeds = ?, media_caption_calls = ?
                  WHERE run_id = ? AND status = 'RUNNING'
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -1387,7 +1404,13 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setDouble(8, progress.costUsd());
             statement.setString(9, progress.trigger() == null ? null : progress.trigger().name());
             statement.setInt(10, progress.documentsThrottled());
-            statement.setString(11, progress.runId());
+            statement.setInt(11, progress.media().segments());
+            statement.setInt(12, progress.media().companionFailed());
+            statement.setInt(13, progress.media().skipped());
+            statement.setInt(14, progress.media().captionsPending());
+            statement.setInt(15, progress.media().nativeEmbeds());
+            statement.setInt(16, progress.media().captionCalls());
+            statement.setString(17, progress.runId());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to report an ingestion run's progress", e);
@@ -1940,7 +1963,10 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 resultSet.getInt("documents_throttled"),
                 toInstant(resultSet.getTimestamp("resume_after")),
                 resultSet.getString("change_feed"),
-                resultSet.getInt("changes_seen"));
+                resultSet.getInt("changes_seen"),
+                new MediaCounts(resultSet.getInt("media_segments"), resultSet.getInt("media_companion_failed"),
+                        resultSet.getInt("media_skipped"), resultSet.getInt("media_captions_pending"),
+                        resultSet.getInt("media_native_embeds"), resultSet.getInt("media_caption_calls")));
     }
 
     private static Instant toInstant(Timestamp timestamp) {

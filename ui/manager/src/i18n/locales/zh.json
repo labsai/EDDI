@@ -2727,6 +2727,17 @@
       "resetCursorDescription": "运行通常只读取变化的内容。当变更源可能遗漏了内容时使用：下次运行会重新读取每个文件，只重新嵌入变化的内容。已删除的文件，只有在某次运行一次性列完整个文档库（因文件数上限而停止的运行不算）、且该文件已连续缺失达到配置的运行次数后才会移除。",
       "resetCursorConfirm": "重置"
     },
+    "media": {
+      "title": "媒体",
+      "off": "关闭：图片不会被索引（settings.media）",
+      "kbDisabled": "此来源已启用，但知识库的 multimodal 处于关闭状态，因此不会索引任何媒体",
+      "notAcknowledged": "已启用，但未设置 acknowledgeProviderProcessing：知识库将无法保存",
+      "imageSkipped": "图片被跳过：嵌入模型无法嵌入图片，且未配置辅助模型",
+      "imageFallback": "图片：仅一个描述向量，因为嵌入模型无法自行嵌入图片",
+      "imageMedia": "图片：仅一个原生图片向量",
+      "imageCaption": "图片：仅一个描述向量",
+      "imageBoth": "图片：每张图片一个原生图片向量和一个描述向量"
+    },
     "chunkStrategyLegacy": "{{value}}（保存为递归）",
     "saveBeforeIngest": "请先保存更改——文档会使用已保存知识库的存储和嵌入模型导入，而不是屏幕上的编辑内容。",
     "chunkStrategyUnsupported": "{{value}}（不支持）",
@@ -2769,6 +2780,10 @@
       "cost": "估计成本",
       "stopReason": "结束方式",
       "changeFeed": "变更源",
+      "media": "媒体",
+      "mediaCounts": "已索引图片：{{segments}}，无描述：{{companionFailed}}，已跳过：{{skipped}}",
+      "mediaCallsLabel": "媒体调用",
+      "mediaCalls": "图片嵌入：{{nativeEmbeds}}，描述调用：{{captionCalls}}，未计入估算成本；留待下次运行的描述：{{captionsPending}}",
       "feedStarted": "已列出整个来源，并从列出之前的时间点开始读取其变更",
       "feedApplied": "只读取了上次运行以来的变更（源中 {{changes}} 条）；未进行列出",
       "feedAppliedThenListed": "读取了变更（源中 {{changes}} 条），然后列出了整个来源：仍有一次列出未完成，或已到定期列出的时间",

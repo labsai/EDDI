@@ -1,0 +1,1 @@
+Knows that a knowledge base can index images (settings.media, the multimodal block with native vectors and companion captions), and that a Drive run reports the change feed.
