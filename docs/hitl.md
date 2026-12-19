@@ -901,9 +901,11 @@ continuation push:
   output so far, a fixed sentence that a person must approve the next step, and the agent's `pauseReason`. Never the
   tool's name or its arguments — the same data minimisation as Slack's in-thread notice; the approver sees those on
   the Approvals page or in their [notification](#email-notifications). For a `TOOL_CALL` pause, whose default pending
-  message and default reason both name the gated tool, the notice leaves out the pending message (whatever its
-  wording, a configured `pendingMessage` included) and carries the reason only when the designer wrote it — the
-  governing rule's or `toolApprovals.pauseReason` — without `{toolNames}`. It is sent from `HitlPauseCommittedEvent`,
+  message and default reason both name the gated tool, the notice holds only what the turn wrote before the model's gated message, the fixed sentence, and the reason
+  when the designer wrote it — the governing rule's or `toolApprovals.pauseReason` — without `{toolNames}`. The
+  pending message (whatever its wording, a configured `pendingMessage` included) and the model's own text in the
+  gated message (`PendingToolCallBatch.interimText`, which can name the tool and its arguments) are left out; if the
+  pending message cannot be recognised, everything the turn wrote is left out. It is sent from `HitlPauseCommittedEvent`,
   after the pause is durable, so it always carries the reason of the pause it is about.
 - **Continuation.** `EmailHitlResumeObserver` listens for `HitlResumeCompletedEvent`, as `SlackHitlResumeObserver`
   does: after an approval the sender gets the resumed turn's output; after a rejection, a cancellation or a timeout a

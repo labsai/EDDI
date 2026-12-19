@@ -1732,9 +1732,13 @@ GDPR erasure of an address removes its entries ([gdpr-compliance.md](gdpr-compli
 
 When the turn of a mail pauses for approval ([hitl.md](hitl.md#email-conversations)), the sender gets an in-thread
 notice: the agent's output so far, a fixed sentence that a person must approve the next step, and the pause reason
-the agent designer wrote — **never the tool or its arguments**. For a gated tool call that means: not the pending
-message ("I need your approval before I can run …", or a `pendingMessage` you configured), and the reason only if you
-wrote one (`toolApprovals.pauseReason` or a rule's) without `{toolNames}`; with none, the notice has no reason line.
+the agent designer wrote — **never the tool or its arguments**. For a gated tool call the notice holds exactly: what
+the turn wrote before the model's gated message, the fixed sentence, and the reason if you wrote one
+(`toolApprovals.pauseReason` or a rule's) without `{toolNames}` — otherwise no reason line. Left out: the pending
+message ("I need your approval before I can run …", or a `pendingMessage` you configured) and the model's own text in
+the gated message ("I'll call refund_order for order 4711"). If EDDI cannot tell which output is the pending message,
+it leaves out everything that turn wrote. The resume notice of an approval whose continuation pauses again on another
+tool call is built the same way.
 When the pause is decided, the sender gets the
 continuation after an approval, or a plain notice after a rejection, a cancellation or a timeout; the approver is
 never named. Both go through the ledger like any reply, so a second observer or a node failover writes no second row (a crash between the relay's acceptance and the row's completion can still deliver one twice, as for any reply). A

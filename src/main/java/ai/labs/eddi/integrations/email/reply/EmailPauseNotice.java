@@ -33,14 +33,25 @@ final class EmailPauseNotice {
     }
 
     /**
-     * {@code outputs} without the pending message of a tool pause: the last
-     * output's trailing placeholder, whatever its wording (the default, a previous
-     * build's default, or a configured {@code pendingMessage}). The notice's own
-     * fixed sentence says the same without naming anything. Unchanged for any other
-     * pause and when the placeholder is not found; the list and its maps are never
-     * modified, a copy is returned instead.
+     * {@code outputs} without what a tool pause wrote into the paused step: the
+     * trailing pending message, whatever its wording (the default, a previous
+     * build's default, or a configured {@code pendingMessage}), and the model's own
+     * narration of the gated message written just ahead of it
+     * ({@link PendingToolCallBatch#getInterimText()}), which can name the tool and
+     * its arguments as well. What the step held before the gated message is kept;
+     * the notice's fixed sentence says the rest without naming anything.
+     * <p>
+     * {@code batch} must be the <em>stored</em> batch (the full
+     * {@code ConversationMemorySnapshot}'s): the names-only projection of a
+     * conversation read carries neither the effective config nor the narration.
+     * {@code agentToolApprovals} is the agent's own {@code toolApprovals}, for a
+     * batch persisted without its effective config. When the placeholder cannot be
+     * found the paused step's text is dropped whole (fail closed). Unchanged for
+     * any other pause; the list and its maps are never modified, a copy is
+     * returned.
      */
-    static List<ConversationOutput> withoutPendingPlaceholder(List<ConversationOutput> outputs, String pauseType, PendingToolCallBatch batch) {
+    static List<ConversationOutput> withoutPauseText(List<ConversationOutput> outputs, String pauseType, PendingToolCallBatch batch,
+                                                     ToolApprovalsConfig agentToolApprovals) {
         if (outputs == null || outputs.isEmpty() || !isToolPause(pauseType)) {
             return outputs;
         }
@@ -48,20 +59,53 @@ final class EmailPauseNotice {
         if (last == null || !(last.get("output") instanceof List<?> items)) {
             return outputs;
         }
-        List<String> candidates = Conversation.pendingPlaceholderCandidates(batch, null);
-        for (int i = items.size() - 1; i >= 0; i--) {
-            if (items.get(i) instanceof String text && candidates.contains(text)) {
-                List<Object> kept = new ArrayList<>(items);
-                kept.remove(i);
-                ConversationOutput copy = new ConversationOutput();
-                copy.putAll(last);
-                copy.put("output", kept);
-                List<ConversationOutput> result = new ArrayList<>(outputs);
-                result.set(result.size() - 1, copy);
-                return result;
+        List<String> candidates = batch == null ? List.of() : Conversation.pendingPlaceholderCandidates(batch, agentToolApprovals);
+        List<Object> kept = new ArrayList<>(items);
+        int placeholder = -1;
+        for (int i = kept.size() - 1; i >= 0; i--) {
+            if (kept.get(i) instanceof String text && candidates.contains(text)) {
+                placeholder = i;
+                break;
             }
         }
-        return outputs;
+        if (placeholder < 0) {
+            kept.clear();
+        } else {
+            kept.remove(placeholder);
+            String interim = batch.getInterimText();
+            if (interim != null && !interim.isBlank() && placeholder > 0 && interim.equals(kept.get(placeholder - 1))) {
+                kept.remove(placeholder - 1);
+            }
+        }
+        return replaceLast(outputs, last, kept);
+    }
+
+    /**
+     * {@link #withoutPauseText} when nothing about the pause can be read: the
+     * paused step's text is dropped.
+     */
+    static List<ConversationOutput> withoutPausedStepText(List<ConversationOutput> outputs, String pauseType) {
+        if (outputs == null || outputs.isEmpty() || !isToolPause(pauseType)) {
+            return outputs;
+        }
+        ConversationOutput last = outputs.get(outputs.size() - 1);
+        if (last == null || !(last.get("output") instanceof List<?>)) {
+            return outputs;
+        }
+        return replaceLast(outputs, last, new ArrayList<>());
+    }
+
+    private static List<ConversationOutput> replaceLast(List<ConversationOutput> outputs, ConversationOutput last, List<Object> kept) {
+        ConversationOutput copy = new ConversationOutput();
+        copy.putAll(last);
+        copy.put("output", kept);
+        List<ConversationOutput> result = new ArrayList<>(outputs);
+        result.set(result.size() - 1, copy);
+        return result;
+    }
+
+    static boolean isToolPause(String pauseType) {
+        return ConversationPauseException.PauseOrigin.TOOL_CALL.name().equals(pauseType);
     }
 
     /**
@@ -89,7 +133,4 @@ final class EmailPauseNotice {
         return storedReason;
     }
 
-    private static boolean isToolPause(String pauseType) {
-        return ConversationPauseException.PauseOrigin.TOOL_CALL.name().equals(pauseType);
-    }
 }

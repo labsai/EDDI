@@ -6,7 +6,10 @@ package ai.labs.eddi.integrations.email.reply;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -954,53 +957,121 @@ class EmailReplySenderTest {
             return batch;
         }
 
+        /**
+         * A stored tool pause as the engine writes it — the mail's step ends with the
+         * model's narration of the gated message and the pending message — served the
+         * way production reads it: the full snapshot from
+         * getConversationMemorySnapshot, and the conversation read through the real
+         * names-only projection, which drops the batch's effective config and its
+         * narration.
+         */
+        private void storedToolPause(ConversationState state, PendingToolCallBatch batch, String... stepOutput) throws Exception {
+            var full = new ConversationMemorySnapshot();
+            full.setConversationId(CONVERSATION);
+            full.setUserId(EmailUserIdentity.perSender(INTEGRATION, SENDER));
+            full.setAgentId("agent-1");
+            full.setAgentVersion(1);
+            full.setConversationState(state);
+            full.setHitlPausedAt(Instant.ofEpochMilli(1_700_000_000_000L));
+            full.setHitlPauseReason("Tool call requires approval: refund_order");
+            full.setHitlPauseType("TOOL_CALL");
+            full.setHitlPendingToolCalls(batch);
+            var mailStep = output(null, mail());
+            mailStep.put("output", new ArrayList<>(List.of(stepOutput)));
+            full.getConversationOutputs().add(mailStep);
+            when(conversations.getConversationMemorySnapshot(CONVERSATION)).thenReturn(full);
+            var read = ConversationMemoryUtilities.convertSimpleConversationMemory(full, true, false);
+            assertNull(read.getHitlPendingToolCalls().getEffectiveToolApprovals(), "the read's batch is names-only");
+            assertNull(read.getHitlPendingToolCalls().getInterimText(), "the read's batch is names-only");
+            when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(read);
+        }
+
+        private PendingToolCallBatch gatedBatch(ToolApprovalsConfig effective, String interim) {
+            var batch = batch(effective, "refund_order");
+            batch.setInterimText(interim);
+            return batch;
+        }
+
+        private static final String NARRATION = "I'll call refund_order for order 4711.";
+
         @Test
-        @DisplayName("a tool pause with the engine's defaults: the mail names no tool — neither the pending message nor the default reason")
+        @DisplayName("a tool pause: the mail carries neither a configured pending message nor the model's narration of the gated call")
         void pauseNoticeNamesNoTool() throws Exception {
             ledger.put(inbound(State.TURN_SUBMITTED));
-            var batch = batch(new ToolApprovalsConfig(), "calculate");
-            String pending = Conversation.resolvePendingMessage(batch, null);
-            assertTrue(pending.contains("calculate"), "the engine default names the tool: " + pending);
-            var stored = new ConversationMemorySnapshot();
-            stored.setHitlPausedAt(Instant.ofEpochMilli(1_700_000_000_000L));
-            stored.setHitlPauseReason("Tool call requires approval: calculate");
-            stored.setHitlPauseType("TOOL_CALL");
-            stored.setHitlPendingToolCalls(batch);
-            when(conversations.getConversationMemorySnapshot(CONVERSATION)).thenReturn(stored);
-            var mailStep = output(null, mail());
-            mailStep.put("output", List.of("Let me work that out.", pending));
-            var snapshot = snapshot(ConversationState.AWAITING_HUMAN, EmailUserIdentity.perSender(INTEGRATION, SENDER), mailStep);
-            snapshot.setHitlPauseType("TOOL_CALL");
-            snapshot.setHitlPendingToolCalls(batch);
-            when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(snapshot);
+            var configured = new ToolApprovalsConfig();
+            configured.setPendingMessage("Running {toolNames} for you, one moment.");
+            var batch = gatedBatch(configured, NARRATION);
+            storedToolPause(ConversationState.AWAITING_HUMAN, batch, "Thanks for your mail.", NARRATION,
+                    Conversation.resolvePendingMessage(batch, null));
 
             assertTrue(sender.onPauseCommitted(CONVERSATION, "1700000000000", NOW).isPresent());
 
             String text = parse(transport.messages.get(0)).getContent().toString();
-            assertTrue(text.contains("Let me work that out."), "the agent's own output so far is kept: " + text);
+            assertTrue(text.contains("Thanks for your mail."), "what came before the gated message is kept: " + text);
             assertTrue(text.contains(EmailReplySender.PAUSE_NOTICE.substring(0, 40)), text);
-            assertFalse(text.contains("calculate"), text);
+            assertFalse(text.contains("refund_order"), text);
+            assertFalse(text.contains("4711"), text);
+            assertFalse(text.contains("Running"), text);
             assertFalse(text.contains("Reason:"), "no designer reason, so none at all: " + text);
         }
 
         @Test
-        @DisplayName("an approval whose continuation pauses again on another tool: the resume mail names neither tool")
+        @DisplayName("a batch stored without its effective config: the agent's own pendingMessage is recognised")
+        void legacyBatchUsesAgentConfig() throws Exception {
+            ledger.put(inbound(State.TURN_SUBMITTED));
+            var agentApprovals = new ToolApprovalsConfig();
+            agentApprovals.setPendingMessage("Waiting to run {toolNames}.");
+            var hitl = new AgentConfiguration.HitlConfig();
+            hitl.setToolApprovals(agentApprovals);
+            var agent = new AgentConfiguration();
+            agent.setHitlConfig(hitl);
+            IAgentStore store = mock(IAgentStore.class);
+            when(store.read("agent-1", 1)).thenReturn(agent);
+            @SuppressWarnings("unchecked")
+            Instance<IAgentStore> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(store);
+            sender.agentStore = instance;
+            var batch = gatedBatch(null, null);
+            storedToolPause(ConversationState.AWAITING_HUMAN, batch, "Thanks for your mail.", "Waiting to run refund_order.");
+
+            assertTrue(sender.onPauseCommitted(CONVERSATION, "1700000000000", NOW).isPresent());
+
+            String text = parse(transport.messages.get(0)).getContent().toString();
+            assertTrue(text.contains("Thanks for your mail."), text);
+            assertFalse(text.contains("refund_order"), text);
+        }
+
+        @Test
+        @DisplayName("a placeholder that cannot be recognised: the paused step's text is left out (fail closed)")
+        void unrecognisedPlaceholderDropsTheStep() throws Exception {
+            ledger.put(inbound(State.TURN_SUBMITTED));
+            var batch = gatedBatch(null, null);
+            storedToolPause(ConversationState.AWAITING_HUMAN, batch, "Thanks for your mail.", "Waiting to run refund_order.");
+
+            assertTrue(sender.onPauseCommitted(CONVERSATION, "1700000000000", NOW).isPresent());
+
+            String text = parse(transport.messages.get(0)).getContent().toString();
+            assertFalse(text.contains("refund_order"), text);
+            assertTrue(text.contains(EmailReplySender.PAUSE_NOTICE.substring(0, 40)), text);
+        }
+
+        @Test
+        @DisplayName("an approval whose continuation pauses again on another tool: the resume mail names no tool")
         void resumeThatPausesAgainNamesNoTool() throws Exception {
             ledger.put(inbound(State.DONE));
-            var batch = batch(new ToolApprovalsConfig(), "send_invoice");
-            String pending = Conversation.resolvePendingMessage(batch, null);
-            var mailStep = output(null, mail());
-            mailStep.put("output", List.of("The total is 5.", pending));
-            var snapshot = snapshot(ConversationState.AWAITING_HUMAN, EmailUserIdentity.perSender(INTEGRATION, SENDER), mailStep);
-            snapshot.setHitlPauseType("TOOL_CALL");
-            snapshot.setHitlPendingToolCalls(batch);
-            when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(snapshot);
+            var configured = new ToolApprovalsConfig();
+            configured.setPendingMessage("Running {toolNames} for you, one moment.");
+            var batch = gatedBatch(configured, NARRATION);
+            storedToolPause(ConversationState.AWAITING_HUMAN, batch, "The total is 5.", NARRATION, Conversation.resolvePendingMessage(batch, null));
 
             assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());
 
             String text = parse(transport.messages.get(0)).getContent().toString();
-            assertTrue(text.contains("The total is 5."), "what the agent wrote is kept: " + text);
-            assertFalse(text.contains("send_invoice"), text);
+            assertTrue(text.contains("The total is 5."), "what the agent wrote before the gated message is kept: " + text);
+            assertFalse(text.contains("refund_order"), text);
+            assertFalse(text.contains("4711"), text);
+            assertFalse(text.contains("Running"), text);
         }
 
         @Test

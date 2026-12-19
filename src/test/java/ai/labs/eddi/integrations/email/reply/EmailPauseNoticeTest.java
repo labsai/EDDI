@@ -71,13 +71,13 @@ class EmailPauseNoticeTest {
     }
 
     @Test
-    @DisplayName("output: the pending placeholder is dropped, default or configured; what the agent wrote stays")
+    @DisplayName("output: the pending placeholder is dropped, default or configured; what came before the gated message stays")
     void placeholderDropped() {
         var defaults = batch(config(null, null));
         String pending = Conversation.resolvePendingMessage(defaults, null);
         var outputs = List.of(step("Hello."), step("Let me look.", pending));
 
-        var stripped = EmailPauseNotice.withoutPendingPlaceholder(outputs, "TOOL_CALL", defaults);
+        var stripped = EmailPauseNotice.withoutPauseText(outputs, "TOOL_CALL", defaults, null);
 
         assertEquals(List.of("Let me look."), stripped.get(1).get("output"));
         assertEquals(List.of("Let me look.", pending), outputs.get(1).get("output"), "the snapshot itself is not changed");
@@ -85,18 +85,40 @@ class EmailPauseNoticeTest {
 
         var configured = batch(config(null, "Waiting for approval to run {toolNames}."));
         var withConfigured = List.of(step("Let me look.", "Waiting for approval to run delete_account."));
-        assertEquals(List.of("Let me look."),
-                EmailPauseNotice.withoutPendingPlaceholder(withConfigured, "TOOL_CALL", configured).get(0).get("output"));
+        assertEquals(List.of("Let me look."), EmailPauseNotice.withoutPauseText(withConfigured, "TOOL_CALL", configured, null).get(0).get("output"));
     }
 
     @Test
-    @DisplayName("output: unchanged for a rule pause, or when no placeholder is found")
+    @DisplayName("output: the model's narration of the gated message goes with the placeholder")
+    void narrationDropped() {
+        var batch = batch(config(null, null));
+        batch.setInterimText("I'll call delete_account for user 42.");
+        String pending = Conversation.resolvePendingMessage(batch, null);
+        var outputs = List.of(step("Hello.", "I'll call delete_account for user 42.", pending));
+
+        assertEquals(List.of("Hello."), EmailPauseNotice.withoutPauseText(outputs, "TOOL_CALL", batch, null).get(0).get("output"));
+    }
+
+    @Test
+    @DisplayName("output: a batch without its effective config is matched against the agent's own toolApprovals")
+    void legacyBatchUsesAgentConfig() {
+        var legacy = batch(null);
+        var outputs = List.of(step("Hello.", "Waiting to run delete_account."));
+
+        assertEquals(List.of("Hello."),
+                EmailPauseNotice.withoutPauseText(outputs, "TOOL_CALL", legacy, config(null, "Waiting to run {toolNames}.")).get(0).get("output"));
+        assertEquals(List.of(), EmailPauseNotice.withoutPauseText(outputs, "TOOL_CALL", legacy, null).get(0).get("output"),
+                "not recognised: the paused step's text is dropped whole");
+        assertEquals(List.of(), EmailPauseNotice.withoutPausedStepText(outputs, "TOOL_CALL").get(0).get("output"));
+    }
+
+    @Test
+    @DisplayName("output: unchanged for a rule pause")
     void unchanged() {
         var defaults = batch(config(null, null));
-        var outputs = List.of(step("Let me look."));
-        assertSame(outputs, EmailPauseNotice.withoutPendingPlaceholder(outputs, "TOOL_CALL", defaults));
         String pending = Conversation.resolvePendingMessage(defaults, null);
         var rulePause = List.of(step(pending));
-        assertSame(rulePause, EmailPauseNotice.withoutPendingPlaceholder(rulePause, "RULE", defaults));
+        assertSame(rulePause, EmailPauseNotice.withoutPauseText(rulePause, "RULE", defaults, null));
+        assertSame(rulePause, EmailPauseNotice.withoutPausedStepText(rulePause, null));
     }
 }
