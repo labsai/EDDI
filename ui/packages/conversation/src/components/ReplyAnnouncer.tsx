@@ -27,12 +27,24 @@ const BULK = 3;
 /** A long reply is read up to here; the transcript holds the rest. */
 const MAX_CHARS = 600;
 
-/** Markdown read aloud as words: no fences, emphasis marks or link targets. */
+/**
+ * Markdown read aloud as words: no fences, emphasis marks or link targets.
+ * The block markers are dropped only where markdown reads them as markup — `>`
+ * and `#` at the start of a line, `|` in a table row — so "5 > 3", "a | b"
+ * and "issue #12" in running text are read as written.
+ */
 export function speakable(markdown: string): string {
   const text = markdown
     .replace(/```[\s\S]*?(```|$)/g, " ")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[*_~`#>|]+/g, "")
+    // A table's separator row (|---|:--:|) says nothing.
+    .replace(/^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$/gm, " ")
+    // A table row's cells, read as a list of words.
+    .replace(/^[ \t]*\|.*$/gm, (row) => row.replace(/\|/g, " "))
+    // Blockquote markers, nested ones included, and ATX heading markers.
+    .replace(/^[ \t]*(>[ \t]?)+/gm, "")
+    .replace(/^[ \t]{0,3}#{1,6}(?=[ \t]|$)/gm, "")
+    .replace(/[*_~`]+/g, "")
     .replace(/\s+/g, " ")
     .trim();
   return text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS).trimEnd()}…` : text;

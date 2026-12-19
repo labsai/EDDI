@@ -16,7 +16,7 @@ export interface ResourceTypeConfig {
   labelKey: string;
   /** `false` when the store has no `POST /{id}` duplicate operation (test suites). */
   duplicable?: false;
-  /** `false` when the store serves no `GET /jsonSchema` (test suites). */
+  /** `false` when the store serves no `GET /jsonSchema` (test suites, parsers). */
   jsonSchema?: false;
   // No icon here: resolve it with getResourceTypeIcon(slug) from
   // lib/resource-type-icons.ts, the one table every surface shares.
@@ -93,6 +93,9 @@ export const RESOURCE_TYPES: ResourceTypeConfig[] = [
     plural: "parsers",
     extension: "ai.labs.parser",
     labelKey: "resources.types.parser",
+    // IRestParserStore has no /jsonSchema: asking read it as a parser id and
+    // answered 400 "Argument must not be null (version)" on every open.
+    jsonSchema: false,
   },
   {
     slug: "testsuite",

@@ -74,6 +74,7 @@ import { useSmartAutoScroll } from "../../hooks/use-smart-auto-scroll";
 import { cn } from "../../lib/utils";
 import { isImeComposing } from "../../lib/ime";
 import { isSafePathSegment } from "../../lib/api/path-segment";
+import { safeAccentColor } from "../../lib/api/catalog";
 import { InputHint } from "./input-hint";
 import { PauseNotice } from "../hitl/pause-notice";
 import { SecretInputField } from "./secret-input-field";
@@ -275,7 +276,13 @@ export function ChatPanel({
     pending: reviewPending,
     rating: agentRatingProfile,
     controls,
+    appearance,
   } = useAgentReviewProfile(selectedAgentId, chatEnvironment);
+  // The agent's own presentation (B4): the name the chat shows and its colour.
+  // The store keeps the internal name (hand-offs record it, and the details
+  // panel resolves it); only what is shown takes the display name.
+  const agentDisplayName = appearance?.displayName?.trim() || selectedAgentName;
+  const agentAccent = safeAccentColor(appearance?.accentColor);
   // The agent's conversationControls (B4): a control it switched off is not
   // offered here either, so a designer sees what the agent's users see.
   const ratingProfile = controls.rating ? agentRatingProfile : null;
@@ -658,9 +665,9 @@ export function ChatPanel({
   const speaker = useCallback(
     () =>
       t("conversation.speaker.agent", "{{name}} said:", {
-        name: selectedAgentName?.trim() || t("conversation.speaker.agentDefault", "Assistant"),
+        name: agentDisplayName?.trim() || t("conversation.speaker.agentDefault", "Assistant"),
       }),
-    [t, selectedAgentName],
+    [t, agentDisplayName],
   );
 
   // ── Edit the last message, regenerate the last reply (T1.6) ──
@@ -850,14 +857,21 @@ export function ChatPanel({
               aria-expanded={agentSelectorOpen}
               aria-controls={agentSelectorOpen ? agentListboxId : undefined}
             >
-              <Bot className="h-4 w-4 text-muted-foreground" />
+              <Bot
+                className={cn("h-4 w-4", !agentAccent && "text-muted-foreground")}
+                style={agentAccent ? { color: agentAccent } : undefined}
+                data-testid="agent-selector-icon"
+              />
               <span
                 className={cn(
                   "flex-1 text-start truncate",
-                  !selectedAgentName && "text-muted-foreground"
+                  !agentDisplayName && "text-muted-foreground"
                 )}
+                // The internal name stays one hover away for whoever picks agents by it.
+                title={agentDisplayName && agentDisplayName !== selectedAgentName ? (selectedAgentName ?? undefined) : undefined}
+                data-testid="agent-selector-name"
               >
-                {selectedAgentName ?? t("chat.selectAgent")}
+                {agentDisplayName ?? t("chat.selectAgent")}
               </span>
               <ChevronDown
                 className={cn(

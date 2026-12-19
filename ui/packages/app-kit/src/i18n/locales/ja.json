@@ -93,6 +93,7 @@
     "newConversation": "新しい会話",
     "endConversation": "会話を終了",
     "streaming": "ストリーミング",
+    "streamingOffByAgent": "このエージェントはストリーミングせずに応答します",
     "thinking": "考え中...",
     "usingTools": "ツール使用中",
     "connectionError": "接続エラーです。もう一度お試しください。",
@@ -346,6 +347,10 @@
     "fullscreenDescription": "フルスクリーンエディタ。Escapeで閉じます。"
   },
   "secrets": {
+    "hideValue": "値を非表示",
+    "showValue": "値を表示",
+    "multiLineValue": "複数行の値",
+    "multiLineValueHint": "（改行を保持します。例：PEM の鍵と証明書）",
     "createTitle": "Secret を追加",
     "keyNameLabel": "キー名",
     "keyNamePlaceholder": "例: apiKey, dbPassword",

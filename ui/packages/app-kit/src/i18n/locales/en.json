@@ -95,6 +95,7 @@
     "newConversation": "New Conversation",
     "endConversation": "End Conversation",
     "streaming": "Streaming",
+    "streamingOffByAgent": "This agent answers without streaming",
     "thinking": "Thinking...",
     "usingTools": "Using tools",
     "connectionError": "Connection error. Please try again.",
@@ -349,6 +350,10 @@
     "fullscreenDescription": "Full-screen content editor. Press Escape to close."
   },
   "secrets": {
+    "hideValue": "Hide value",
+    "showValue": "Show value",
+    "multiLineValue": "Multi-line value",
+    "multiLineValueHint": "(keeps line breaks, e.g. a PEM key and certificate)",
     "createTitle": "Add Secret",
     "keyNameLabel": "Key Name",
     "keyNamePlaceholder": "e.g. openaiKey, dbPassword",

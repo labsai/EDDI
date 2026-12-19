@@ -40,6 +40,15 @@ describe("nextAnnouncement", () => {
     expect(speakable("**Bold** and [a link](https://x.test) `code`\n```js\nlet x\n```")).toBe("Bold and a link code");
     expect(speakable("x".repeat(700)).length).toBeLessThanOrEqual(601);
   });
+
+  // `>`, `|` and `#` are markup only in their block positions. Removing them
+  // everywhere announced "5 > 3" as "5  3" and raw HTML as "<brawhtml</b".
+  it("keeps >, | and # that are text, and drops only the block markers", () => {
+    expect(speakable("5 > 3 and a | b, see issue #12")).toBe("5 > 3 and a | b, see issue #12");
+    expect(speakable("Hello <b>rawhtml</b>")).toBe("Hello <b>rawhtml</b>");
+    expect(speakable("> quoted\n>> nested\n## Heading\nbody")).toBe("quoted nested Heading body");
+    expect(speakable("| Name | Age |\n|---|:--:|\n| Ada | 36 |")).toBe("Name Age Ada 36");
+  });
 });
 
 describe("ReplyAnnouncer", () => {

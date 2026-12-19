@@ -93,6 +93,7 @@
     "newConversation": "Nueva conversación",
     "endConversation": "Finalizar conversación",
     "streaming": "Streaming",
+    "streamingOffByAgent": "Este agente responde sin streaming",
     "thinking": "Pensando...",
     "usingTools": "Usando herramientas",
     "connectionError": "Error de conexión. Intente de nuevo.",
@@ -348,6 +349,10 @@
     "fullscreenDescription": "Editor en pantalla completa. Escape para cerrar."
   },
   "secrets": {
+    "hideValue": "Ocultar valor",
+    "showValue": "Mostrar valor",
+    "multiLineValue": "Valor de varias líneas",
+    "multiLineValueHint": "(conserva los saltos de línea, p. ej. una clave y un certificado PEM)",
     "createTitle": "Añadir secret",
     "keyNameLabel": "Nombre de clave",
     "keyNamePlaceholder": "ej. apiKey, dbPassword",

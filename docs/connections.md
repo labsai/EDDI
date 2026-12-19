@@ -229,7 +229,9 @@ a server — the key signs inside EDDI, and only the public certificate travels 
 - `smimeSigning.certificate` is a `${vault:…}` reference to either a **PKCS#12 keystore, base64-encoded**, or **PEM
   text** with the private key (PKCS#8, PKCS#1 or SEC1, optionally encrypted) followed by the certificate chain.
   `smimeSigning.password` (optional, also a reference) unlocks the keystore or an encrypted key. Literals are refused,
-  as for every secret-bearing field.
+  as for every secret-bearing field. PEM text keeps its line breaks: in the Manager's **Add Secret** dialog (and
+  the S/MIME form's "Create new secret") pasting a multi-line value switches the field to a text area, or tick
+  **Multi-line value**; over REST send the value with its `\n`s.
 - `binding` is `SERVICE` only: the certificate belongs to a mailbox, and the email transport uses it outside any
   conversation.
 - `baseUrlAllowlist` names the **SMTP relays** whose mail it may sign (`smtps://<host>` or `smtp://<host>:587`); an
