@@ -1068,7 +1068,11 @@ function SourceCard({
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setConfirmResetCursor(true)}
+                    onClick={() => {
+                      // A new attempt: the last one's error or notice no longer applies.
+                      resetCursorMutation.reset();
+                      setConfirmResetCursor(true);
+                    }}
                     disabled={readOnly || resetCursorMutation.isPending || Boolean(activeRun) || Boolean(hasUnsavedChanges)}
                     data-testid={`${testId}-reset-cursor`}
                   >

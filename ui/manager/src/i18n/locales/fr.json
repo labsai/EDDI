@@ -2750,9 +2750,9 @@
       "startFromLatestHint": "La première exécution n'ingère rien de ce qui est déjà dans la bibliothèque, seulement les changements ultérieurs",
       "resetCursor": "Tout relister à la prochaine exécution",
       "resetCursorFailed": "Impossible de réinitialiser le curseur de modifications.",
-      "resetCursorDone": "La prochaine exécution liste de nouveau la bibliothèque. Un fichier supprimé entre-temps n'est retiré qu'une fois qu'une exécution a listé toute la bibliothèque d'un seul tenant et que le fichier a manqué pendant le nombre d'exécutions configuré.",
+      "resetCursorDone": "La prochaine exécution liste de nouveau la bibliothèque. Un fichier supprimé entre-temps n'est retiré qu'une fois qu'une exécution a listé toute la bibliothèque en un seul passage et que le fichier a manqué pendant le nombre d'exécutions configuré.",
       "resetCursorTitle": "Lister toute la bibliothèque à la prochaine exécution ?",
-      "resetCursorDescription": "Les exécutions ne lisent normalement que ce qui a changé. Utilisez ceci si le flux de modifications a pu manquer quelque chose : la prochaine exécution relit chaque fichier et ne réintègre que ce qui a changé. Un fichier supprimé n'est retiré qu'une fois qu'une exécution a listé toute la bibliothèque d'un seul tenant (une exécution arrêtée par sa limite de fichiers ne l'a pas fait) et que le fichier a manqué pendant le nombre d'exécutions configuré.",
+      "resetCursorDescription": "Les exécutions ne lisent normalement que ce qui a changé. Utilisez ceci si le flux de modifications a pu manquer quelque chose : la prochaine exécution relit chaque fichier et ne réintègre que ce qui a changé. Un fichier supprimé n'est retiré qu'une fois qu'une exécution a listé toute la bibliothèque en un seul passage (une exécution arrêtée par sa limite de fichiers ne l'a pas fait) et que le fichier a manqué pendant le nombre d'exécutions configuré.",
       "resetCursorConfirm": "Réinitialiser"
     },
     "chunkStrategyLegacy": "{{value}} (enregistré comme Récursif)",

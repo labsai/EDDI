@@ -41,7 +41,8 @@ The first full CI run of the PR failed in two places, and one code-quality findi
   and declares `reportsCitationAtDiscovery()`. A file renamed without a content change keeps its
   quickXorHash or cTag and is not downloaded, so before this its chunks kept the old title and link.
 - Manager: a failed cursor reset is shown inside the confirmation dialog, which stays open; the
-  status line behind it only appears once the dialog is closed. The reset messages no longer promise
+  status line behind it only appears once the dialog is closed, and opening the dialog again clears
+  the old result. The reset messages no longer promise
   that the next run removes deleted files. They say a deleted file goes only after a complete
   single-pass listing and the configured number of misses. All 11 locales are updated.
 - `docs/configuration-reference.md`: the `User-Agent` example escapes its pipes, so the table row
@@ -50,8 +51,13 @@ The first full CI run of the PR failed in two places, and one code-quality findi
   through, and has a new test for the permit across the redirect.
   `Microsoft365FilesIngestionPipelineTest` has a rename test. The SharePoint and Drive page tests
   use the dialog's test ids instead of English button names.
-- Operator: the revision note `2026-12-19-feat-sharepoint-s1` and its prompt-lineage fragment
-  replace the shared revision number this branch used to bump, following main's #1701.
+- Operator: the prompt names `microsoft365Files` on a line of its own, so Phase F's lineage line
+  stays verbatim and `check-operator-revision.mjs` passes. The revision note
+  `2026-12-19-feat-sharepoint-s1` and its regenerated prompt-lineage fragment replace the shared
+  revision number this branch used to bump, following main's #1701.
+- Merged the outside push `6c66b5e65b` (main and Phase F merged, the stale-schedule check that
+  compares the concrete type after a web-to-sitemap switch). Phase F's `lifecycleFamily` is kept
+  over that push's duplicate `family` helper.
 
 **Left open for a decision** (checked against the code, not fixed here): a purge or a cursor reset
 on a `startFromLatest` source is treated as a fresh source and skips the existing library; a full

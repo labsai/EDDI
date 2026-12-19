@@ -152,6 +152,11 @@ describe("RAG SharePoint source", () => {
       expect(screen.queryByTestId("ingestion-source-0-reset-cursor-error")).not.toBeInTheDocument();
       await user.click(screen.getByTestId("alert-dialog-cancel"));
       expect(await screen.findByTestId("ingestion-source-0-reset-cursor-error")).toBeInTheDocument();
+
+      // Opening the dialog again is a new attempt: the old refusal is not shown in it.
+      await user.click(screen.getByTestId("ingestion-source-0-reset-cursor"));
+      expect(await screen.findByTestId("alert-dialog-confirm")).toBeInTheDocument();
+      expect(screen.queryByTestId("ingestion-source-0-reset-cursor-dialog-error")).not.toBeInTheDocument();
     });
   });
 
