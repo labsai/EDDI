@@ -1,1 +1,1 @@
-Can read an email integration's send-out settings (GET /channelstore/channels/{id}/email-send-out) and knows that emailControl.sendOut and an AGENT target's sendOutTarget control who an agent may mail; it cannot change them.
+Can read an email integration's send-out settings (GET /channelstore/channels/{id}/email-send-out); it cannot change them.
