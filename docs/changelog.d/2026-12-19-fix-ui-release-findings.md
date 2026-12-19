@@ -14,3 +14,7 @@ Chat UI and one backend path.
   chats"). The same flag is now on the Platform Operator's history list and its restore-on-mount,
   through a new `excludeGroupMembers` option of `getConversationDescriptors` /
   `useConversationDescriptors`. The Manager's test drawer and Agent Studio use the same `ChatPanel`.
+- **The screen-reader announcement keeps `>`, `|` and `#` that are text (F4).** `speakable` in
+  `@eddi/conversation`'s `ReplyAnnouncer` removed every `>`, `|` and `#`, so "5 > 3" was announced as
+  "5  3" and raw HTML as `<brawhtml</b`. It now drops only line-leading blockquote and heading markers
+  and the pipes of a table row (and the table's separator row).
