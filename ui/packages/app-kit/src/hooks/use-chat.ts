@@ -1314,10 +1314,17 @@ export function undoRedoFlags(
  * The caller's own conversations with an agent — what the chat panel lists and
  * resumes from. Own only (`mine`), for an admin too: an admin's listing holds
  * every user's, and the resume below continues the newest one it is handed.
- * Browsing everybody's conversations is the Conversations page's job.
+ * Browsing everybody's conversations is the Conversations page's job. Team
+ * members' threads are left out too (`excludeGroupMembers`): an agent that sat
+ * on a team holds one conversation per team session, started by the same user,
+ * and resuming the newest of those put the user's next message into the team
+ * discussion.
  */
 function getOwnConversationHistory(agentId: string) {
-  return getConversationDescriptors(50, 0, "", agentId, undefined, undefined, undefined, { mine: true });
+  return getConversationDescriptors(50, 0, "", agentId, undefined, undefined, undefined, {
+    mine: true,
+    excludeGroupMembers: true,
+  });
 }
 
 /** Fetch the caller's conversation history with the selected agent. */
