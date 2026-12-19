@@ -173,6 +173,7 @@ leak.
     "privateKey": "${vault:graph-app-key}",
     "certificateThumbprint": "AB:CD:…",
     "certificateThumbprintHeader": "x5t#S256",
+    "clientAssertionAlgorithm": "PS256",
     "scopes": ["https://graph.microsoft.com/.default"]
   },
   "baseUrlAllowlist": ["https://graph.microsoft.com"]
@@ -196,16 +197,43 @@ header and no `client_secret` are sent.
   show it) or base64url. It is public. Name the digest when you compute it, because
   `openssl` defaults to SHA-1: `openssl x509 -in cert.pem -noout -fingerprint -sha256` for
   `x5t#S256`, `-sha1` for `x5t`. **`certificateThumbprintHeader`** picks the JOSE
-  header: `x5t#S256` (SHA-256, the default and what Entra documents today) or `x5t`
-  (SHA-1, still accepted by Entra and AD FS). The digest length must match the header —
-  a SHA-1 thumbprint under `x5t#S256` is refused at save time with a message saying so.
-  Leave the thumbprint out for a provider that identifies the key by `privateKeyId`
-  (`kid`) instead.
+  header: `x5t#S256` (SHA-256, the default and the header Entra's certificate-credentials
+  page documents) or `x5t` (SHA-1, still accepted by Entra and AD FS). The digest length
+  must match the header — a SHA-1 thumbprint under `x5t#S256` is refused at save time with
+  a message saying so. Leave the thumbprint out for a provider that identifies the key by
+  `privateKeyId` (`kid`) instead.
+* **`clientAssertionAlgorithm`** picks how the assertion is signed: `RS256`
+  (RSASSA-PKCS1-v1_5 with SHA-256, the default) or `PS256` (RSASSA-PSS with SHA-256,
+  MGF1 with SHA-256 and a 32-byte salt, as RFC 7518 §3.5 defines it). Both use the same
+  RSA key of at least 2048 bits, so switching needs no new certificate. Leaving the field
+  out, or `null`, means `RS256`, so existing connections sign as before. Any other value
+  is refused at save time, and so is `PS256` on a connection that signs no client
+  assertion (a client-secret flow, or `OAUTH2_JWT_BEARER`, whose grant assertion is
+  always `RS256`). Microsoft Entra's
+  [certificate-credentials page](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials)
+  (updated 2026-12-05) names `PS256` with PSS padding for the client assertion, while its
+  client-credentials page still shows an `RS256` sample. A new Entra connection made from
+  the Manager's template therefore starts on `PS256`; an existing one keeps `RS256` until
+  someone changes it. If a tenant refuses one algorithm with an error naming it, switch to
+  the other. Both are RSA, so neither is post-quantum safe; no identity provider we know
+  of accepts an ML-DSA assertion yet. [Cryptography → OAuth client assertions](cryptography.md#oauth-client-assertions)
+  has the threat model.
+* **The key size.** Any RSA key of at least 2048 bits signs; below 3072 bits EDDI logs a
+  WARN once per connection. To refuse shorter keys, set
+  `eddi.connections.jwt.min-rsa-bits=3072` ([Configuration Reference](configuration-reference.md)).
+  It applies to every signed assertion, Google service-account keys included, and Google
+  issues those as RSA-2048, so raise it only where none is in use. For a certificate you
+  generate yourself, choose the size when you create it
+  (`openssl req -x509 -newkey rsa:3072 -nodes -keyout key.pem -out cert.pem -days 365 -subj "/CN=eddi"`;
+  OpenSSL 3 writes `key.pem` as the unencrypted PKCS#8 the vault expects). Entra's
+  certificate-credentials page states no key size, so check that your tenant accepts it.
 
 The Manager's **New connection** dialog offers both shapes as templates
 ("Google service account (JSON key)", "Microsoft Entra app with a certificate"). They
 are JSON files under `ui/manager/src/lib/connection-presets/`, not code — a template
-only pre-fills the form, and the document it produces is validated like any other.
+only pre-fills the form, and the document it produces is validated like any other. The
+Entra template sets `clientAssertionAlgorithm` to `PS256` and the thumbprint header to
+`x5t#S256`.
 
 ### An S/MIME signing certificate
 

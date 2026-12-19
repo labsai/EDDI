@@ -1383,6 +1383,7 @@ public class ConnectionResolver {
         copy.setAudience(source.getAudience());
         copy.setCertificateThumbprint(source.getCertificateThumbprint());
         copy.setCertificateThumbprintHeader(source.getCertificateThumbprintHeader());
+        copy.setClientAssertionAlgorithm(source.getClientAssertionAlgorithm());
         copy.setAccountCheck(source.getAccountCheck());
         return copy;
     }
