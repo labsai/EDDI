@@ -95,6 +95,7 @@ class ReservedPrincipalsTest {
             Map.entry("rev:", "Google Drive stored-file revision token (GoogleDriveSourceConnector), a validator and never a principal"),
             Map.entry("v:", "Google Drive native-file version token (GoogleDriveSourceConnector), a validator and never a principal"),
             Map.entry("drive-filters:", "Google Drive listing-filter fingerprint (GoogleDriveSourceConnector), a digest and never a principal"),
+            Map.entry("page:", "media segment locator id of one PDF page (MediaSegment.Locator.Page), never a principal"),
             Map.entry("url:", "cache key"),
             Map.entry("src:", "cache key"),
             Map.entry("ref:", "cache key"),
