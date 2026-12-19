@@ -14,3 +14,5 @@
 **Design decisions:** no new REST endpoint (the verifier uses the existing ones); the signed format v1 is unchanged; the publisher is hooked into `AuditCheckpointService.run` through an injected field rather than a constructor parameter, so existing tests are untouched; the auth header value is configured as a vault secret name: SmallRye Config expands an unescaped `${vault:x}` in a property to `x`, so a reference in a property cannot be relied on (`WebSearchTool` works around the same thing with `Expressions.withoutExpansion`). The webhook is covered by unit tests against a stub `OutboundHttp`: strict SSRF refuses a loopback receiver in an integration test.
 
 **Next:** a transparency-log sink; key lifecycle tooling.
+
+- *Review round.* The offline verifier's etch refuses to send a bearer token over plain http to a non-loopback host, verifies every copy of a ledger row that two exports share (a bad copy fails instead of passing on the first one), and names its checkpoint files locale-independently.
