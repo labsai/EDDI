@@ -352,7 +352,7 @@ public class DocumentTools {
      */
     Lookup lookup(String file) {
         ConversationListing listing = ConversationListing.of(memory.getConversationId(), store,
-                AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), AttachmentContextExtractor.recordedDerived(memory));
+                AttachmentContextExtractor.withheldStorageRefs(memory, store), AttachmentContextExtractor.recordedDerived(memory));
         List<String> names = listing.displayNames();
         SelectorText.Parsed parsed = SelectorText.parse(file, names);
         String name = parsed.name();

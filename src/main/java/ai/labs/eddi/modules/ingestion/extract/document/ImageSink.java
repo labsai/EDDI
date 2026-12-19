@@ -33,6 +33,28 @@ public interface ImageSink {
     }
 
     /**
+     * Whether a rendering is already kept — asked before anything is rendered, so
+     * that a page rendered on an earlier read is not rendered again. A sink that
+     * answers {@code true} remembers where it is kept, as {@link #accept} would.
+     *
+     * @param imageId
+     *            the rendering's id, such as {@code p-3} or {@code t-3-1}
+     * @param renderDpi
+     *            the resolution it is asked for
+     */
+    default boolean has(String imageId, int renderDpi) {
+        return false;
+    }
+
+    /**
+     * Rendering this document's pages took longer than its deadline: the work was
+     * abandoned, and nothing of it was kept. A sink that can remember it disables
+     * rendering for the document.
+     */
+    default void renderTimedOut() {
+    }
+
+    /**
      * Whether an image was kept.
      *
      * @param kept

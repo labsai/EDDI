@@ -83,7 +83,7 @@ class PostgresUserMemoryStoreOriginTest {
     }
 
     @Test
-    @DisplayName("upsert binds the writer's origin and overwrites the stored one, for global and per-agent rows")
+    @DisplayName("upsert binds the writer's origin and overwrites the stored one (a document card with none keeps it), for global and per-agent rows")
     void upsertBindsTheOrigin() throws Exception {
         when(rs.next()).thenReturn(true);
         when(rs.getString("id")).thenReturn("row-1");
@@ -96,7 +96,8 @@ class PostgresUserMemoryStoreOriginTest {
 
         List<String> upserts = preparedSql().stream().filter(q -> q.contains("ON CONFLICT")).toList();
         assertTrue(upserts.size() >= 2, upserts.toString());
-        upserts.forEach(q -> assertTrue(q.contains("last_writer_agent_id, origin)") && q.contains("origin = EXCLUDED.origin"), q));
+        upserts.forEach(q -> assertTrue(q.contains("last_writer_agent_id, origin)") && q.contains("ELSE EXCLUDED.origin END")
+                && q.contains("WHEN EXCLUDED.category = 'document'") && q.contains("COALESCE(EXCLUDED.origin, usermemories.origin)"), q));
     }
 
     @Test

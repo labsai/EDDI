@@ -69,9 +69,59 @@ def serialise(data: dict) -> bytes:
     return (json.dumps(data, indent=0, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _dense(value, out: list) -> None:
+    """Write `value` one JSON token per line, except an object of scalars, which stays on one line.
+
+    A `gridPos` or a `datasource` is a leaf: nobody edits half of one, so git loses
+    nothing by seeing it as one line, and it spares the annotation a line break
+    (two escaped bytes) per member.
+    """
+    if isinstance(value, dict) and not value:
+        out.append("{}")
+    elif isinstance(value, list) and not value:
+        out.append("[]")
+    elif isinstance(value, dict) and all(not isinstance(v, (dict, list)) for v in value.values()):
+        out.append(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
+    elif isinstance(value, dict):
+        out.append("{\n")
+        for n, (k, v) in enumerate(value.items()):
+            out.append(("," if n else "") + json.dumps(k, ensure_ascii=False) + ":")
+            _dense(v, out)
+            out.append("\n")
+        out.append("}")
+    elif isinstance(value, list):
+        out.append("[\n")
+        for n, v in enumerate(value):
+            if n:
+                out.append(",")
+            _dense(v, out)
+            out.append("\n")
+        out.append("]")
+    else:
+        out.append(json.dumps(value, ensure_ascii=False))
+
+
+def serialise_dense(data: dict) -> bytes:
+    """`serialise`, with every object of scalars on one line.
+
+    Only the parts of the split dashboard use it: with the Discord row the two
+    parts no longer fit the last-applied annotation otherwise
+    (DeploymentManifestsTest, 245,000 escaped bytes). Still line-per-token for
+    everything a person edits: a query, a title, a threshold.
+    """
+    out: list = []
+    _dense(data, out)
+    return ("".join(out) + "\n").encode("utf-8")
+
+
 def compact_size(data: dict) -> int:
-    """Minified size, used only to place the split, so the cut ignores line format."""
-    return len(json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    """JSON-escaped size of the copy as written: what the last-applied annotation stores.
+
+    Used to place the split: each candidate part is measured as written, so the
+    parts are balanced on the quantity the 245,000-byte test limit is on, not on
+    the raw file size.
+    """
+    return len(json.dumps(serialise_dense(data).decode("utf-8"), ensure_ascii=False).encode("utf-8"))
 
 
 def copied(path: Path) -> bytes:
@@ -94,16 +144,12 @@ def split_dashboard(data: dict) -> list:
     """
     panels = data["panels"]
     candidates = [i for i, p in enumerate(panels) if p.get("type") == "row" and i > 0]
-    sizes = [compact_size({"p": p}) for p in panels]
-    best = min(itertools.combinations(candidates, PARTS - 1),
-               key=lambda cuts: max(sum(sizes[a:b]) for a, b in zip((0,) + cuts, cuts + (len(panels),))))
-    bounds = (0,) + best + (len(panels),)
     uid, title = data["uid"], data["title"]
     uids = [uid] + [f"{uid}-{n}" for n in range(2, PARTS + 1)]
-    parts = []
-    for index in range(1, PARTS + 1):
+
+    def make_part(index: int, start: int, end: int) -> dict:
         part = dict(data)
-        part["panels"] = panels[bounds[index - 1]:bounds[index]]
+        part["panels"] = panels[start:end]
         part["uid"] = uids[index - 1]
         part["title"] = f"{title} ({index}/{PARTS})"
         part["links"] = list(data.get("links") or []) + [{
@@ -114,8 +160,26 @@ def split_dashboard(data: dict) -> list:
             "keepTime": True,
             "includeVars": True,
         } for other in range(1, PARTS + 1) if other != index]
-        parts.append(part)
-    return parts
+        return part
+
+    # Scored on the part as written (shared fields, links and separators included),
+    # not on a sum of per-panel sizes, which counts each panel's wrapper and ignores
+    # what a part carries once.
+    measured: dict = {}
+
+    def size(index: int, start: int, end: int) -> int:
+        key = (index, start, end)
+        if key not in measured:
+            measured[key] = compact_size(make_part(index, start, end))
+        return measured[key]
+
+    def largest(cuts: tuple) -> int:
+        bounds = (0,) + cuts + (len(panels),)
+        return max(size(n, bounds[n - 1], bounds[n]) for n in range(1, PARTS + 1))
+
+    best = min(itertools.combinations(candidates, PARTS - 1), key=largest)
+    bounds = (0,) + best + (len(panels),)
+    return [make_part(index, bounds[index - 1], bounds[index]) for index in range(1, PARTS + 1)]
 
 
 def targets() -> dict:
@@ -129,7 +193,7 @@ def targets() -> dict:
         wanted[K8S / "dashboards" / name] = copied(SOURCE / name)
     source = json.loads((SOURCE / SPLIT_DASHBOARD).read_text(encoding="utf-8"))
     for index, part in enumerate(split_dashboard(source), start=1):
-        wanted[K8S / "dashboards" / part_name(index)] = serialise(part)
+        wanted[K8S / "dashboards" / part_name(index)] = serialise_dense(part)
     return wanted
 
 

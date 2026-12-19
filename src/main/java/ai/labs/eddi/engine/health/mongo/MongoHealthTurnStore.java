@@ -772,8 +772,8 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
      * row is still stored), the days a write touched and the days of rows about to
      * be deleted, the self-heal and orphan-sweep window scans, the rows the rollup
      * recomputes a day from, and the outcome evaluation's feed and step ranges (an
-     * empty range deletes the sessions stored for it). The client default
-     * ({@code nearest}) may be a lagging secondary.
+     * empty range deletes the sessions stored for it). Named explicitly whatever
+     * the client default: a lagging secondary must not answer these.
      */
     private MongoCollection<Document> committed() {
         return turns.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY);

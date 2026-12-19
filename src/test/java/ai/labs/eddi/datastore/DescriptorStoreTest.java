@@ -123,7 +123,7 @@ class DescriptorStoreTest {
 
         assertEquals("descriptor-data", store.readDescriptorFromPrimary("res-1", 1));
         assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.readDescriptor("res-1", 1),
-                "the ordinary read still goes to the nearest member");
+                "the ordinary read goes through the default storage, not the primary view");
     }
 
     @Test

@@ -297,7 +297,7 @@ Only the selected pages, never the rest of the file:
 | Model | Sent |
 |---|---|
 | Reads PDFs natively (see [LLM Multimodal Support](#llm-multimodal-support)) | A one-line header naming the file, the unit (if any) and the pages, then a **PDF of only those pages** |
-| Does not, or the PDF of those pages is too large | The same header, then **those pages' text**, capped like any extracted PDF text (`eddi.attachments.extraction.max-chars`) |
+| Does not, or the PDF of those pages is too large | The same header, then **those pages' text**, capped like any extracted PDF text (`eddi.attachments.extraction.max-chars`) and to at most `eddi.attachments.extraction.max-pages` pages; a longer range is cut, and the header names the pages read "of the requested" range |
 | The agent takes images from documents (`documents.images.mode`), or asks for `documents.unitForm: BLOCKS` | **Text and figures in reading order** instead of the text (with `BLOCKS`, instead of the PDF as well) — see [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model) |
 
 ```
@@ -305,12 +305,12 @@ Only the selected pages, never the rest of the file:
 <PDF of pages 12–19>
 ```
 
-- **The pages' PDF is built from the stored file** by copying those pages into a new document; links to other pages are dropped. Everything the pages use (fonts, images) comes along, so in a file whose pages share large resources the PDF of a few pages can be nearly as large as the file. Building stops as soon as the output passes the per-file limit or what is left of the request's attachment budget, whichever is less, and the pages' text is sent instead, with a note in `attachments:errors`.
+- **The pages' PDF is built from the stored file** by copying those pages into a new document; links to other pages and the tagged structure (accessibility tags) are dropped. Copying is checked against the extraction time limit before each page and before the PDF is saved. Everything the pages use (fonts, images) comes along, so in a file whose pages share large resources the PDF of a few pages can be nearly as large as the file. Building stops as soon as the output passes the per-file limit or what is left of the request's attachment budget, whichever is less, and the pages' text is sent instead, with a note in `attachments:errors`.
 - **Limits.** `eddi.attachments.max-forward-bytes` (10 MB) applies to the pages' PDF, not to the file: a 30 MB file can send a 2 MB chapter. `eddi.attachments.max-forward-aggregate-bytes` (20 MB) is charged the pages' PDF; a part that no longer fits what is left of it is sent as text. The text is not charged.
 - **Kept for reuse.** The pages' PDF is stored as a derived file of the PDF (kind `PDF_SLICE`), so the next request for the same pages reuses it. It is a rebuildable cache: it counts toward no quota, and the per-file slice limits below evict the least recently used one. When the store will not keep it, it is sent anyway.
 - **Failures never widen the part.** A part whose pages cannot be read, a range outside the document or a file that cannot be loaded ends in a note naming the part, not in the whole file.
-- **A file withheld on an earlier turn stays withheld.** When an input guardrail refused the turn a file arrived with, naming a part of it later sends nothing.
-- **Known gap: group discussions after a HITL resume.** A resumed group discussion rebuilds its attachments from the store, which holds no part selector. A member whose first turn lands after the resume receives the whole PDF. Do not rely on `pages`, `unit` or `split` in group discussions until this is fixed (WP-3.1).
+- **A file withheld on an earlier turn stays withheld.** When an input guardrail refused the turn a file arrived with, attaching it again later — whole, or naming a part of it — sends nothing, on that turn and on every later one: such a turn does not release the file. Only a turn that accepted the file before the refusal keeps it sendable.
+- **A group discussion resumed after a HITL pause keeps its parts.** The discussion stores the list of its shared files with their parts (`attachmentSelectors` on the group conversation document), and a resumed discussion rebuilds its files from that list: its own uploads and the files and parts passed to it by reference, in their order. A member whose first turn comes after the resume receives the same pages as one before it. A file the discussion can no longer read is left out, never replaced by the whole file. A discussion stored before this release has no list and rebuilds only the files it owns, as whole files.
 - **Only on the turn it arrives.** Like a whole PDF, a part is sent on the turn it is attached and not again on later turns; only images are re-sent on later turns.
 
 An attachment without `pages`, `unit` or `split` is sent exactly as before.
@@ -529,7 +529,7 @@ A PDF larger than `eddi.attachments.max-size-bytes` is never read into memory. I
 
 ## Library documents
 
-The store can move an uploaded file into a user's **personal library** (`IAttachmentStore.promote`). The library tools call it — `saveToLibrary`, with `openLibraryDocument` to open a saved document in a later conversation ([Document Handover → The personal library](document-handover.md#the-personal-library)); the REST surface comes with a later release. The rules are fixed here, in both stores:
+The store can move an uploaded file into a user's **personal library** (`IAttachmentStore.promote`). The library tools call it — `saveToLibrary`, with `openLibraryDocument` to open a saved document in a later conversation ([Document Handover → The personal library](document-handover.md#the-personal-library)); a user saves, lists, removes, restores and downloads library documents over REST ([Document Handover → The library over REST](document-handover.md#the-library-over-rest)). The rules are fixed here, in both stores:
 
 - **The file moves; nothing is copied.** The file and every derived file of it change owner (owner scope `USER`, owner key the user's personal space) in one step. Views stored later belong to the library too.
 - **It leaves its conversation.** The conversation it came from keeps a grant and reads it like any other conversation it was shared with. It cannot delete it (`delete` refuses a library document for every conversation), does not list it among its own files, and deleting the conversation removes only its grant: the document stays in the library.
