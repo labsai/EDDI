@@ -324,7 +324,7 @@ Docs: [`httpcalls.md`](../httpcalls.md#who-may-assemble-around-it),
 ### Scope
 
 - **Prompt lineage.** `main`'s list, through every merge (entries below):
-  [`operator-prompt-lineage.json`](../../ui/manager/src/lib/operator/operator-prompt-lineage.json).
+  `operator-prompt-lineage.json` (since replaced by `prompt-lineage/` fragments).
 - The Platform Operator's prompt was not changed. It can read the docs, and the
   release-time error names the property and the remedy.
 - The opt-out, the startup check, the cascade 403 and the sync comparison were
@@ -469,7 +469,7 @@ nothing was dropped.
 - **Prompt lineage: `main`'s list, with the number moved.**
   `prompt-lineage.test.ts` requires the list to cover the revision a bump
   leaves behind (114), and `main`'s
-  [`operator-prompt-lineage.json`](../../ui/manager/src/lib/operator/operator-prompt-lineage.json)
+  `operator-prompt-lineage.json` (since replaced by `prompt-lineage/` fragments)
   says "through 113". The generator was run on the merged history and its
   output compared with `main`'s list, not committed: it rendered 173 of 175
   commits and 2,745 lines, added no line that `main`'s list lacks, and would
