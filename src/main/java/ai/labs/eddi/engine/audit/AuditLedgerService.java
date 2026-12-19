@@ -467,7 +467,11 @@ public class AuditLedgerService implements UserErasureParticipant {
             t.setDaemon(true);
             return t;
         });
-        flushExecutor.scheduleAtFixedRate(this::flush, flushIntervalSeconds, flushIntervalSeconds, TimeUnit.SECONDS);
+        // Guarded: a ScheduledExecutorService cancels every later run once one throws,
+        // so
+        // a single failure used to end audit writing until restart while the queue
+        // filled and every further entry was dropped (m01-1).
+        flushExecutor.scheduleAtFixedRate(this::flushGuarded, flushIntervalSeconds, flushIntervalSeconds, TimeUnit.SECONDS);
 
         LOGGER.infov("Audit Ledger initialized (flush every {0}s)", flushIntervalSeconds);
     }
@@ -537,7 +541,9 @@ public class AuditLedgerService implements UserErasureParticipant {
             // entries into a queue nothing will ever drain again, losing them with
             // neither a dead-letter record nor a dropped-counter increment.
             shuttingDown = true;
-            flush(); // Final flush
+            // Guarded: a throw here used to skip the executor shutdown and the
+            // dead-letter drain below, losing every queued entry without a record.
+            flushGuarded(); // Final flush
             flushExecutor.shutdown();
             try {
                 if (!flushExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
@@ -552,7 +558,7 @@ public class AuditLedgerService implements UserErasureParticipant {
             // first. On a healthy store this persists it; on a failing one
             // shuttingDown makes flush() dead-letter it directly, and the drain then
             // finds nothing.
-            flush();
+            flushGuarded();
             // Anything submitted during THAT flush has no flush left — the executor
             // is down and the scheduled task will never run again — so the sink is
             // the only thing between it and silent loss.
@@ -1061,6 +1067,19 @@ public class AuditLedgerService implements UserErasureParticipant {
     // synchronized: the scheduled writer thread and the @PreDestroy final flush
     // can otherwise poll interleaved halves of the queue into two batches, and
     // `inFlightBatch` below would only describe one of them.
+    /**
+     * {@link #flush()} for the scheduler: whatever escapes it is logged, never
+     * thrown, because one throw would cancel every later scheduled run.
+     */
+    void flushGuarded() {
+        try {
+            flush();
+        } catch (Throwable t) {
+            LOGGER.errorf(t, "Audit flush failed (a scheduled run retries; at shutdown what is left goes to the dead-letter sink): %s",
+                    t.getMessage());
+        }
+    }
+
     synchronized void flush() {
         // Fresh records first: the held backlog does synchronous sink I/O, so it is
         // offered after this flush's entries, and only the entries held before this
@@ -1093,7 +1112,7 @@ public class AuditLedgerService implements UserErasureParticipant {
                 queueSize.decrementAndGet();
                 // Again at drain time: an entry queued before the erasure and flushed
                 // after the store-side pseudonymisation would otherwise land raw.
-                batch.add(pseudonymiseIfErased(entry, true));
+                batch.add(pseudonymiseOnDrain(entry));
             }
             inFlightBatch = batch;
         } finally {
@@ -1980,6 +1999,40 @@ public class AuditLedgerService implements UserErasureParticipant {
             return entry;
         }
         return rewriteForErasure(entry, key, queued);
+    }
+
+    /**
+     * {@link #pseudonymiseIfErased} for the drain loop of {@link #flush}, where
+     * nothing may be thrown: the entries polled before this one are in neither the
+     * queue nor the store yet, so a throw there lost the whole batch in hand,
+     * unrecorded. Re-signing a redacted entry verifies it first, and that can throw
+     * (a signing agent's key cannot be read). Such an entry lands redacted and
+     * unsealed, with no verdict recorded — what the stored-row sweep does with a
+     * row it cannot verify — and is counted as kept unverified. Never raw: that
+     * would store an erased user's content.
+     * <p>
+     * Only here. A held dead letter that cannot be prepared stays held and is
+     * prepared again on the next flush ({@link #retryPendingDeadLetters}), which
+     * the throwing form is for.
+     */
+    AuditEntry pseudonymiseOnDrain(AuditEntry entry) {
+        try {
+            return pseudonymiseIfErased(entry, true);
+        } catch (RuntimeException e) {
+            if (!erasureApplies(entry)) {
+                // Not a failure of the rewrite: nothing here knows what to store instead.
+                throw e;
+            }
+            String key = erasureKey(entry.userId());
+            AuditEntry rewritten = entry.withUserId(pseudonymForErasure(key));
+            if (!redactContentOnErasure || isComplianceRecord(entry)) {
+                return rewritten;
+            }
+            LOGGER.warnf("Could not verify or re-sign a queued audit entry while redacting it for an erasure; it is stored redacted "
+                    + "and unsealed: %s", e.getMessage());
+            drainCountsFor(key).keptUnverified().incrementAndGet();
+            return rewritten.withPayload(redactionMarker(entry.hmac(), null), null, null, null);
+        }
     }
 
     /**

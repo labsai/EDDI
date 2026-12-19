@@ -108,6 +108,9 @@ public class AuditStore implements IAuditStore {
         // so without this they are full collection scans — and updateMany holds a
         // write lock for the duration.
         collection.createIndex(Indexes.ascending(F_USER_ID));
+        // The erasure sweep's paged read sorts by (timestamp, _id); this serves filter
+        // and sort together.
+        collection.createIndex(Indexes.compoundIndex(Indexes.ascending(F_USER_ID), Indexes.descending(F_TIMESTAMP), Indexes.descending(F_ID)));
         // Per-conversation reads sort by timestamp descending; the compound index
         // serves the filter and the sort together, so large conversations stop
         // hitting MongoDB's in-memory sort limit. It also backs maxSequence.
@@ -209,7 +212,12 @@ public class AuditStore implements IAuditStore {
     @Override
     public List<AuditEntry> getEntriesByUserId(String userId, int skip, int limit) {
         Document filter = new Document(F_USER_ID, userId);
-        return query(filter, skip, limit);
+        // A unique tie-breaker: timestamps are floored to milliseconds, and the erasure
+        // sweep pages through this read. Without one, a page boundary inside a tie
+        // group
+        // could return a row on neither page, and an erased user's row stayed
+        // unredacted. Served by the (userId, timestamp desc, _id desc) index.
+        return query(filter, new Document(F_TIMESTAMP, -1).append(F_ID, -1), skip, limit);
     }
 
     @Override
@@ -282,9 +290,21 @@ public class AuditStore implements IAuditStore {
     }
     // ==================== Private Helpers ====================
 
+    @Override
+    public List<AuditEntry> getEntriesInChainOrder(String conversationId, int skip, int limit) {
+        // Served by the (conversationId, sequence desc) index; _id breaks ties between
+        // rows without a sequence or with a repeated one, so paging reads each row
+        // once.
+        return query(new Document(F_CONVERSATION_ID, conversationId), new Document(F_SEQUENCE, -1).append(F_ID, -1), skip, limit);
+    }
+
     private List<AuditEntry> query(Document filter, int skip, int limit) {
+        return query(filter, new Document(F_TIMESTAMP, -1), skip, limit);
+    }
+
+    private List<AuditEntry> query(Document filter, Document sort, int skip, int limit) {
         List<AuditEntry> result = new ArrayList<>();
-        var iterable = collection.find(filter).sort(new Document(F_TIMESTAMP, -1));
+        var iterable = collection.find(filter).sort(sort);
 
         if (skip > 0)
             iterable.skip(skip);

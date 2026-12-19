@@ -12,7 +12,9 @@ import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
 import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.security.OwnershipValidator;
 import io.quarkus.security.ForbiddenException;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.event.Event;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.ServiceUnavailableException;
@@ -22,6 +24,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
+import java.security.Principal;
+import java.util.Optional;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -29,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -131,6 +136,20 @@ class ResourceSharingServiceTest {
             }
             return null;
         }).when(accessGuard).requireAccess(anyString(), eq(AccessLevel.OWN), anyString());
+        // Sharing writes ask the structural question
+        // (ResourceAccessGuard.mayManageSharing);
+        // the same answers as above: Alice owns what she owns, nothing else.
+        when(accessGuard.mayManageSharing(any())).thenAnswer(i -> {
+            DocumentDescriptor d = i.getArgument(0);
+            return d != null && "alice".equals(d.getOwnerId());
+        });
+        doAnswer(i -> {
+            DocumentDescriptor d = descriptors.get(i.<String>getArgument(0));
+            if (d != null && !"alice".equals(d.getOwnerId())) {
+                throw new ForbiddenException("not owner");
+            }
+            return null;
+        }).when(accessGuard).requireMayManageSharing(anyString(), anyString());
 
         graphResolver = mock(ConfigGraphResolver.class);
         when(graphResolver.referencedResourceIds(AGENT)).thenReturn(Set.of(OWNED_CHILD, BORROWED_CHILD));
@@ -140,6 +159,59 @@ class ResourceSharingServiceTest {
         sharingChanged = event;
         service = new ResourceSharingService(store, accessGuard, graphResolver, mock(UserDirectory.class), null, sharingChanged,
                 ConfigResourceTypes.of("agent", "ai.labs.agent", "ai.labs.workflow"));
+    }
+
+    private ResourceAccessGuard realGuardFor(String principal, WorkspaceSettings settings) {
+        SecurityIdentity identity = mock(SecurityIdentity.class);
+        when(identity.isAnonymous()).thenReturn(false);
+        Principal named = mock(Principal.class);
+        when(named.getName()).thenReturn(principal);
+        when(identity.getPrincipal()).thenReturn(named);
+        return new ResourceAccessGuard(identity, new OwnershipValidator(settings.isStampingOwnership()), new SpaceContext(identity, settings),
+                settings, store);
+    }
+
+    private ResourceSharingService serviceWith(ResourceAccessGuard guard) {
+        return new ResourceSharingService(store, guard, graphResolver, mock(UserDirectory.class), null, sharingChanged,
+                ConfigResourceTypes.of("agent", "ai.labs.agent", "ai.labs.workflow"));
+    }
+
+    /**
+     * With the guard mocked, its ownership stubs answer alike for
+     * {@code requireAccess(OWN)} and {@code requireMayManageSharing}, so the tests
+     * below cannot tell which of the two the service asks. A real guard with
+     * enforcement off can: there every caller holds {@code OWN} on everything, and
+     * only the structural question still says no.
+     */
+    @Test
+    @DisplayName("with a real guard and enforcement off, sharing stays the owner's while OWN is everyone's")
+    void enforcementOff_sharingStaysTheOwners() throws Exception {
+        var settings = new WorkspaceSettings(false, true, "groups", WorkspaceSettings.LEGACY_SHARED, Optional.empty());
+        settings.validate();
+
+        // Mallory holds OWN on Alice's agent, as everyone does while not enforced...
+        ResourceAccessGuard mallory = realGuardFor("mallory", settings);
+        assertDoesNotThrow(() -> mallory.requireAccess(AGENT, AccessLevel.OWN, "agent"));
+        assertTrue(mallory.canAccess(descriptors.get(AGENT), AccessLevel.OWN));
+        // ...and still cannot change who may reach it.
+        ResourceSharingService asMallory = serviceWith(mallory);
+        assertThrows(ForbiddenException.class, () -> asMallory.share(AGENT, Subjects.user("mallory"), AccessLevel.OWN, false));
+        assertThrows(ForbiddenException.class, () -> asMallory.revoke(AGENT, Subjects.user("carol"), false));
+        assertThrows(ForbiddenException.class, () -> asMallory.setVisibility(AGENT, ResourceVisibility.published, false));
+        assertNull(grantFor(descriptors.get(AGENT), Subjects.user("mallory")));
+        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
+
+        // Alice owns the agent. She holds OWN on Bob's resource too, like everyone, but
+        // her cascade leaves it as it was.
+        ResourceAccessGuard alice = realGuardFor("alice", settings);
+        assertTrue(alice.canAccess(descriptors.get(BORROWED_CHILD), AccessLevel.OWN));
+        var result = serviceWith(alice).share(AGENT, Subjects.user("carol"), AccessLevel.VIEW, true);
+
+        assertTrue(result.updatedIds().contains(AGENT), "the owner may share her own");
+        assertTrue(result.updatedIds().contains(OWNED_CHILD));
+        assertTrue(result.skippedIds().contains(BORROWED_CHILD), "another owner's cascade target is skipped");
+        assertNull(grantFor(descriptors.get(BORROWED_CHILD), Subjects.user("carol")));
+        assertEquals(AccessLevel.VIEW, grantFor(descriptors.get(AGENT), Subjects.user("carol")));
     }
 
     @Test

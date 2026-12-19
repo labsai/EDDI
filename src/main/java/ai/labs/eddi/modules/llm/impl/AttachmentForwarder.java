@@ -32,6 +32,7 @@ import ai.labs.eddi.modules.ingestion.extract.PdfSliceBuilder.SliceTooLargeExcep
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.EmbeddedFileInfo;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.llm.capability.ModelCapabilityService;
 import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
@@ -314,8 +315,11 @@ public class AttachmentForwarder {
                 ? AttachmentContextExtractor.withheldFiles(memory, attachmentStore)
                 : new AttachmentContextExtractor.WithheldFiles(Set.of(), false));
         BlocksRequest blocks = new BlocksRequest(documents, new ForwardBudget(maxForwardBytes, maxAggregateBytes, aggregate,
-                documentSettings != null ? documentSettings.maxImagesPerRequest(provider).orElse(0) : 0, maxImagesPerUnit(documents)),
-                capabilityService.supportsVision(provider, model, visionOverride), record);
+                documentSettings != null ? documentSettings.maxImagesPerRequest(provider).orElse(0) : 0, maxImagesPerUnit(documents),
+                maxAudioPerUnit(documents)).withAudioTokenCap(audioTokenCap(documents), audioTokensPerSecond(),
+                        documents != null && documents.audio() != null ? documents.audio().maxDurationSeconds() : 0),
+                capabilityService.supportsVision(provider, model, visionOverride),
+                capabilityService.supportsAudio(provider, model, audioOverride), record);
 
         for (Attachment att : attachments) {
             List<Content> produced = process(att, memory.getConversationId(), provider, model, aggregate, extracts, errors,
@@ -532,7 +536,8 @@ public class AttachmentForwarder {
         }
         if (isPdf && DocumentForwardPlanner.isPart(selector)) {
             var capabilities = new DocumentForwardPlanner.Capabilities(
-                    capabilityService.supportsDocuments(provider, model, documentsOverride), blocks != null && blocks.vision());
+                    capabilityService.supportsDocuments(provider, model, documentsOverride), blocks != null && blocks.vision(),
+                    blocks != null && blocks.audio());
             return processPart(att, selector, name, conversationId, capabilities, aggregate, extracts, errors, withheld,
                     documents, blocks);
         }
@@ -540,7 +545,7 @@ public class AttachmentForwarder {
             // Decided before the bytes are charged: a file that expands is never sent
             // whole, so only what goes into the message counts against the budget.
             var capabilities = new DocumentForwardPlanner.Capabilities(
-                    capabilityService.supportsDocuments(provider, model, documentsOverride), blocks.vision());
+                    capabilityService.supportsDocuments(provider, model, documentsOverride), blocks.vision(), blocks.audio());
             List<Content> expanded = processExpandable(att, selector, name, conversationId, capabilities, aggregate, extracts, errors,
                     withheld, blocks);
             if (expanded != null) {
@@ -693,7 +698,7 @@ public class AttachmentForwarder {
      * file of the request through the running byte total), whether the model sees
      * images, and whether this pass records errors and meters.
      */
-    private record BlocksRequest(EffectiveDocumentsConfig documents, ForwardBudget budget, boolean vision, boolean record) {
+    private record BlocksRequest(EffectiveDocumentsConfig documents, ForwardBudget budget, boolean vision, boolean audio, boolean record) {
     }
 
     /**
@@ -705,6 +710,30 @@ public class AttachmentForwarder {
                 && att.getContentSource() == Attachment.ContentSource.STORED && att.getStorageRef() != null
                 && att.getMimeType() != null && att.getMimeType().toLowerCase(Locale.ROOT).startsWith("application/pdf")
                 && !DocumentForwardPlanner.isPart(AttachmentSelector.fromAttachment(att));
+    }
+
+    /**
+     * Whether embedded audio reaches this model: the task takes it and the model
+     * hears it. Only then are a document's files listed before it is expanded.
+     */
+    private static boolean hearsAudio(DocumentForwardPlanner.Capabilities capabilities, EffectiveDocumentsConfig documents) {
+        return capabilities != null && capabilities.audio() && DocumentForwardPlanner.withAudio(documents);
+    }
+
+    /** {@code split.maxUnitTokens} when the task takes audio, else 0 (no cap). */
+    private static long audioTokenCap(EffectiveDocumentsConfig documents) {
+        return DocumentForwardPlanner.withAudio(documents) && documents.split() != null ? Math.max(0, documents.split().maxUnitTokens()) : 0;
+    }
+
+    private int audioTokensPerSecond() {
+        return documentSettings != null
+                ? documentSettings.estimateTokensPerAudioSecond()
+                : DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND;
+    }
+
+    /** The task's {@code audio.maxPerUnit} when it takes audio, else 0. */
+    private static int maxAudioPerUnit(EffectiveDocumentsConfig documents) {
+        return DocumentForwardPlanner.withAudio(documents) ? Math.max(0, documents.audio().maxPerUnit()) : 0;
     }
 
     /** The task's {@code images.maxPerUnit} when it takes images, else 0. */
@@ -769,7 +798,7 @@ public class AttachmentForwarder {
         SplitConfig split = DocumentStructureService.splitConfig(documents.split());
         DocumentManifest manifest;
         try {
-            manifest = documentStructureService.manifest(ref, conversationId, split);
+            manifest = documentStructureService.manifest(ref, conversationId, split, hearsAudio(capabilities, documents));
         } catch (RuntimeException e) {
             LOGGER.debugf("A PDF could not be expanded for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
@@ -783,8 +812,20 @@ public class AttachmentForwarder {
         // Never more text than the whole file's text form would have sent, and at
         // least one unit's worth.
         long tokenBudget = Math.max(maxChars / 4L, maxUnitTokens);
+        // Audio the model hears counts at its estimated tokens per second; a file whose
+        // duration is unknown counts as long as the task lets one be.
+        int tokensPerAudioSecond = hearsAudio(capabilities, documents)
+                ? (documentSettings != null
+                        ? documentSettings.estimateTokensPerAudioSecond()
+                        : DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND)
+                : 0;
+        List<EmbeddedFileInfo> files = manifest.embeddedFiles();
+        double unknownSeconds = Math.max(0, documents.audio().maxDurationSeconds());
         DocumentForwardPlanner.Expansion expansion = DocumentForwardPlanner.expansion(manifest.units(), tokenBudget, tokensPerImage,
-                maxUnitTokens);
+                maxUnitTokens, unit -> tokensPerAudioSecond == 0
+                        ? 0L
+                        : Math.round(DocumentStructureService.audioSecondsIn(files, unit.firstPage(), unit.lastPage(), unknownSeconds)
+                                * tokensPerAudioSecond));
 
         List<Content> contents = new ArrayList<>();
         List<DocumentUnit> remaining = new ArrayList<>(expansion.remaining());
@@ -860,6 +901,7 @@ public class AttachmentForwarder {
         }
         EffectiveDocumentsConfig documents = blocks.documents();
         EffectiveDocumentsConfig.Images images = DocumentForwardPlanner.withImages(documents) ? documents.images() : null;
+        EffectiveDocumentsConfig.Audio audio = DocumentForwardPlanner.withAudio(documents) ? documents.audio() : null;
         EffectiveDocumentsConfig.Tables tables = null;
         if (images != null && capabilities.vision()) {
             tables = documents.tables();
@@ -872,7 +914,7 @@ public class AttachmentForwarder {
         UnitBlocks read;
         try {
             read = documentStructureService.blocks(selector, conversationId,
-                    documents != null ? DocumentStructureService.splitConfig(documents.split()) : null, images, tables,
+                    documents != null ? DocumentStructureService.splitConfig(documents.split()) : null, images, audio, tables,
                     ExtractionLimits.defaults().withMaxCharacters(Math.max(1, maxChars)));
         } catch (RuntimeException e) {
             LOGGER.debugf("A PDF part could not be read as blocks for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
@@ -882,7 +924,7 @@ public class AttachmentForwarder {
         errors.addAll(read.errors());
         var assembler = new DocumentContentAssembler(blocks.record() ? meterRegistry : null);
         List<Content> produced = assembler.assemble(read.blocks(), new UnitHeader(name, selector.unit(), range.from(), range.to(), reason),
-                capabilities, blocks.budget(), imageId -> loadImage(read, imageId, conversationId));
+                capabilities, blocks.budget(), id -> loadImage(read, id, conversationId));
         StringBuilder text = new StringBuilder();
         for (Content content : produced) {
             if (content instanceof TextContent t) {
@@ -901,7 +943,7 @@ public class AttachmentForwarder {
      * not there.
      */
     private LoadedImage loadImage(UnitBlocks read, String imageId, String conversationId) {
-        String imageRef = read.imageRefs().get(imageId);
+        String imageRef = read.imageRefs().containsKey(imageId) ? read.imageRefs().get(imageId) : read.audioRefs().get(imageId);
         if (imageRef == null) {
             return null;
         }

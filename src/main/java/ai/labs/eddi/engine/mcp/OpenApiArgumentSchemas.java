@@ -49,7 +49,15 @@ final class OpenApiArgumentSchemas {
      * string, as every parameter was before typed schemas.
      */
     static Map<String, Object> parameterSchema(Schema<?> schema, OpenAPI openAPI) {
-        Map<String, Object> converted = convert(schema, openAPI, new HashSet<>(), 0);
+        return parameterSchema(schema, openAPI, new SpecBudget());
+    }
+
+    /**
+     * {@link #parameterSchema(Schema, OpenAPI)} drawing on the node budget of the
+     * whole spec.
+     */
+    static Map<String, Object> parameterSchema(Schema<?> schema, OpenAPI openAPI, SpecBudget specBudget) {
+        Map<String, Object> converted = convert(schema, openAPI, new HashSet<>(), 0, new Budget(specBudget));
         Object type = converted.get("type");
         if (type instanceof String name && SCALAR_TYPES.contains(name)) {
             return converted;
@@ -61,7 +69,15 @@ final class OpenApiArgumentSchemas {
 
     /** A JSON request body, fully resolved. */
     static Map<String, Object> bodySchema(Schema<?> schema, OpenAPI openAPI) {
-        return convert(schema, openAPI, new HashSet<>(), 0);
+        return bodySchema(schema, openAPI, new SpecBudget());
+    }
+
+    /**
+     * {@link #bodySchema(Schema, OpenAPI)} drawing on the node budget of the whole
+     * spec.
+     */
+    static Map<String, Object> bodySchema(Schema<?> schema, OpenAPI openAPI, SpecBudget specBudget) {
+        return convert(schema, openAPI, new HashSet<>(), 0, new Budget(specBudget));
     }
 
     /**
@@ -76,8 +92,111 @@ final class OpenApiArgumentSchemas {
      *            detection
      */
     static Map<String, Object> convert(Schema<?> schema, OpenAPI openAPI, Set<String> resolving, int depth) {
+        return convert(schema, openAPI, resolving, depth, new Budget(new SpecBudget()));
+    }
+
+    /**
+     * How many schema nodes one conversion may produce. Generous for any real API —
+     * a large request body is a few hundred — and the bound that matters for a
+     * hostile one: a component referenced from many places is expanded again at
+     * every place, so a few-KB spec whose components each refer to the next one
+     * several times grew as fan-out^depth and exhausted CPU and heap (o25-1).
+     * {@link #MAX_DEPTH} bounds only one path.
+     */
+    static final int MAX_NODES = 10_000;
+
+    /**
+     * How many schema nodes all conversions of one spec may produce together.
+     * {@link #MAX_NODES} bounds one parameter or body, but a spec is converted once
+     * per parameter and per body of every operation, so a 16 MB spec of operations
+     * that each point their body at the same heavy component still multiplied
+     * {@link #MAX_NODES} by the operation count (o25~2-1). Real APIs stay far below
+     * this — a thousand operations of a few dozen nodes each — and every node is
+     * stored in the httpcalls config, so it also keeps that document small.
+     */
+    static final int MAX_SPEC_NODES = 100_000;
+
+    /**
+     * How many characters of text — descriptions, property names, enum values — all
+     * conversions of one spec may copy. The node budget bounds how many maps are
+     * built, not how much text they carry, and a component's description or long
+     * property names are copied again wherever the component is expanded.
+     */
+    static final int MAX_SPEC_TEXT_CHARS = 2_000_000;
+
+    /**
+     * The node and text count of one spec's conversions, shared by every parameter
+     * and body of every operation. Create one per spec.
+     */
+    static final class SpecBudget {
+        private int remaining = MAX_SPEC_NODES;
+        private int remainingText = MAX_SPEC_TEXT_CHARS;
+        private boolean exhausted;
+
+        /** True once a conversion was cut short because the spec's budget ran out. */
+        boolean exhausted() {
+            return exhausted;
+        }
+    }
+
+    /**
+     * The node count of one conversion, shared by every branch of it, and drawing
+     * on its spec's budget too.
+     */
+    static final class Budget {
+        private final SpecBudget spec;
+        private int remaining = MAX_NODES;
+
+        Budget(SpecBudget spec) {
+            this.spec = spec;
+        }
+
+        /**
+         * Takes one node; false once the conversion has produced {@link #MAX_NODES}, or
+         * the spec {@link #MAX_SPEC_NODES}.
+         */
+        boolean take() {
+            if (spec.remaining <= 0) {
+                spec.exhausted = true;
+                return false;
+            }
+            if (remaining <= 0) {
+                return false;
+            }
+            remaining--;
+            spec.remaining--;
+            return true;
+        }
+
+        /**
+         * Takes {@code chars} characters of text; false, taking none, past the spec's
+         * text budget (a shorter text may still fit).
+         */
+        boolean takeText(int chars) {
+            if (chars > spec.remainingText) {
+                spec.exhausted = true;
+                return false;
+            }
+            spec.remainingText -= chars;
+            return true;
+        }
+
+        /**
+         * Whether a node or text could no longer be taken — the moment an object stops
+         * adding properties (see {@code putObjectShape}).
+         */
+        boolean spent() {
+            return remaining <= 0 || spec.remaining <= 0 || spec.remainingText <= 0;
+        }
+    }
+
+    private static Map<String, Object> convert(Schema<?> schema, OpenAPI openAPI, Set<String> resolving, int depth, Budget budget) {
         Map<String, Object> out = new LinkedHashMap<>();
-        if (schema == null || depth > MAX_DEPTH) {
+        // Past the budget a node is untyped, which accepts any value — the same answer
+        // this conversion already gives for what it cannot read, so the tool still
+        // works and only the argument check gets looser. The node is taken before the
+        // depth test, so a node too deep to convert still counts (A-d5).
+        if (schema == null || !budget.take() || depth > MAX_DEPTH) {
             return out;
         }
         String ref = schema.get$ref();
@@ -93,36 +212,44 @@ final class OpenApiArgumentSchemas {
                 return out;
             }
             try {
-                return convert(target, openAPI, resolving, depth + 1);
+                return convert(target, openAPI, resolving, depth + 1, budget);
             } finally {
                 resolving.remove(name);
             }
         }
         if (schema.getAllOf() != null && !schema.getAllOf().isEmpty()) {
-            return mergeAllOf(schema, openAPI, resolving, depth);
+            return mergeAllOf(schema, openAPI, resolving, depth, budget);
         }
         if (notEmpty(schema.getAnyOf()) || notEmpty(schema.getOneOf())) {
-            putDescription(out, schema);
+            putDescription(out, schema, budget);
             return out;
         }
         String type = typeOf(schema);
         if (type == null) {
-            putDescription(out, schema);
+            putDescription(out, schema, budget);
             return out;
         }
         out.put("type", type);
-        putDescription(out, schema);
+        putDescription(out, schema, budget);
         if (Boolean.TRUE.equals(schema.getNullable()) || (schema.getTypes() != null && schema.getTypes().contains("null"))) {
             out.put("nullable", true);
         }
         if (notEmpty(schema.getEnum())) {
             List<Object> values = new ArrayList<>();
+            boolean complete = true;
             for (Object value : schema.getEnum()) {
                 if (value != null) {
+                    // An enum is copied wherever its schema is expanded, so its values
+                    // count against the spec's text budget too.
+                    if (!budget.takeText(String.valueOf(value).length() + 1)) {
+                        complete = false;
+                        break;
+                    }
                     values.add(plain(value));
                 }
             }
-            if (!values.isEmpty()) {
+            // A partial enum would refuse the values left out; none accepts any value.
+            if (complete && !values.isEmpty()) {
                 out.put("enum", values);
             }
         }
@@ -140,9 +267,9 @@ final class OpenApiArgumentSchemas {
         putInt(out, "minItems", schema.getMinItems());
         putInt(out, "maxItems", schema.getMaxItems());
         if ("array".equals(type)) {
-            out.put("items", convert(schema.getItems(), openAPI, resolving, depth + 1));
+            out.put("items", convert(schema.getItems(), openAPI, resolving, depth + 1, budget));
         } else if ("object".equals(type)) {
-            putObjectShape(out, schema, openAPI, resolving, depth);
+            putObjectShape(out, schema, openAPI, resolving, depth, budget);
         }
         return out;
     }
@@ -156,10 +283,12 @@ final class OpenApiArgumentSchemas {
      * ({@code additionalProperties:
      * false}), the one way the contract can keep it from being sent.
      */
-    private static void putObjectShape(Map<String, Object> out, Schema<?> schema, OpenAPI openAPI, Set<String> resolving, int depth) {
+    private static void putObjectShape(Map<String, Object> out, Schema<?> schema, OpenAPI openAPI, Set<String> resolving, int depth,
+                                       Budget budget) {
         @SuppressWarnings("rawtypes")
         Map<String, Schema> properties = schema.getProperties();
         boolean forbidden = false;
+        boolean truncated = false;
         if (properties != null && !properties.isEmpty()) {
             Map<String, Object> converted = new LinkedHashMap<>();
             for (var entry : properties.entrySet()) {
@@ -174,7 +303,19 @@ final class OpenApiArgumentSchemas {
                     forbidden = true;
                     continue;
                 }
-                converted.put(entry.getKey(), convert(entry.getValue(), openAPI, resolving, depth + 1));
+                if (truncated) {
+                    // Nothing more is converted; the loop goes on only to find a forbidden
+                    // property, which closes the contract whether or not it was cut short.
+                    continue;
+                }
+                // Once the budget is spent, stop converting rather than storing an empty
+                // node for every remaining property: that kept a wide object, expanded
+                // wherever it was referenced, growing past every stated bound (A-d5).
+                if (budget.spent() || !budget.takeText(entry.getKey() == null ? 0 : entry.getKey().length())) {
+                    truncated = true;
+                    continue;
+                }
+                converted.put(entry.getKey(), convert(entry.getValue(), openAPI, resolving, depth + 1, budget));
             }
             Object additional = schema.getAdditionalProperties();
             if (forbidden && schema.getRequired() != null) {
@@ -185,14 +326,22 @@ final class OpenApiArgumentSchemas {
                     if (name == null || converted.containsKey(name) || properties.containsKey(name)) {
                         continue;
                     }
+                    // Each declared key is a node and a name like any other property, so it
+                    // draws on the same budget: a long required list is copied wherever its
+                    // object is expanded. Past the budget the key is left out of the closed
+                    // contract, as every property past it is.
                     if (additional instanceof Schema<?> additionalSchema && additionalSchema.getBooleanSchemaValue() == null
                             && !isFalseSchema(additionalSchema)) {
                         // ({"not": {}} is the 3.0 way to say false: converted, it would be an
                         // untyped schema that accepts any value.)
-                        converted.put(name, convert(additionalSchema, openAPI, resolving, depth + 1));
+                        if (!budget.spent() && budget.takeText(name.length())) {
+                            converted.put(name, convert(additionalSchema, openAPI, resolving, depth + 1, budget));
+                        }
                     } else if (additional == null || Boolean.TRUE.equals(additional)
                             || additional instanceof Schema<?> booleanSchema && Boolean.TRUE.equals(booleanSchema.getBooleanSchemaValue())) {
-                        converted.put(name, new LinkedHashMap<>());
+                        if (budget.takeText(name.length()) && budget.take()) {
+                            converted.put(name, new LinkedHashMap<>());
+                        }
                     }
                     // additionalProperties false: the key was never sendable; left out.
                 }
@@ -207,7 +356,13 @@ final class OpenApiArgumentSchemas {
         }
         Object additional = schema.getAdditionalProperties();
         if (forbidden) {
+            // Also when the object was cut short: closing is the direction in which the
+            // tool can only send less than the spec permits.
             out.put("additionalProperties", false);
+        } else if (truncated) {
+            // The properties not converted are accepted with any value, as an untyped
+            // node would be; one the spec requires is no longer required.
+            out.put("additionalProperties", true);
         } else if (additional instanceof Boolean allowed) {
             out.put("additionalProperties", allowed);
         } else if (additional instanceof Schema<?> additionalSchema) {
@@ -282,7 +437,7 @@ final class OpenApiArgumentSchemas {
      * untyped.
      */
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> mergeAllOf(Schema<?> schema, OpenAPI openAPI, Set<String> resolving, int depth) {
+    private static Map<String, Object> mergeAllOf(Schema<?> schema, OpenAPI openAPI, Set<String> resolving, int depth, Budget budget) {
         Map<String, Object> properties = new LinkedHashMap<>();
         // A set: membership is checked for every name added, and both lists are the
         // spec author's to make long.
@@ -307,10 +462,10 @@ final class OpenApiArgumentSchemas {
             parts.add(own);
         }
         for (Schema<?> part : parts) {
-            Map<String, Object> converted = convert(part, openAPI, resolving, depth + 1);
+            Map<String, Object> converted = convert(part, openAPI, resolving, depth + 1, budget);
             if (!"object".equals(converted.get("type"))) {
                 Map<String, Object> untyped = new LinkedHashMap<>();
-                putDescription(untyped, schema);
+                putDescription(untyped, schema, budget);
                 return untyped;
             }
             if (converted.get("properties") instanceof Map<?, ?> partProperties) {
@@ -336,7 +491,7 @@ final class OpenApiArgumentSchemas {
             Set<String> unsatisfiable = new HashSet<>();
             List<TypedAdditional> typedAdditional = new ArrayList<>();
             undeclaredRequired(schema, openAPI, resolving, depth,
-                    new UndeclaredWalk(new HashSet<>(), declared, undeclared, unsatisfiable, typedAdditional), 0);
+                    new UndeclaredWalk(new HashSet<>(), declared, undeclared, unsatisfiable, typedAdditional), 0, budget);
             // Second phase: every part's typed additionalProperties governs a name that
             // part does not declare, whether or not that part requires it - JSON Schema
             // applies all of them. Intersected after the walk, so part order is moot.
@@ -347,7 +502,15 @@ final class OpenApiArgumentSchemas {
                         break;
                     }
                     if (!part.declared().contains(entry.getKey())) {
-                        governing = intersect(governing, part.schema());
+                        // The part's schema was converted, and counted, once; here it is
+                        // placed under one more name. Counted again as what it serializes
+                        // to, or a long required list would multiply it past the budget -
+                        // unless the name's own schema already equals it, when the merge
+                        // keeps the name's own nodes and places nothing of the part's. A
+                        // name the budget no longer covers stays out of the closed contract.
+                        governing = governing.equals(part.schema()) || charge(part.schema(), budget)
+                                ? intersect(governing, part.schema())
+                                : null;
                     }
                 }
                 if (governing == null) {
@@ -378,7 +541,7 @@ final class OpenApiArgumentSchemas {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("type", "object");
-        putDescription(out, schema);
+        putDescription(out, schema, budget);
         out.put("properties", properties);
         if (!required.isEmpty()) {
             out.put("required", new ArrayList<>(required));
@@ -417,8 +580,8 @@ final class OpenApiArgumentSchemas {
      * is false never allows such a name, so it is not collected; a schema-valued
      * one governs it; none or true leaves it untyped.
      */
-    private static void undeclaredRequired(Schema<?> part, OpenAPI openAPI, Set<String> resolving, int depth, UndeclaredWalk walk,
-                                           int hops) {
+    private static void undeclaredRequired(Schema<?> part, OpenAPI openAPI, Set<String> resolving, int depth, UndeclaredWalk walk, int hops,
+                                           Budget budget) {
         if (part == null || hops > MAX_DEPTH) {
             return;
         }
@@ -428,7 +591,7 @@ final class OpenApiArgumentSchemas {
                     && openAPI.getComponents().getSchemas() != null) {
                 String name = ref.substring(SCHEMA_REF_PREFIX.length());
                 if (walk.visited().add(name)) {
-                    undeclaredRequired(openAPI.getComponents().getSchemas().get(name), openAPI, resolving, depth, walk, hops + 1);
+                    undeclaredRequired(openAPI.getComponents().getSchemas().get(name), openAPI, resolving, depth, walk, hops + 1, budget);
                 }
             }
             return;
@@ -437,7 +600,8 @@ final class OpenApiArgumentSchemas {
         Map<String, Schema> properties = part.getProperties() == null ? Map.of() : part.getProperties();
         walk.declared().addAll(properties.keySet());
         if (part.getAdditionalProperties() instanceof Schema<?> typed && typed.getBooleanSchemaValue() == null && !isFalseSchema(typed)) {
-            walk.typedAdditional().add(new TypedAdditional(Set.copyOf(properties.keySet()), convert(typed, openAPI, resolving, depth + 1)));
+            walk.typedAdditional()
+                    .add(new TypedAdditional(Set.copyOf(properties.keySet()), convert(typed, openAPI, resolving, depth + 1, budget)));
         }
         if (part.getRequired() != null) {
             Object additional = part.getAdditionalProperties();
@@ -447,10 +611,16 @@ final class OpenApiArgumentSchemas {
                 if (name == null || closed || properties.containsKey(name)) {
                     continue;
                 }
-                Map<String, Object> governing = additional instanceof Schema<?> additionalSchema
-                        && additionalSchema.getBooleanSchemaValue() == null
-                                ? convert(additionalSchema, openAPI, resolving, depth + 1)
-                                : new LinkedHashMap<>();
+                // A synthesized key is a name and a node like any declared property, and
+                // draws on the same budget; past it the key is not collected, and stays
+                // out of the closed contract.
+                boolean typed = additional instanceof Schema<?> additionalSchema && additionalSchema.getBooleanSchemaValue() == null;
+                if (budget.spent() || !budget.takeText(name.length()) || !typed && !budget.take()) {
+                    continue;
+                }
+                Map<String, Object> governing = typed
+                        ? convert((Schema<?>) additional, openAPI, resolving, depth + 1, budget)
+                        : new LinkedHashMap<>();
                 // Every part that requires the name governs it: JSON Schema applies all of
                 // their additionalProperties schemas, so the synthesized one is their
                 // intersection - not whichever part was walked first.
@@ -465,7 +635,7 @@ final class OpenApiArgumentSchemas {
         }
         if (part.getAllOf() != null) {
             for (Schema<?> nested : part.getAllOf()) {
-                undeclaredRequired(nested, openAPI, resolving, depth, walk, hops + 1);
+                undeclaredRequired(nested, openAPI, resolving, depth, walk, hops + 1, budget);
             }
         }
     }
@@ -647,6 +817,45 @@ final class OpenApiArgumentSchemas {
     }
 
     /**
+     * Takes from the budget what an already converted schema serializes to: a node
+     * for the schema and for each one below it, and the text of its property names,
+     * description and enum values. For a schema that is placed again rather than
+     * converted again. False, having stopped at once, when the budget does not
+     * cover it.
+     */
+    private static boolean charge(Map<?, ?> schema, Budget budget) {
+        if (!budget.take()) {
+            return false;
+        }
+        for (Map.Entry<?, ?> entry : schema.entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof Map<?, ?> nested) {
+                if ("properties".equals(entry.getKey())) {
+                    for (Map.Entry<?, ?> property : nested.entrySet()) {
+                        if (!budget.takeText(String.valueOf(property.getKey()).length())
+                                || property.getValue() instanceof Map<?, ?> propertySchema && !charge(propertySchema, budget)) {
+                            return false;
+                        }
+                    }
+                } else if (!charge(nested, budget)) {
+                    return false;
+                }
+            } else if (value instanceof String text) {
+                if (!budget.takeText(text.length())) {
+                    return false;
+                }
+            } else if (value instanceof List<?> list) {
+                for (Object element : list) {
+                    if (!budget.takeText(String.valueOf(element).length() + 1)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
      * The declared type, OpenAPI 3.0 or 3.1 style, or the one implied by the shape.
      */
     static String typeOf(Schema<?> schema) {
@@ -671,10 +880,16 @@ final class OpenApiArgumentSchemas {
         return null;
     }
 
-    /** Copies a non-blank description, trimmed. */
-    private static void putDescription(Map<String, Object> out, Schema<?> schema) {
+    /**
+     * Copies a non-blank description, trimmed, while the spec's text budget lasts:
+     * a component's description is copied wherever the component is expanded.
+     */
+    private static void putDescription(Map<String, Object> out, Schema<?> schema, Budget budget) {
         if (schema.getDescription() != null && !schema.getDescription().isBlank()) {
-            out.put("description", schema.getDescription().trim());
+            String description = schema.getDescription().trim();
+            if (budget.takeText(description.length())) {
+                out.put("description", description);
+            }
         }
     }
 

@@ -312,6 +312,10 @@ public class GroupTieBreakPauses {
         final String question = gc.getResumeQuestion() != null ? gc.getResumeQuestion() : gc.getOriginalQuestion();
         Runnable resumeWork = () -> {
             try {
+                // The moderator's turn below runs before executeDiscussion: it executes
+                // the configuration read for this resolution, which is what the
+                // caller-token release decision has to judge.
+                gc.setGoverningConfig(config);
                 if (moderatorContext != null) {
                     decideByModerator(gc, config, phase, phaseIdx, pending, listener);
                 } else {

@@ -35,6 +35,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -250,6 +251,60 @@ class RagSourceScopeChangeCleanupTest {
             assertTrue(driveSource(drive -> drive.setFolderIds(List.of())).sameScopeAs(
                     driveSource(drive -> drive.setFolderIds(List.of("0AbCdEfGhIjKlMnOp")))),
                     "no folders and the drive's own id are the same root");
+        }
+
+        private IngestionSource sharePoint(Consumer<IngestionSource.Microsoft365FilesSource> change) {
+            var library = new IngestionSource.Microsoft365FilesSource();
+            library.setConnection("graph-app");
+            library.setSite("contoso.sharepoint.com:/sites/HR");
+            change.accept(library);
+            var source = new IngestionSource();
+            source.setId(SOURCE_ID);
+            source.setName("policies");
+            source.setType(IngestionSource.TYPE_MICROSOFT_365_FILES);
+            source.setMicrosoft365Files(library);
+            return source;
+        }
+
+        @Test
+        @DisplayName("a SharePoint source's connection, site, library and drive id are scope; its limits are not")
+        void sharePointScopeFields() {
+            IngestionSource base = sharePoint(library -> {
+            });
+            assertTrue(base.sameScopeAs(sharePoint(library -> {
+            })));
+            assertFalse(base.sameScopeAs(sharePoint(library -> library.setConnection("other-app"))));
+            assertFalse(base.sameScopeAs(sharePoint(library -> library.setSite("contoso.sharepoint.com:/sites/Legal"))));
+            assertFalse(base.sameScopeAs(sharePoint(library -> library.setDriveName("Policies"))));
+            assertFalse(base.sameScopeAs(sharePoint(library -> {
+                library.setSite(null);
+                library.setDriveId("b!AbCdEf");
+            })));
+            IngestionSource byDriveId = sharePoint(library -> {
+                library.setSite(null);
+                library.setDriveId("b!AbCdEf");
+            });
+            assertFalse(byDriveId.sameScopeAs(sharePoint(library -> {
+                library.setSite(null);
+                library.setDriveId("b!ZyXwVu");
+            })), "another drive id is another library");
+            assertTrue(base.sameScopeAs(sharePoint(library -> library.setSite("Contoso.SharePoint.com:/sites//hr/"))),
+                    "the site is read ignoring case and empty path segments, as the connector addresses it");
+            assertTrue(base.sameScopeAs(sharePoint(library -> library.setDriveName(" documents "))),
+                    "blank means Documents, and the library is looked up ignoring case");
+            assertTrue(base.sameScopeAs(sharePoint(library -> library.setMaxFiles(10))));
+            assertTrue(base.sameScopeAs(sharePoint(library -> library.setMaxFileBytes(1024L))));
+            assertFalse(base.sameScopeAs(oldScope()));
+        }
+
+        @Test
+        @DisplayName("the per-file size cap is read from the block of the source's own type")
+        void maxFileBytesOfTheOwnType() {
+            assertEquals(1024L, sharePoint(library -> library.setMaxFileBytes(1024L)).maxFileBytesOrNull());
+            assertEquals(2048L, driveSource(drive -> drive.setMaxFileBytes(2048L)).maxFileBytesOrNull());
+            IngestionSource switched = sharePoint(library -> library.setMaxFileBytes(1024L));
+            switched.setType(IngestionSource.TYPE_UPLOAD);
+            assertNull(switched.maxFileBytesOrNull(), "a leftover block is not read");
         }
 
         @Test

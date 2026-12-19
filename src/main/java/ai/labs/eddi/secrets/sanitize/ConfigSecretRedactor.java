@@ -552,6 +552,27 @@ public final class ConfigSecretRedactor {
     }
 
     /**
+     * Header names that end in "key" without carrying a credential: their values
+     * are kept visible on the runtime path, where an approver may need to see them.
+     */
+    private static final Set<String> BENIGN_KEY_HEADER_NAMES = Set.of("idempotencykey");
+
+    /**
+     * {@link #isCredentialHeaderName} for the runtime request record — what is
+     * stored in conversation memory and shown to an approver — less the
+     * {@link #BENIGN_KEY_HEADER_NAMES}.
+     * <p>
+     * The runtime path used only {@link UriRedactor#isSensitiveHeaderName}, which
+     * has no "ends in key" rule, so a literal {@code Ocp-Apim-Subscription-Key},
+     * {@code X-Functions-Key} or {@code DD-APPLICATION-KEY} value was stored in
+     * memory in plaintext and returned by the detailed conversation view (m08-2),
+     * while config reads and exports already redacted it.
+     */
+    public static boolean isRuntimeCredentialHeaderName(String name) {
+        return isCredentialHeaderName(name) && !BENIGN_KEY_HEADER_NAMES.contains(normalize(name));
+    }
+
+    /**
      * Whether a value in a {@linkplain #KEY_NAMED_CREDENTIAL_PATHS key-named
      * credential map} is a literal credential: its name ends in {@code key} and it
      * is not only references and scheme words.

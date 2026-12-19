@@ -64,6 +64,21 @@ class RequestRedactorTest {
             assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("X-Api-Key", KEY));
         }
 
+        /**
+         * The runtime path lacked the "ends in key" rule config reads and exports
+         * apply, so a literal shapeless key under these names was stored in memory in
+         * full.
+         */
+        @Test
+        void aHeaderWhoseNameEndsInKeyIsRedacted() {
+            String shapeless = "fixturefixturefixturefixture";
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("Ocp-Apim-Subscription-Key", shapeless));
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("X-Functions-Key", shapeless));
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("DD-APPLICATION-KEY", shapeless));
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("Cookie", "session=abc"));
+            assertEquals("order-42", redactor.redactHeaderValue("Idempotency-Key", "order-42"), "not a credential, stays visible");
+        }
+
         @Test
         void aSecretUnderAnUnconventionalHeaderNameIsStillRedacted() {
             // The gap this closes. "x-client-auth" contains none of the sensitive

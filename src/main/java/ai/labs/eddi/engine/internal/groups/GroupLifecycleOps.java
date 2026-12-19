@@ -29,6 +29,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupCostCeilingExceededException;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupExecutionException;
@@ -434,22 +435,30 @@ public class GroupLifecycleOps {
                 // The member's pipeline failed (conversation ERROR, no output): the
                 // follow-up failed — reported as such, never recorded as an answer.
                 final boolean[] memberErrored = {false};
+                // As a phase turn (MemberTurnExecutor.executeAgentTurn): the member carries
+                // the chatting user's credentials only when an author saved the group.
+                boolean withhold = !groupConversationService.releasesCallerTokensOutsideLeg(gc);
+                final String memberAgentId = resolvedAgentId;
+                final String memberConversationId = privateConvId;
                 try {
-                    conversationService.say(DEFAULT_ENV, resolvedAgentId, privateConvId, true, true, null, inputData, false, snapshot -> {
-                        // The same bookkeeping as a phase turn (MemberTurnExecutor): the
-                        // tracking propagation is the only writer of createdAgentIds,
-                        // which close/delete cleanup undeploys from, and the cost harvest
-                        // keeps totalCost — and so the ceiling — honest.
-                        propagateDynamicAgentTracking(snapshot, followUpGc);
-                        GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
-                        // F6: the follow-up's spend goes to the team like a phase turn's.
-                        groupConversationService.chargeTeamBudget(followUpGc);
-                        String response = groupConversationService.extractResponse(snapshot);
-                        if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
-                            memberErrored[0] = true;
-                            response = null;
-                        }
-                        responseFuture.complete(response);
+                    CallerIdentityContext.withCredentialsWithheldIf(withhold, () -> {
+                        conversationService.say(DEFAULT_ENV, memberAgentId, memberConversationId, true, true, null, inputData, false, snapshot -> {
+                            // The same bookkeeping as a phase turn (MemberTurnExecutor): the
+                            // tracking propagation is the only writer of createdAgentIds,
+                            // which close/delete cleanup undeploys from, and the cost harvest
+                            // keeps totalCost — and so the ceiling — honest.
+                            propagateDynamicAgentTracking(snapshot, followUpGc);
+                            GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
+                            // F6: the follow-up's spend goes to the team like a phase turn's.
+                            groupConversationService.chargeTeamBudget(followUpGc);
+                            String response = groupConversationService.extractResponse(snapshot);
+                            if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
+                                memberErrored[0] = true;
+                                response = null;
+                            }
+                            responseFuture.complete(response);
+                        });
+                        return null;
                     });
                 } catch (Exception e) {
                     throw new GroupExecutionException("Failed to call agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);

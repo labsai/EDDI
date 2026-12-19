@@ -145,7 +145,7 @@ class IngestionWorkTableTest {
                     Map.of("name", id + ".txt", "version", validator),
                     new WorkItem.Citation("T-" + id, "doc:" + id, FOLDERS))));
             return new DiscoveryResult(coverage == Coverage.PARTIAL ? StopReason.TIME_LIMIT : StopReason.COMPLETED,
-                    coverage, null, coverage == Coverage.PARTIAL ? "stopped early" : null, null);
+                    coverage, coverage == Coverage.PARTIAL ? "stopped early" : null, null, null);
         }
 
         @Override
