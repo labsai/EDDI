@@ -500,12 +500,14 @@ each of their conversations, and every node drains its asynchronous writers — 
     **metadata only, never the bytes**, a storage reference, an owner key or an agent id; at most 1,000
     documents, past that the section says `"truncated": true`. The documents themselves are downloaded
     through the library, not through the export
-22. **Library bytes still pending in a blob backend** (`libraryPendingBlobDeletes`) — **reported, not
-    deleted**. When a blob backend cannot delete an object at once, the record is gone but a tombstone
-    remains, and the store's sweep retries the deletion. This participant runs after
-    `libraryDocuments` and returns how many of the user's library objects still await deletion: a
-    **non-zero count means pending, retried by the sweeper**, not deleted, and the erasure also carries a
-    notice saying so. Re-running the erasure later reports `0` once the sweep has finished
+22. **Library bytes still pending in a blob backend** (`libraryPendingBlobDeletes`) — **a failed step
+    while any are pending**. When a blob backend cannot delete an object at once, the record is gone but a
+    tombstone remains, and the store's sweep retries the deletion. This participant runs after
+    `libraryDocuments` and checks how many of the user's library objects still await deletion. If any
+    do, the step **fails**, exactly as the `attachments` step does for a conversation's pending blobs:
+    `failedSteps` names `libraryPendingBlobDeletes`, the erasure is **not** `complete`, and it carries a
+    notice saying the sweeper retries them. Re-run the erasure once the sweep has finished; it then
+    reports `0` and completes
 
 #### The erasure guarantee for asynchronously written data
 

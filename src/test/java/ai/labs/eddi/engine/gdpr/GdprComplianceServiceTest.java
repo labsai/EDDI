@@ -2147,10 +2147,29 @@ class GdprComplianceServiceTest {
             GdprDeletionResult result = service.deleteUserData("alice");
 
             assertEquals(3L, result.additionalDeleted().get("libraryDocuments"));
-            assertEquals(2L, result.additionalDeleted().get("libraryPendingBlobDeletes"));
+            // Pending bytes are not erased data: the step fails and the erasure is not
+            // complete, as the conversation cascade's attachments step fails for them.
+            assertTrue(result.failedSteps().contains("libraryPendingBlobDeletes"), result.failedSteps().toString());
+            assertFalse(result.complete(), "an erasure with library bytes pending is not complete");
+            assertFalse(result.additionalDeleted().containsKey("libraryPendingBlobDeletes"));
             assertTrue(result.notices().stream().anyMatch(n -> n.startsWith("libraryPendingBlobDeletes: ") && n.contains("retries")),
                     result.notices().toString());
             verify(library).deleteByOwner(ownerKey);
+        }
+
+        @Test
+        @DisplayName("WP-5a.4: with nothing of the library pending the erasure is complete")
+        void libraryWithNothingPendingIsComplete() throws Exception {
+            IAttachmentStore library = mock(IAttachmentStore.class);
+            String ownerKey = LibraryIdentity.ownerKeyOf("alice");
+            when(library.deleteByOwner(ownerKey)).thenReturn(1L);
+            when(library.pendingTombstones(ownerKey)).thenReturn(0L);
+            register(new LibraryPendingDeletesGdprParticipant(library), new LibraryDocumentsGdprParticipant(library));
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertTrue(result.complete(), result.failedSteps().toString());
+            assertEquals(0L, result.additionalDeleted().get("libraryPendingBlobDeletes"));
         }
 
         @Test

@@ -37,7 +37,7 @@ import java.util.Map;
  * lineage, grants and reservations and announces each root, which removes its
  * jobs, memory cards, structure-cache entries and index chunks through their
  * listeners. Returns the number of documents deleted. Bytes a blob backend
- * could not delete yet are reported by
+ * could not delete yet fail the erasure in
  * {@link LibraryPendingDeletesGdprParticipant}, which runs after it.</li>
  * <li>{@link #export} lists the documents, soft-removed ones included, with
  * their derived views: metadata only — never the bytes, storage references or

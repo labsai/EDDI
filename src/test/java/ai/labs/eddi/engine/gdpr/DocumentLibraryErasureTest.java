@@ -23,6 +23,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -103,11 +104,13 @@ class DocumentLibraryErasureTest {
     }
 
     @Test
-    @DisplayName("the pending count is the owner's tombstones, reported as pending with a notice")
-    void pendingIsReportedNotDeleted() {
+    @DisplayName("pending blob deletes fail the step, as the conversation cascade does, with a notice and no identifier")
+    void pendingFailsTheStep() {
         when(store.pendingTombstones(OWNER_KEY)).thenReturn(2L);
 
-        assertEquals(2L, pending.erase(USER));
+        IllegalStateException failed = assertThrows(IllegalStateException.class, () -> pending.erase(USER));
+        assertTrue(failed.getMessage().contains("2 blob(s)"), failed.getMessage());
+        assertFalse(failed.getMessage().contains(OWNER_KEY) || failed.getMessage().contains(USER), "no identifier in the failure");
         List<String> notices = pending.notices(USER, IGdprParticipant.Operation.ERASURE);
         assertEquals(1, notices.size());
         assertTrue(notices.get(0).contains("retries"), notices.get(0));

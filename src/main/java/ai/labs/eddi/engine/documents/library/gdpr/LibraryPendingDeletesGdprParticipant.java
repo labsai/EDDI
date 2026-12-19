@@ -20,11 +20,14 @@ import java.util.List;
  * {@link LibraryDocumentsGdprParticipant} deletes the documents' records at
  * once, but a backend that fails to delete an object leaves a tombstone, which
  * the store's sweep retries. This participant runs after it ({@link #order()})
- * and returns {@link IAttachmentStore#pendingTombstones} for the library's
- * owner key. So a non-zero {@value #NAME} count in {@code additionalDeleted}
- * means <b>pending, retried by the sweeper</b> — not deleted — and the erasure
- * also carries a notice saying so. It deletes nothing itself and exports
- * nothing.
+ * and checks {@link IAttachmentStore#pendingTombstones} for the library's owner
+ * key. Bytes still pending mean the person's data is not yet gone, so the step
+ * <b>fails</b>, as the conversation cascade's {@code attachments} step does
+ * when a conversation's blobs are pending: {@value #NAME} is named in
+ * {@code failedSteps}, the erasure is not {@code complete}, and it carries a
+ * notice saying the store's sweeper retries the deletion. A retry of the
+ * erasure succeeds once the sweeper has removed them. It deletes nothing itself
+ * and exports nothing.
  *
  * @since 6.8.0
  */
@@ -70,12 +73,22 @@ public class LibraryPendingDeletesGdprParticipant implements IGdprParticipant {
     }
 
     /**
-     * @return how many backend objects of the user's library still await deletion —
-     *         pending, not deleted
+     * @return {@code 0}: nothing of the user's library awaits deletion
+     * @throws IllegalStateException
+     *             when backend objects of the library still await deletion, so the
+     *             erasure names this step in {@code failedSteps} and is not
+     *             complete — as the conversation cascade fails its step for pending
+     *             blobs
      */
     @Override
     public long erase(String userId) {
-        return pending(userId);
+        long pending = pending(userId);
+        if (pending > 0) {
+            // No identifier in the text: it reaches the erasure result.
+            throw new IllegalStateException(("Erasure of the personal document library is incomplete: %d blob(s) could not yet be "
+                    + "deleted from their blob backend; the store's sweeper retries them, retry the erasure").formatted(pending));
+        }
+        return 0L;
     }
 
     @Override
