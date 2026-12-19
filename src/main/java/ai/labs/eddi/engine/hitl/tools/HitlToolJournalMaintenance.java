@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.hitl.tools;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -32,6 +33,10 @@ public class HitlToolJournalMaintenance {
     @Scheduled(every = "${eddi.hitl.tool.journal-reconcile-interval:15m}", delayed = "2m", identity = "hitl-tool-journal-retention-reconcile",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void reconcile() {
+        OrgJobs.run("job:HitlToolJournalMaintenance.reconcile", () -> reconcileBound());
+    }
+
+    private void reconcileBound() {
         try {
             journalStore.reconcileRetention();
         } catch (RuntimeException e) {
