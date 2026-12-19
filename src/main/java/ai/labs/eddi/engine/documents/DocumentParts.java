@@ -309,6 +309,33 @@ public final class DocumentParts {
         }
     }
 
+    /**
+     * The page ranges, within {@code first..last}, of windows a job recorded as
+     * unread: windows that could not be read, whose text part is stored empty. Empty
+     * when there are none, or when the parts cannot be read.
+     */
+    public static List<int[]> unreadWindows(IAttachmentStore store, String rootRef, String conversationId, int first, int last) {
+        List<int[]> unread = new ArrayList<>();
+        try {
+            for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
+                int[] range = range(part.filename(), "scan-");
+                if (range == null || range[1] < first || range[0] > last) {
+                    continue;
+                }
+                Optional<WindowPart> window = decodeScan(store.load(part.storageRef(), conversationId));
+                if (window.isPresent() && window.get().unread() && window.get().firstPage() == range[0]
+                        && window.get().lastPage() == range[1]) {
+                    unread.add(new int[]{Math.max(first, range[0]), Math.min(last, range[1])});
+                }
+            }
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("A document's scan parts could not be read: %s", LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+        unread.sort(Comparator.comparingInt(range -> range[0]));
+        return unread;
+    }
+
     /** The page range a part's file name names, or null. */
     static int[] range(String filename, String prefix) {
         if (filename == null || !filename.startsWith(prefix)) {

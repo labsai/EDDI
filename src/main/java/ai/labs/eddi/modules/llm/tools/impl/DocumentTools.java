@@ -239,6 +239,10 @@ public class DocumentTools {
         SelectorResolver.PageRange range = SelectorResolver.parsePages(selector.pages());
         int maxChars = textExtractor.getDefaultMaxChars();
         String text = largeDocument ? storedText(root.rootRef(), range, maxChars) : null;
+        // Stored text covers a window the job could not read as an empty window: say so,
+        // never report those pages as pages without text.
+        List<int[]> unread = text != null ? DocumentParts.unreadWindows(store, root.rootRef(), conversationId, range.from(), range.to())
+                : List.of();
         if (text == null && largeDocument && tooLargeToLoad(root)) {
             // Too large to load: only a background job's text parts can be read.
             return notReadYet(root, "those pages have not been read yet");
@@ -266,8 +270,14 @@ public class DocumentTools {
         }
         out.append(". Sharing a part lets the other agent read the whole file.\n");
         out.append("Only text is shown here; figures, tables drawn as images and page layout are not visible in this result.\n");
+        if (!unread.isEmpty()) {
+            out.append("Not read: ").append(unreadPagesText(unread))
+                    .append(" could not be read by the background job, so nothing of them is shown here.\n");
+        }
         if (text == null || text.isBlank()) {
-            out.append("These pages have no extractable text (they may be scanned images).");
+            if (unread.isEmpty()) {
+                out.append("These pages have no extractable text (they may be scanned images).");
+            }
             return out.toString();
         }
         out.append(DATA_HEADER).append('\n');
@@ -278,6 +288,19 @@ public class DocumentTools {
                     .append(") to see the rest.");
         }
         return out.toString();
+    }
+
+    /** "pages 51-100" or "pages 3 and 51-100", for the unread windows of a read. */
+    private static String unreadPagesText(List<int[]> unread) {
+        StringBuilder text = new StringBuilder(unread.size() == 1 && unread.getFirst()[0] == unread.getFirst()[1] ? "page " : "pages ");
+        for (int i = 0; i < unread.size(); i++) {
+            int[] range = unread.get(i);
+            if (i > 0) {
+                text.append(i == unread.size() - 1 ? " and " : ", ");
+            }
+            text.append(range[0] == range[1] ? String.valueOf(range[0]) : range[0] + "-" + range[1]);
+        }
+        return text.toString();
     }
 
     // --- large documents ---

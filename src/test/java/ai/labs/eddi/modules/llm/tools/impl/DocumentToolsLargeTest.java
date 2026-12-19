@@ -141,6 +141,29 @@ class DocumentToolsLargeTest {
     }
 
     @Test
+    @DisplayName("pages of a window the job could not read are reported as not read, never as pages without text")
+    void unreadWindowIsNamed() throws Exception {
+        store.setPageCount(BOOK, 12);
+        var readable = new WindowPart(1, 4, new int[4], List.of(), false, List.of(),
+                List.of(new TextBlock(3, 10f, 0, "Stored text of page three", false)), false);
+        for (WindowPart window : List.of(readable, WindowPart.unreadable(5, 8))) {
+            String unit = DocumentParts.windowUnit(window.firstPage(), window.lastPage());
+            store.storeDerived(DocumentParts.encodeText(window), DocumentParts.MIME, DocumentParts.textFileName(window.firstPage(), window.lastPage()),
+                    Derivation.of(BOOK, Derivation.Kind.TEXT_PART, unit).withPage(window.firstPage()), CONV);
+            store.storeDerived(DocumentParts.encodeScan(window), DocumentParts.MIME, DocumentParts.scanFileName(window.firstPage(), window.lastPage()),
+                    Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, unit).withPage(window.firstPage()), CONV);
+        }
+
+        String onlyUnread = tools(TINY_GUARD).readDocumentUnit("book.pdf", "p5-8");
+        assertTrue(onlyUnread.contains("Not read: pages 5-8"), onlyUnread);
+        assertFalse(onlyUnread.contains("no extractable text"), onlyUnread);
+
+        String mixed = tools(TINY_GUARD).readDocumentUnit("book.pdf", "p3-6");
+        assertTrue(mixed.contains("Not read: pages 5-6"), mixed);
+        assertTrue(mixed.contains("<<<document text>>>"), mixed);
+    }
+
+    @Test
     @DisplayName("readDocumentUnit on pages not read yet answers with the state, without loading the file")
     void readBeforeTheJob() throws Exception {
         store.setPageCount(BOOK, 12);
