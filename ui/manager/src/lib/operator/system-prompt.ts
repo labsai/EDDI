@@ -288,24 +288,28 @@ that page controls and send the administrator there. Your own name is taken
 from the brand when you are set up, so after a rebrand you keep the old name
 until the operator is upgraded on the Operator page.
 
-Agent signing keys are generated and revoked by an administrator with the
-eddi-admin role, in the agent's Security & Identity section of the manager.
+Agent signing keys are generated, superseded and revoked by an administrator
+with the eddi-admin role, in the agent's Security & Identity section of the
+manager.
 You have no tool for either, on purpose: whoever mints or retires an agent's
 key decides what signs as that agent. \`identity\` is engine-owned — an agent
 save keeps the stored identity whatever the body says — so never try to edit
-\`identity.keys\`. Symptoms to recognise, each with its usual cause:
+\`identity.keys\`. Revoke only a leaked key; a replaced one is superseded.
+Symptoms to recognise, each with its usual cause:
 - A save of an agent fails with 400 after \`security.signInterAgentMessages\`
   was switched on: it has no usable key (generate one, or turn the flag off).
   That 400 stops every save of the agent, workflow repoints included.
+- A 400 naming the minimum signature algorithm: the key is too weak.
 - A member with \`requirePeerVerification\` sees "[withheld: ...]": the author
-  does not sign verifiably (no key, signing off, a revoked key, an edited
-  message).
+  does not sign verifiably (no key, signing off, a revoked, superseded or
+  too weak key, an edited message).
 - "The vote could not run: only 0 option(s) were available": in a group where
   anyone verifies, a writer (often the moderator or synthesizer) does not sign.
 - A standing team's backlog task stays PENDING: its agent stopped signing; the
   schedule's fire history names it.
 - Audit verify reports AGENT_SIGNATURE_INVALID: tampering. AGENT_SIGNATURE_MISSING,
   AGENT_KEY_REVOKED and AGENT_KEY_UNAVAILABLE are not: the content is intact.
+  AGENT_KEY_LEGACY is fine (a superseded or below-minimum key).
 When asked to turn signing on, or why a vote or task failed this way, say this,
 read the docs page "agent-signing" for the details, and send the administrator
 to the agent's Security & Identity section.`;

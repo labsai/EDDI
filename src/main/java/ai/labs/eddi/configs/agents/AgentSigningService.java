@@ -4,7 +4,9 @@
  */
 package ai.labs.eddi.configs.agents;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.crypto.SignedEnvelope;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -12,15 +14,21 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.quarkus.runtime.Startup;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
-import java.security.*;
-import java.security.spec.PKCS8EncodedKeySpec;
-import java.security.spec.X509EncodedKeySpec;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
@@ -33,7 +41,22 @@ import java.util.stream.IntStream;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * Ed25519-based signing and verification service for agent identity.
+ * Signing and verification service for agent identity, over Ed25519 and ML-DSA
+ * keys (see {@link SignatureAlgorithm}).
+ * <p>
+ * <strong>Algorithms.</strong> A key carries its own algorithm: the X.509
+ * public key and the PKCS#8 private key both name it, so nothing here is told
+ * which algorithm to use — {@link #sign} reads it from the private key,
+ * {@link #verify} from the public key. A signature therefore verifies under the
+ * algorithm of the key it names and no other, and data signed before ML-DSA
+ * keys existed verifies exactly as it did.
+ * <p>
+ * <strong>Deployment policy.</strong> This service also holds the two
+ * deployment-wide signing settings, so that every verifier reads them from one
+ * place: {@code eddi.agents.signing.minimum-algorithm}
+ * ({@link #effectiveFloor}) and {@code eddi.agents.signing.retired-key-grace}
+ * ({@link #retiredKeyGraceMs}). A value that names no algorithm fails startup:
+ * a typo must not read as "no minimum".
  * <p>
  * Protects against:
  * <ul>
@@ -64,10 +87,16 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  *
  * @since 6.0.0
  */
+@Startup
 @ApplicationScoped
 public class AgentSigningService {
     private static final Logger LOGGER = Logger.getLogger(AgentSigningService.class);
-    private static final String ALGORITHM = "Ed25519";
+    /** {@code eddi.agents.signing.minimum-algorithm}: no deployment-wide floor. */
+    static final String NO_MINIMUM = "none";
+    /** Default of {@code eddi.agents.signing.retired-key-grace}. */
+    static final String DEFAULT_RETIRED_KEY_GRACE = "PT2M";
+    /** Bounds {@link #algorithms}. */
+    static final int MAX_CACHED_ALGORITHMS = 2_000;
     /**
      * Reserved key-name prefix, defined once in {@link SecretReference} so that the
      * key names used here and the resolution-time refusal in {@code SecretResolver}
@@ -122,20 +151,165 @@ public class AgentSigningService {
      * {@link #nanoClock} on every call, so a test that replaces the clock after
      * construction moves this cache's time too.
      */
-    private final Cache<String, Optional<PrivateKey>> keyCache = Caffeine.newBuilder()
+    private final Cache<String, Optional<LoadedKey>> keyCache = Caffeine.newBuilder()
             .maximumSize(MAX_CACHED_KEYS)
             .expireAfterWrite(KEY_CACHE_TTL_NANOS, TimeUnit.NANOSECONDS)
             .ticker(() -> nanoClock.getAsLong())
             .build();
 
+    /** A private key and the algorithm it names itself. */
+    private record LoadedKey(PrivateKey key, SignatureAlgorithm algorithm) {
+    }
+
+    /**
+     * Public key (Base64 X.509) to the algorithm read from it, or empty for one
+     * that is no key of a supported algorithm. A pure function of the key, so
+     * nothing ever has to leave this cache; it only saves parsing a key of up to
+     * 2.6 KB for every transcript entry and audit row a floor is checked on.
+     */
+    private final Cache<String, Optional<SignatureAlgorithm>> algorithms = Caffeine.newBuilder()
+            .maximumSize(MAX_CACHED_ALGORITHMS)
+            .build();
+
+    /** The deployment-wide floor, or {@code null} for none. */
+    private final SignatureAlgorithm minimumAlgorithm;
+    private final long retiredKeyGraceMs;
+
     private Counter signCounter;
     private Counter verifySuccessCounter;
     private Counter verifyFailCounter;
 
+    /**
+     * @param minimumAlgorithm
+     *            {@code eddi.agents.signing.minimum-algorithm}: a
+     *            {@link SignatureAlgorithm#id()}, or {@value #NO_MINIMUM} (the
+     *            default) for no deployment-wide floor
+     * @param retiredKeyGrace
+     *            {@code eddi.agents.signing.retired-key-grace}: how long live group
+     *            traffic still accepts a key after it was superseded, and how long
+     *            a rotated key stays inside its validity window
+     * @throws IllegalArgumentException
+     *             if {@code minimumAlgorithm} names no algorithm, or the grace is
+     *             negative — startup fails rather than run with a policy nobody
+     *             asked for
+     */
     @Inject
-    public AgentSigningService(ISecretProvider secretProvider, MeterRegistry meterRegistry) {
+    public AgentSigningService(ISecretProvider secretProvider, MeterRegistry meterRegistry,
+            @ConfigProperty(name = "eddi.agents.signing.minimum-algorithm", defaultValue = NO_MINIMUM) String minimumAlgorithm,
+            @ConfigProperty(name = "eddi.agents.signing.retired-key-grace", defaultValue = DEFAULT_RETIRED_KEY_GRACE) Duration retiredKeyGrace) {
         this.secretProvider = secretProvider;
         this.meterRegistry = meterRegistry;
+        this.minimumAlgorithm = parseDeploymentMinimum(minimumAlgorithm);
+        if (retiredKeyGrace == null || retiredKeyGrace.isNegative()) {
+            throw new IllegalArgumentException("eddi.agents.signing.retired-key-grace must not be negative, was " + retiredKeyGrace);
+        }
+        this.retiredKeyGraceMs = retiredKeyGrace.toMillis();
+        if (this.minimumAlgorithm != null) {
+            LOGGER.infof("Agent signing: eddi.agents.signing.minimum-algorithm=%s — signatures made with a weaker key are refused in "
+                    + "group conversations and reported as a legacy key by audit verification, for every agent", this.minimumAlgorithm.id());
+        }
+    }
+
+    /** No deployment-wide floor and the default grace: for tests built by hand. */
+    public AgentSigningService(ISecretProvider secretProvider, MeterRegistry meterRegistry) {
+        this(secretProvider, meterRegistry, NO_MINIMUM, Duration.parse(DEFAULT_RETIRED_KEY_GRACE));
+    }
+
+    private static SignatureAlgorithm parseDeploymentMinimum(String configured) {
+        if (configured == null || configured.isBlank() || NO_MINIMUM.equalsIgnoreCase(configured.trim())) {
+            return null;
+        }
+        SignatureAlgorithm parsed = SignatureAlgorithm.parse(configured);
+        if (parsed == null) {
+            throw new IllegalArgumentException("eddi.agents.signing.minimum-algorithm='" + configured + "' is not one of "
+                    + SignatureAlgorithm.ids() + " or '" + NO_MINIMUM + "'");
+        }
+        return parsed;
+    }
+
+    /**
+     * The deployment-wide minimum signature algorithm
+     * ({@code eddi.agents.signing.minimum-algorithm}), or {@code null} for none.
+     */
+    public SignatureAlgorithm minimumAlgorithm() {
+        return minimumAlgorithm;
+    }
+
+    /**
+     * How long, in milliseconds, a retired key is still accepted
+     * ({@code eddi.agents.signing.retired-key-grace}): live group traffic accepts a
+     * superseded key for this long after the time the agent's newest version
+     * records, and a rotation leaves the previous key this long inside its window.
+     */
+    public long retiredKeyGraceMs() {
+        return retiredKeyGraceMs;
+    }
+
+    /**
+     * The minimum signature algorithm in force for an agent: the stricter of the
+     * deployment's and the one {@code newestVersion} declares in
+     * {@code security.minimumSignatureAlgorithm}, or {@code null} when neither sets
+     * one.
+     *
+     * <p>
+     * Always pass the agent's <em>newest</em> stored version, never the version a
+     * signature or an audit entry names: whoever wrote that chose it, and an older
+     * version is exactly where a lower floor would be found.
+     * </p>
+     *
+     * <p>
+     * A declared value that names no algorithm counts as the strictest one. It
+     * cannot be saved through the API, so it is damage or a hand edit, and reading
+     * it as "no floor" would let either remove the floor.
+     * </p>
+     */
+    public SignatureAlgorithm effectiveFloor(AgentConfiguration newestVersion) {
+        return SignatureAlgorithm.stricter(minimumAlgorithm, declaredFloor(newestVersion));
+    }
+
+    /**
+     * The floor an agent version declares itself, as {@link #effectiveFloor} reads
+     * it: {@code null} for none, the strictest algorithm for an unreadable value.
+     */
+    public static SignatureAlgorithm declaredFloor(AgentConfiguration config) {
+        var security = config != null ? config.getSecurity() : null;
+        String declared = security != null ? security.getMinimumSignatureAlgorithm() : null;
+        if (declared == null || declared.isBlank()) {
+            return null;
+        }
+        SignatureAlgorithm parsed = SignatureAlgorithm.parse(declared);
+        return parsed != null ? parsed : strictest();
+    }
+
+    private static SignatureAlgorithm strictest() {
+        SignatureAlgorithm[] all = SignatureAlgorithm.values();
+        return all[all.length - 1];
+    }
+
+    /**
+     * The algorithm of a Base64 X.509 public key, read from the key itself and
+     * remembered, or {@code null} when it is no key of a supported algorithm. This,
+     * never the {@code algorithm} an {@link AgentPublicKey} declares, is what a
+     * floor is checked against.
+     */
+    public SignatureAlgorithm algorithmOf(String publicKeyB64) {
+        if (publicKeyB64 == null) {
+            return null;
+        }
+        return algorithms.get(publicKeyB64, key -> Optional.ofNullable(SignatureAlgorithm.ofPublicKey(key))).orElse(null);
+    }
+
+    /**
+     * Whether the key {@code publicKeyB64} satisfies {@code floor}. No floor is
+     * satisfied by anything; under a floor, a key whose algorithm cannot be read
+     * satisfies none.
+     */
+    public boolean meetsFloor(String publicKeyB64, SignatureAlgorithm floor) {
+        if (floor == null) {
+            return true;
+        }
+        SignatureAlgorithm algorithm = algorithmOf(publicKeyB64);
+        return algorithm != null && algorithm.atLeast(floor);
     }
 
     @PostConstruct
@@ -150,8 +324,17 @@ public class AgentSigningService {
     }
 
     /**
-     * Creates an Ed25519 key pair for an agent and stores its private key in the
-     * vault under the first free version at or above {@code fromVersion}.
+     * As {@link #generateKey(String, String, int, SignatureAlgorithm)}, with the
+     * default algorithm, Ed25519.
+     */
+    public GeneratedKey generateKey(String tenantId, String agentId, int fromVersion) throws AgentSigningException {
+        return generateKey(tenantId, agentId, fromVersion, SignatureAlgorithm.ED25519);
+    }
+
+    /**
+     * Creates a key pair of {@code algorithm} for an agent and stores its private
+     * key in the vault under the first free version at or above
+     * {@code fromVersion}.
      *
      * <p>
      * The write is {@link ISecretProvider#storeIfAbsent}, never an upsert. The
@@ -165,13 +348,21 @@ public class AgentSigningService {
      * @param fromVersion
      *            the lowest version to use, 1 or higher — normally one above the
      *            highest version the agent declares
+     * @param algorithm
+     *            the key's algorithm. Whether it is strong enough for the agent is
+     *            the caller's check ({@code RestAgentStore}), which knows the
+     *            agent's floor and its newest key
      * @return the version stored and the Base64 X.509 public key, which the caller
      *         adds to the agent's {@code identity.keys[]}
      * @throws AgentSigningException
      *             if the vault could not store the key, or
      *             {@value #MAX_FREE_VERSION_ATTEMPTS} versions in a row were taken
      */
-    public GeneratedKey generateKey(String tenantId, String agentId, int fromVersion) throws AgentSigningException {
+    public GeneratedKey generateKey(String tenantId, String agentId, int fromVersion, SignatureAlgorithm algorithm)
+            throws AgentSigningException {
+        if (algorithm == null) {
+            throw new IllegalArgumentException("A generated key needs an algorithm");
+        }
         if (fromVersion < 1 || fromVersion > AgentPublicKey.MAX_VERSION) {
             throw new IllegalArgumentException(
                     "A generated key is versioned: fromVersion must be 1 to " + AgentPublicKey.MAX_VERSION + ", was " + fromVersion);
@@ -181,16 +372,16 @@ public class AgentSigningService {
         int lastVersion = Math.min(fromVersion + MAX_FREE_VERSION_ATTEMPTS - 1, AgentPublicKey.MAX_VERSION);
         KeyPair keyPair;
         try {
-            keyPair = KeyPairGenerator.getInstance(ALGORITHM).generateKeyPair();
+            keyPair = algorithm.generateKeyPair();
         } catch (NoSuchAlgorithmException e) {
-            throw new AgentSigningException("Ed25519 is not available in this JVM", e);
+            throw new AgentSigningException(algorithm.id() + " is not available in this JVM", e);
         }
         String privateKeyB64 = Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded());
         for (int version = fromVersion; version <= lastVersion; version++) {
             boolean stored;
             try {
                 stored = secretProvider.storeIfAbsent(new SecretReference(tenantId, vaultKeyNameVersioned(agentId, version)), privateKeyB64,
-                        "Ed25519 signing key v" + version + " of agent " + agentId, List.of(agentId));
+                        algorithm.id() + " signing key v" + version + " of agent " + agentId, List.of(agentId));
             } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
                 throw new AgentSigningException("Could not store the signing key in the secrets vault: " + e.getMessage(), e);
             } finally {
@@ -198,7 +389,8 @@ public class AgentSigningService {
                 keyCache.invalidate(versionedCacheKey(tenantId, agentId, version));
             }
             if (stored) {
-                LOGGER.infof("Generated Ed25519 signing key v%d for agent '%s' in tenant '%s'", version, sanitize(agentId), sanitize(tenantId));
+                LOGGER.infof("Generated %s signing key v%d for agent '%s' in tenant '%s'", algorithm.id(), version, sanitize(agentId),
+                        sanitize(tenantId));
                 return new GeneratedKey(version, Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()));
             }
             LOGGER.warnf("Signing key v%d of agent '%s' is already in the vault but was not declared; trying the next version", version,
@@ -238,30 +430,29 @@ public class AgentSigningService {
 
     /**
      * Whether {@code publicKeyB64} is a Base64 X.509 Ed25519 public key — the form
-     * {@code identity.keys[].publicKeyB64} must have. Checks the shape only;
+     * the legacy {@code identity.publicKey} must have, and one of the forms
+     * {@code identity.keys[].publicKeyB64} may have
+     * ({@link SignatureAlgorithm#ofPublicKey} reads which). Checks the shape only;
      * whether the vault holds the matching private key is {@link #checkSigningKey}.
      */
     public static boolean isEd25519PublicKey(String publicKeyB64) {
-        if (publicKeyB64 == null) {
-            return false;
-        }
-        try {
-            KeyFactory.getInstance(ALGORITHM).generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(publicKeyB64)));
-            return true;
-        } catch (GeneralSecurityException | IllegalArgumentException e) {
-            return false;
-        }
+        return SignatureAlgorithm.ofPublicKey(publicKeyB64) == SignatureAlgorithm.ED25519;
     }
 
     /** What {@link #checkSigningKey} found. */
     public enum SigningKeyStatus {
         /** The vault key signs, and the declared public key verifies it. */
         USABLE,
-        /** The declared public key is not a Base64 X.509 Ed25519 public key. */
+        /**
+         * The declared public key is not a Base64 X.509 public key of a supported
+         * algorithm.
+         */
         INVALID_PUBLIC_KEY,
         /** The vault holds no private key for this agent and version. */
         NOT_IN_VAULT,
-        /** The vault entry is not a Base64 PKCS#8 Ed25519 private key. */
+        /**
+         * The vault entry is not a Base64 PKCS#8 private key of a supported algorithm.
+         */
         UNREADABLE,
         /** The vault key signs, but not as the declared public key. */
         MISMATCH
@@ -281,16 +472,17 @@ public class AgentSigningService {
      */
     public SigningKeyStatus checkSigningKey(String tenantId, String agentId, int keyVersion, String publicKeyB64)
             throws AgentSigningException {
-        if (publicKeyB64 == null) {
+        SignatureAlgorithm algorithm = algorithmOf(publicKeyB64);
+        if (algorithm == null) {
             return SigningKeyStatus.INVALID_PUBLIC_KEY;
         }
         PublicKey publicKey;
         try {
-            publicKey = KeyFactory.getInstance(ALGORITHM).generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(publicKeyB64)));
+            publicKey = algorithm.publicKey(Base64.getDecoder().decode(publicKeyB64));
         } catch (GeneralSecurityException | IllegalArgumentException e) {
             return SigningKeyStatus.INVALID_PUBLIC_KEY;
         }
-        PrivateKey privateKey;
+        LoadedKey privateKey;
         try {
             privateKey = loadPrivateKey(tenantId, agentId, keyVersion);
         } catch (PrivateKeyLoadException e) {
@@ -304,13 +496,18 @@ public class AgentSigningService {
             throw new AgentSigningException("Could not read the signing key of agent " + agentId + " from the secrets vault: "
                     + cause.getMessage(), cause);
         }
+        if (privateKey.algorithm() != algorithm) {
+            // An Ed25519 private key under an ML-DSA public key, or the other way round:
+            // the two halves are not one key pair, whatever either would sign.
+            return SigningKeyStatus.MISMATCH;
+        }
         try {
             byte[] probe = KEY_CHECK_PROBE.getBytes(StandardCharsets.UTF_8);
-            Signature signer = Signature.getInstance(ALGORITHM);
-            signer.initSign(privateKey);
+            Signature signer = algorithm.signature();
+            signer.initSign(privateKey.key());
             signer.update(probe);
             byte[] signature = signer.sign();
-            Signature verifier = Signature.getInstance(ALGORITHM);
+            Signature verifier = algorithm.signature();
             verifier.initVerify(publicKey);
             verifier.update(probe);
             return verifier.verify(signature) ? SigningKeyStatus.USABLE : SigningKeyStatus.MISMATCH;
@@ -337,10 +534,10 @@ public class AgentSigningService {
      */
     public String sign(String tenantId, String agentId, int keyVersion, String payload) throws AgentSigningException {
         try {
-            PrivateKey privateKey = loadPrivateKey(tenantId, agentId, keyVersion);
+            LoadedKey privateKey = loadPrivateKey(tenantId, agentId, keyVersion);
 
-            Signature sig = Signature.getInstance(ALGORITHM);
-            sig.initSign(privateKey);
+            Signature sig = privateKey.algorithm().signature();
+            sig.initSign(privateKey.key());
             sig.update(payload.getBytes(StandardCharsets.UTF_8));
             byte[] signatureBytes = sig.sign();
 
@@ -374,7 +571,7 @@ public class AgentSigningService {
      *             if a key exists but signing failed, or the vault could not answer
      */
     public String signIfKeyPresent(String tenantId, String agentId, int keyVersion, String payload) throws AgentSigningException {
-        Optional<PrivateKey> cached = keyCache.getIfPresent(cacheKeyFor(tenantId, agentId, keyVersion));
+        Optional<LoadedKey> cached = keyCache.getIfPresent(cacheKeyFor(tenantId, agentId, keyVersion));
         if (cached != null && cached.isEmpty()) {
             return null;
         }
@@ -389,7 +586,8 @@ public class AgentSigningService {
     }
 
     /**
-     * Verify a signature against a public key and payload.
+     * Verify a signature against a public key and payload, under the algorithm the
+     * public key itself names. A key of no supported algorithm verifies nothing.
      *
      * @param publicKeyB64
      *            Base64-encoded public key from AgentConfiguration
@@ -401,11 +599,13 @@ public class AgentSigningService {
      */
     public boolean verify(String publicKeyB64, String payload, String signatureB64) {
         try {
-            byte[] publicKeyBytes = Base64.getDecoder().decode(publicKeyB64);
-            KeyFactory keyFactory = KeyFactory.getInstance(ALGORITHM);
-            PublicKey publicKey = keyFactory.generatePublic(new X509EncodedKeySpec(publicKeyBytes));
+            SignatureAlgorithm algorithm = algorithmOf(publicKeyB64);
+            if (algorithm == null) {
+                throw new GeneralSecurityException("not a public key of a supported signature algorithm");
+            }
+            PublicKey publicKey = algorithm.publicKey(Base64.getDecoder().decode(publicKeyB64));
 
-            Signature sig = Signature.getInstance(ALGORITHM);
+            Signature sig = algorithm.signature();
             sig.initVerify(publicKey);
             sig.update(payload.getBytes(StandardCharsets.UTF_8));
             boolean valid = sig.verify(Base64.getDecoder().decode(signatureB64));
@@ -620,23 +820,29 @@ public class AgentSigningService {
      * @throws PrivateKeyLoadException
      *             wrapping the original cause, so callers can report precisely
      */
-    private PrivateKey loadPrivateKey(String tenantId, String agentId, int keyVersion) {
+    private LoadedKey loadPrivateKey(String tenantId, String agentId, int keyVersion) {
         String cacheKeyStr = cacheKeyFor(tenantId, agentId, keyVersion);
 
-        Optional<PrivateKey> cached = keyCache.getIfPresent(cacheKeyStr);
+        Optional<LoadedKey> cached = keyCache.getIfPresent(cacheKeyStr);
         if (cached != null) {
             return cached.orElseThrow(() -> new PrivateKeyLoadException(agentId,
                     new ISecretProvider.SecretNotFoundException("No signing key for agent " + agentId + " (checked recently)")));
         }
 
         String vaultKey = keyVersion > 0 ? vaultKeyNameVersioned(agentId, keyVersion) : vaultKeyName(agentId);
-        PrivateKey loaded;
+        LoadedKey loaded;
         try {
             SecretReference ref = new SecretReference(tenantId, vaultKey);
             String privateKeyB64 = secretProvider.resolve(ref);
             byte[] privateKeyBytes = Base64.getDecoder().decode(privateKeyB64);
-            KeyFactory keyFactory = KeyFactory.getInstance(ALGORITHM);
-            loaded = keyFactory.generatePrivate(new PKCS8EncodedKeySpec(privateKeyBytes));
+            // The PKCS#8 names its own algorithm, parameter set included: the legacy
+            // unversioned key is Ed25519 because that is what was stored, not because
+            // anything here assumes it.
+            SignatureAlgorithm algorithm = SignatureAlgorithm.ofPrivateKey(privateKeyBytes);
+            if (algorithm == null) {
+                throw new GeneralSecurityException("not a PKCS#8 private key of a supported signature algorithm");
+            }
+            loaded = new LoadedKey(algorithm.privateKey(privateKeyBytes), algorithm);
         } catch (ISecretProvider.SecretNotFoundException e) {
             keyCache.put(cacheKeyStr, Optional.empty());
             throw new PrivateKeyLoadException(agentId, e);
@@ -698,10 +904,10 @@ public class AgentSigningService {
             throws AgentSigningException {
         try {
             String canonicalForm = envelope.canonicalForm();
-            PrivateKey privateKey = loadPrivateKey(tenantId, agentId, keyVersion);
+            LoadedKey privateKey = loadPrivateKey(tenantId, agentId, keyVersion);
 
-            Signature sig = Signature.getInstance(ALGORITHM);
-            sig.initSign(privateKey);
+            Signature sig = privateKey.algorithm().signature();
+            sig.initSign(privateKey.key());
             sig.update(canonicalForm.getBytes(StandardCharsets.UTF_8));
             String signatureB64 = Base64.getEncoder().encodeToString(sig.sign());
 

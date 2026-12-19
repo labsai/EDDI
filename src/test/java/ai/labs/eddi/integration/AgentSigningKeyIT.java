@@ -20,8 +20,11 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The signing-key endpoints through the real HTTP stack, response filters
@@ -88,6 +91,95 @@ public class AgentSigningKeyIT extends BaseIntegrationIT {
         config = readAgent(id, 5);
         given().body(config).contentType(ContentType.JSON).put(AGENT_STORE + id + VERSION_STRING + 5)
                 .then().statusCode(400).body(containsString("Signing key v1 is revoked"));
+    }
+
+    /**
+     * An agent moves from Ed25519 to ML-DSA through the real HTTP stack and the
+     * real store: the algorithm, the superseded state and the minimum signature
+     * algorithm are written by one request and read back by the next, and the
+     * agent's own {@code PUT} carries them through the strict body parser.
+     */
+    @Test
+    @DisplayName("an agent moves to ML-DSA: choose the algorithm, refuse a downgrade, supersede the old key, set and lower a minimum")
+    void migrateToMlDsaSupersedeAndSetAMinimum() throws Exception {
+        ResourceId agent = createMinimalAgent();
+        String id = agent.id();
+        String keys = AGENT_STORE + id + "/signing-keys";
+        String minimum = AGENT_STORE + id + "/minimum-signature-algorithm/";
+
+        // The default is Ed25519, and the key says so.
+        given().post(keys + VERSION_STRING + agent.version()).then().statusCode(200).header("location", endsWith(VERSION_STRING + 2))
+                .body("algorithm", equalTo("Ed25519"));
+
+        // A value that names no algorithm is refused, not read as the default.
+        given().post(keys + VERSION_STRING + 2 + "&algorithm=ML-DSA").then().statusCode(400).body(containsString("ML-DSA-65"));
+
+        Response mlDsa = given().post(keys + VERSION_STRING + 2 + "&algorithm=ML-DSA-65");
+        mlDsa.then().statusCode(200).header("location", endsWith(VERSION_STRING + 3)).body("algorithm", equalTo("ML-DSA-65"))
+                .body("version", equalTo(2));
+        assertTrue(mlDsa.jsonPath().getString("publicKeyB64").length() > 2_000, "an ML-DSA-65 public key is about 2.6 KB of Base64");
+
+        // Read back from the store: both keys, each with its algorithm, and the key
+        // that was replaced now has an expiry.
+        JsonPath stored = given().get(AGENT_STORE + id + VERSION_STRING + 3).then().statusCode(200).extract().jsonPath();
+        assertEquals("Ed25519", stored.getString("identity.keys[0].algorithm"));
+        assertEquals("ML-DSA-65", stored.getString("identity.keys[1].algorithm"));
+        assertTrue(stored.getLong("identity.keys[0].validUntilMs") > 0, "the replaced key got an expiry");
+        assertEquals(0L, stored.getLong("identity.keys[1].validUntilMs"));
+
+        // No silent downgrade: the default algorithm is weaker than the newest key.
+        given().post(keys + VERSION_STRING + 3).then().statusCode(400).body(containsString("newest key"));
+
+        // The agent's own save carries the new key fields through the strict body
+        // parser, and signing on is accepted with the ML-DSA key.
+        Map<String, Object> config = readAgent(id, 3);
+        config.put("security", Map.of("signInterAgentMessages", true));
+        given().body(config).contentType(ContentType.JSON).put(AGENT_STORE + id + VERSION_STRING + 3)
+                .then().statusCode(200).header("location", endsWith(VERSION_STRING + 4));
+        createdAgents.add(new ResourceId(id, 4));
+        deployAgent(id, 4);
+        assertNotNull(createConversation(id, "signing-key-it-ml-dsa").id());
+
+        // The newest key cannot be superseded; the old one can.
+        given().post(keys + "/2/supersede" + VERSION_STRING + 4).then().statusCode(409);
+        Response superseded = given().post(keys + "/1/supersede" + VERSION_STRING + 4);
+        superseded.then().statusCode(200).header("location", endsWith(VERSION_STRING + 5)).body("revoked", equalTo(false));
+        long supersededAt = superseded.jsonPath().getLong("supersededAtMs");
+        assertTrue(supersededAt > 0);
+        stored = given().get(AGENT_STORE + id + VERSION_STRING + 5).then().statusCode(200).extract().jsonPath();
+        assertEquals(supersededAt, stored.getLong("identity.keys[0].supersededAtMs"), "the state survives the store");
+        assertNull(stored.get("identity.keys[1].supersededAtMs"));
+        // Superseding again writes nothing.
+        given().post(keys + "/1/supersede" + VERSION_STRING + 5).then().statusCode(200).header("location", endsWith(VERSION_STRING + 5));
+
+        // A save can raise the minimum ...
+        config = readAgent(id, 5);
+        config.put("security", Map.of("signInterAgentMessages", true, "minimumSignatureAlgorithm", "ML-DSA-65"));
+        given().body(config).contentType(ContentType.JSON).put(AGENT_STORE + id + VERSION_STRING + 5)
+                .then().statusCode(200).header("location", endsWith(VERSION_STRING + 6));
+        assertEquals("ML-DSA-65", given().get(AGENT_STORE + id + VERSION_STRING + 6).jsonPath().getString("security.minimumSignatureAlgorithm"));
+
+        // ... and never lowers it: a body that says less, or nothing, keeps it.
+        config = readAgent(id, 6);
+        config.put("security", Map.of("signInterAgentMessages", true, "minimumSignatureAlgorithm", "Ed25519"));
+        given().body(config).contentType(ContentType.JSON).put(AGENT_STORE + id + VERSION_STRING + 6)
+                .then().statusCode(200).header("location", endsWith(VERSION_STRING + 7));
+        assertEquals("ML-DSA-65", given().get(AGENT_STORE + id + VERSION_STRING + 7).jsonPath().getString("security.minimumSignatureAlgorithm"));
+        config = readAgent(id, 7);
+        config.put("security", Map.of("signInterAgentMessages", true));
+        given().body(config).contentType(ContentType.JSON).put(AGENT_STORE + id + VERSION_STRING + 7)
+                .then().statusCode(200).header("location", endsWith(VERSION_STRING + 8));
+        assertEquals("ML-DSA-65", given().get(AGENT_STORE + id + VERSION_STRING + 8).jsonPath().getString("security.minimumSignatureAlgorithm"));
+
+        // Raising it above the key the agent signs with is refused; so is a value
+        // that names no algorithm.
+        given().post(minimum + "ML-DSA-87" + VERSION_STRING + 8).then().statusCode(400).body(containsString("minimum signature algorithm"));
+        given().post(minimum + "ML-DSA" + VERSION_STRING + 8).then().statusCode(400);
+
+        // Lowering is the admin call, which names the new value in its path.
+        given().post(minimum + "none" + VERSION_STRING + 8).then().statusCode(200).header("location", endsWith(VERSION_STRING + 9));
+        assertNull(given().get(AGENT_STORE + id + VERSION_STRING + 9).jsonPath().get("security.minimumSignatureAlgorithm"));
+        assertEquals(true, given().get(AGENT_STORE + id + VERSION_STRING + 9).jsonPath().getBoolean("security.signInterAgentMessages"));
     }
 
     private static Map<String, Object> readAgent(String id, int version) {
