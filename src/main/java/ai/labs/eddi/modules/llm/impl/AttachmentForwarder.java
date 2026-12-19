@@ -902,10 +902,19 @@ public class AttachmentForwarder {
         EffectiveDocumentsConfig documents = blocks.documents();
         EffectiveDocumentsConfig.Images images = DocumentForwardPlanner.withImages(documents) ? documents.images() : null;
         EffectiveDocumentsConfig.Audio audio = DocumentForwardPlanner.withAudio(documents) ? documents.audio() : null;
+        EffectiveDocumentsConfig.Tables tables = null;
+        if (images != null && capabilities.vision()) {
+            tables = documents.tables();
+        } else if (images != null) {
+            // A model that cannot see images gets no renderings: rendering would cost a
+            // page program's run for a placeholder.
+            images = new EffectiveDocumentsConfig.Images(images.mode(), EffectiveDocumentsConfig.PageRender.NEVER, images.maxPerUnit(),
+                    images.maxEdgePx(), images.minEdgePx(), images.renderDpi());
+        }
         UnitBlocks read;
         try {
             read = documentStructureService.blocks(selector, conversationId,
-                    documents != null ? DocumentStructureService.splitConfig(documents.split()) : null, images, audio,
+                    documents != null ? DocumentStructureService.splitConfig(documents.split()) : null, images, audio, tables,
                     ExtractionLimits.defaults().withMaxCharacters(Math.max(1, maxChars)));
         } catch (RuntimeException e) {
             LOGGER.debugf("A PDF part could not be read as blocks for conversation='%s': %s", LogSanitizer.sanitize(conversationId),

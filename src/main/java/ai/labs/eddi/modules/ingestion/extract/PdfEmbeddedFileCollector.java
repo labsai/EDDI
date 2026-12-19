@@ -175,10 +175,13 @@ final class PdfEmbeddedFileCollector {
             }
         }
         var tree = new NameTreeWalk(deadline);
+        // A stream the name tree lists under two names is one file, by stream identity
+        // (not by name: distinct streams may share one).
+        Set<Key> listed = new HashSet<>();
         int n = 0;
         for (NameTreeWalk.Pair pair : tree.pairs(document)) {
             COSStream stream = embeddedStream(pair.spec());
-            if (stream == null || annotated.contains(Key.of(stream))) {
+            if (stream == null || annotated.contains(Key.of(stream)) || !listed.add(Key.of(stream))) {
                 continue;
             }
             if (found.size() >= max) {

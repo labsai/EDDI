@@ -10,7 +10,9 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
+import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
@@ -22,6 +24,7 @@ import org.mockito.Mock;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -327,6 +330,83 @@ class ChannelTargetRouterTest {
             router.lockThreadTarget("slack", "C123", "ts123", target);
 
             verify(threadTargetLock).put("slack:C123:ts123", target);
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        @DisplayName("Discord threads lock in their own fail-closed cache, kept as long as the group link; other channels keep the shared one")
+        void discordHasItsOwnCache() {
+            ICache<String, ChannelTarget> discord = mock(ICache.class);
+            when(cacheFactory.<String, ChannelTarget>getCache(eq(CacheFactory.DISCORD_THREAD_TARGETS), any(Duration.class))).thenReturn(discord);
+            var split = new ChannelTargetRouter(channelStore, descriptorStore, agentAdmin, agentStore, secretResolver, mock(VaultHostAllowlist.class),
+                    cacheFactory);
+            verify(cacheFactory, atLeastOnce()).getCache(CacheFactory.DISCORD_THREAD_TARGETS, Duration.ofDays(7));
+            var target = new ChannelTarget();
+            target.setName("test");
+
+            split.lockThreadTarget("discord", "C123", "app|thread", target);
+            split.claimThreadTarget("Discord", "C123", "app|thread", target);
+            split.lockThreadTarget("slack", "C123", "ts123", target);
+
+            verify(discord).put("discord:C123:app|thread", target);
+            verify(discord).putIfAbsent("discord:C123:app|thread", target);
+            verify(threadTargetLock).put("slack:C123:ts123", target);
+            verify(threadTargetLock, never()).putIfAbsent(anyString(), any());
+        }
+
+        private ChannelTarget route(String name, String id) {
+            var target = new ChannelTarget();
+            target.setName(name);
+            target.setType(ChannelTarget.TargetType.AGENT);
+            target.setTargetId(id);
+            return target;
+        }
+
+        @Test
+        @DisplayName("an obsolete lock is replaced only while it is still the one read: the second of two racing replacements gets the first's target")
+        void replaceIsAtomic() {
+            var obsolete = route("old", "agent-old");
+            var first = route("a", "agent-a");
+            var second = route("b", "agent-b");
+            var store = new ConcurrentHashMap<String, ChannelTarget>();
+            store.put("slack:C1:t1", obsolete);
+            // the cache hands out copies, as a shared one does
+            when(threadTargetLock.get("slack:C1:t1")).thenAnswer(inv -> {
+                var held = store.get("slack:C1:t1");
+                return held == null ? null : route(held.getName(), held.getTargetId());
+            });
+            when(threadTargetLock.replace(eq("slack:C1:t1"), any(ChannelTarget.class), any(ChannelTarget.class)))
+                    .thenAnswer(inv -> store.replace("slack:C1:t1", inv.getArgument(1), inv.getArgument(2)));
+
+            assertSame(first, router.replaceThreadTarget("slack", "C1", "t1", route("old", "agent-old"), first));
+            assertEquals(first, router.replaceThreadTarget("slack", "C1", "t1", route("old", "agent-old"), second),
+                    "the loser is routed to the winner");
+            assertSame(first, store.get("slack:C1:t1"), "the loser's replacement did not overwrite the winner's lock");
+        }
+
+        @Test
+        @DisplayName("after three lost replacements and an expired entry, the proposed lock is stored, not just returned")
+        void replaceStoresALockWhenTheEntryExpired() {
+            var obsolete = route("old", "agent-old");
+            var proposed = route("a", "agent-a");
+            when(threadTargetLock.get("slack:C1:t1")).thenReturn(obsolete, obsolete, obsolete, null);
+            when(threadTargetLock.replace(eq("slack:C1:t1"), any(ChannelTarget.class), any(ChannelTarget.class))).thenReturn(false);
+            when(threadTargetLock.putIfAbsent("slack:C1:t1", proposed)).thenReturn(null);
+
+            assertSame(proposed, router.replaceThreadTarget("slack", "C1", "t1", route("old", "agent-old"), proposed));
+            verify(threadTargetLock).putIfAbsent("slack:C1:t1", proposed);
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        @DisplayName("a Discord claim during a cluster outage throws instead of answering from a node-local copy")
+        void discordClaimFailsClosed() {
+            ICache<String, ChannelTarget> discord = mock(ICache.class);
+            when(cacheFactory.<String, ChannelTarget>getCache(eq(CacheFactory.DISCORD_THREAD_TARGETS), any(Duration.class))).thenReturn(discord);
+            when(discord.putIfAbsent(anyString(), any())).thenThrow(new ClusterUnavailableException("NATS is down (test)"));
+            var split = new ChannelTargetRouter(channelStore, descriptorStore, agentAdmin, agentStore, secretResolver, mock(VaultHostAllowlist.class),
+                    cacheFactory);
+            assertThrows(ClusterUnavailableException.class, () -> split.claimThreadTarget("discord", "C123", "app|thread", new ChannelTarget()));
         }
     }
 

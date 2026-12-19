@@ -14,6 +14,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
 import ai.labs.eddi.modules.ingestion.extract.document.EmbeddedFileInfo;
 import ai.labs.eddi.modules.ingestion.extract.document.ExtractedAudio;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -108,6 +109,19 @@ class PdfEmbeddedFilesTest {
         }
 
         @Test
+        @DisplayName("one stream listed under two names in the name tree is one file")
+        void sameStreamTwice() {
+            byte[] pdf = EmbeddedFileFixtures.pdfWithFileListedTwice(File.of("clip.mp3", EmbeddedFileFixtures.mp3(3)));
+            var sink = new RecordingSink();
+
+            List<EmbeddedFileInfo> listed = extractor.embeddedFiles(pdf, ExtractionLimits.defaults(), 50).files();
+            extractor.blocks(pdf, unit(1, 1), audio(sink, 600), ExtractionLimits.defaults());
+
+            assertEquals(1, listed.size(), listed.toString());
+            assertEquals(1, sink.accepted.size(), "the clip is stored and counted once");
+        }
+
+        @Test
         @DisplayName("at most max-enumerated files, and the cut is reported")
         void capped() {
             PdfStructureExtractor.EmbeddedFiles files = extractor.embeddedFiles(mixed(), ExtractionLimits.defaults(), 2);
@@ -167,6 +181,22 @@ class PdfEmbeddedFilesTest {
             assertEquals(whole.accepted.stream().map(ExtractedAudio::audioId).toList(),
                     windowed.accepted.stream().map(ExtractedAudio::audioId).toList());
             assertEquals(2, windowed.accepted.size());
+        }
+
+        @Test
+        @DisplayName("a later window with no enumeration allowance left still reports that files were left out")
+        void truncationInLaterWindow() throws Exception {
+            byte[] pdf = mixed();
+            Path file = Files.write(dir.resolve("capped.pdf"), pdf);
+            var reading = PdfWindowReader.Options.of(Files.createDirectories(dir.resolve("scratch2")), null, null);
+            var sink = new RecordingSink();
+
+            List<Block> blocks = extractor.blocks(file, unit(1, 3),
+                    BlockOptions.textOnly().withAudio(new BlockOptions.Audio(1, 600, sink)), ExtractionLimits.defaults(), reading, 1);
+
+            assertEquals(List.of("song.mp3"), sink.accepted.stream().map(ExtractedAudio::name).toList());
+            assertTrue(blocks.stream().anyMatch(b -> b instanceof NoteBlock n && n.text().contains("embeds more files than are looked at")),
+                    blocks.toString());
         }
 
         @Test

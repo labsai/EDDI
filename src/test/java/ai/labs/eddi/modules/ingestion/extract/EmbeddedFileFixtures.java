@@ -231,6 +231,30 @@ public final class EmbeddedFileFixtures {
         }
     }
 
+    /**
+     * A one-page PDF whose name tree lists one embedded file stream under two
+     * names.
+     */
+    public static byte[] pdfWithFileListedTwice(File file) {
+        try (PDDocument document = new PDDocument()) {
+            document.addPage(new PDPage(PDRectangle.LETTER));
+            PDComplexFileSpecification spec = spec(document, file);
+            Map<String, PDComplexFileSpecification> names = new LinkedHashMap<>();
+            names.put("01-" + file.name(), spec);
+            names.put("02-copy-of-" + file.name(), spec);
+            var tree = new PDEmbeddedFilesNameTreeNode();
+            tree.setNames(names);
+            var dictionary = new PDDocumentNameDictionary(document.getDocumentCatalog());
+            dictionary.setEmbeddedFiles(tree);
+            document.getDocumentCatalog().setNames(dictionary);
+            var out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     private static PDComplexFileSpecification spec(PDDocument document, File file) throws IOException {
         var embedded = new PDEmbeddedFile(document, new ByteArrayInputStream(file.bytes()), file.flate() ? COSName.FLATE_DECODE : null);
         embedded.setSize(file.bytes().length);

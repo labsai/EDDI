@@ -110,6 +110,15 @@ final class AudioDuration {
         if (rate <= 0) {
             return null;
         }
+        // Chained logical streams: the last granule counts only the last stream, so a
+        // file with a second beginning-of-stream page has no duration that can be
+        // trusted.
+        int starts = 0;
+        for (int i = 0; i + 27 <= b.length; i++) {
+            if (matches(b, i, "OggS") && (b[i + 5] & 0x02) != 0 && ++starts > 1) {
+                return null;
+            }
+        }
         for (int i = b.length - 27; i >= 0; i--) {
             if (matches(b, i, "OggS")) {
                 long granule = le64(b, i + 6);

@@ -82,6 +82,22 @@ class AudioDurationTest {
     }
 
     @Test
+    @DisplayName("Ogg: a chained file (a second beginning-of-stream page) has no trusted duration")
+    void oggChained() {
+        byte[] ogg = new byte[300];
+        put(ogg, 0, "OggS");
+        ogg[5] = 0x02;
+        put(ogg, 28, "\u0001vorbis");
+        le32(ogg, 40, 48_000);
+        put(ogg, 100, "OggS");
+        le32(ogg, 106, 96_000);
+        put(ogg, 200, "OggS");
+        ogg[205] = 0x02;
+        le32(ogg, 206, 96_000);
+        assertNull(AudioDuration.seconds("audio/ogg", ogg, ogg.length));
+    }
+
+    @Test
     @DisplayName("Ogg Vorbis: last granule over rate, only with the whole file")
     void ogg() {
         byte[] ogg = new byte[200];

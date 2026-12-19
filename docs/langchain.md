@@ -1580,7 +1580,7 @@ A value substituted into `quickReplyExpressions` is data: `(`, `)` and `,` are r
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), and the personal library's `library.enabled`, `library.promote` and `library.scopes` (`self`, `global`) ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), the page-render keys `images.pageRender`, `images.renderDpi` and `tables.image` ([Document Handover](document-handover.md)), and the personal library's `library.enabled`, `library.promote` and `library.scopes` (`self`, `global`) ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.sharing.handoff is not available in this version
@@ -1623,6 +1623,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
 | `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
 | `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
+| `images.pageRender`, `images.renderDpi`, `tables.image` | 6.8.0 |
 | `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
 | `audio.extract`, `audio.maxFiles`, `audio.maxPerUnit`, `audio.maxDurationSeconds` | 6.8.0 |
 
@@ -1701,6 +1702,8 @@ A **caption** is the nearest line within half an inch below or above the image, 
 **When an image cannot be taken**, a placeholder stands where it would have been — `[Image on page 14 (Figure 3: Revenue) not included: …]` — saying why: a format that is not read (JPEG 2000, or JBIG2 other than generic-region coding), an image over the pixel or decode limits, the part's `maxPerUnit`, the document's image limit, the PDF's limit on derived files, or the owner's quota. The last three — an image decoded but not stored — are also returned for the turn's `attachments:errors`. Every reason except `maxPerUnit` is counted in `eddi_document_refused_total{reason}` ([metrics](metrics.md#attachment-metrics)); a part over its own limit is a choice of the agent, not a refusal.
 
 The operator sets defaults for these keys like any other (`eddi.documents.defaults.images.mode=EMBEDDED` turns images on for every agent that leaves the key unset) and caps images per document with `eddi.documents.images.max-per-document` ([configuration reference](configuration-reference.md#documents)).
+
+**Rendered pages, figures and tables.** `images.pageRender` (`NEVER` | `SCANNED` | `VECTOR` | `ALWAYS`), `images.renderDpi` (110, at most `eddi.documents.render.max-dpi`) and `tables.image` (`NEVER` | `LOW_CONFIDENCE` | `ALWAYS`) draw scanned pages, vector charts and ruled tables as images, at their reading position, for a model with vision. They work with or without `images.mode`. See [document-handover.md → Rendered pages, figures and tables](document-handover.md#rendered-pages-figures-and-tables).
 
 ## Conversation Window Management
 

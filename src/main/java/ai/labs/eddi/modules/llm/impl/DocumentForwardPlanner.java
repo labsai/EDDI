@@ -304,8 +304,24 @@ public final class DocumentForwardPlanner {
         return documents != null && documents.audio() != null && documents.audio().extract();
     }
 
-    /** Whether the task takes images from documents. */
+    /**
+     * Whether the task takes images from documents: embedded ones
+     * ({@code images.mode}), or renderings of pages, figures or tables
+     * ({@code images.pageRender}, {@code tables.image}).
+     */
     static boolean withImages(EffectiveDocumentsConfig documents) {
-        return documents != null && documents.images() != null && documents.images().mode() != null;
+        return documents != null && documents.images() != null && (documents.images().mode() != null || withRenders(documents));
+    }
+
+    /** Whether the task asks for pages, figures or tables to be rendered. */
+    static boolean withRenders(EffectiveDocumentsConfig documents) {
+        if (documents == null) {
+            return false;
+        }
+        boolean pages = documents.images() != null && documents.images().pageRender() != null
+                && documents.images().pageRender() != EffectiveDocumentsConfig.PageRender.NEVER;
+        boolean tables = documents.tables() != null && documents.tables().image() != null
+                && documents.tables().image() != EffectiveDocumentsConfig.TableImage.NEVER;
+        return pages || tables;
     }
 }

@@ -25,6 +25,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * The operator properties the documents feature reads at runtime.
@@ -604,6 +605,79 @@ public class DocumentSettings {
                     .filter(tokens -> tokens >= 0).orElse(DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND);
         } catch (IllegalArgumentException notANumber) {
             return DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND;
+        }
+    }
+
+    // --- WP-2b.4: page and region rendering ---
+
+    /** Most renderings one read produces. */
+    public static final String RENDER_MAX_PAGES_PER_WINDOW = "eddi.documents.render.max-pages-per-window";
+
+    /** Default of {@link #RENDER_MAX_PAGES_PER_WINDOW}. */
+    public static final int DEFAULT_RENDER_MAX_PAGES_PER_WINDOW = 30;
+
+    /** Most renderings stored for one document. */
+    public static final String RENDER_MAX_PAGES_PER_DOCUMENT = "eddi.documents.render.max-pages-per-document";
+
+    /** Default of {@link #RENDER_MAX_PAGES_PER_DOCUMENT}. */
+    public static final int DEFAULT_RENDER_MAX_PAGES_PER_DOCUMENT = 300;
+
+    /**
+     * Highest resolution an agent may ask for; the bound on
+     * {@code images.renderDpi} ({@link DocumentBounds}).
+     */
+    public static final String RENDER_MAX_DPI = "eddi.documents.render.max-dpi";
+
+    /** Default of {@link #RENDER_MAX_DPI}. */
+    public static final int DEFAULT_RENDER_MAX_DPI = 200;
+
+    /** How long one read's renders may take. */
+    public static final String RENDER_DEADLINE_SECONDS = "eddi.documents.render.deadline-seconds";
+
+    /** Default of {@link #RENDER_DEADLINE_SECONDS}. */
+    public static final int DEFAULT_RENDER_DEADLINE_SECONDS = 30;
+
+    /**
+     * {@link #RENDER_MAX_PAGES_PER_WINDOW}; a value that is not a positive number
+     * falls back to the default. Explicit settings return the default.
+     */
+    public int renderMaxPagesPerWindow() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_MAX_PAGES_PER_WINDOW, Integer.class),
+                DEFAULT_RENDER_MAX_PAGES_PER_WINDOW);
+    }
+
+    /**
+     * {@link #RENDER_MAX_PAGES_PER_DOCUMENT}, as
+     * {@link #renderMaxPagesPerWindow()}.
+     */
+    public int renderMaxPagesPerDocument() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_MAX_PAGES_PER_DOCUMENT, Integer.class),
+                DEFAULT_RENDER_MAX_PAGES_PER_DOCUMENT);
+    }
+
+    /**
+     * {@link #RENDER_MAX_DPI}, as {@link #renderMaxPagesPerWindow()}. The save-time
+     * bound on {@code images.renderDpi} reads the same property; this is the
+     * runtime cap, which holds even for settings without bounds.
+     */
+    public int renderMaxDpi() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_MAX_DPI, Integer.class), DEFAULT_RENDER_MAX_DPI);
+    }
+
+    /** {@link #RENDER_DEADLINE_SECONDS}, as {@link #renderMaxPagesPerWindow()}. */
+    public Duration renderDeadline() {
+        return Duration.ofSeconds(
+                positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_DEADLINE_SECONDS, Integer.class), DEFAULT_RENDER_DEADLINE_SECONDS));
+    }
+
+    private int positive(Supplier<Optional<Integer>> configured, int fallback) {
+        if (explicit) {
+            return fallback;
+        }
+        try {
+            return configured.get().filter(value -> value > 0).orElse(fallback);
+        } catch (IllegalArgumentException notANumber) {
+            return fallback;
         }
     }
 }
