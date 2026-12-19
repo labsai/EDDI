@@ -67,6 +67,9 @@ public final class DocumentsConfigValidator {
             // ---
             "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
             // --- end WP-5a.2 ---
+            // --- WP-4.4a: card-only forwarding; onReady CONTINUE is not live ---
+            "large.thresholdPages", "large.thresholdBytes", "large.processOnUpload", "large.onReady=NONE", "large.onReady=NOTE",
+            // --- end WP-4.4a ---
             // --- WP-8.1: embedded audio files in a unit's blocks ---
             "audio.extract", "audio.maxFiles", "audio.maxPerUnit", "audio.maxDurationSeconds",
             // --- end WP-8.1 ---
