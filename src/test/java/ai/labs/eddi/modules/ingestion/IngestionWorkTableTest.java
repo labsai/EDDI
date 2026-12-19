@@ -125,6 +125,11 @@ class IngestionWorkTableTest {
         final Set<String> transientFailures = new HashSet<>();
         /** Documents listed with no version token, only the source's own validator. */
         final Map<String, String> validators = new LinkedHashMap<>();
+        /**
+         * Documents the change feed reports deleted, after everything it lists as
+         * changed.
+         */
+        final List<String> deletes = new ArrayList<>();
 
         @Override
         public String type() {
@@ -144,6 +149,7 @@ class IngestionWorkTableTest {
             validators.forEach((id, validator) -> context.accept(WorkItem.upsert(id, null, context.partition(),
                     Map.of("name", id + ".txt", "version", validator),
                     new WorkItem.Citation("T-" + id, "doc:" + id, FOLDERS))));
+            deletes.forEach(id -> context.accept(WorkItem.delete(id, context.partition())));
             return new DiscoveryResult(coverage == Coverage.PARTIAL ? StopReason.TIME_LIMIT : StopReason.COMPLETED,
                     coverage, null, coverage == Coverage.PARTIAL ? "stopped early" : null, null);
         }
@@ -342,6 +348,27 @@ class IngestionWorkTableTest {
         for (String id : List.of("a", "b", "c", "d")) {
             assertEquals(1, embeddingStore.segmentsOf(id).size(), id + " has one set of chunks");
         }
+        assertEquals(0, counts().outstanding());
+    }
+
+    @Test
+    @DisplayName("a deletion listed after a queued change of the same document wins: the content is gone and never fetched")
+    void aDeletionWinsOverAQueuedUpsert() {
+        list("v1", "a");
+        run();
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+
+        // The feed reports a changed, then deleted, in one listing; n is new and
+        // deleted at once.
+        list("v2", "a", "n");
+        drive.deletes.addAll(List.of("a", "n"));
+        drive.fetched.clear();
+        run();
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty(), "the deleted document is not retrievable");
+        assertTrue(embeddingStore.segmentsOf("n").isEmpty());
+        assertFalse(drive.fetched.contains("a") || drive.fetched.contains("n"), "the queued upsert was replaced");
+        assertTrue(stateStore.lookup(sourceKey(), "a").orElseThrow().tombstoned());
         assertEquals(0, counts().outstanding());
     }
 
