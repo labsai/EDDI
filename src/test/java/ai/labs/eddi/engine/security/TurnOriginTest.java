@@ -38,6 +38,10 @@ class TurnOriginTest {
         assertEquals(TurnOrigin.EMAIL, TurnOrigin.current());
         principals.bind(new ResolutionPrincipal("email:aabbccddee1122334455aabb", Provenance.SELF_ASSERTED));
         assertEquals(TurnOrigin.EMAIL, TurnOrigin.current());
+        // A consulted agent's identity is a mail's too: its turn is tainted by itself.
+        principals.bind(new ResolutionPrincipal("email-consult:int1:aabbccddee1122334455aabb", Provenance.SELF_ASSERTED));
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.current());
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.ofConversation(null, "email-consult:int1:aabbccddee1122334455aabb"));
         principals.bind(new ResolutionPrincipal("alice", Provenance.VERIFIED));
         assertNull(TurnOrigin.current());
         assertEquals(TurnOrigin.EMAIL, TurnOrigin.callWith(TurnOrigin.EMAIL, TurnOrigin::current));

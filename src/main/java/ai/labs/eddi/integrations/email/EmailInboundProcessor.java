@@ -670,16 +670,39 @@ public class EmailInboundProcessor {
                     || !ownerAdmits(ctx.integration(), owner.agentId(), target, sender, authenticated, role)) {
                 return refuse(ctx, row, "blocked:role_target_not_allowed", EmailMetrics.BLOCKED, now);
             }
-            if (owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())) {
-                routeData.put("redirectRefused", target.getName());
-                LOGGER.infof("Email integration %s: mail %s addressed target %s but continues conversation %s of another agent", sanitize(id),
-                        row.id(), sanitize(target.getName()), sanitize(existingConversation));
-            }
+        }
+        // 12b. Consultations (email v2 plan §10.1): other targets the mail named that
+        // the agent it runs with may consult. A named target it may not consult, on a
+        // continued conversation of another agent, stays mail.route.redirectRefused.
+        String runAgentId = existingConversation != null
+                ? owner.agentId()
+                : target.getType() == ChannelTarget.TargetType.AGENT ? target.getTargetId() : null;
+        // A role only narrows: a consulted agent runs its own tools and may be a target
+        // the role may not reach, so a role with a tool ceiling or a target list
+        // consults only targets it may reach, and never under a ceiling. The role is
+        // judged per candidate, before the one-per-agent selection, so a target it may
+        // not reach cannot take the slot of another target of the same agent.
+        List<ChannelTarget> consults = role.toolCeiling() != null
+                ? new ArrayList<>()
+                : EmailConsults.requested(ctx.integration(), runAgentId, route, sender, authenticated, role::allowsTarget);
+        if (owner != null && owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())
+                && consults.stream().noneMatch(consult -> consult.getName().equalsIgnoreCase(target.getName()))) {
+            routeData.put("redirectRefused", target.getName());
+            LOGGER.infof("Email integration %s: mail %s addressed target %s but continues conversation %s of another agent", sanitize(id),
+                    row.id(), sanitize(target.getName()), sanitize(existingConversation));
         }
         Map<String, Object> addressed = new LinkedHashMap<>();
         addressed.put(ADDRESSING_KEY, addressing.toMap());
         addressed.put(ROUTE_KEY, routeData);
         addressed.put(SENDER_ROLE_KEY, role.role());
+        if (!consults.isEmpty()) {
+            addressed.put(EmailConsults.CONSULT_REQUESTED_KEY, EmailConsults.toMaps(consults));
+            // Authenticated by construction (consults is empty otherwise): lets an
+            // integration-identity consultation be keyed to this address too.
+            addressed.put(EmailConsults.CONSULT_SENDER_KEY, sender);
+            LOGGER.infof("Email integration %s: mail %s may consult target(s) %s", sanitize(id), row.id(),
+                    sanitize(String.join(", ", consults.stream().map(ChannelTarget::getName).toList())));
+        }
         if (settings.replies() && authenticated) {
             // Who will read the answer, decided before the turn by the function every
             // send attempt applies again (email v2 plan §9.3), so the agent can write
