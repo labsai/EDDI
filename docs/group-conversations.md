@@ -1400,7 +1400,7 @@ the full shape; they become available with the ordered merge and the unit failur
    and what its parent had left), the discussion fails before any member turn, with both numbers in an `ERROR`
    transcript entry: *"Document split refused before any model call: the 18 chapter tasks are
    estimated at $6.20, above protocol.maxCostPerDiscussion of $5.00"*. The caller is told the same
-   sentence with the id of the stored (`FAILED`) discussion: `POST /groups/{groupId}/conversations` answers
+   sentence with the id of the discussion (stored `FAILED`, or `COMPLETED` when a continued discussion had already answered in an earlier round): `POST /groups/{groupId}/conversations` answers
    **409** (text body, `Location` naming the discussion), the streaming endpoint sends it as the
    `group_error` event, and the MCP tool `discuss_with_group` answers `errorCode: CONFLICT` with
    `details.groupConversationId`. A member whose model has no price

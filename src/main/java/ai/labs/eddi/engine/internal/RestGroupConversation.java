@@ -252,8 +252,7 @@ public class RestGroupConversation implements IRestGroupConversation {
     /**
      * 409 for a {@link IGroupConversationService.DiscussionRefusedException}: the
      * refusal's own text (written by the engine for the caller, no request text)
-     * with the id of the discussion it stored as FAILED, which {@code Location}
-     * also names.
+     * with the id of the discussion it ended, which {@code Location} also names.
      */
     static Response discussionRefused(String groupId, IGroupConversationService.DiscussionRefusedException e) {
         var response = Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity(e.callerMessage());
@@ -295,7 +294,7 @@ public class RestGroupConversation implements IRestGroupConversation {
         } catch (IGroupConversationService.DiscussionRefusedException e) {
             // A deterministic refusal before any member turn (the document split's cost
             // estimate): its message is written for the caller, with both amounts, and
-            // the stored FAILED discussion is named in the body and in Location.
+            // the discussion it ended is named in the body and in Location.
             LOGGER.infof("Group discussion refused for group %s: %s", sanitize(groupId), sanitize(e.getMessage()));
             return discussionRefused(groupId, e);
         } catch (IGroupConversationService.GroupAttachmentRejectedException e) {

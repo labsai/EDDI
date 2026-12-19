@@ -60,3 +60,15 @@ characters of its cost budget, and the explanation is on `docs/gdpr-compliance.m
 team-space and soft-deleted rows; a raw scan finds no row naming the person). With every fix disabled at
 once (one mutant per fix, 11 together) each of these tests fails. The streaming branch in
 `GroupConversationService` is covered by the live replay only.
+
+**Review follow-ups (same branch).**
+- The server's `isError` text is redacted (`SecretRedactionFilter.redact`) before the 2,000-character cap:
+  capped first, a credential the cut went through could be too short for the tool loop's shape rules, and
+  its first part reached the provider. `ToolLoopRunnerMcpErrorResultTest` runs a remote error through the
+  real tool loop (redacted, screened, enveloped).
+- The refusal text no longer says "recorded as FAILED": a continuation or HITL resume whose earlier round
+  answered is stored COMPLETED. It names the discussion ("See group conversation <id>.").
+- `DescriptorStore.rewriteMatching` repeats its current-and-history round until one rewrites nothing, so a
+  version saved meanwhile by anyone (an edit carries the owner over) is rewritten too; after five rounds
+  that still found work it fails, and the erasure step reports itself incomplete.
+  `DescriptorStoreRewriteMatchingTest`.

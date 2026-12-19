@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.modules.llm.impl.LlmTelemetryListener;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaService;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import dev.langchain4j.exception.ToolArgumentsException;
 import dev.langchain4j.mcp.client.McpApplicationErrorException;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -676,16 +677,22 @@ public class ToolExecutionService {
     }
 
     /** Longest text of an MCP server's own error result handed to the model. */
-    static final int MAX_REMOTE_ERROR_CHARS = 2_000;
+    public static final int MAX_REMOTE_ERROR_CHARS = 2_000;
 
     /**
-     * An MCP server's error text for the model: control characters other than line
-     * breaks and tabs removed, and capped at {@value #MAX_REMOTE_ERROR_CHARS}.
+     * An MCP server's error text for the model: credentials redacted, control
+     * characters other than line breaks and tabs removed, and capped at
+     * {@value #MAX_REMOTE_ERROR_CHARS}.
+     * <p>
+     * Redacted <em>before</em> the cut, on the whole text: the tool loop redacts
+     * the result again, but a key the cap had cut through can be too short for the
+     * shape rules to recognise there, and its first part would reach the provider.
      */
     static String remoteErrorText(String text) {
         if (text == null || text.isBlank()) {
             return "the server gave no reason.";
         }
+        text = SecretRedactionFilter.redact(text);
         StringBuilder cleaned = new StringBuilder(Math.min(text.length(), MAX_REMOTE_ERROR_CHARS + 1));
         for (int i = 0; i < text.length() && cleaned.length() <= MAX_REMOTE_ERROR_CHARS; i++) {
             char c = text.charAt(i);

@@ -358,16 +358,47 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
      * {@code grants.subject}). {@code rewrite} returns the new content, or
      * {@code null} to leave a row alone.
      * <p>
-     * Current rows first, version-checked: a row that moved into history between
-     * the lookup and the write is found by the history pass that follows. A history
-     * row keeps its deleted flag. Used by GDPR erasure, which must reach every row
-     * that names a person, not only the readable ones.
+     * Current rows first, version-checked, then history rows (a history row keeps
+     * its deleted flag) — and the whole round is repeated until one rewrites
+     * nothing. A row that moved into history between the lookup and the write is
+     * found by the history pass; a new current version saved meanwhile (by anyone:
+     * an update carries the owner over) is found by the next round, which looks the
+     * rows up again. After {@value #MAX_REWRITE_ROUNDS} rounds that still found
+     * work the store is refused, so a caller such as GDPR erasure reports its step
+     * incomplete and is re-run rather than reporting success. Used by GDPR erasure,
+     * which must reach every row that names a person, not only the readable ones.
      *
      * @return how many rows were rewritten
      */
     public long rewriteMatching(Map<String, ? extends Collection<String>> fieldValues, UnaryOperator<T> rewrite)
             throws IResourceStore.ResourceStoreException {
         long rewritten = 0;
+        for (int round = 1; round <= MAX_REWRITE_ROUNDS; round++) {
+            long[] work = rewriteRound(fieldValues, rewrite);
+            rewritten += work[0];
+            if (work[0] == 0 && work[1] == 0) {
+                return rewritten;
+            }
+        }
+        throw new IResourceStore.ResourceStoreException("Descriptor rows kept changing while they were rewritten (" + MAX_REWRITE_ROUNDS
+                + " rounds); " + rewritten + " rewritten so far. Run it again.");
+    }
+
+    /**
+     * Rounds of {@link #rewriteMatching} before it gives up on a store that keeps
+     * changing.
+     */
+    static final int MAX_REWRITE_ROUNDS = 5;
+
+    /**
+     * One current pass and one history pass.
+     *
+     * @return rows rewritten, and rows that moved on before they could be written
+     */
+    private long[] rewriteRound(Map<String, ? extends Collection<String>> fieldValues, UnaryOperator<T> rewrite)
+            throws IResourceStore.ResourceStoreException {
+        long rewritten = 0;
+        long movedOn = 0;
         try {
             Set<String> seen = new HashSet<>();
             for (var entry : fieldValues.entrySet()) {
@@ -383,8 +414,10 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
                     try {
                         resourceStorage.storeIfCurrentVersion(resourceStorage.newResource(id.getId(), id.getVersion(), replacement), id.getVersion());
                         rewritten++;
-                    } catch (IResourceStore.ResourceModifiedException movedOn) {
-                        // Archived since the lookup: the history pass below finds it there.
+                    } catch (IResourceStore.ResourceModifiedException e) {
+                        // Archived since the lookup: the history pass below finds it there,
+                        // and the next round finds the version that replaced it.
+                        movedOn++;
                     }
                 }
             }
@@ -409,7 +442,7 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
         } catch (IOException e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
         }
-        return rewritten;
+        return new long[]{rewritten, movedOn};
     }
 
     /**

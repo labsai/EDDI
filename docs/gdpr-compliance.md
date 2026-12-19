@@ -429,9 +429,12 @@ each of their conversations, and every node drains its asynchronous writers — 
     rebuilt from the result. The configuration stays, and so does everyone else's access to it:
     administrators still read, edit and deploy it, a team resource stays in its team space, a shared
     or published one stays shared or published. Only the erased user's own access ends. Rows are
-    rewritten in place, with no new version and no change-log row. A configuration the user saves
-    while the erasure runs, after this pass, keeps their name until the erasure is run again. The
-    count is `additionalDeleted.configurationOwnership`.
+    rewritten in place, with no new version and no change-log row. A version saved while the pass
+    runs, by anyone (an edit carries the owner over), is found by looking the rows up again: the pass
+    repeats until a round rewrites nothing, and after five rounds that still found work the step
+    fails (`configurationOwnership` in `failedSteps`) and the erasure is to be re-run. A version saved
+    after the pass ends keeps the name until the erasure is run again. The count is
+    `additionalDeleted.configurationOwnership`.
 20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
     the conversation id, session number, agent and version, origin, times, counts, the session's

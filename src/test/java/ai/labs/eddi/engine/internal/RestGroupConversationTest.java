@@ -227,6 +227,10 @@ class RestGroupConversationTest {
             String body = String.valueOf(response.getEntity());
             assertTrue(body.contains("$6.28") && body.contains("$5.00"), body);
             assertTrue(body.contains(gcId), body);
+            // The same refusal ends a continuation whose earlier round answered as
+            // COMPLETED:
+            // the text must not claim a state it may not have.
+            assertFalse(body.contains("FAILED"), body);
             assertEquals("/groups/6b264f9711112222333344cd/conversations/" + gcId, String.valueOf(response.getLocation()));
         }
 

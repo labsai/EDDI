@@ -49,6 +49,18 @@ class ToolExecutionServiceMcpErrorTest {
     }
 
     @Test
+    void aCredentialTheCapWouldCutThroughIsRedactedFirst() {
+        // The key starts 10 characters before the cap: cut first, its head is too
+        // short for the shape rules the tool loop applies afterwards.
+        String key = "ghp_" + "q".repeat(32);
+        String text = "x".repeat(ToolExecutionService.MAX_REMOTE_ERROR_CHARS - 11) + " " + key + " and more";
+
+        String described = ToolExecutionService.describeFailure("t", 1, new McpApplicationErrorException(text));
+
+        assertFalse(described.contains("ghp_q"), "a credential prefix reached the model: " + described.substring(described.length() - 40));
+    }
+
+    @Test
     void aBlankServerTextStillSaysWhatHappened() {
         // The exception itself refuses a blank message; the helper still guards one.
         assertEquals("the server gave no reason.", ToolExecutionService.remoteErrorText("  "));
