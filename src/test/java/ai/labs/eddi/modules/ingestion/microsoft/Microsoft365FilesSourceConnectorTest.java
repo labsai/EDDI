@@ -290,6 +290,24 @@ class Microsoft365FilesSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("a resync from nothing over an ingested library is not cut short by maxFiles, so it can reconcile deletions")
+        void aResyncOfAnIngestedLibraryIsListedWholeInOneRun() throws Exception {
+            var block = byDrive();
+            block.setMaxFiles(1);
+            when(graph.getJson(any(), eq(DELTA))).thenReturn(json(page(NEXT, false,
+                    file("i1", "a.txt", "c1", 1), file("i2", "b.txt", "c2", 1))));
+            when(graph.getJson(any(), eq(NEXT))).thenReturn(json(page(DELTA_LINK, true, file("i3", "c.txt", "c3", 1))));
+            var context = new Recording(source(block), null);
+            context.ingestedBefore = true;
+
+            DiscoveryResult result = connector.discover(context);
+
+            assertEquals(StopReason.COMPLETED, result.stopReason());
+            assertEquals(Coverage.FULL_LISTING, result.coverage(), "one run lists the whole library, so deleted documents are reconciled");
+            assertEquals(List.of("i1", "i2", "i3"), context.accepted.stream().map(WorkItem::documentId).toList());
+        }
+
+        @Test
         @DisplayName("a page of files that all count again cannot stall the run: the next run starts past it")
         void aPageOfFilesThatAlwaysCountDoesNotStall() throws Exception {
             var block = byDrive();

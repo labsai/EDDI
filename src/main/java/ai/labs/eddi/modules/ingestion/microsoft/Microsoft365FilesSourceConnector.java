@@ -218,6 +218,14 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         // With token=latest the first answer is only a link: nothing was listed, so
         // absence must mean nothing.
         boolean listsEverything = fromNothing && !fromLatest;
+        // A listing from nothing over a source that already holds documents (a reset
+        // cursor, an
+        // expired token) is the only thing that can find what was deleted meanwhile:
+        // Graph reports
+        // no deletions for a fresh enumeration. Listed over several runs it concludes
+        // nothing, so
+        // maxFiles does not cut it short; only the deadline and a cancel can.
+        boolean resyncOfIngested = listsEverything && context.hasIngestedDocuments();
 
         // Files to download, not files seen: a page whose files are all unchanged costs
         // nothing and must not count.
@@ -248,7 +256,7 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
             String delta = page.path("@odata.deltaLink").asText(null);
             if (next != null && !next.isBlank()) {
                 context.checkpoint(cursorOf(next));
-                if (toRead >= config.maxFilesOrDefault()) {
+                if (toRead >= config.maxFilesOrDefault() && !resyncOfIngested) {
                     // At a page boundary only. Stopping mid-page replays that page next run,
                     // and a page whose files all count again (no usable version, unreadable
                     // formats downloaded every time) would stop at the same place for ever.

@@ -3135,6 +3135,10 @@ public class IngestionPipeline {
         private double spendBeforeRun;
         private double spendThisMonthByRun;
         /**
+         * Spend a failed ledger write left unrecorded; written with the next charge.
+         */
+        private double unrecordedSpend;
+        /**
          * Which ceiling stopped the run, for the stop reason and the log; null while
          * none has.
          */
@@ -3231,10 +3235,18 @@ public class IngestionPipeline {
                 // next ceiling check reads the stored total, which includes this charge.
                 spendMonth = null;
             }
+            // A write that failed is carried and written with the next charge, so a ledger
+            // outage
+            // loses nothing the run can still record; the in-flight overspend is one
+            // embedding.
+            double owed = unrecordedSpend + usd;
             try {
-                stateStore.addSpend(sourceKey, month, usd);
+                stateStore.addSpend(sourceKey, month, owed);
+                unrecordedSpend = 0.0;
             } catch (RuntimeException e) {
-                LOGGER.warnf(e, "Could not record the embedding spend of source '%s'", LogSanitizer.sanitize(source.getName()));
+                unrecordedSpend = owed;
+                LOGGER.warnf(e, "Could not record the embedding spend of source '%s'; it is written with the next charge",
+                        LogSanitizer.sanitize(source.getName()));
             }
             if (tenantQuota != null) {
                 try {
