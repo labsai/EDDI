@@ -1230,12 +1230,25 @@ public class SecretScrubber {
     /**
      * {@code id}, or a name ending in {@code Id}, {@code _id} or {@code -id}
      * ({@code agentId}, {@code persistentConversationId}) — not every name ending
-     * in "id" ({@code paid}, {@code valid}).
+     * in "id" ({@code paid}, {@code valid}), and never one whose stem names a
+     * credential: a HashiCorp AppRole {@code secret_id} is a UUID and a credential,
+     * and {@code secretId}, {@code apiKeyId} or {@code tokenId} may be one too.
      */
-    private static boolean isIdFieldName(String fieldName) {
-        return "id".equalsIgnoreCase(fieldName) || fieldName.endsWith("Id") || fieldName.endsWith("ID") || fieldName.endsWith("_id")
-                || fieldName.endsWith("-id");
+    static boolean isIdFieldName(String fieldName) {
+        if ("id".equalsIgnoreCase(fieldName)) {
+            return true;
+        }
+        boolean idSuffix = fieldName.endsWith("Id") || fieldName.endsWith("ID") || fieldName.endsWith("_id") || fieldName.endsWith("-id");
+        if (!idSuffix) {
+            return false;
+        }
+        String stem = fieldName.substring(0, fieldName.length() - (fieldName.endsWith("Id") || fieldName.endsWith("ID") ? 2 : 3))
+                .toLowerCase(Locale.ROOT);
+        return CREDENTIAL_STEM_WORDS.stream().noneMatch(stem::contains);
     }
+
+    /** Words that, in the stem of an id-named field, mark a possible credential. */
+    private static final List<String> CREDENTIAL_STEM_WORDS = List.of("secret", "key", "token", "password", "credential");
 
     /**
      * Whether any segment of {@code remainder} looks like a secret — the same

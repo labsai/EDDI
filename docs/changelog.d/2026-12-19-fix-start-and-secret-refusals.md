@@ -13,14 +13,19 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
   refusal escaping REST answers, per [secrets-vault.md](../secrets-vault.md#deploy-time-and-resolution-time)),
   `422 agent_misconfigured` for a secret that does not exist (an LLM task's deleted key, hitl N5, which
   [troubleshooting.md](../troubleshooting.md) now describes correctly), and `503 secret_changing` with
-  `Retry-After` for one being changed. `SecretChangingException` extends the refusal class, so the marker
+  `Retry-After` for one being changed. The message (reference names, agent id, the admin fix) goes only to
+  callers with `eddi-admin` or `eddi-editor`; a chat user (`eddi-user`) gets the code with a generic sentence.
+  This also applies to the existing httpcall `agent_misconfigured` answer. `SecretChangingException` extends the refusal class, so the marker
   interface was deliberately not put on the base class.
 - **EDDI's own refusal texts survive the provider-body redactor.** `LifecycleManager.replaceJsonErrorBody`
   took the span from the first `{` to the last `}` as a provider JSON body, so `${vault:…}` and the
   `{"allowedHosts": [...]}` of the fix turned the reference, destination, allow-list and fix into
   `$(details omitted)`. It now replaces only a span that opens at a `{` not preceded by `$`, closes at its
   matching brace (outside JSON strings) and parses as a JSON object; a body cut off before its closing
-  brace is still dropped. Not changed: the 200-character digest cap still cuts the long grant refusal
+  brace is still dropped, also when it opens pretty-printed (`{` + whitespace + `"`) or with a single quote.
+  A balanced span that does not parse but holds a `:` (a Python-repr body, JSON with `NaN`, a bad escape or
+  unquoted keys) is dropped too, unless it is EDDI's own `{"allowedHosts": [...]}` text; brace text without a
+  `:` (a template expression) is kept. Not changed: the 200-character digest cap still cuts the long grant refusal
   before its fix call; the full text is in the server log and in the start answer.
 - **A grant-append dry run reports the secret's `allowedHosts`.** `VaultGrantService.withGrant` used the
   constructor without hosts, so a dry run answered `allowedHosts: []` (= any host) for a host-restricted
@@ -40,7 +45,8 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
   the time, so an export wrote a schedule's `id` and, on PostgreSQL, its `persistentConversationId` as
   `${vault:REDACTED}` (the imported schedule lost the conversation it continues). `SecretScrubber` now
   exempts a value of exactly UUID or ObjectId shape in a field named `id`, `…Id`, `…_id` or `…-id` — never
-  in a credential-named field, a header or query map, an embedded document or the strict view used by
+  in a credential-named field, a field whose name before the id suffix contains `secret`, `key`, `token`,
+  `password` or `credential` (a HashiCorp AppRole `secret_id` is a UUID credential), a header or query map, an embedded document or the strict view used by
   `containsCredential`. A random token in such a field is still judged. A snippet `content` scrubbed in
   the same upgrade test could not be reproduced from a freshly created snippet on either database.
 - **Channel migration warns about an unregistered legacy type.** `ChannelConnectorMigration` copies the

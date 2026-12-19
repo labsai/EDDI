@@ -238,9 +238,9 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
             Throwable refusal = AgentConfigurationRefusal.find(e);
             if (refusal != null) {
-                return configurationRefused(agentId, refusal);
+                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail());
             }
-            Response secretRefusal = startSecretRefusal(agentId, e);
+            Response secretRefusal = startSecretRefusal(agentId, e, callerSeesConfigurationDetail());
             if (secretRefusal != null) {
                 return secretRefusal;
             }
@@ -260,9 +260,9 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
             Throwable refusal = AgentConfigurationRefusal.find(e);
             if (refusal != null) {
-                return configurationRefused(agentId, refusal);
+                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail());
             }
-            Response secretRefusal = startSecretRefusal(agentId, e);
+            Response secretRefusal = startSecretRefusal(agentId, e, callerSeesConfigurationDetail());
             if (secretRefusal != null) {
                 return secretRefusal;
             }
@@ -302,13 +302,43 @@ public class RestAgentEngine implements IRestAgentEngine {
      * say turn already reports the same sentence in its {@code taskErrors}.
      */
     static Response configurationRefused(String agentId, Throwable refusal) {
+        return configurationRefused(agentId, refusal, true);
+    }
+
+    /**
+     * {@link #configurationRefused(String, Throwable)}, telling the reason only to
+     * a caller who may see how the agent is configured.
+     *
+     * @param detailed
+     *            whether the caller is an administrator or editor. Anyone else may
+     *            start a conversation ({@code eddi-user}) but must not be shown the
+     *            agent's vault reference names, its id or the administrator call
+     *            that fixes it: they get the code and a generic sentence, and the
+     *            full reason goes to the server log as before.
+     */
+    static Response configurationRefused(String agentId, Throwable refusal, boolean detailed) {
         String message = boundedRefusalMessage(refusal);
         LOGGER.warnf("Conversation start of agent %s refused by its configuration: %s", sanitize(agentId), sanitize(message));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", AGENT_MISCONFIGURED);
-        body.put("message", message);
+        body.put("message", detailed ? message : GENERIC_MISCONFIGURED_MESSAGE);
         body.put("retryable", false);
         return Response.status(UNPROCESSABLE_CONTENT).type(MediaType.APPLICATION_JSON).entity(body).build();
+    }
+
+    static final String GENERIC_MISCONFIGURED_MESSAGE = "This agent's configuration cannot run, so no conversation was created. "
+            + "An administrator can see the reason in the server log.";
+    static final String GENERIC_NOT_GRANTED_MESSAGE = "This agent is not allowed to use a secret it needs, so no conversation was created. "
+            + "Ask an administrator to check the agent's secret grants.";
+    static final String GENERIC_CHANGING_MESSAGE = "A secret this agent needs is being changed. Retry shortly.";
+
+    /**
+     * Whether the caller may read why a conversation start was refused by the
+     * agent's configuration: an administrator (or anyone, with authorization off)
+     * or an editor. See {@link #configurationRefused(String, Throwable, boolean)}.
+     */
+    private boolean callerSeesConfigurationDetail() {
+        return resourceAccessGuard.isAdmin() || (identity != null && identity.hasRole("eddi-editor"));
     }
 
     private static String boundedRefusalMessage(Throwable refusal) {
@@ -349,9 +379,11 @@ public class RestAgentEngine implements IRestAgentEngine {
      * {@code 503 secret_changing}, retryable.</li>
      * </ul>
      * The message is the refusal's own &mdash; built from the reference and the
-     * agent, never a value &mdash; redacted again and bounded.
+     * agent, never a value &mdash; redacted again and bounded, for an administrator
+     * or editor; anyone else gets a generic sentence (see
+     * {@link #configurationRefused(String, Throwable, boolean)}).
      */
-    static Response startSecretRefusal(String agentId, Throwable failure) {
+    static Response startSecretRefusal(String agentId, Throwable failure, boolean detailed) {
         SecretResolver.SecretNotGrantedException refused = null;
         Throwable current = failure;
         for (int depth = 0; current != null && depth < AgentConfigurationRefusal.MAX_CAUSE_DEPTH; depth++) {
@@ -366,21 +398,21 @@ public class RestAgentEngine implements IRestAgentEngine {
             return null;
         }
         if (refused instanceof SecretResolver.SecretMissingException) {
-            return configurationRefused(agentId, refused);
+            return configurationRefused(agentId, refused, detailed);
         }
         String message = boundedRefusalMessage(refused);
         Map<String, Object> body = new LinkedHashMap<>();
         if (refused instanceof SecretResolver.SecretChangingException) {
             LOGGER.warnf("Conversation start of agent %s deferred: %s", sanitize(agentId), sanitize(message));
             body.put("error", SECRET_CHANGING);
-            body.put("message", message);
+            body.put("message", detailed ? message : GENERIC_CHANGING_MESSAGE);
             body.put("retryable", true);
             return Response.status(Response.Status.SERVICE_UNAVAILABLE).type(MediaType.APPLICATION_JSON).header("Retry-After", "5")
                     .entity(body).build();
         }
         LOGGER.warnf("Conversation start of agent %s refused by a vault grant: %s", sanitize(agentId), sanitize(message));
         body.put("error", SECRET_NOT_GRANTED);
-        body.put("message", message);
+        body.put("message", detailed ? message : GENERIC_NOT_GRANTED_MESSAGE);
         body.put("retryable", false);
         return Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON).entity(body).build();
     }

@@ -73,4 +73,13 @@ class SecretScrubberResourceIdTest {
         assertTrue(scrubber.scrubJson("{\"id\":\"kR9xQ2mL7zP4tW8vB3nY6cJ1\"}").contains(SecretScrubber.REDACTED));
         assertTrue(scrubber.scrubJson("{\"agentId\":\"" + HIGH_SCORING_UUID + "x\"}").contains(SecretScrubber.REDACTED));
     }
+
+    @Test
+    @DisplayName("an id-named field whose stem names a credential (AppRole secret_id, secretId, apiKeyId, tokenId) is still judged")
+    void credentialStemIdsAreStillJudged() {
+        for (String name : new String[]{"secret_id", "secretId", "SECRET-ID", "apiKeyId", "tokenId", "passwordId", "credentialId", "keyId"}) {
+            String scrubbed = scrubber.scrubJson("{\"" + name + "\":\"" + HIGH_SCORING_UUID + "\"}");
+            assertTrue(scrubbed.contains(SecretScrubber.REDACTED), name + " -> " + scrubbed);
+        }
+    }
 }

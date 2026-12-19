@@ -156,16 +156,26 @@ public class LifecycleManager implements ILifecycleManager {
      * "invalid_request_error","message":"..."},"request_id":"..."}} becomes just
      * the message. A body without one is dropped rather than passed through.
      * <p>
-     * Only a span that really is embedded JSON is touched: one that opens at a
-     * {@code {} not preceded by {@code $}, closes at its matching brace (counted
-     * outside JSON strings) and parses as a JSON object. The span from the first
-     * {@code {} to the last {@code }} used to be taken instead, and EDDI's own
-     * refusal texts carry braces that are not JSON &mdash; a {@code ${vault:name}}
+     * A span is judged from a {@code {} not preceded by {@code $} to its matching
+     * brace (counted outside JSON strings). The span from the first {@code {} to
+     * the last {@code }} used to be taken instead, and EDDI's own refusal texts
+     * carry braces that are not a provider body &mdash; a {@code ${vault:name}}
      * reference, the {@code {"allowedHosts": [...]}} of the fix they name &mdash;
      * so the reference, the destination, the allow-list and the fix were all
-     * replaced by {@code (details omitted)}. A body cut off before its closing
-     * brace (a provider error truncated upstream) is still dropped from where it
-     * opens.
+     * replaced by {@code (details omitted)}. Now:
+     * <ul>
+     * <li>a span that parses as a JSON object is replaced by its message;</li>
+     * <li>one that does not parse but holds a {@code :} &mdash; a Python-repr body
+     * ({@code {'error': {...}}}), JSON with {@code NaN}, bad escapes or unquoted
+     * keys &mdash; is dropped as well, unless it is one of EDDI's own fix shapes
+     * ({@link #EDDI_OWN_BRACE_TEXT}): such a body can echo request content that the
+     * pattern redaction afterwards does not recognise;</li>
+     * <li>a span without a {@code :} ({@code {properties.x}} in a template error)
+     * is kept;</li>
+     * <li>a body cut off before its closing brace is dropped from where it opens
+     * when a quote follows the brace, after any whitespace ({@code {"}, {@code {'},
+     * a pretty-printed <code>{\n    "error"</code>).</li>
+     * </ul>
      */
     static String replaceJsonErrorBody(String msg) {
         int from = 0;
@@ -177,10 +187,14 @@ public class LifecycleManager implements ILifecycleManager {
             int end = matchingBrace(msg, start);
             if (end < 0) {
                 // Unterminated: a provider body cut short. Drop it rather than pass it on.
-                return msg.startsWith("{\"", start) ? (msg.substring(0, start) + "(details omitted)").trim() : msg;
+                if (opensQuotedMember(msg, start)) {
+                    return (msg.substring(0, start) + "(details omitted)").trim();
+                }
+                from = start + 1;
+                continue;
             }
             String body = msg.substring(start, end + 1);
-            if (!isJsonObject(body)) {
+            if (!isJsonObject(body) && (body.indexOf(':') < 0 || EDDI_OWN_BRACE_TEXT.matcher(body).matches())) {
                 from = end + 1;
                 continue;
             }
@@ -196,6 +210,22 @@ public class LifecycleManager implements ILifecycleManager {
     }
 
     private static final ObjectMapper ERROR_BODY_MAPPER = new ObjectMapper();
+
+    /**
+     * Brace text EDDI writes into its own refusals, kept by
+     * {@link #replaceJsonErrorBody}: the {@code {"allowedHosts": [...]}} body of
+     * the grant call an allowedHosts refusal names.
+     */
+    static final Pattern EDDI_OWN_BRACE_TEXT = Pattern.compile("\\{\"allowedHosts\": \\[\\.\\.\\.]}");
+
+    /** Whether a quote follows the brace at {@code start}, after any whitespace. */
+    private static boolean opensQuotedMember(String msg, int start) {
+        int i = start + 1;
+        while (i < msg.length() && Character.isWhitespace(msg.charAt(i))) {
+            i++;
+        }
+        return i < msg.length() && (msg.charAt(i) == '"' || msg.charAt(i) == '\'');
+    }
 
     /**
      * The next {@code {} at or after {@code from} that is not a {@code ${…}}
