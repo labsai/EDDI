@@ -70,6 +70,9 @@ public final class DocumentsConfigValidator {
             // ---
             "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
             // --- end WP-5a.2 ---
+            // --- WP-8.1: embedded audio files in a unit's blocks ---
+            "audio.extract", "audio.maxFiles", "audio.maxPerUnit", "audio.maxDurationSeconds",
+            // --- end WP-8.1 ---
             // --- WP-5a.3: memory cards and their recall ---
             "library.memoryCard", "library.maxCardsRecalled"
     // --- end WP-5a.3 ---

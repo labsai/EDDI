@@ -613,6 +613,63 @@ public class DocumentSettings {
         }
     }
 
+    // --- WP-8.1: embedded audio files ---
+
+    /** Most embedded files one document read looks at. */
+    public static final String EMBEDDED_FILES_MAX_ENUMERATED = "eddi.documents.embedded-files.max-enumerated";
+
+    /** {@link #EMBEDDED_FILES_MAX_ENUMERATED} unless set. */
+    public static final int DEFAULT_EMBEDDED_FILES_MAX_ENUMERATED = 50;
+
+    /**
+     * Tokens one second of audio is estimated at, when units are fitted into a
+     * budget.
+     */
+    public static final String ESTIMATE_TOKENS_PER_AUDIO_SECOND = "eddi.documents.estimate.tokens-per-audio-second";
+
+    /**
+     * {@link #ESTIMATE_TOKENS_PER_AUDIO_SECOND} unless set: the figure Google
+     * publishes for Gemini (32 tokens per second), the only provider that publishes
+     * one.
+     */
+    public static final int DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND = 32;
+
+    /**
+     * {@link #EMBEDDED_FILES_MAX_ENUMERATED}: the embedded files — name-tree
+     * entries and file-attachment annotations together — one read lists, and the
+     * most the manifest lists. A CDI instance reads the deployment's configuration
+     * on every call, and a value that is not a positive number falls back to the
+     * default; explicit settings ({@link #of}, {@link #none}) return the default.
+     */
+    public int embeddedFilesMaxEnumerated() {
+        if (explicit) {
+            return DEFAULT_EMBEDDED_FILES_MAX_ENUMERATED;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(EMBEDDED_FILES_MAX_ENUMERATED, Integer.class)
+                    .filter(count -> count > 0).orElse(DEFAULT_EMBEDDED_FILES_MAX_ENUMERATED);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_EMBEDDED_FILES_MAX_ENUMERATED;
+        }
+    }
+
+    /**
+     * {@link #ESTIMATE_TOKENS_PER_AUDIO_SECOND}. A CDI instance reads the
+     * deployment's configuration on every call; a negative value or one that is not
+     * a number falls back to the default. Explicit settings return the default.
+     */
+    public int estimateTokensPerAudioSecond() {
+        if (explicit) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(ESTIMATE_TOKENS_PER_AUDIO_SECOND, Integer.class)
+                    .filter(tokens -> tokens >= 0).orElse(DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND;
+        }
+    }
+
     // --- WP-2b.4: page and region rendering ---
 
     /** Most renderings one read produces. */
