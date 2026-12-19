@@ -664,6 +664,7 @@ Limits of the **personal document library**, enforced by the attachment store. A
 | `eddi.documents.library.allowed-scopes` | `self,global,team` | The library scopes this deployment offers. An agent's `documents.library.scopes` are narrowed to them; an agent left with none gets no `saveToLibrary`. `team` is reserved for adding to a team library, not available yet |
 | `eddi.documents.library.tools.max-changes-per-turn` | `3` | Most `saveToLibrary` and `removeFromLibrary` calls, together, in one turn of a conversation, across its LLM tasks. Not a positive number: the default |
 | `eddi.documents.library.tools.max-opens-per-turn` | `5` | Most `openLibraryDocument` calls in one turn of a conversation. Not a positive number: the default |
+| `eddi.documents.library.max-cards-recalled` | `5` | Bound on `documents.library.maxCardsRecalled`: most document memory cards loaded into `{properties.document_library}` when a conversation starts. A higher designer value is refused at save and clamped at deploy ([Document Handover → Memory cards](document-handover.md#memory-cards)) |
 
 Limits of the **team library** ([Workspaces → Team document libraries](workspaces.md#team-document-libraries)). They count against the team, not the contributor. An administrator may lower each one per team with `PUT /documentlibrary/teams/{spaceId}/settings`, never raise it; a team value above the bound is refused naming the property, and a bound an operator lowers later clamps the stored value. Team documents share the personal library's `retention-days` (a team may lower it) and `max-grants-per-document`, and their jobs `eddi.documents.processing.max-concurrent-per-team` (a team may lower it).
 
@@ -718,6 +719,17 @@ Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-b
 |---|---|---|
 | `eddi.documents.images.max-pixels` | `40000000` (40 MP) | Most pixels one embedded image may declare, and also each of its masks, the masked image PDFBox builds from them, and a CCITT image's decode buffer. A larger one is refused before PDFBox builds a raster or decode buffer for it. So is one whose decoding would take more than the document's decode budget has left. Not a positive number means the default |
 | `eddi.documents.images.max-per-document` | `300` | Most images stored from one PDF, across all its parts and all the agents that read it. Past it, a further image becomes a placeholder and an `attachments:errors` note. Also caps an agent's `documents.images.maxPerUnit`. Not a positive number means the default |
+
+#### Documents: page and region rendering
+
+Bounds on rendering pages, vector figures and ruled tables as images ([document-handover.md → Rendered pages, figures and tables](document-handover.md#rendered-pages-figures-and-tables), [security.md](security.md#pdf-page-rendering)). Rendering happens only for an agent with `documents.images.pageRender` or `documents.tables.image` other than `NEVER`. For each property, a value that is not a positive number means the default.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.render.max-pages-per-window` | `30` | Most renderings one read (one part) produces; past it, placeholders |
+| `eddi.documents.render.max-pages-per-document` | `300` | Most renderings stored for one PDF, across all its reads and agents |
+| `eddi.documents.render.max-dpi` | `200` | Highest `documents.images.renderDpi`: a higher value is refused at save and clamped at deploy |
+| `eddi.documents.render.deadline-seconds` | `30` | How long one read's renders may take, counted from when a render thread takes them (a read waits at most as long again for a thread). A page that takes longer than that on its own disables rendering for that document (and split); a read that runs out of time between pages keeps what it rendered, and the rest are placeholders until a later read. |
 
 #### Documents: background jobs
 
@@ -834,6 +846,18 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.teams.max-body-bytes` | `262144` | Largest Bot Connector activity, in bytes, the Microsoft Teams messaging endpoint (`POST /integrations/teams/messages`) reads before answering 413. Applied before the token is checked, so it bounds what an unauthenticated caller can make EDDI buffer ([Teams](teams-integration.md#settings)) |
 | `eddi.teams.request-timeout-seconds` | `60` | How long a Teams message waits for the agent's answer before EDDI posts a "took longer than …" notice instead (one budget per message, shared with the replacement of a conversation that turned out to have ended); the agent may still finish the turn, but that answer is not posted, and a turn still queued at that moment does not run |
 | `eddi.teams.max-in-flight` | `200` | Most Teams activities a node processes at once, from acceptance until the handler is done (the answer or the timeout notice is posted). An agent turn that runs on after the timeout no longer holds a slot, so this does not cap agent turns; `eddi.conversation.max-in-flight-turns` is the node's turn ceiling. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed, unless in cluster mode the shared cache could not be reached to release its de-duplication key (see [teams-integration.md](teams-integration.md#how-a-message-is-handled)) |
+
+### Discord
+
+Full guide: [discord.md](discord.md).
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `eddi.discord.max-body-bytes` | `262144` | Largest body, in bytes, `POST /integrations/discord/interactions/{applicationId}` and `/events/{applicationId}` read before answering 413, applied before the Ed25519 signature is checked |
+| `eddi.discord.request-timeout-seconds` | `300` | How long one Discord turn may run before EDDI stops waiting and posts a timeout notice in the thread |
+| `eddi.discord.group-completion-timeout-seconds` | `900` | How long a Discord thread running a group discussion waits for it to complete, pause or fail before posting that it is still running; the discussion itself is not stopped |
+| `eddi.discord.max-concurrent-turns` | `32` | Discord commands waited on at once on a node; a further command gets a private "try again" answer instead of a background task. A turn that outlives `request-timeout-seconds` keeps running without a slot, so it bounds the waits, not the engine turns |
+| `eddi.discord.erase-on-deauthorize` | `false` | Erase the EDDI data of `discord:<userId>` when Discord sends `APPLICATION_DEAUTHORIZED` for that user, after Discord confirms the signing key. Off by default: the identity is shared by every Discord application of the deployment |
 
 ### Email
 

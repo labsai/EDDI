@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.engine.agenttests.IRestAgentTestRuns;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
+import ai.labs.eddi.integrations.discord.rest.IRestDiscordCommands;
 import ai.labs.eddi.configs.groups.IRestAgentGroupStore;
 import ai.labs.eddi.configs.groups.IRestGroupLessons;
 import ai.labs.eddi.configs.groups.IRestGroupTemplates;
@@ -189,7 +190,7 @@ class McpRoleTierParityTest {
             "delete_agent_trigger", "list_channel_integrations", "read_channel_integration", "create_channel_integration",
             "update_channel_integration", "delete_channel_integration", "list_email_senders", "update_email_senders", "list_email_roles",
             "update_email_roles",
-            "run_email_self_test",
+            "run_email_self_test", "register_discord_commands",
             // McpGroupTools
             "list_groups", "read_group", "create_group", "update_group", "delete_group", "add_team_task", "list_team_backlog",
             "list_group_templates", "create_group_from_template",
@@ -549,6 +550,7 @@ class McpRoleTierParityTest {
         mirrors.put(IRestWorkflowStore.class, McpRoles.AUTHOR); // list_workflows, read_workflow
         mirrors.put(IRestAgentTriggerStore.class, McpRoles.AUTHOR); // *_agent_trigger
         mirrors.put(IRestChannelIntegrationStore.class, McpRoles.AUTHOR); // *_channel_integration
+        mirrors.put(IRestDiscordCommands.class, McpRoles.AUTHOR); // register_discord_commands
         mirrors.put(IRestAgentGroupStore.class, McpRoles.AUTHOR); // group configuration
         mirrors.put(IRestGroupTemplates.class, McpRoles.AUTHOR); // list_group_templates, create_group_from_template
         mirrors.put(IRestGroupWorkspace.class, McpRoles.AUTHOR); // add_team_task, list_team_backlog

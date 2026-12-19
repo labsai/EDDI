@@ -5,6 +5,7 @@
 package ai.labs.eddi.backup.impl;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IRestImportService;
@@ -1992,6 +1993,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * Every creation is recorded on the {@link ImportTransaction} so a later
      * failure can delete it again.
      */
+    /**
+     * Clears what only the server may record. A channel integration's application
+     * proof has an unkeyed digest, so an archive must not be able to carry one; an
+     * imported binding proves itself at intake
+     * ({@code ChannelConnectionCredentials#applicationProven}) instead.
+     */
+    static void dropServerRecordedFields(Object document) {
+        if (document instanceof ChannelIntegrationConfiguration channel) {
+            channel.setKeyProof(null);
+        }
+    }
+
     private <T> URI createResourceDirect(Class<?> storeClass, T document, String resourceUri, ImportTransaction transaction) {
         // The direct create bypasses the REST stores, so it repeats their refusal of a
         // document carrying the read-redaction marker — for the five types whose
@@ -1999,6 +2012,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // Outside the try, like the caller-token check: a refusal must fail (and roll
         // back) the import.
         RedactionMarkerGuard.requireNoneIfRedactedType(document);
+        dropServerRecordedFields(document);
         if (vaultReferencePlacementGuard != null) {
             // Outside the try too, like the checks around it.
             vaultReferencePlacementGuard.requireNone(document);
