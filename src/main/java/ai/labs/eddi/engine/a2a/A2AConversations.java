@@ -25,7 +25,7 @@ import java.util.Map;
 public final class A2AConversations {
 
     /** The task id every A2A turn carries in its input context. */
-    public static final String CONTEXT_TASK_ID = "a2aTaskId";
+    public static final String CONTEXT_TASK_ID = A2ATaskHandler.CONTEXT_TASK_ID;
 
     /**
      * Set in the start context of a conversation an A2A message opens: the start

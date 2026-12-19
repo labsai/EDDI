@@ -408,9 +408,10 @@ public interface StreamingAttachmentStoreContract {
     }
 
     @Test
-    default void erasingALibraryWhoseBytesTheBackendCannotDeleteReportsThemPendingUnderTheLibrary() throws Exception {
+    default void erasingALibraryWhoseBytesTheBackendCannotDeleteFailsTheStepUntilTheSweepHasRun() throws Exception {
         // WP-5a.4: the tombstone carries the library's owner key, not the origin
-        // conversation's, so the erasure of the user finds it.
+        // conversation's, so the erasure of the user finds it. While it is pending the
+        // step fails, as the conversation cascade's does; after the sweep it succeeds.
         String user = "user-6aba70011a25f8c0e2b1";
         String ownerKey = LibraryIdentity.ownerKeyOf(user);
         Attachment stored = streamLarge(CONVERSATION, STREAM_USER, LARGE);
@@ -423,7 +424,9 @@ public interface StreamingAttachmentStoreContract {
         assertTrue(pending.order() > documents.order(), "reports after the delete it reports on");
         assertEquals(1, documents.erase(user));
 
-        assertEquals(1, pending.erase(user), "pending, not deleted: the bytes are still in the backend");
+        IllegalStateException incomplete = assertThrows(IllegalStateException.class, () -> pending.erase(user),
+                "pending, not deleted: the bytes are still in the backend, so the step fails");
+        assertTrue(incomplete.getMessage().contains("1 blob(s)"), incomplete.getMessage());
         assertEquals(1, store().pendingTombstones(ownerKey));
         assertEquals(0, store().pendingTombstones(CONVERSATION), "not under the conversation it was uploaded to");
         assertEquals(1, pending.notices(user, IGdprParticipant.Operation.ERASURE).size());
@@ -434,7 +437,7 @@ public interface StreamingAttachmentStoreContract {
         makeTombstonesDue();
         assertEquals(1, store().sweepTombstones(10), "the sweeper finishes later");
         assertEquals(0, blobBackend().keyCount());
-        assertEquals(0, pending.erase(user));
+        assertEquals(0, pending.erase(user), "a re-run of the erasure succeeds");
         assertTrue(pending.notices(user, IGdprParticipant.Operation.ERASURE).isEmpty());
     }
 

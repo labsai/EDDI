@@ -113,7 +113,7 @@ public class A2ATaskHandler {
     static final String ANONYMOUS_PEER = "a2a:anonymous";
 
     /** Input-context key naming the task a turn belongs to. */
-    static final String CONTEXT_TASK_ID = A2AConversations.CONTEXT_TASK_ID;
+    static final String CONTEXT_TASK_ID = "a2aTaskId";
 
     /** Input-context key naming the context a turn belongs to. */
     static final String CONTEXT_CONTEXT_ID = "a2aContextId";
