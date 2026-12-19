@@ -2218,4 +2218,38 @@ class LifecycleManagerTest {
         assertEquals("HTTP 400: quota exceeded", LifecycleManager.replaceJsonErrorBody("HTTP 400: {\"error\":\"quota exceeded\"}"));
         assertEquals("HTTP 400: (details omitted)", LifecycleManager.replaceJsonErrorBody("HTTP 400: {\"code\":17}"));
     }
+
+    @Test
+    @DisplayName("EDDI's own allowedHosts refusal keeps its reference, destination, list and fix")
+    void jsonErrorBody_keepsVaultRefusalText() {
+        String refusal = "LLM provider 'openai' sends ${vault:sc17h} to host.docker.internal:18217, which is not on that secret's "
+                + "allowedHosts [api.openai.com]. Add the host with PUT /secretstore/secrets/default/sc17h/grant {\"allowedHosts\": [...]} "
+                + "(an eddi-admin call that needs no secret value), or point the configuration at an allowed host.";
+        assertEquals(refusal, LifecycleManager.replaceJsonErrorBody(refusal));
+    }
+
+    @Test
+    @DisplayName("EDDI's own grant refusal keeps the vault reference")
+    void jsonErrorBody_keepsGrantRefusalReference() {
+        String refusal = "Vault secret ${vault:sc17h} is not resolved for agent 'a1' (LLM provider 'openai'): its grant (allowedAgents) "
+                + "does not include it.";
+        assertEquals(refusal, LifecycleManager.replaceJsonErrorBody(refusal));
+    }
+
+    @Test
+    @DisplayName("a provider body after a vault reference is still replaced; the reference is kept")
+    void jsonErrorBody_replacesProviderBodyAfterReference() {
+        assertEquals("key ${vault:k} refused: HTTP 401: Invalid API key",
+                LifecycleManager.replaceJsonErrorBody(
+                        "key ${vault:k} refused: HTTP 401: {\"error\":{\"type\":\"auth\",\"message\":\"Invalid API key\"},\"id\":\"r1\"}"));
+        assertEquals("a: x then b: y",
+                LifecycleManager.replaceJsonErrorBody("a: {\"message\":\"x\"} then b: {\"error\":\"y\"}"));
+    }
+
+    @Test
+    @DisplayName("a provider body cut off before its closing brace is dropped from where it opens")
+    void jsonErrorBody_dropsTruncatedBody() {
+        assertEquals("HTTP 500: (details omitted)",
+                LifecycleManager.replaceJsonErrorBody("HTTP 500: {\"error\":{\"message\":\"echoed user text that was cut"));
+    }
 }

@@ -52,4 +52,29 @@ class ImportVaultReferencesTest {
         when(broken.getMetadata(any())).thenThrow(new ISecretProvider.SecretProviderException("db down"));
         assertTrue(ImportVaultReferences.existsIn(broken).test(new SecretReference("default", "k")));
     }
+
+    @Test
+    @DisplayName("the export placeholder is left to ImportRedactedPlaceholders, not repeated as a missing secret")
+    void placeholderIsNotAMissingSecret() {
+        assertTrue(ImportVaultReferences.missing("{\"apiKey\":\"${vault:REDACTED}\"}", reference -> false).isEmpty());
+    }
+
+    @Test
+    @DisplayName("ImportRedactedPlaceholders names every path carrying the placeholder, bounded, and is silent without one")
+    void placeholderFindingNamesPaths() {
+        assertTrue(ImportRedactedPlaceholders.find("X", "{\"a\":\"${vault:real}\"}").isEmpty());
+        assertTrue(ImportRedactedPlaceholders.find("X", null).isEmpty());
+
+        List<String> one = ImportRedactedPlaceholders.find("RagConfiguration", "{\"q\":{\"valuePath\":\"x.${vault:REDACTED}\"}}");
+        assertEquals(1, one.size());
+        assertTrue(one.get(0).startsWith("imported RagConfiguration: ${vault:REDACTED} at $.q.valuePath "), one.get(0));
+
+        StringBuilder many = new StringBuilder("[");
+        for (int i = 0; i < ImportRedactedPlaceholders.MAX_PATHS + 2; i++) {
+            many.append(i == 0 ? "" : ",").append("\"${vault:REDACTED}\"");
+        }
+        String finding = ImportRedactedPlaceholders.find("X", many.append("]").toString()).get(0);
+        assertTrue(finding.contains("$[9] and 2 more"), finding);
+        assertFalse(finding.contains("$[10]"), finding);
+    }
 }

@@ -225,6 +225,69 @@ class RestAgentEngineConfigurationRefusalTest {
         assertTrue(message.length() <= RestAgentEngine.MAX_REFUSAL_MESSAGE_CHARS + 3, String.valueOf(message.length()));
     }
 
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> body(Response response) {
+        return (Map<String, Object>) response.getEntity();
+    }
+
+    @Test
+    @DisplayName("a vault grant that leaves the agent out, on the start turn: 403 secret_not_granted naming the fix, not a bare 500")
+    void grantRefusalOnStartIs403() throws Exception {
+        var refused = new SecretResolver.SecretNotGrantedException("Vault secret ${vault:echo} is not resolved for agent 'a1': its grant "
+                + "(allowedAgents) does not include it. Fix (eddi-admin): POST /secretstore/secrets/default/echo/grant/agents/a1, or remove "
+                + "the reference.");
+        // the shape seen live: the task wraps the refusal once more
+        var task = new LifecycleException(refused.getMessage(), refused);
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(task));
+
+        Response response = start();
+
+        assertEquals(403, response.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+        assertEquals(RestAgentEngine.SECRET_NOT_GRANTED, body(response).get("error"));
+        assertEquals(false, body(response).get("retryable"));
+        String message = (String) body(response).get("message");
+        assertTrue(message.contains("${vault:echo}"), message);
+        assertTrue(message.contains("POST /secretstore/secrets/default/echo/grant/agents/a1"), message);
+    }
+
+    @Test
+    @DisplayName("an LLM vault key that no longer exists, on the start turn: 422 agent_misconfigured")
+    void missingSecretOnStartIs422() throws Exception {
+        var missing = new SecretResolver.SecretMissingException(
+                "LLM provider 'openai' uses ${vault:llm-key}, which does not exist (it may just have been deleted)");
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(missing));
+
+        Response response = start();
+
+        assertEquals(422, response.getStatus());
+        assertEquals(RestAgentEngine.AGENT_MISCONFIGURED, body(response).get("error"));
+        assertTrue(((String) body(response).get("message")).contains("${vault:llm-key}"));
+    }
+
+    @Test
+    @DisplayName("a secret being changed while its grant was checked: 503 secret_changing, retryable — never 422 or 403")
+    void changingSecretOnStartIs503() throws Exception {
+        var changing = new SecretResolver.SecretChangingException("Vault secret ${vault:k} is not resolved: its grant could not be read");
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(changing));
+
+        Response response = start();
+
+        assertEquals(503, response.getStatus());
+        assertEquals(RestAgentEngine.SECRET_CHANGING, body(response).get("error"));
+        assertEquals(true, body(response).get("retryable"));
+        assertEquals("5", response.getHeaderString("Retry-After"));
+    }
+
+    @Test
+    @DisplayName("a grant refusal thrown unwrapped as a RuntimeException is answered the same way")
+    void uncheckedGrantRefusalIs403() throws Exception {
+        when(conversationService.startConversation(any(), anyString(), any(), any()))
+                .thenThrow(new SecretResolver.SecretNotGrantedException("refused"));
+
+        assertEquals(403, start().getStatus());
+    }
+
     @Test
     @DisplayName("find walks the cause chain, stops on a cycle and on depth")
     void findIsBoundedAndCycleSafe() {

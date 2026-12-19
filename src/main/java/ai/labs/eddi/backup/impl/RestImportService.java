@@ -1753,6 +1753,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
                                   RestUpdate<T> restUpdate, RestUpdate<T> restoreUpdate, ImportTransaction transaction) {
         ImportTransaction.TrackedUpdate tracked = transaction.trackedUpdate(storeClass, localId);
+        transaction.addFindings(redactedPlaceholders(document));
         T previous = null;
         DocumentDescriptor previousDescriptor = null;
         if (tracked == null) {
@@ -2031,6 +2032,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // back) the import.
         RedactionMarkerGuard.requireNoneIfRedactedType(document);
         dropServerRecordedFields(document);
+        transaction.addFindings(redactedPlaceholders(document));
         if (vaultReferencePlacementGuard != null) {
             // Outside the try too, like the checks around it.
             vaultReferencePlacementGuard.requireNone(document);
@@ -3122,6 +3124,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         }
 
                         // Create new snippet
+                        transaction.addFindings(redactedPlaceholders(snippet));
                         Response createResp = restSnippetStore.createSnippet(snippet);
                         checkIfCreatedResponse(createResp);
                         recordCreatedSnippet(createResp, snippetName, transaction);
@@ -4511,6 +4514,24 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     .stream().map(problem -> "imported LLM configuration: " + problem).toList();
         } catch (Exception e) {
             LOGGER.debugf("Could not check vault references of an imported LLM config: %s", LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /**
+     * Where an imported document carries the export placeholder
+     * {@code ${vault:REDACTED}} ({@link ImportRedactedPlaceholders}) &mdash; told
+     * to every caller, for every config type: the placeholder is in the archive the
+     * caller sent and names no secret of this instance.
+     */
+    private List<String> redactedPlaceholders(Object document) {
+        if (document == null) {
+            return List.of();
+        }
+        try {
+            return ImportRedactedPlaceholders.find(document);
+        } catch (Exception e) {
+            LOGGER.debugf("Could not check an imported document for export placeholders: %s", LogSanitizer.sanitize(e.getMessage()));
             return List.of();
         }
     }
