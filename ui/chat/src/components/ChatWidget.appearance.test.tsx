@@ -8,7 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { ChatLocationProvider } from "@/components/ChatLocationProvider";
-import { ChatWidget } from "./ChatWidget";
+import { ChatWidget, applyAccentColor } from "./ChatWidget";
 import { ChatProvider } from "@/store/chat-store";
 import type { ChatConfig } from "@/types";
 
@@ -114,5 +114,22 @@ describe("ChatWidget — agent appearance", () => {
     renderWidget();
     await waitFor(() => expect(headerName()).toBe("support-bot-v3"));
     expect(screen.queryByTestId("conversation-starters")).not.toBeInTheDocument();
+  });
+});
+
+describe("applyAccentColor", () => {
+  // A new target resets the agent's appearance, so the accent becomes undefined.
+  // Returning early kept the first agent's colour on the second one.
+  it("clears every accent variable when there is no accent, or an unsafe one", () => {
+    applyAccentColor("#0a7d55");
+    expect(appliedAccent()).toBe("#0a7d55");
+    expect(document.documentElement.style.getPropertyValue("--chat-qr-bg")).not.toBe("");
+    applyAccentColor(undefined);
+    expect(appliedAccent()).toBe("");
+    expect(document.documentElement.style.getPropertyValue("--chat-qr-bg")).toBe("");
+    expect(document.documentElement.style.getPropertyValue("--chat-user-bg")).toBe("");
+    applyAccentColor("#123456");
+    applyAccentColor("red;background:url(x)");
+    expect(appliedAccent()).toBe("");
   });
 });

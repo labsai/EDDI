@@ -114,16 +114,32 @@ export function isSafeFontFamily(value: string): boolean {
   return !!v && v.length <= 200 && /^[a-z0-9 ,'"_-]+$/i.test(v);
 }
 
+/** Every CSS variable applyAccentColor sets. */
+const ACCENT_VARS = [
+  ...COLOR_PARAM_MAP.accentColor,
+  "--chat-accent-soft",
+  "--chat-qr-border",
+  "--chat-qr-bg",
+  "--chat-qr-text",
+  "--chat-qr-hover",
+];
+
 /**
  * Apply one accent colour as CSS custom properties: the accent itself, the
  * user bubble and the input focus ring (as COLOR_PARAM_MAP maps
  * `?accentColor=`), plus the soft and quick-reply variants derived from it.
- * Ignored unless it passes isSafeCssColor. The one path every accent source
- * takes — `?accentColor=`, `ChatConfig.accentColor`, the deployment brand.
+ * No accent (or an unsafe one) CLEARS what an earlier call set, so the
+ * stylesheet's own accent applies again: the widget follows a new target
+ * without reloading, and returning early left the previous agent's colour on
+ * the next one. The one path every accent source takes — `?accentColor=`,
+ * `ChatConfig.accentColor`, the agent's appearance, the deployment brand.
  */
 export function applyAccentColor(value: string | null | undefined): void {
-  if (!value || !isSafeCssColor(value)) return;
   const root = document.documentElement;
+  if (!value || !isSafeCssColor(value)) {
+    for (const cssVar of ACCENT_VARS) root.style.removeProperty(cssVar);
+    return;
+  }
   const color = value.trim();
   for (const cssVar of COLOR_PARAM_MAP.accentColor) {
     root.style.setProperty(cssVar, color);
