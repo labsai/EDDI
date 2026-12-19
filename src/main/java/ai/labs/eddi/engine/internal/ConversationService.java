@@ -75,6 +75,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.Deployment.Environment;
@@ -966,6 +967,9 @@ public class ConversationService implements IConversationService, UserErasurePar
             CallerIdentity startCaller = callerForTurn();
             ResolutionPrincipal resolutionPrincipal = deriveResolutionPrincipal(userId, startCaller, TurnOrigin.fromContext(context),
                     TurnToolCeiling.fromContext(context));
+            // An A2A peer is no verified user for the document library: a conversation it
+            // opens recalls no library card (and is marked below, so it never gets one).
+            final boolean a2aPeer = A2AConversations.isPeerContext(context);
 
             IConversation conversation;
             // Bound around the call, not merely recorded after it: a behavior rule can
@@ -981,7 +985,8 @@ public class ConversationService implements IConversationService, UserErasurePar
             // (ApprovedCallScope#approvesHere).
             try (ApprovedCallScope.TurnBinding startTurnBinding = ApprovedCallScope.enterTurn(null)) {
                 conversation = latestAgent.startConversation(userId, context, createPropertiesHandler(userId,
-                        latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled(), resolutionPrincipal.provenance()), null);
+                        latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled(), a2aPeer ? null : resolutionPrincipal.provenance()),
+                        null);
             } finally {
                 // Restore rather than clear — this can be a sub-agent conversation
                 // started from inside a parent's pipeline turn, whose bindings must
@@ -995,6 +1000,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             conversationMemory.setOrigin(resolutionPrincipal.origin());
             ConversationContinuations.recordBookingCaller(conversationMemory, startCaller, false, startedByAdminSchedule);
             conversationMemory.setToolCeiling(resolutionPrincipal.toolCeiling());
+            conversationMemory.setA2aPeer(a2aPeer);
             // Settle point of the CONVERSATION_START turn, which runs inline and never
             // reaches admitTurn's completion callback (an LLM greeting costs too).
             meterTurnCost(conversationMemory);
@@ -2304,6 +2310,9 @@ public class ConversationService implements IConversationService, UserErasurePar
         // way: it only ever narrows the conversation it reaches.
         final Set<String> turnCeiling = TurnToolCeiling.intersect(TurnToolCeiling.current(),
                 TurnToolCeiling.fromContext(inputData == null ? null : inputData.getContext()));
+        // A turn an A2A peer sent marks the conversation as a peer conversation, for
+        // good: it then gets no document library on any surface.
+        final boolean turnFromA2aPeer = A2AConversations.isPeerContext(inputData == null ? null : inputData.getContext());
         // The request's arrival when the REST layer stamped it: time spent waiting
         // for a request thread counts against a turn deadline too.
         final long arrivalEpochMs = inputData != null && inputData.getRequestArrivalEpochMs() != null
@@ -2483,6 +2492,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                 Integer storedVersion = memory == conversationMemory ? agentVersion : memory.getAgentVersion();
                 memory.setOrigin(turnOrigin);
                 memory.setToolCeiling(turnCeiling);
+                memory.setA2aPeer(turnFromA2aPeer);
                 adoptResolvedAgentVersion(memory, agent);
                 applyTurnDeadline(memory, agent, inputData, Clock.systemUTC(), arrivalEpochMs);
                 // A streamed turn reports its progress through the sink on memory, which

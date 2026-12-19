@@ -113,7 +113,7 @@ public class A2ATaskHandler {
     static final String ANONYMOUS_PEER = "a2a:anonymous";
 
     /** Input-context key naming the task a turn belongs to. */
-    static final String CONTEXT_TASK_ID = "a2aTaskId";
+    static final String CONTEXT_TASK_ID = A2AConversations.CONTEXT_TASK_ID;
 
     /** Input-context key naming the context a turn belongs to. */
     static final String CONTEXT_CONTEXT_ID = "a2aContextId";
@@ -535,7 +535,10 @@ public class A2ATaskHandler {
         // Owned by the calling peer. Passing null would let ConversationService
         // substitute a random anonymous-* id, leaving the conversation owned by a
         // principal that can never authenticate.
-        return conversationService.startConversation(Environment.production, agentId, principal, Map.of()).conversationId();
+        // Marked as a peer conversation from its start, before any file is stored in
+        // it: an A2A principal gets no document library (A2AConversations).
+        return conversationService.startConversation(Environment.production, agentId, principal,
+                Map.of(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"))).conversationId();
     }
 
     /**

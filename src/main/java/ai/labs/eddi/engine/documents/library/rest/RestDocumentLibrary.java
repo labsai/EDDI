@@ -215,6 +215,12 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         if (isBlank(agentId)) {
             throw notFound();
         }
+        // A file an A2A peer sent, or any file of a conversation a peer reached, never
+        // reaches a library (a2a-protocol.md, File parts).
+        if (memory.isA2aPeer()) {
+            throw error(Response.Status.CONFLICT, "A2A_CONVERSATION",
+                    "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
+        }
         // A turn that is still running may be deciding whether this file is withheld
         // (its refusal is recorded when it ends): a save now could move the file ahead
         // of that decision. The caller retries once the turn is over.

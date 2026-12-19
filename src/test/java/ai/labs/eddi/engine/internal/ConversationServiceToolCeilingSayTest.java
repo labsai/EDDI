@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapsho
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
@@ -57,6 +58,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -214,6 +216,44 @@ class ConversationServiceToolCeilingSayTest {
 
         assertNull(boundInPipeline.getFirst());
         assertNull(persistedSnapshot().getToolCeiling());
+    }
+
+    @Test
+    @DisplayName("an A2A turn marks the conversation as a peer conversation before the pipeline runs, and the mark is stored")
+    void a2aTurnMarksThePeerConversation() throws Exception {
+        doReturn(snapshot(null)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+        say(new HashMap<>(Map.of(A2AConversations.CONTEXT_TASK_ID, new Context(Context.ContextType.string, "task-1"))));
+        runQueuedTurn();
+
+        assertTrue(builtOver.getFirst().isA2aPeer(), "the library tools assembled in the turn see it");
+        assertEquals(Boolean.TRUE, persistedSnapshot().getA2aPeer());
+    }
+
+    @Test
+    @DisplayName("a later turn on another surface keeps the peer mark; an ordinary conversation never gets one")
+    void peerMarkIsSticky() throws Exception {
+        ConversationMemorySnapshot marked = snapshot(null);
+        marked.setA2aPeer(true);
+        doReturn(marked).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+        say(new HashMap<>());
+        runQueuedTurn();
+
+        assertTrue(builtOver.getFirst().isA2aPeer());
+        assertEquals(Boolean.TRUE, persistedSnapshot().getA2aPeer());
+    }
+
+    @Test
+    @DisplayName("an ordinary turn does not mark the conversation")
+    void ordinaryTurnIsNoPeer() throws Exception {
+        doReturn(snapshot(null)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+        say(new HashMap<>());
+        runQueuedTurn();
+
+        assertFalse(builtOver.getFirst().isA2aPeer());
+        assertNull(persistedSnapshot().getA2aPeer());
     }
 
     private static Map<String, Context> ceiling(String... tools) {
