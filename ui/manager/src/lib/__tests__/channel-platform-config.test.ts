@@ -75,6 +75,21 @@ describe("platformConfigForType", () => {
   });
 });
 
+describe("adoptStoredVersion — the send-out settings are applied on their own", () => {
+  const cfg = (emailControl: Record<string, unknown>) => ({ name: "n", platformConfig: {} as Record<string, string>, emailControl });
+
+  it("keeps the stored recipients when another emailControl field was edited meanwhile", () => {
+    const base = cfg({ sendOut: { outboundRecipients: ["a@x.com", "b@x.com"] } });
+    const draft = cfg({ sendOut: { outboundRecipients: ["a@x.com", "b@x.com"] }, replyReview: { x: 1 } });
+    const stored = cfg({ sendOut: { outboundRecipients: ["a@x.com"] } });
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { emailControl: Record<string, unknown> };
+
+    expect(merged.emailControl.sendOut).toEqual({ outboundRecipients: ["a@x.com"] });
+    expect(merged.emailControl.replyReview).toEqual({ x: 1 });
+  });
+});
+
 describe("adoptStoredVersion", () => {
   const cfg = (host: string, lists: string, name = "n") => ({
     name,

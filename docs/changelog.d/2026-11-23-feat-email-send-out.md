@@ -17,6 +17,12 @@ merge-tree` counts 39 conflicts, and send-out does not need it once the recipien
   erasure through the ledger row of the answer mail (`EmailThreadConversations`), and the ledger step keeps the rows
   while it still exists. Not covered: an answer whose mail row was never linked to its conversation, and
   `replyWindow` beyond `eddi.email.ledger-retention` (answers after the row is gone are ordinary mail).
+- A released-without-an-aligned-pass mail (anonymous release) never takes the send-out answer path; a recorded
+  conversation is reused for an answer only when it runs as exactly the answer's identity, and an ordinary mail never
+  reuses an answer's conversation. An answer needs its agent to still be a target of the channel.
+- `EmailControl.copy()`/`withSendOut()` copy the recipient list; the Manager treats `sendOut` and `internalDomains` as
+  store-owned when it adopts a newer version; `update_email_roles` refuses a `sendOut` key; the operator prompt lineage
+  is again the union of main's hashes and this branch's.
 
 ### What changed and why
 

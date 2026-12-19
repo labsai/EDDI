@@ -113,18 +113,21 @@ export function adoptStoredVersion<
     }
     if (!same(draft[k], base[k])) next[key] = draft[k];
   }
-  // The sender roles are applied on their own and never edited in the draft: whatever
-  // else the user changed in emailControl (the S/MIME connection), the roles are the
-  // stored ones, or the next ordinary save would write the old policy back.
+  // The sender roles and the send-out settings (with the internal domains written
+  // together with them) are applied on their own and never edited in the draft:
+  // whatever else the user changed in emailControl (the S/MIME connection), they are
+  // the stored ones, or the next ordinary save would write the old policy, or a
+  // removed send-out recipient, back.
+  const STORE_OWNED = ["senderRoles", "rolePolicies", "sendOut", "internalDomains"];
   const storedControl = (stored as Record<string, unknown>).emailControl as Record<string, unknown> | undefined;
   const mergedControl = next.emailControl as Record<string, unknown> | undefined;
   // A null merged control is the S/MIME reset while Apply was pending (withSmime -> null):
   // it is treated as empty, so the stored roles are still restored and the next save does
   // not drop them (ROLES_DROPPED).
-  const storedHasRoles = !!storedControl && ["senderRoles", "rolePolicies"].some((key) => key in storedControl);
+  const storedHasRoles = !!storedControl && STORE_OWNED.some((key) => key in storedControl);
   if ((mergedControl && mergedControl !== storedControl) || (!mergedControl && storedHasRoles)) {
     const merged: Record<string, unknown> = { ...(mergedControl ?? {}) };
-    for (const key of ["senderRoles", "rolePolicies"]) {
+    for (const key of STORE_OWNED) {
       if (storedControl && key in storedControl) merged[key] = storedControl[key];
       else delete merged[key];
     }

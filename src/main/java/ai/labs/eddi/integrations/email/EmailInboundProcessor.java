@@ -461,6 +461,14 @@ public class EmailInboundProcessor {
             authenticated = false;
         }
         boolean anonymousRelease = released && !authenticated;
+        // An anonymous release is no send-out answer: the lookup above ran on the
+        // stored
+        // verdict, and the identity the release downgraded to must not take the
+        // answer's
+        // path (its identity, role and correlation).
+        if (anonymousRelease) {
+            answer = null;
+        }
         List<String> failing = new ArrayList<>();
         if (answer == null && !settings.senderAllowlist().isEmpty() && !SenderPatterns.matchesAny(sender, settings.senderAllowlist())
                 && !releasedFor.contains(EmailReviewState.NOT_ALLOWLISTED)) {
@@ -588,7 +596,8 @@ public class EmailInboundProcessor {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
             if (recorded != null && recorded != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
-                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
+                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))
+                    && recordedMatchesAnswerState(row.conversationId(), userId, answer != null)) {
                 existingConversation = row.conversationId();
             }
         }
@@ -1194,6 +1203,13 @@ public class EmailInboundProcessor {
         }
         String agentId = sendOutAgentOf(root);
         if (agentId == null) {
+            return null;
+        }
+        // The agent must still be a target of the channel: a historical row does not
+        // keep alive a route the editor removed.
+        List<ChannelTarget> current = ctx.integration().getTargets();
+        if (current == null
+                || current.stream().noneMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.AGENT && agentId.equals(t.getTargetId()))) {
             return null;
         }
         ChannelTarget target = new ChannelTarget();
@@ -2040,6 +2056,20 @@ public class EmailInboundProcessor {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * A recorded conversation serves a send-out answer only when it runs as exactly
+     * this answer's identity, and an ordinary mail never reuses a send-out answer's
+     * conversation (qualification as an answer can be lost between attempts). An
+     * unreadable owner passes: the later owner check defers the mail.
+     */
+    private boolean recordedMatchesAnswerState(String conversationId, String userId, boolean answer) {
+        Owner recorded = ownerOf(conversationId);
+        if (recorded.unreadable() || recorded.userId() == null) {
+            return true;
+        }
+        return answer ? recorded.userId().equals(userId) : !recorded.userId().startsWith(EmailUserIdentity.SENDOUT_PREFIX);
     }
 
     private Owner ownerOf(String conversationId) {

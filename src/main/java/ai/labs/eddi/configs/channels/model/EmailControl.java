@@ -131,7 +131,7 @@ public class EmailControl {
      */
     public EmailControl withSendOut(SendOut sendOut, List<String> internalDomains) {
         EmailControl copy = copy();
-        copy.sendOut = sendOut;
+        copy.sendOut = copyOf(sendOut);
         copy.internalDomains = internalDomains == null ? null : new ArrayList<>(internalDomains);
         return copy;
     }
@@ -221,8 +221,16 @@ public class EmailControl {
                                 review.getReviewers() == null ? null : new ArrayList<>(review.getReviewers())),
                 replyReview, internalDomains == null ? null : new ArrayList<>(internalDomains),
                 copyRoles(senderRoles), copyPolicies(rolePolicies));
-        copy.sendOut = sendOut;
+        copy.sendOut = copyOf(sendOut);
         return copy;
+    }
+
+    private static SendOut copyOf(SendOut sendOut) {
+        return sendOut == null
+                ? null
+                : new SendOut(sendOut.enabled(), sendOut.outboundRecipients() == null ? null : new ArrayList<>(sendOut.outboundRecipients()),
+                        sendOut.approveExternal(), sendOut.approveInternal(), sendOut.maxPerDay(), sendOut.copyRequester(),
+                        sendOut.allowReplies(), sendOut.replyWindow());
     }
 
     private static List<SenderRole> copyRoles(List<SenderRole> roles) {
