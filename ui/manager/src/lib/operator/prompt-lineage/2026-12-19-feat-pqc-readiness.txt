@@ -1,10 +1,8 @@
 # Lines of the default operator instructions that revision note 2026-12-19-feat-pqc-readiness added. Generated; see history.txt.
-05fad8c2
-2dc4b977
 3bffc25c
-4530bda7
-65082e1e
+6c318b28
+7878cabd
 8c024991
+9712af6d
 bbea0e8a
-dee45a0d
-e80ae8c6
+ee16bae2

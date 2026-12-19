@@ -61,7 +61,7 @@ class RestAuditStoreLegacyKeyTest {
     void aLegacyKeyIsItsOwnCount() {
         var legacy = entryAt("id-1", 0);
         var current = entryAt("id-2", 1);
-        when(auditStore.getEntries("conv-1", 0, 1000)).thenReturn(List.of(legacy, current));
+        when(auditStore.getEntriesInChainOrder("conv-1", 0, 1000)).thenReturn(List.of(legacy, current));
         when(auditStore.countByConversation("conv-1")).thenReturn(2L);
         when(auditLedgerService.verifyEntry(eq(legacy), any())).thenReturn(AuditVerificationStatus.AGENT_KEY_LEGACY);
 
@@ -78,7 +78,7 @@ class RestAuditStoreLegacyKeyTest {
     @DisplayName("it is listed with the problems, so an auditor can tell which entries are old evidence")
     void aLegacyKeyIsListed() {
         var legacy = entryAt("id-1", 0);
-        when(auditStore.getEntries("conv-1", 0, 1000)).thenReturn(List.of(legacy));
+        when(auditStore.getEntriesInChainOrder("conv-1", 0, 1000)).thenReturn(List.of(legacy));
         when(auditStore.countByConversation("conv-1")).thenReturn(1L);
         when(auditLedgerService.verifyEntry(eq(legacy), any())).thenReturn(AuditVerificationStatus.AGENT_KEY_LEGACY);
 
@@ -97,7 +97,7 @@ class RestAuditStoreLegacyKeyTest {
     @DisplayName("a ledger whose only finding is legacy keys is intact, and raises no tampering alarm")
     void legacyKeysDoNotDefeatIntact() {
         var legacy = entryAt("id-1", 0);
-        when(auditStore.getEntries("conv-1", 0, 1000)).thenReturn(List.of(legacy));
+        when(auditStore.getEntriesInChainOrder("conv-1", 0, 1000)).thenReturn(List.of(legacy));
         when(auditStore.countByConversation("conv-1")).thenReturn(1L);
         when(auditLedgerService.verifyEntry(eq(legacy), any())).thenReturn(AuditVerificationStatus.AGENT_KEY_LEGACY);
 
@@ -113,7 +113,7 @@ class RestAuditStoreLegacyKeyTest {
     void aRevokedKeyStillDefeatsIntact() {
         var legacy = entryAt("id-1", 0);
         var revoked = entryAt("id-2", 1);
-        when(auditStore.getEntries("conv-1", 0, 1000)).thenReturn(List.of(legacy, revoked));
+        when(auditStore.getEntriesInChainOrder("conv-1", 0, 1000)).thenReturn(List.of(legacy, revoked));
         when(auditStore.countByConversation("conv-1")).thenReturn(2L);
         when(auditLedgerService.verifyEntry(eq(legacy), any())).thenReturn(AuditVerificationStatus.AGENT_KEY_LEGACY);
         when(auditLedgerService.verifyEntry(eq(revoked), any())).thenReturn(AuditVerificationStatus.AGENT_KEY_REVOKED);
