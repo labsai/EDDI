@@ -3982,7 +3982,8 @@
       "loadError": "No se pudo cargar la salud de los agentes.",
       "noAgents": "Aún no hay agentes que mostrar",
       "noAgentsHint": "Un agente aparece aquí cuando puedes verlo; su salud se completa a medida que la gente habla con él.",
-      "emptyFiltered": "Elige otro estado o quita el filtro para ver todos los agentes."
+      "emptyFiltered": "Elige otro estado o quita el filtro para ver todos los agentes.",
+      "statusesUncalculated": "Los estados aún no se calculan en este despliegue."
     },
     "measures": {
       "agentFailureRate": "Fallos causados por el agente",

@@ -3947,7 +3947,8 @@
       "loadError": "Die Gesundheit der Agenten konnte nicht geladen werden.",
       "noAgents": "Noch keine Agenten zum Anzeigen",
       "noAgentsHint": "Ein Agent erscheint hier, sobald Sie ihn sehen dürfen; seine Gesundheit füllt sich, wenn Menschen mit ihm sprechen.",
-      "emptyFiltered": "Wählen Sie einen anderen Status oder heben Sie den Filter auf, um alle Agenten zu sehen."
+      "emptyFiltered": "Wählen Sie einen anderen Status oder heben Sie den Filter auf, um alle Agenten zu sehen.",
+      "statusesUncalculated": "Status werden auf dieser Installation noch nicht berechnet."
     },
     "measures": {
       "agentFailureRate": "Vom Agent verursachte Fehler",

@@ -3947,7 +3947,8 @@
       "loadError": "에이전트 상태를 불러오지 못했습니다.",
       "noAgents": "아직 표시할 에이전트가 없습니다",
       "noAgentsHint": "볼 수 있는 에이전트가 여기에 나타나며, 사람들이 대화할수록 상태 정보가 채워집니다.",
-      "emptyFiltered": "다른 상태를 선택하거나 필터를 해제해 모든 에이전트를 보세요."
+      "emptyFiltered": "다른 상태를 선택하거나 필터를 해제해 모든 에이전트를 보세요.",
+      "statusesUncalculated": "이 배포에서는 아직 상태가 계산되지 않습니다."
     },
     "measures": {
       "agentFailureRate": "에이전트로 인한 실패",

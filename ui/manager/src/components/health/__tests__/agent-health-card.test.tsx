@@ -156,13 +156,45 @@ describe("AgentHealthCard (dashboard)", () => {
     expect(screen.queryByTestId("dashboard-health-all-clear")).toBeNull();
   });
 
-  it("keeps the card when the alert inbox refuses: the alert line just stays away", async () => {
-    serve(portfolio([row("a1", "NEEDS_ATTENTION", "Bad")]), 403);
+  /**
+   * The inbox as the backend answers a non-administrator (RestAlertEvents → AlertAccess.requireScope): no
+   * agentId is 400 AGENT_ID_REQUIRED; with one, that agent's events. `byAgent` holds the open totals.
+   */
+  function serveScopedAlerts(byAgent: Record<string, number>) {
+    server.use(
+      http.get("*/alerts/events", ({ request }) => {
+        const agentId = new URL(request.url).searchParams.get("agentId");
+        if (!agentId) return HttpResponse.json({ error: "AGENT_ID_REQUIRED", message: "agentId is required" }, { status: 400 });
+        return HttpResponse.json({ total: byAgent[agentId] ?? 0, index: 0, limit: 1, events: [] });
+      }),
+    );
+  }
+
+  // Review finding: the card asked an editor's inbox for every agent's alerts, which the backend refuses
+  // with 400 for a non-administrator, so every editor dashboard load failed one request and never showed the line.
+  it("asks an editor's alerts per listed agent, never unscoped, and links the inbox to the one agent with alerts", async () => {
+    server.use(
+      http.get("*/health/agents", () =>
+        HttpResponse.json(portfolio([row("a1", "NEEDS_ATTENTION", "Bad"), row("a2", "WATCH", "Drifting"), row("a3", "HEALTHY")])),
+      ),
+    );
+    serveScopedAlerts({ a1: 2, a2: 0 });
     renderCard(as(["eddi-editor"]));
-    await screen.findByTestId("dashboard-health-attention");
-    await waitFor(() => expect(requests.some((r) => r.startsWith("/alerts/events"))).toBe(true));
-    expect(screen.queryByTestId("dashboard-health-alerts")).toBeNull();
-    expect(screen.queryByTestId("dashboard-health-error")).toBeNull();
+    const line = await screen.findByTestId("dashboard-health-alerts");
+    expect(line).toHaveTextContent("2");
+    expect(line).toHaveAttribute("href", "/manage/alerts?source=HEALTH&agentId=a1");
+    const alertCalls = requests.filter((r) => r.startsWith("/alerts/events"));
+    expect(alertCalls.every((r) => r.includes("agentId="))).toBe(true);
+    expect(alertCalls.map((r) => new URLSearchParams(r.split("?")[1]).get("agentId")).sort()).toEqual(["a1", "a2"]);
+  });
+
+  it("sends an editor no alert request when no agent needs a look", async () => {
+    serve(portfolio([row("a1", "HEALTHY")]));
+    serveScopedAlerts({});
+    renderCard(as(["eddi-editor"]));
+    await screen.findByTestId("dashboard-health-all-clear");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(requests.filter((r) => r.startsWith("/alerts/events"))).toEqual([]);
   });
 
   it("renders nothing and requests nothing for a role that may not open the health overview", async () => {

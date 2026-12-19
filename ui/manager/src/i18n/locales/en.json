@@ -3988,7 +3988,8 @@
       "loadError": "The agents' health could not be loaded.",
       "noAgents": "No agents to show yet",
       "noAgentsHint": "An agent appears here once you may view it; its health fills in as people talk to it.",
-      "emptyFiltered": "Choose another status, or clear the filter to see every agent."
+      "emptyFiltered": "Choose another status, or clear the filter to see every agent.",
+      "statusesUncalculated": "Agent statuses are not calculated on this deployment yet."
     },
     "measures": {
       "agentFailureRate": "Agent-caused failures",

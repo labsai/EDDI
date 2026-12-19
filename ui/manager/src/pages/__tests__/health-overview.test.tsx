@@ -104,7 +104,7 @@ describe("HealthOverviewPage", () => {
     expect(banner).not.toHaveTextContent(/\b7\b/);
   });
 
-  it("explains a status filter that matches nothing while statuses are not calculated", async () => {
+  it("replaces the status tiles with a notice, not four zeros, while statuses are not calculated", async () => {
     // The backend before H4: every status is null, so any status filter returns no items.
     server.use(
       http.get("*/health/agents", ({ request }) => {
@@ -115,10 +115,10 @@ describe("HealthOverviewPage", () => {
     );
     renderWithProviders(<HealthOverviewPage />);
     expect(await screen.findAllByTestId("health-overview-row")).not.toHaveLength(0);
+    // Review finding: the tiles showed four zeros here, reading as "nothing wrong". They give way to the notice.
+    expect(await screen.findByTestId("health-status-uncalculated")).toBeInTheDocument();
+    expect(screen.queryByTestId("health-status-tiles")).toBeNull();
     expect(screen.queryByTestId("health-overview-empty-status")).toBeNull();
-    await userEvent.click(screen.getByTestId("health-status-filter-WATCH"));
-    expect(await screen.findByTestId("health-overview-empty")).toBeInTheDocument();
-    expect(await screen.findByTestId("health-overview-empty-status")).toBeInTheDocument();
   });
 
   it("says only that no agents match when statuses are calculated and none has the chosen one", async () => {

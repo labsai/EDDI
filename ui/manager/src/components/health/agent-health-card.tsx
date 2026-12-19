@@ -1,7 +1,10 @@
+import { useQueries } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { ArrowRight, BellRing, CheckCircle2, HeartPulse } from "lucide-react";
-import { useMayOpenScreen } from "@eddi/app-kit/hooks/use-auth";
+import { useIsAdminOrUnknown, useMayOpenScreen } from "@eddi/app-kit/hooks/use-auth";
+import { listAlertEvents } from "@eddi/app-kit/lib/api/alerts";
+import { alertKeys } from "@eddi/app-kit/lib/query-keys";
 import { useAlertEvents } from "@/hooks/use-alerts";
 import { useHealthPortfolio } from "./use-agent-health";
 import { Card, CardContent, CardHeader, CardTitle, ErrorState, Skeleton, cn } from "./deps";
@@ -23,27 +26,46 @@ const OPEN_HEALTH_ALERTS = { source: "HEALTH", acknowledged: false } as const;
  *
  * Shown to the roles that may open the health overview; the alert line only to the roles that may
  * open the alert inbox (the backend refuses `/alerts/events` to a viewer, so it is not asked).
+ * Only an administrator may list alerts without naming an agent (anyone else gets 400
+ * `AGENT_ID_REQUIRED`), so an administrator gets the count over every agent and an editor the
+ * count over the agents the card lists as needing a look, one request each (at most three).
  */
 export function AgentHealthCard() {
   const mayOpen = useMayOpenScreen();
   const mayHealth = mayOpen("/manage/health");
   const mayAlerts = mayOpen("/manage/alerts");
+  const isAdmin = useIsAdminOrUnknown();
   if (!mayHealth) return null;
-  return <AgentHealthCardBody mayAlerts={mayAlerts} />;
+  return <AgentHealthCardBody mayAlerts={mayAlerts} isAdmin={isAdmin} />;
 }
 
 /** The card itself, mounted only for a role that may open the health overview, so nothing is requested for one that may not. */
-function AgentHealthCardBody({ mayAlerts }: { mayAlerts: boolean }) {
+function AgentHealthCardBody({ mayAlerts, isAdmin }: { mayAlerts: boolean; isAdmin: boolean }) {
   const { t } = useTranslation();
   const portfolio = useHealthPortfolio("7d", "attention", []);
-  const alerts = useAlertEvents(OPEN_HEALTH_ALERTS, 0, 1, mayAlerts);
+  const allAlerts = useAlertEvents(OPEN_HEALTH_ALERTS, 0, 1, mayAlerts && isAdmin);
   const first = portfolio.data?.pages[0];
   const items = first?.items ?? [];
   const counts = countByStatus(items);
   const lowerBound = Boolean(first?.nextCursor) || first?.agentsTruncated === true;
   const attention = attentionItems(items);
   const rated = items.some((i) => i.status !== null);
-  const openAlerts = alerts.data?.total ?? 0;
+  // An editor: the open health alerts of the agents listed below, each asked with its agentId.
+  const perAgent = useQueries({
+    queries: (mayAlerts && !isAdmin ? attention : []).map((item) => {
+      const query = { ...OPEN_HEALTH_ALERTS, agentId: item.agentId };
+      return { queryKey: alertKeys.events(query, 0, 1), queryFn: () => listAlertEvents(query, 0, 1), retry: false };
+    }),
+  });
+  const agentsWithAlerts = isAdmin
+    ? []
+    : perAgent.flatMap((q, i) => ((q.data?.total ?? 0) > 0 ? [attention[i]!.agentId] : []));
+  const openAlerts = isAdmin ? (allAlerts.data?.total ?? 0) : perAgent.reduce((sum, q) => sum + (q.data?.total ?? 0), 0);
+  // The inbox shows one agent at a time to an editor: open it on that agent when only one has alerts.
+  const alertsLink =
+    agentsWithAlerts.length === 1
+      ? `/manage/alerts?source=HEALTH&agentId=${encodeURIComponent(agentsWithAlerts[0]!)}`
+      : "/manage/alerts?source=HEALTH";
 
   return (
     <Card data-testid="dashboard-health-card">
@@ -135,7 +157,7 @@ function AgentHealthCardBody({ mayAlerts }: { mayAlerts: boolean }) {
 
         {mayAlerts && openAlerts > 0 && (
           <Link
-            to="/manage/alerts?source=HEALTH"
+            to={alertsLink}
             className="flex items-center gap-2 rounded-lg border border-warn-500/30 bg-warn-500/5 px-3 py-2 text-sm text-foreground transition-colors hover:bg-warn-500/10"
             data-testid="dashboard-health-alerts"
           >

@@ -184,7 +184,15 @@ export function HealthOverviewPage() {
         </div>
       </div>
 
-      <StatusTiles counts={counts} lowerBound={countsLowerBound} selected={status} onToggle={toggleStatus} loading={unfiltered.isLoading} failed={unfiltered.isError && !unfiltered.data} />
+      {statusesUncalculated && status.length === 0 ? (
+        // Every status is null (a backend that calculates none): four tiles of 0 would read as "nothing wrong",
+        // and a status filter would match no agent. A filter already chosen keeps the tiles, so it can be cleared.
+        <p className="rounded-xl border border-border bg-muted/30 p-4 text-sm text-muted-foreground" data-testid="health-status-uncalculated">
+          {t("health.overview.statusesUncalculated", "Agent statuses are not calculated on this deployment yet.")}
+        </p>
+      ) : (
+        <StatusTiles counts={counts} lowerBound={countsLowerBound} selected={status} onToggle={toggleStatus} loading={unfiltered.isLoading} failed={unfiltered.isError && !unfiltered.data} />
+      )}
 
       {incidents.length > 0 && (
         <div className="flex items-start gap-3 rounded-xl border border-warning/40 bg-warning/10 p-4 text-sm" role="status" data-testid="health-platform-incident">

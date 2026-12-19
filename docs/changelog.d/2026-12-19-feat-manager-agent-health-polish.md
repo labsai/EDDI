@@ -35,7 +35,8 @@ firing) turned up these, all fixed here:
 - **Consistency.** The overview's period was a `<select>` and the panel's a
   segmented control; both use the new `PeriodToggle`. The overview header follows
   the page skeleton (title, subtitle). The status pills became status tiles with
-  agent counts that also filter; each row carries its status as a coloured start
+  agent counts that also filter (a notice instead while no status is calculated,
+  rather than four zeros); each row carries its status as a coloured start
   edge. The origins filter lost the browser's ▶ marker for a chevron.
 - **Dialogs.** The five health dialogs (profile, report links, compare, sessions,
   outcome mapping) rendered their content flush against the dialog edges; they
@@ -51,7 +52,9 @@ Health panel, and the open `HEALTH` alerts linked to the inbox filtered to them.
 Loading, error, empty and "statuses not calculated" states (no count tiles then:
 four zeros would read as "nothing wrong"). Shown to the roles
 that may open `/manage/health`; the alert line only to those that may open
-`/manage/alerts`. It reads the overview's own first-page query, so no extra
+`/manage/alerts`. Only an administrator may list alerts without naming an agent (anyone
+else gets 400 `AGENT_ID_REQUIRED`), so an administrator sees the count over every agent and
+an editor the count over the agents the card lists, one request per agent. It reads the overview's own first-page query, so no extra
 request when the overview is opened next. No backend change.
 
 **Alerts.** `AlertSource` gains `HEALTH` (with `healthTriggers` /

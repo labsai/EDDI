@@ -3982,7 +3982,8 @@
       "loadError": "La santé des agents n'a pas pu être chargée.",
       "noAgents": "Aucun agent à afficher pour le moment",
       "noAgentsHint": "Un agent apparaît ici dès que vous pouvez le consulter ; sa santé se remplit à mesure que l'on converse avec lui.",
-      "emptyFiltered": "Choisissez un autre statut, ou retirez le filtre pour voir tous les agents."
+      "emptyFiltered": "Choisissez un autre statut, ou retirez le filtre pour voir tous les agents.",
+      "statusesUncalculated": "Les statuts ne sont pas encore calculés sur ce déploiement."
     },
     "measures": {
       "agentFailureRate": "Échecs imputables à l'agent",

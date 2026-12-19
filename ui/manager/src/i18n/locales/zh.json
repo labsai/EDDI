@@ -3947,7 +3947,8 @@
       "loadError": "无法加载代理的健康状况。",
       "noAgents": "暂无可显示的代理",
       "noAgentsHint": "一旦你有权查看某个代理，它就会出现在这里；随着用户与它对话，其健康数据会逐步填充。",
-      "emptyFiltered": "选择其他状态，或清除筛选以查看所有代理。"
+      "emptyFiltered": "选择其他状态，或清除筛选以查看所有代理。",
+      "statusesUncalculated": "此部署尚未计算状态。"
     },
     "measures": {
       "agentFailureRate": "智能体导致的故障",
