@@ -95,6 +95,7 @@
     "newConversation": "New Conversation",
     "endConversation": "End Conversation",
     "streaming": "Streaming",
+    "streamingOffByAgent": "This agent answers without streaming",
     "thinking": "Thinking...",
     "usingTools": "Using tools",
     "connectionError": "Connection error. Please try again.",

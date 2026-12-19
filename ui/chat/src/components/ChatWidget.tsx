@@ -36,12 +36,14 @@ import {
   setAuthToken,
   parseRatingProfile,
   parseConversationControls,
+  parseAgentAppearance,
   ratableSteps,
   isPausedState,
   type ApprovalStatus,
   type ConversationSnapshot,
 } from "@eddi/core";
 import { parseAllowedTokenOrigins, startEmbedAuth } from "@/api/embed-auth";
+import { agentAccent, shownAgentName } from "@/api/brand";
 import { readUrlToken } from "@/api/chat-config";
 import { isDemoMode, createDemoTransport, demoRatingClient, DEMO_RATING_PROFILE } from "@/api/demo-api";
 import { httpRatingClient } from "@/api/rating-api";
@@ -305,10 +307,13 @@ export function ChatWidget() {
   // (which SET_CONFIG above put there) — precedence in src/api/brand.ts. The
   // URL's colour params go on last, so a `?userBg=` still beats the
   // user-bubble colour the accent derives.
+  // The agent's own accent (its profile's `appearance`) applies when neither the
+  // URL nor the embedder set one (agentAccent).
+  const accent = agentAccent(state.config.accentColor, state.accentOverridden, state.agentAppearance);
   useEffect(() => {
-    applyAccentColor(state.config.accentColor);
+    applyAccentColor(accent);
     applyColorOverrides(searchParams);
-  }, [state.config.accentColor, searchParams]);
+  }, [accent, searchParams]);
 
   /* ─── Set base URL + auth on mount ──────────── */
   useEffect(() => {
@@ -390,6 +395,7 @@ export function ChatWidget() {
     // for the previous target cannot overwrite the new one's.
     dispatch({ type: "SET_REVIEW_NOTICE", notice: null });
     dispatch({ type: "SET_RATING_PROFILE", profile: isDemo ? DEMO_RATING_PROFILE : null });
+    dispatch({ type: "SET_AGENT_APPEARANCE", appearance: null });
     setControls(DEFAULT_CONTROLS);
     if (!tokenReady) {
       // The lookup is authenticated; asked before the token arrived it would
@@ -416,6 +422,8 @@ export function ChatWidget() {
         // ratings: no rating control is shown.
         dispatch({ type: "SET_RATING_PROFILE", profile: parseRatingProfile(profile?.rating) });
         setControls(parseConversationControls(profile?.conversationControls));
+        // Name, accent and starters (B4): what the widget shows for this agent.
+        dispatch({ type: "SET_AGENT_APPEARANCE", appearance: parseAgentAppearance(profile?.appearance) });
         // In the same batch as the notice, so both land in one commit: settling a
         // microtask later (in a finally) let the notice show while clicks were
         // still refused.
@@ -703,7 +711,7 @@ export function ChatWidget() {
                   enableMath={state.config.enableMath !== false}
                   enableCodeHighlight={state.config.enableCodeHighlight !== false}
                   enableRawHtml={controls.rawHtml}
-                  agentName={state.agentName}
+                  agentName={state.config.showAgentName === false ? state.agentName : shownAgentName(state.agentName, state.agentAppearance)}
                   ratingStep={ratingStep}
                   rating={ratingStep !== null ? ratings.stepRatings[ratingStep] : undefined}
                   ratingProfile={ratings.profile}
@@ -754,6 +762,21 @@ export function ChatWidget() {
             onSelect={handleQuickReply}
             disabled={state.isProcessing || !profileSettled}
           />
+        )}
+
+      {/* The agent's conversation starters (appearance.starters), until the person
+          has said something: sent as their message exactly as written. */}
+      {!isEnded && !isPaused && offersQuickReplies(composerMode) &&
+        state.conversationId && state.quickReplies.length === 0 &&
+        (state.agentAppearance?.starters.length ?? 0) > 0 &&
+        !state.messages.some((m) => m.role === "user") && (
+          <div data-testid="conversation-starters">
+            <QuickReplies
+              replies={(state.agentAppearance?.starters ?? []).map((value) => ({ value }))}
+              onSelect={handleQuickReply}
+              disabled={state.isProcessing || !profileSettled}
+            />
+          </div>
         )}
 
       {isStuck && (

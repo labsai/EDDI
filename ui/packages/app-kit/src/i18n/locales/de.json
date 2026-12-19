@@ -93,6 +93,7 @@
     "newConversation": "Neues Gespräch",
     "endConversation": "Gespräch beenden",
     "streaming": "Streaming",
+    "streamingOffByAgent": "Dieser Agent antwortet ohne Streaming",
     "thinking": "Denkt nach...",
     "usingTools": "Werkzeuge werden verwendet",
     "connectionError": "Verbindungsfehler. Bitte erneut versuchen.",

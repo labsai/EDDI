@@ -93,6 +93,7 @@
     "newConversation": "محادثة جديدة",
     "endConversation": "إنهاء المحادثة",
     "streaming": "بث",
+    "streamingOffByAgent": "يجيب هذا الوكيل دون بث",
     "thinking": "يفكر...",
     "usingTools": "استخدام الأدوات",
     "connectionError": "خطأ في الاتصال. يرجى المحاولة مرة أخرى.",

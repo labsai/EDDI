@@ -67,3 +67,21 @@ Chat UI and one backend path.
   no `/jsonSchema`, so the Input Parser step requested `/parserstore/parsers/jsonSchema`, which the
   store read as a parser id and answered `400` on every open. The parser resource type is marked
   `jsonSchema: false`, like test suites. Pre-existing.
+- **Every chat shows the agent's `appearance` (F1).** "Name the chat shows" (`appearance.displayName`),
+  the accent colour and the starters reached Workforce's Home and the catalog only; the chats named the
+  internal agent name (`support-bot-v3`), which also titled untitled chats and the screen reader's
+  "X said:".
+  - `ChatPanel` (Manager chat, test drawer, Workforce chat) takes the display name and accent from the
+    profile it already reads (`useAgentReviewProfile`) for the agent picker and the `ReplyAnnouncer`,
+    with the internal name one hover away; the chat store keeps the internal name, which hand-offs record.
+  - Workforce names agents through the new `useAgentDisplayNames` (from `GET /catalog/agents`): the
+    sidebar's chat list (and so an untitled chat's title and Home's Recent line), the agent roster and
+    the quick switcher.
+  - The Chat UI widget fills its `agentAppearanceLayer` seam: the profile's `appearance`
+    (`parseAgentAppearance` in `@eddi/core`) is kept as host state, not merged into the config, so it
+    ranks below the URL and the embedder (`agentAccent`, `shownAgentName` in `src/api/brand.ts`); its
+    starters are offered as buttons until the person has sent something. The avatar is not shown by
+    the widget yet, and [Chat UI embedding](../chat-ui-embedding.md) says so, with the precedence.
+- **The chat's Streaming toggle shows the agent's choice (F9).** For an agent with
+  `conversationControls.streaming: false` it stayed pressed while every turn went out unstreamed; it now
+  shows off, cannot be pressed, and says why.

@@ -93,6 +93,7 @@
     "newConversation": "新会话",
     "endConversation": "结束会话",
     "streaming": "流式传输",
+    "streamingOffByAgent": "此智能体不以流式方式回复",
     "thinking": "思考中...",
     "usingTools": "使用工具",
     "connectionError": "连接错误，请重试。",

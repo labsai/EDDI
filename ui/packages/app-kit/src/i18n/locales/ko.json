@@ -93,6 +93,7 @@
     "newConversation": "새 대화",
     "endConversation": "대화 종료",
     "streaming": "스트리밍",
+    "streamingOffByAgent": "이 에이전트는 스트리밍 없이 응답합니다",
     "thinking": "생각 중...",
     "usingTools": "도구 사용 중",
     "connectionError": "연결 오류입니다. 다시 시도해 주세요.",

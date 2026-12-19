@@ -26,6 +26,8 @@ import { BrandIcon, BrandWordmark } from "@eddi/app-kit/components/layout/brand-
 import { useBrand } from "@eddi/app-kit/hooks/use-brand";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
 import { useCatalogAgents, useCatalogGroups } from "@/hooks/use-catalog";
+import { useAgentDisplayNames } from "@/hooks/use-agent-display-names";
+import { catalogDisplayName } from "@eddi/app-kit/lib/api/catalog";
 // Lazy: the Workforce layout (and so this sidebar) is in the entry chunk shared
 // with /manage, and the session list — its queries, mutations and dialog — is
 // Workforce-only code the Manager's first load should not carry.
@@ -370,17 +372,18 @@ function WorkforceSection({
   const navigate = useNavigate();
   const { data: rawAgents } = useAgentDescriptors(50, 0, "", canAuthor);
   const { data: catalogAgents } = useCatalogAgents(!canAuthor);
+  // The name the chat shows (appearance.displayName), for authors' store list too.
+  const displayNames = useAgentDisplayNames();
 
   const agents: { key: string; agentId: string; name: string }[] = canAuthor
-    ? (rawAgents ? groupAgentsByName(rawAgents).slice(0, 10) : []).map((agent) => ({
-        key: agent.resource,
-        agentId: agent.resource.match(/\/agentstore\/agents\/([^?]+)/)?.[1] ?? agent.id,
-        name: agent.name,
-      }))
+    ? (rawAgents ? groupAgentsByName(rawAgents).slice(0, 10) : []).map((agent) => {
+        const agentId = agent.resource.match(/\/agentstore\/agents\/([^?]+)/)?.[1] ?? agent.id;
+        return { key: agent.resource, agentId, name: displayNames.get(agentId) ?? agent.name };
+      })
     : (catalogAgents ?? []).slice(0, 10).map((agent) => ({
         key: agent.agentId,
         agentId: agent.agentId,
-        name: agent.name ?? "",
+        name: catalogDisplayName(agent),
       }));
 
   if (agents.length === 0) return null;

@@ -93,6 +93,7 @@
     "newConversation": "การสนทนาใหม่",
     "endConversation": "จบการสนทนา",
     "streaming": "สตรีมมิ่ง",
+    "streamingOffByAgent": "เอเจนต์นี้ตอบโดยไม่สตรีม",
     "thinking": "กำลังคิด...",
     "usingTools": "ใช้เครื่องมือ",
     "connectionError": "ข้อผิดพลาดในการเชื่อมต่อ กรุณาลองใหม่",
