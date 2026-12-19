@@ -15,4 +15,4 @@
 
 **Next:** a transparency-log sink; key lifecycle tooling.
 
-- *Review round.* The offline verifier's etch refuses to send a bearer token over plain http to a non-loopback host, verifies every copy of a ledger row that two exports share (a bad copy fails instead of passing on the first one), and names its checkpoint files locale-independently.
+- *Review round.* The offline verifier's fetch refuses to send a bearer token over plain http to a non-loopback host, verifies every copy of a ledger row that two exports share (a bad copy fails instead of passing on the first one), and names its checkpoint files locale-independently.
