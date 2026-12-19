@@ -190,7 +190,15 @@ public class IngestionSource {
      * and what the old one put into the knowledge base has to go.
      */
     public boolean sameTypeAs(IngestionSource other) {
-        return other != null && Objects.equals(typeOrDefault(), other.typeOrDefault());
+        return other != null && Objects.equals(lifecycleFamily(typeOrDefault()), lifecycleFamily(other.typeOrDefault()));
+    }
+
+    /**
+     * A website and a sitemap source are read by the same crawler into the same
+     * documents, so switching between them keeps what was already ingested.
+     */
+    private static String lifecycleFamily(String type) {
+        return TYPE_SITEMAP.equals(type) ? TYPE_WEB : type;
     }
 
     /**

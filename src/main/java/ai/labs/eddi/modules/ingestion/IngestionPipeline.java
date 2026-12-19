@@ -3186,9 +3186,12 @@ public class IngestionPipeline {
             } else if (cap != null) {
                 YearMonth month = YearMonth.now(ZoneOffset.UTC);
                 if (!month.equals(spendMonth)) {
-                    spendMonth = month;
-                    spendBeforeRun = stateStore.monthlySpend(sourceKey, month);
+                    // Read first, publish after: a read that throws must leave the month unset,
+                    // or the next document would check the ceiling against a balance of zero.
+                    double stored = stateStore.monthlySpend(sourceKey, month);
+                    spendBeforeRun = stored;
                     spendThisMonthByRun = 0.0;
+                    spendMonth = month;
                 }
                 if (spendBeforeRun + spendThisMonthByRun + estimate > cap) {
                     return BUDGET_SOURCE_MONTHLY;
@@ -3709,6 +3712,10 @@ public class IngestionPipeline {
             workOutcome = WorkOutcome.DONE_OUTCOME;
             failed++;
             inconclusive++;
+            // A change feed does not report this document again, so the cursor must not
+            // pass
+            // it: only the next listing, from the older checkpoint, refreshes its citation.
+            unsettled++;
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
             if (mode == Mode.INGEST) {
                 stateStore.recordSeen(sourceKey, documentId, runId);
@@ -4268,8 +4275,10 @@ public class IngestionPipeline {
             try {
                 stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
             } catch (RuntimeException e) {
-                // Nothing removed: the row still describes the chunks that are there.
+                // Nothing removed: the row still describes the chunks that are there. The
+                // cursor stays behind it: a change feed would not report the page again.
                 inconclusive++;
+                unsettled++;
                 LOGGER.warnf(e, "Could not withdraw a document of source '%s' that now has no text; the next run tries again",
                         LogSanitizer.sanitize(source.getName()));
                 return;
@@ -4293,10 +4302,12 @@ public class IngestionPipeline {
                 // would be embedded next to them.
                 restoreContentVersion(documentId, known);
                 inconclusive++;
+                unsettled++;
                 recordGrantRefusal(e);
                 return;
             } catch (RuntimeException e) {
                 inconclusive++;
+                unsettled++;
                 LOGGER.warnf(e, "Could not remove the chunks of a document of source '%s' that now has no text; the next run tries "
                         + "again", LogSanitizer.sanitize(source.getName()));
                 return;

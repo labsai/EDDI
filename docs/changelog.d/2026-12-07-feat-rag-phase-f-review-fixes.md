@@ -45,4 +45,5 @@ behavioural test was mutation-checked: with the fix reverted, it fails.
   backfill fits one run. A listing that cannot finish within one run still reconciles deletions only
   through the feed's own `DELETE` items; this is documented in `rag.md`.
 - *A quota store that cannot be read is reported as `tenantMonthly`.* That is the tenant service's
-  fail-closed policy; the run history shows the reason it gave.
+  fail-closed policy; the run history records 	enantMonthly either way, so a spent budget and a quota-store outage look the same there.
+- *Review round: three more fixes.* The monthly spend balance is cached only after its read succeeds, so a failed read can no longer let the next document check the ceiling against zero. A citation refresh or a blank-page withdrawal that fails now holds the cursor, as an unrecorded document does. Switching a source between web and sitemap keeps what it ingested (the two share a lifecycle).
