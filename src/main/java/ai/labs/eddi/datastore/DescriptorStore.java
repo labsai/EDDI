@@ -11,9 +11,12 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -346,6 +349,67 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
 
     public IResourceStore.IResourceId getCurrentResourceId(String id) throws IResourceStore.ResourceNotFoundException {
         return descriptorResourceStore.getCurrentResourceId(id);
+    }
+
+    /**
+     * Rewrites, in place and without creating a version, every descriptor row —
+     * current and history, soft-deleted ones included — in which one of the given
+     * fields holds one of its values (a dotted path descends into arrays,
+     * {@code grants.subject}). {@code rewrite} returns the new content, or
+     * {@code null} to leave a row alone.
+     * <p>
+     * Current rows first, version-checked: a row that moved into history between
+     * the lookup and the write is found by the history pass that follows. A history
+     * row keeps its deleted flag. Used by GDPR erasure, which must reach every row
+     * that names a person, not only the readable ones.
+     *
+     * @return how many rows were rewritten
+     */
+    public long rewriteMatching(Map<String, ? extends Collection<String>> fieldValues, UnaryOperator<T> rewrite)
+            throws IResourceStore.ResourceStoreException {
+        long rewritten = 0;
+        try {
+            Set<String> seen = new HashSet<>();
+            for (var entry : fieldValues.entrySet()) {
+                for (IResourceStore.IResourceId id : resourceStorage.findResourceIdsContainingAny(entry.getKey(), entry.getValue())) {
+                    if (!seen.add(id.getId() + "#" + id.getVersion())) {
+                        continue;
+                    }
+                    IResourceStorage.IResource<T> current = resourceStorage.read(id.getId(), id.getVersion());
+                    T replacement = current == null ? null : rewrite.apply(current.getData());
+                    if (replacement == null) {
+                        continue;
+                    }
+                    try {
+                        resourceStorage.storeIfCurrentVersion(resourceStorage.newResource(id.getId(), id.getVersion(), replacement), id.getVersion());
+                        rewritten++;
+                    } catch (IResourceStore.ResourceModifiedException movedOn) {
+                        // Archived since the lookup: the history pass below finds it there.
+                    }
+                }
+            }
+            seen.clear();
+            for (var entry : fieldValues.entrySet()) {
+                for (IResourceStore.IResourceId id : resourceStorage.findHistoryResourceIdsContainingAny(entry.getKey(), entry.getValue())) {
+                    if (!seen.add(id.getId() + "#" + id.getVersion())) {
+                        continue;
+                    }
+                    IResourceStorage.IHistoryResource<T> history = resourceStorage.readHistory(id.getId(), id.getVersion());
+                    T replacement = history == null ? null : rewrite.apply(history.getData());
+                    if (replacement == null) {
+                        continue;
+                    }
+                    var rewrittenRow = resourceStorage.newHistoryResourceFor(resourceStorage.newResource(id.getId(), id.getVersion(), replacement),
+                            history.isDeleted());
+                    if (resourceStorage.replaceHistory(rewrittenRow)) {
+                        rewritten++;
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
+        }
+        return rewritten;
     }
 
     /**

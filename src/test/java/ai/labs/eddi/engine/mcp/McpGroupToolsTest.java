@@ -484,6 +484,24 @@ class McpGroupToolsTest {
         assertTrue(result.contains("error"));
     }
 
+    /**
+     * rt681 library F4: a documentSplit cost refusal is a CONFLICT with its numbers
+     * and the id.
+     */
+    @Test
+    void discussWithGroup_discussionRefused_isConflictWithTheId() throws Exception {
+        when(groupConversationService.discuss(any(), any(), any(), anyInt())).thenThrow(new IGroupConversationService.DiscussionRefusedException(
+                "gc-42",
+                "Document split refused before any model call: the 4 chapter tasks are estimated at $6.28, above protocol.maxCostPerDiscussion of $5.00"));
+
+        String result = tools.discuss_with_group("g1", "Q?", null, null);
+
+        assertTrue(result.contains("\"errorCode\":\"CONFLICT\""), result);
+        assertTrue(result.contains("$6.28") && result.contains("$5.00"), result);
+        assertTrue(result.contains("\"groupConversationId\":\"gc-42\""), result);
+        assertFalse(result.contains("INTERNAL"), result);
+    }
+
     // --- read_group_conversation ---
 
     @Test

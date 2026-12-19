@@ -583,7 +583,15 @@ public class McpConversationTools {
             result.put("toolBudgetEnforcedByDefault", ToolBudgetEnforcement.isEnforcedByDefault());
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
-            LOGGER.error("MCP get_agent failed for Agent " + agentId, e);
+            // An unknown id (or version) is the caller's mistake, not a server failure.
+            // The store's ResourceNotFoundException arrives wrapped by the REST proxy
+            // (ArcUndeclaredThrowableException), so toolFailure's instanceof checks
+            // did not see it and answered INTERNAL with an ERROR stack trace.
+            if (McpToolUtils.isNotFound(e)) {
+                LOGGER.debugf("MCP get_agent: no agent %s", LogSanitizer.sanitize(agentId));
+                return errorJson("Agent not found: " + agentId + (version != null && version > 0 ? " version " + version : ""), "NOT_FOUND",
+                        null);
+            }
             return toolFailure(LOGGER, "get_agent", "Failed to get agent", e);
         }
     }

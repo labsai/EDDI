@@ -1,0 +1,65 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.tools;
+
+import dev.langchain4j.mcp.client.McpApplicationErrorException;
+import dev.langchain4j.mcp.client.McpException;
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.ExecutionException;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * An MCP server's own {@code isError: true} text reaches the model (rt681 llm
+ * F1): it was reported as "failed with an internal error … Do not retry", so
+ * the model could not correct its arguments.
+ */
+class ToolExecutionServiceMcpErrorTest {
+
+    private static final String SERVER_TEXT = "{\"error\":\"Failed to read conversation: No conversation found! (conversationId=0000000000000000000000ab)\"}";
+
+    @Test
+    void anMcpErrorResultIsPassedToTheModel() {
+        String described = ToolExecutionService.describeFailure("read_conversation", 43, new McpApplicationErrorException(SERVER_TEXT));
+
+        assertEquals("Error: the MCP tool 'read_conversation' reported: " + SERVER_TEXT, described);
+        assertFalse(ToolExecutionService.isInternalFailure(described, "read_conversation"));
+    }
+
+    @Test
+    void anMcpErrorResultIsFoundThroughTheBoundedExecutionWrapper() {
+        var wrapped = new RuntimeException(new ExecutionException(new McpApplicationErrorException("no such id")));
+
+        assertEquals("Error: the MCP tool 'x' reported: no such id", ToolExecutionService.describeFailure("x", 1, wrapped));
+    }
+
+    @Test
+    void theServerTextIsCappedAndStrippedOfControlCharacters() {
+        String described = ToolExecutionService.describeFailure("t", 1,
+                new McpApplicationErrorException("a\u0000b\u001b[31mc\nd" + "x".repeat(5_000)));
+
+        assertTrue(described.startsWith("Error: the MCP tool 't' reported: ab[31mc\nd"));
+        assertTrue(described.endsWith("…"));
+        assertTrue(described.length() < ToolExecutionService.MAX_REMOTE_ERROR_CHARS + 100);
+    }
+
+    @Test
+    void aBlankServerTextStillSaysWhatHappened() {
+        // The exception itself refuses a blank message; the helper still guards one.
+        assertEquals("the server gave no reason.", ToolExecutionService.remoteErrorText("  "));
+        assertEquals("the server gave no reason.", ToolExecutionService.remoteErrorText(null));
+    }
+
+    @Test
+    void aJsonRpcProtocolErrorStaysGeneric() {
+        String described = ToolExecutionService.describeFailure("t", 1, new McpException(-32603, "internal stack detail"));
+
+        assertTrue(ToolExecutionService.isInternalFailure(described, "t"));
+        assertFalse(described.contains("internal stack detail"));
+    }
+}

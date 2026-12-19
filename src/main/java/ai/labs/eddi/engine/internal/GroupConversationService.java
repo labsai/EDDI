@@ -2134,6 +2134,17 @@ public class GroupConversationService implements IGroupConversationService, User
             if (endedElsewhere != null) {
                 return endedElsewhere;
             }
+            if (e instanceof DiscussionRefusedException refused) {
+                // A deterministic refusal (the document split's cost estimate), not a crash:
+                // no stack trace, and its text — written for the caller, with both amounts
+                // — is what the stream says and what REST and MCP answer, with the id.
+                LOGGER.infof("Group discussion %s refused: %s", LogSanitizer.sanitize(gc.getId()), LogSanitizer.sanitize(refused.getMessage()));
+                failConversation(gc);
+                if (listener != null) {
+                    listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(refused.callerMessage()));
+                }
+                throw refused;
+            }
             LOGGER.errorf(e, "Group discussion %s failed", LogSanitizer.sanitize(gc.getId()));
             failConversation(gc);
             if (listener != null) {

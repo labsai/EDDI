@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskAttachmentR
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskDefinition;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
+import ai.labs.eddi.engine.api.IGroupConversationService.DiscussionRefusedException;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
@@ -402,9 +403,13 @@ public class DocumentSplitSource {
         }
         double spent = Math.max(0.0, gc.getTotalCost());
         if (spent + estimate.usd() > ceiling) {
-            throw new GroupDiscussionException(("Document split refused before any model call: the %d chapter tasks are estimated at %s, "
-                    + "above protocol.maxCostPerDiscussion of %s%s").formatted(tasks, estimate.formatted(), DocumentSplitEstimator.formatUsd(ceiling),
-                            spent > 0 ? " with " + DocumentSplitEstimator.formatUsd(spent) + " already spent" : ""));
+            // Typed: a deterministic refusal the caller is answered with (409 + the id),
+            // not a crash.
+            throw new DiscussionRefusedException(gc.getId(),
+                    ("Document split refused before any model call: the %d chapter tasks are estimated at %s, "
+                            + "above protocol.maxCostPerDiscussion of %s%s").formatted(tasks, estimate.formatted(),
+                                    DocumentSplitEstimator.formatUsd(ceiling),
+                                    spent > 0 ? " with " + DocumentSplitEstimator.formatUsd(spent) + " already spent" : ""));
         }
     }
 

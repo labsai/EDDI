@@ -1271,7 +1271,9 @@ marked required. They used to be described by their own names and all marked req
 download) reports the failure to the model as `Error: …` and the result is not cached. Any other
 unexpected exception inside a tool reaches the model only as
 `Error: tool '<name>' failed with an internal error (reference <id>)`; the full exception is in
-the server log under that reference, never in the transcript.
+the server log under that reference, never in the transcript. An MCP server's own error result
+(`isError: true`) is not such an exception: its text reaches the model, screened and wrapped like any
+tool result (see [MCP Client → What is governed](mcp-client.md#what-is-governed)).
 
 ### Tool Configuration (Server-Side)
 

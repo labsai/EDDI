@@ -20,7 +20,10 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import static ai.labs.eddi.datastore.IResourceStore.*;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -196,6 +199,15 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
             // Recording must never fail a write that already succeeded.
             return null;
         }
+    }
+
+    @Override
+    public long rewriteMatching(Map<String, ? extends Collection<String>> fieldValues, UnaryOperator<DocumentDescriptor> rewrite)
+            throws ResourceStoreException {
+        // Conversation descriptors share the collection: never rewritten through this
+        // shape, for the reason requireOwnShape gives.
+        return descriptorStore.rewriteMatching(fieldValues, descriptor -> descriptor == null || descriptor.getResource() != null
+                && descriptor.getResource().toString().startsWith(IConversationDescriptorStore.resourceUri) ? null : rewrite.apply(descriptor));
     }
 
     @Override

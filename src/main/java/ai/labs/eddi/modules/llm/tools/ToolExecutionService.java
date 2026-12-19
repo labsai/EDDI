@@ -12,6 +12,7 @@ import ai.labs.eddi.modules.llm.impl.LlmTelemetryListener;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaService;
 import dev.langchain4j.exception.ToolArgumentsException;
+import dev.langchain4j.mcp.client.McpApplicationErrorException;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.trace.Span;
@@ -630,6 +631,10 @@ public class ToolExecutionService {
      * <li>A {@link ToolArgumentsException} means the model's own arguments did not
      * parse; it is told so (sanitized and capped), because that is the one thing it
      * can fix by retrying.</li>
+     * <li>A {@link McpApplicationErrorException} is an MCP server's
+     * {@code isError: true} result: its text is passed on, cleaned and capped,
+     * because it is the server's answer to the model (it was dropped into the
+     * generic branch below, so the model could not correct its arguments).</li>
      * <li>Anything else is reported generically with a reference the log line
      * carries. The raw message used to go to the model verbatim — a driver's
      * connection string, an internal host name, a stack-derived class name — which
@@ -653,9 +658,42 @@ public class ToolExecutionService {
             LOGGER.debugf("Tool '%s' rejected its arguments: %s", sanitize(toolName), sanitize(badArguments.getMessage()));
             return "Error: invalid arguments for tool '" + toolName + "': " + capped(sanitize(badArguments.getMessage()));
         }
+        McpApplicationErrorException remoteError = causeOfType(failure, McpApplicationErrorException.class);
+        if (remoteError != null) {
+            // The MCP server answered the call with isError: true. Its text is the
+            // server's own answer to the model, exactly as a successful result's is —
+            // "No conversation found", a validation message — not a deployment
+            // internal of EDDI's: the caller goes on to redact, screen and wrap it in
+            // the provenance envelope like any other tool result. Bounded, because an
+            // error is not a place for a bulk payload.
+            LOGGER.debugf("MCP tool '%s' answered with an error (%dms): %s", sanitize(toolName), executionTime,
+                    sanitize(remoteError.getMessage()));
+            return "Error: the MCP tool '" + toolName + "' reported: " + remoteErrorText(remoteError.getMessage());
+        }
         String reference = UUID.randomUUID().toString().substring(0, 8);
         LOGGER.errorf(failure, "Tool '%s' failed (%dms, reference %s)", sanitize(toolName), executionTime, reference);
         return internalFailurePrefix(toolName) + " (reference " + reference + "). Do not retry it with the same arguments.";
+    }
+
+    /** Longest text of an MCP server's own error result handed to the model. */
+    static final int MAX_REMOTE_ERROR_CHARS = 2_000;
+
+    /**
+     * An MCP server's error text for the model: control characters other than line
+     * breaks and tabs removed, and capped at {@value #MAX_REMOTE_ERROR_CHARS}.
+     */
+    static String remoteErrorText(String text) {
+        if (text == null || text.isBlank()) {
+            return "the server gave no reason.";
+        }
+        StringBuilder cleaned = new StringBuilder(Math.min(text.length(), MAX_REMOTE_ERROR_CHARS + 1));
+        for (int i = 0; i < text.length() && cleaned.length() <= MAX_REMOTE_ERROR_CHARS; i++) {
+            char c = text.charAt(i);
+            if (!Character.isISOControl(c) || c == '\n' || c == '\t') {
+                cleaned.append(c);
+            }
+        }
+        return cleaned.length() > MAX_REMOTE_ERROR_CHARS ? cleaned.substring(0, MAX_REMOTE_ERROR_CHARS) + "…" : cleaned.toString();
     }
 
     private static String internalFailurePrefix(String toolName) {
