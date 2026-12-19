@@ -114,7 +114,8 @@ export interface ConversationStepData {
 
 export interface SimpleConversationStep {
   conversationStep: ConversationStepData[];
-  timestamp?: string;
+  /** When the step happened: epoch milliseconds as the backend sends it (`stepTimestamp`, @eddi/core). */
+  timestamp?: string | number;
 }
 
 export interface SimpleConversationMemorySnapshot {

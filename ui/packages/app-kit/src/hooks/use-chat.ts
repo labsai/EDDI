@@ -50,6 +50,7 @@ import {
   extractOutputImages,
   extractOutputTexts,
   lastStepIndex,
+  stepTimestamp,
   type ApprovalStatus,
   type AttachmentResult,
   type ConversationSnapshot,
@@ -1255,12 +1256,15 @@ function snapshotToMessages(snapshot: SimpleConversationMemorySnapshot): ChatMes
     const step = snapshot.conversationSteps[i];
     const input = displayedUserInput(step, outputs[i], i > 0 ? outputs[i - 1] : undefined);
     const parts = extractOutputParts(outputs[i]);
+    // When the turn happened, not when it was read (a reload showed every
+    // message at the minute the page was opened).
+    const at = stepTimestamp(step);
     if (input) {
       messages.push({
         id: `user-${messages.length}-${Date.now()}`,
         role: "user",
         content: input,
-        timestamp: Date.now(),
+        timestamp: at,
         stepIndex: i,
       });
     }
@@ -1269,7 +1273,7 @@ function snapshotToMessages(snapshot: SimpleConversationMemorySnapshot): ChatMes
         id: `agent-${messages.length}-${Date.now()}-${Math.random()}`,
         role: "agent",
         content: part,
-        timestamp: Date.now(),
+        timestamp: at,
         stepIndex: i,
       });
     }
@@ -1280,7 +1284,7 @@ function snapshotToMessages(snapshot: SimpleConversationMemorySnapshot): ChatMes
         id: `agent-${messages.length}-${Date.now()}-${Math.random()}`,
         role: "agent",
         content: "",
-        timestamp: Date.now(),
+        timestamp: at,
         stepIndex: i,
         images,
       });

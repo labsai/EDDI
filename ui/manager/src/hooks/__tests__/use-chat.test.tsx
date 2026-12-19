@@ -461,6 +461,31 @@ describe("useLoadConversation", () => {
     ).toBe(true);
   });
 
+  // A reloaded chat showed every message at the time of the read.
+  it("stamps restored messages with the time their step was stored", async () => {
+    server.use(
+      http.get("*/agents/conv-ts", () =>
+        HttpResponse.json({
+          agentId: "agent1",
+          conversationState: "READY",
+          conversationSteps: [
+            { conversationStep: [{ key: "input:initial", value: "first" }], timestamp: 1_797_671_837_853 },
+            { conversationStep: [{ key: "input:initial", value: "second" }], timestamp: 1_797_671_900_000 },
+          ],
+          conversationOutputs: [
+            { input: "first", output: [{ type: "text", text: "one" }] },
+            { input: "second", output: [{ type: "text", text: "two" }] },
+          ],
+        }),
+      ),
+    );
+    const { result } = renderHook(() => useLoadConversation(), { wrapper: createWrapper() });
+    result.current.mutate({ agentId: "agent1", conversationId: "conv-ts" });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const stamps = useChatStore.getState().messages.map((m) => m.timestamp);
+    expect(stamps).toEqual([1_797_671_837_853, 1_797_671_837_853, 1_797_671_900_000, 1_797_671_900_000]);
+  });
+
   it("sets undo/redo availability from snapshot", async () => {
     const { result } = renderHook(() => useLoadConversation(), {
       wrapper: createWrapper(),

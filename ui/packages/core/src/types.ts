@@ -120,7 +120,8 @@ export interface ConversationStepData {
  */
 export interface ConversationStep {
   conversationStep?: ConversationStepData[];
-  timestamp?: string;
+  /** When the step happened: epoch milliseconds as the backend sends it (see `stepTimestamp`). */
+  timestamp?: string | number;
 }
 
 /** A single output item from the backend output array. */

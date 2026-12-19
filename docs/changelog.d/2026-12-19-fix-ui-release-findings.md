@@ -18,3 +18,9 @@ Chat UI and one backend path.
   `@eddi/conversation`'s `ReplyAnnouncer` removed every `>`, `|` and `#`, so "5 > 3" was announced as
   "5  3" and raw HTML as `<brawhtml</b`. It now drops only line-leading blockquote and heading markers
   and the pipes of a table row (and the table's separator row).
+- **A restored chat shows when each message was sent (F12).** A conversation opened from history or
+  after a reload stamped every message with the time of the read (`Date.now()` in `use-chat.ts`'s
+  `snapshotToMessages` and `@eddi/core`'s `stepsToMessages`), so a chat from 10:17 showed all its
+  messages at 11:02. Both now use the step's stored `timestamp` (epoch milliseconds, or an ISO string)
+  through the new `stepTimestamp` in `@eddi/core`, falling back to the read time only for a step
+  without one.
