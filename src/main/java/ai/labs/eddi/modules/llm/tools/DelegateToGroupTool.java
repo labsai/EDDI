@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentCon
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.api.IRestGroupConversation;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupAttachmentRejectedException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDepthExceededException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
@@ -137,6 +138,10 @@ public class DelegateToGroupTool {
         }
         if (instruction == null || instruction.isBlank()) {
             return "⚠️ Instruction is required.";
+        }
+        if (instruction.length() > IRestGroupConversation.MAX_QUESTION_CHARS) {
+            return "⚠️ The instruction is too long (%d characters; at most %d).".formatted(instruction.length(),
+                    IRestGroupConversation.MAX_QUESTION_CHARS);
         }
         String target = groupId.strip();
 

@@ -286,6 +286,15 @@ class DelegateToGroupToolTest {
     }
 
     @Test
+    @DisplayName("an instruction over the shared question limit is refused and nothing starts")
+    void overlongInstructionRefused() {
+        String result = tool().delegateToGroup(GROUP, "x".repeat(50_001));
+
+        assertTrue(result.startsWith("⚠️ The instruction is too long"), result);
+        assertTrue(launcher.groups.isEmpty());
+    }
+
+    @Test
     @DisplayName("blank group or instruction is refused")
     void blankArguments() {
         assertTrue(tool().delegateToGroup(" ", "x").contains("Group ID is required"));
