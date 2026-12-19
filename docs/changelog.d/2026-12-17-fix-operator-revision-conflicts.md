@@ -107,3 +107,6 @@ prints. The old shared file forced that re-run as a conflict instead.
 **Not updated:** plans under `planning/` (the `operator-followups/` specs among them)
 still say to bump `operator-revision.json`. CI now refuses that edit with a message
 that says what to do instead.
+
+**Test stability:** `McpClientCacheBoundsTest.evictionWaitsForTheCallInFlight` used a 50 ms idle window, which
+the entry could outlive before the call took its lease on a slow runner; it now uses 500 ms.
