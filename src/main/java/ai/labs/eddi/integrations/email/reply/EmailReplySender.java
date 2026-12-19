@@ -1091,7 +1091,7 @@ public class EmailReplySender {
         // A turn armed for reply review never mails what the agent wrote before its
         // review: the notice carries no output, only that the turn waits.
         String text = pauseNotice(
-                mayCarryAgentText(located.settings(), inbound, outputs.get(step)) ? EmailReplyThread.replyText(outputs, step) : null,
+                mayCarryAgentText(located.settings(), inbound, outputs, step) ? EmailReplyThread.replyText(outputs, step) : null,
                 reason);
         return Optional.of(new Request(inbound.integrationId(), located.settings(), inbound, inbound.conversationId(), snapshot.getUserId(),
                 EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.PAUSE, pauseId, text));
@@ -1145,10 +1145,33 @@ public class EmailReplySender {
      * never this notice's to carry, so the notice stays neutral.
      */
     static String continuationOf(EmailChannelSettings settings, LedgerEntry inbound, List<? extends Map<String, Object>> outputs, int step) {
-        if (step < 0 || step != outputs.size() - 1 || !mayCarryAgentText(settings, inbound, outputs.get(step))) {
+        if (step < 0 || step != outputs.size() - 1 || !mayCarryAgentText(settings, inbound, outputs, step)) {
             return null;
         }
         return EmailReplyThread.lastText(outputs);
+    }
+
+    /**
+     * Whether a notice about the mail of step {@code step} may carry what the agent
+     * wrote: {@link #mayCarryAgentText(EmailChannelSettings, LedgerEntry, Map)},
+     * and the step is not the start of a conversation the approval gate held on an
+     * integration whose reply review is {@code firstContact}. Such a start step
+     * carries the held mail but is never armed for review, and whether the mail is
+     * a first contact is decided only when its own turn runs: what
+     * {@code CONVERSATION_START} wrote before a tool pause is part of the draft
+     * that turn's review will show, so a notice sent earlier must not mail it.
+     * {@code always} and {@code external} are already covered by the current
+     * settings ({@link #reviewNowRequired}).
+     */
+    static boolean mayCarryAgentText(EmailChannelSettings settings, LedgerEntry inbound, List<? extends Map<String, Object>> outputs, int step) {
+        Map<String, Object> stepOutput = outputs.get(step);
+        if (!mayCarryAgentText(settings, inbound, stepOutput)) {
+            return false;
+        }
+        // The start step is the only one without an input, and it carries a mail only
+        // when the approval gate held the conversation before it ran.
+        boolean heldStart = step == 0 && stepOutput.get("input") == null;
+        return !(heldStart && settings.replyReview() == EmailControl.ReplyReview.FIRST_CONTACT);
     }
 
     /**
@@ -1208,7 +1231,9 @@ public class EmailReplySender {
      * with several allowed senders has one conversation each, and counting per
      * conversation let it get that many times the cap. The conversation's own count
      * still applies as well: the thread key comes from {@code References}, which a
-     * sender can change, so it may only ever make the cap stricter.
+     * sender can change, so it may only ever make the cap stricter — and a reply
+     * joins a thread's count only for a sender who takes part in that thread
+     * ({@link #threadKeyOf}).
      */
     private boolean threadBudgetSpent(Request request, EmailChannelSettings settings, String threadKey, Instant now) {
         int cap = settings.maxRepliesPerThreadPerHour();
@@ -1220,6 +1245,50 @@ public class EmailReplySender {
             return true;
         }
         return request.conversationId() != null && ledger.countByConversationSince(request.conversationId(), Kind.REPLY, since) >= cap;
+    }
+
+    /**
+     * The thread a reply is counted under, or null when it counts for its
+     * conversation only. {@code References} is the sender's to write, so the root
+     * it names is taken only when this integration's ledger knows that message and
+     * the sender of the mail being answered takes part in its thread: otherwise any
+     * allowed sender could cite another thread's root and spend its hourly budget,
+     * so that the thread's own participants get no reply.
+     */
+    private String threadKeyOf(Request request) {
+        String root = EmailThreads.threadRoot(request.stepMail());
+        if (root == null || root.isBlank()) {
+            return null;
+        }
+        String sender = request.inbound().recipient();
+        if (!EmailThreads.startsThread(request.stepMail()) && (sender == null || !takesPartIn(request.integrationId(), root, sender))) {
+            return null;
+        }
+        return EmailThreads.threadKey(request.integrationId(), root);
+    }
+
+    /**
+     * Whether {@code sender} takes part in the thread whose root is the message
+     * {@code root}: the root is a mail this integration received from them or sent
+     * to them, or it belongs to a conversation that they started or that has sent
+     * them a reply. An id the ledger does not hold is nobody's thread here.
+     */
+    private boolean takesPartIn(String integrationId, String root, String sender) {
+        for (Direction direction : List.of(Direction.IN, Direction.OUT)) {
+            Optional<LedgerEntry> known = ledger.findByMessage(integrationId, direction, root);
+            if (known.isEmpty()) {
+                continue;
+            }
+            if (sender.equals(known.get().recipient())) {
+                return true;
+            }
+            String conversationId = known.get().conversationId();
+            if (conversationId != null && (ledger.hasSentReply(conversationId, sender)
+                    || ledger.findInboundTurn(conversationId, false).map(LedgerEntry::recipient).filter(sender::equals).isPresent())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1253,7 +1322,7 @@ public class EmailReplySender {
         String recipient = decision.recipient();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
         String sourceRef = sourceRef(request.inbound().id(), request.kind(), request.discriminator());
-        String threadKey = EmailThreads.threadKey(request.integrationId(), EmailThreads.threadRoot(request.stepMail()));
+        String threadKey = threadKeyOf(request);
         String refusal = null;
         String outcome = null;
         if (suppressions.isSuppressed(request.integrationId(), recipient)) {
@@ -1642,6 +1711,24 @@ public class EmailReplySender {
         }
     }
 
+    /** Whether the row's last attempt was held for its S/MIME signature. */
+    private static boolean heldForSignature(LedgerEntry row) {
+        return row.lastError() != null && row.lastError().startsWith("smime_unavailable");
+    }
+
+    /**
+     * A held group reply claimed where its content is not cached: released at once
+     * and left due, nothing spent, nobody notified again. Its retry time is not
+     * moved, so the node that wrote it, whose sweep is due as well, still gets the
+     * retry it was scheduled — a claim here must not push it out by an hour.
+     */
+    private void releaseHeld(LedgerEntry row, Instant now) {
+        if (ledger.hold(row.id(), row.claimToken(), now, row.lastError(), now)) {
+            LOGGER.debugf("Email integration %s: held group reply %s is not cached on this node; left due for the node that wrote it",
+                    sanitize(row.integrationId()), row.id());
+        }
+    }
+
     /** The end of a hold: FAILED, audited, the owners told. */
     private void expireHold(LedgerEntry row, EmailChannelSettings settings, String reason, Instant now) {
         String error = truncate(SMIME_HOLD_EXPIRED + " (held " + smimeMaxHold.toHours() + "h; " + reason + ")");
@@ -1707,6 +1794,22 @@ public class EmailReplySender {
         }
         if (kind == ReplyKind.GROUP) {
             Request request = groupReplies.getIfPresent(row.id());
+            if (request == null && heldForSignature(row)) {
+                // Held for its signature, and its content lives only in the node that
+                // wrote it: another node's sweep (or this node after a restart) cannot
+                // send it, but failing it here would end a hold the owners were told
+                // lasts until the certificate is fixed. Released to wait again, without
+                // a new notice, so the writing node can send it; given up when the hold
+                // ends, as any held reply.
+                // The writing node gets its last retry at the end of the hold: a node
+                // without the content gives up only one retry interval after that.
+                if (now.isBefore(row.createdAt().plus(smimeMaxHold).plus(SMIME_HOLD))) {
+                    releaseHeld(row, now);
+                } else {
+                    expireHold(row, settings, row.lastError(), now);
+                }
+                return;
+            }
             if (request == null) {
                 failTerminal(row, settings, CONTENT_UNAVAILABLE, now);
                 return;

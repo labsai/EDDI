@@ -99,16 +99,33 @@ describe("email channel rules", () => {
   });
 
   it("always writes the transport and a mode, trigger unless conversation is chosen", () => {
-    expect(initialEmailPlatformConfig()).toEqual({ mode: "trigger", actWhen: "addressed", transport: "imap" });
+    // actWhen is not preselected: "addressed" depends on the sender's provider signing To.
+    expect(initialEmailPlatformConfig()).toEqual({ mode: "trigger", transport: "imap" });
     expect(withEmailFixedKeys({ ...VALID, transport: "graph" })).toEqual({ ...VALID, mode: "trigger", ...EMAIL_FIXED_KEYS });
     expect(withEmailFixedKeys({ ...VALID, mode: "whatever" }).mode).toBe("trigger");
     expect(withEmailFixedKeys({ ...VALID, mode: "conversation", smtpHost: "smtp.example.com" }).mode).toBe("conversation");
   });
 
   it("drops the other mode's keys, so the backend never refuses a hidden value", () => {
-    const trigger = withEmailFixedKeys({ ...VALID, smtpHost: "smtp.example.com", aiDisclosure: "", correlateThreads: "true" });
-    // smtpHost is a common key now: trigger mode keeps it for the self-test.
-    expect(trigger).toEqual({ ...VALID, mode: "trigger", transport: "imap", smtpHost: "smtp.example.com", correlateThreads: "true" });
+    const trigger = withEmailFixedKeys({
+      ...VALID,
+      smtpHost: "smtp.example.com",
+      smtpPort: "465",
+      fromName: "Invoices",
+      aiDisclosure: "",
+      replyTemplate: "{output}",
+      correlateThreads: "true",
+    });
+    // The relay stays: a trigger integration sends its self-test through it.
+    expect(trigger).toEqual({
+      ...VALID,
+      mode: "trigger",
+      transport: "imap",
+      smtpHost: "smtp.example.com",
+      smtpPort: "465",
+      fromName: "Invoices",
+      correlateThreads: "true",
+    });
     const conversation = withEmailFixedKeys({
       ...VALID,
       mode: "conversation",
@@ -266,6 +283,27 @@ describe("emailControl.smime", () => {
     expect(emailControlProblems({ smime: { sign: "required" } })).toEqual(["smimeConnectionRequired"]);
     expect(emailControlProblems({ smime: { sign: "required", connection: "mailbox-smime" } })).toEqual([]);
     expect(emailControlProblems({ smime: { connection: "bad name/x" } })).toEqual(["smimeConnectionInvalid"]);
+  });
+
+  it("accepts the ${connection:name} form the backend accepts, and refuses an empty or malformed one", () => {
+    const open = "$" + "{connection:";
+    expect(emailControlProblems({ smime: { connection: `${open}mailbox-smime}` } })).toEqual([]);
+    expect(emailControlProblems({ smime: { connection: `  ${open} mailbox-smime }  ` } })).toEqual([]);
+    expect(emailControlProblems({ smime: { sign: "required", connection: `${open}mailbox-smime}` } })).toEqual([]);
+    expect(emailControlProblems({ smime: { connection: `${open}}` } })).toEqual(["smimeConnectionInvalid"]);
+    expect(emailControlProblems({ smime: { connection: `${open}bad name}` } })).toEqual(["smimeConnectionInvalid"]);
+    expect(emailControlProblems({ smime: { connection: `${open}mailbox-smime` } })).toEqual(["smimeConnectionInvalid"]);
+  });
+
+  it("a signing connection needs an SMTP host, trigger mode included, unless signing is off", () => {
+    expect(emailControlProblems({ smime: { connection: "mailbox-smime" } }, "")).toEqual(["smimeNeedsSmtpHost"]);
+    expect(emailControlProblems({ smime: { sign: "required", connection: "mailbox-smime" } }, "  ")).toEqual(["smimeNeedsSmtpHost"]);
+    expect(emailControlProblems({ smime: { connection: "mailbox-smime" } }, "smtp.example.com")).toEqual([]);
+    expect(emailControlProblems({ smime: { sign: false, connection: "mailbox-smime" } }, "")).toEqual([]);
+    // no connection: nothing to sign with, so no host is needed
+    expect(emailControlProblems(null, "")).toEqual([]);
+    // a caller that does not know the host does not raise it
+    expect(emailControlProblems({ smime: { connection: "mailbox-smime" } })).toEqual([]);
   });
 
   it("writes only what differs from the defaults, and keeps other sections", () => {

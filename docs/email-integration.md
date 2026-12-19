@@ -166,11 +166,13 @@ connection is refused at save (400) while `authorization.enabled=false`.
    until Gmail's handling of the `$EddiProcessed` keyword is verified.
 
 **Saving before linking is allowed:** the save answers with the warning `email.mailbox-not-linked`, and every poll fails
-with category `NOT_CONNECTED` (backing off) until the mailbox is linked. The same happens when Google rejects the
+with category `NOT_CONNECTED` until the mailbox is linked. The same happens when Google rejects the
 grant (`invalid_grant` — the password was reset, access was revoked): the integration's owners get one notice a day
 with reason `mailbox_not_linked`, and the Manager's Mailbox grants panel marks the mailbox for re-linking. The account
 is re-checked on **every** token refresh; a grant whose account is no longer the address is deleted and logged
-`[SECURITY]`.
+`[SECURITY]`. A `NOT_CONNECTED` poll is never backed off beyond one poll interval, so the first poll after a link
+(within `pollSeconds`) connects. On a mailbox EDDI has not read before, that poll starts after the mail already in the
+folder: mail delivered between the link and that poll is not processed.
 
 **Deleting the integration does not unlink the mailbox** — the grant belongs to the mailbox, not the integration.
 Unlink it on the connection's page, or `POST /connections/{name}/mailbox-grants/unlink`.
@@ -236,6 +238,8 @@ comma-separated; the Manager shows them, `create_channel_integration` lists them
 |---|---|
 | `email.open-trigger` | No `senderAllowlist` and `requireAuthentication: false` — anyone on the internet can make the agent run |
 | `email.tools-without-approvals` | A targeted agent can use tools (built-in, HTTP calls, MCP, A2A) but has no `toolApprovals`. Mail is untrusted input; see [Security](#security) |
+| `email.addressed-needs-signed-to` | `actWhen: addressed` is set. Rule 3 of [Addressing EDDI](#addressing-eddi) reads only the `To` a sender's DKIM signature covers, so a first mail to the mailbox from a sender whose provider does not sign `To` is refused `not_addressed` and never answered. Check which providers your senders use, or keep `always` |
+| `email.guarded-path-foreign-host` | A targeted agent has an HTTP call that writes to a path the email escalation guard protects (`/channelstore/channels/**`, an approval endpoint), on a host that is not this deployment. A turn a mail started is refused that call at runtime, whatever the host; rename the path on a proxy, or run that call from an agent no mail reaches |
 
 ## Every key
 
@@ -269,7 +273,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
 | `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)) or a mail was lost to a crash |
 | `ownerDigest` | `off` | `daily`: the `ownerNotifyAddresses` also get one mail per UTC day with the previous day's mail counts by outcome ([Troubleshooting](#troubleshooting-why-didnt-eddi-act-on-a-mail)) |
-| `actWhen` | `always` | `always`: every mail that passes the guards runs a turn. `addressed`: only a mail that [addresses EDDI](#addressing-eddi) does; anything else is refused `not_addressed`. The Manager preselects `addressed` for new integrations; existing ones keep `always` |
+| `actWhen` | `always` | `always`: every mail that passes the guards runs a turn. `addressed`: only a mail that [addresses EDDI](#addressing-eddi) does; anything else is refused `not_addressed`. It depends on your senders' providers signing `To` (rule 3 there), so nothing preselects it: the Manager starts a new integration at `always` too, and saving `addressed` answers with the warning `email.addressed-needs-signed-to` |
 | `aliases` | *(empty)* | Up to 20 more addresses that deliver to this mailbox, comma-separated. They count as the integration's own: mail **from** them is refused like mail from `address`, mail **to** them [addresses EDDI](#addressing-eddi), a target's `addresses` may name them, and a reply never goes to one (or to a plus-address of one) even when `honorReplyTo` points there. Each address belongs to one integration. Only aliases that forward mail unchanged work, and distribution lists that add no list headers (an Exchange distribution group, for example). A mailing list such as Google Groups or Mailman adds `List-Id`, `List-Unsubscribe` or `Precedence: list`, and that mail is refused as a loop (`loop:*`) before addressing is looked at |
 | `smtpHost` | *(none; required in conversation mode)* | The SMTP submission server. In trigger mode it is optional and used **only** for the [self-test](#sending-health-self-test): a trigger-mode integration still never replies. The connection's `baseUrlAllowlist` must then also name `smtp://<smtpHost>:587` or `smtps://<smtpHost>` |
 | `smtpPort` | `587` | `587` (STARTTLS, required — never a plaintext login) or `465` (TLS) |
@@ -305,7 +309,9 @@ of these holds:
 2. **A mention**: the sender's own text mentions one of the targets' `mentions` ([Mentions](#mentions)).
 3. **EDDI in `To`, newly**: the mailbox address, a plus-address of it, an alias or a target address is in **`To`**
    (not `Cc`), and the mail either starts a thread (no `In-Reply-To`) or answers a mail that never reached this
-   integration — EDDI was just added.
+   integration — EDDI was just added. For an authenticated mail only the `To` its signature covers counts: a sender
+   whose provider leaves `To` out of the signature cannot address EDDI this way, only by a mention or a reply. That
+   is why saving `actWhen: addressed` answers with the warning `email.addressed-needs-signed-to`.
 
 Anything else is refused `not_addressed`: recorded in the ledger with that reason, counted
 (`eddi_email_inbound_total{outcome="not_addressed"}`), audited like every refusal, and never answered. The check comes
@@ -453,8 +459,15 @@ not sign them, and a continuation only ever reaches a conversation that its auth
 [Threads in conversation mode](#threads-in-conversation-mode)). A
 `Content-Type`, `Content-Transfer-Encoding` or `MIME-Version` added above the signed ones makes the mail
 unauthenticated; an unsigned `multipart/*` `Content-Type` (Gmail does not sign it) is accepted only when the signed
-body begins with its boundary, and `eddi.email.dkim.require-signed-content-headers=true` refuses it altogether — the
-hardened setting where every sender signs `Content-Type`, as Microsoft 365 does. A signature older than seven days at
+body begins with its boundary — a mail whose client writes a preamble before the first part ("This is a multi-part
+message in MIME format.") is therefore refused, under its own reason `unauthenticated:multipart_preamble` and its own
+metric outcome `unauthenticated_preamble`. That is usually a client that writes a preamble; a signed mail whose
+`Content-Type` was swapped looks the same, which is why it is refused — an unsigned
+single-part type is refused when the signed body begins with a MIME
+delimiter, or holds one followed by a part header after a preamble (a multipart relabelled as one part, which
+would hide its quote structure), and
+`eddi.email.dkim.require-signed-content-headers=true` refuses any unsigned `Content-Type` — the hardened setting where
+every sender signs `Content-Type`, as Microsoft 365 does. A signature older than seven days at
 delivery is not authenticated (`eddi.email.dkim.max-signature-age`), and a copy of an already processed signed mail is
 refused as a duplicate, even under a new Message-ID when the Message-ID is unsigned.
 
@@ -725,7 +738,12 @@ name the calling client listed it under.
 
 This runtime check is the boundary. On top of it, saving an email integration is **refused** when a target agent
 holds one of those tools by name (an LLM task's `tools` or `builtInToolsWhitelist`, an `mcpcalls` whitelist or call)
-or an `httpcalls` write to one of those paths. That check is best effort: it cannot see the tools an MCP server lists
+or an `httpcalls` write to one of those paths. An `httpcalls` write whose server URL names a host that is plainly not
+this deployment (not loopback, `eddi.self.base-url`, `eddi.hitl.oversight.self-hosts` or the address the saving caller
+used) is another system's API with a similar path: the save goes through with the warning
+`email.guarded-path-foreign-host`, and the call is still refused at runtime for a mail-started turn, since the runtime
+check ignores the host. A server URL that names no literal host (a template, a relative URL) is refused as before. That
+check is best effort: it cannot see the tools an MCP server lists
 at runtime, skips GROUP targets and documents it cannot read, and does not run when the agent changes after the
 integration was saved. On an update it inspects only the targets the save adds or repoints: a target whose type and
 agent the stored version already had is not inspected again. So an edit that changes no target — tightening the sender
@@ -940,7 +958,7 @@ in the integration's typed `emailControl` object, next to `platformConfig`:
 | Policy field | Meaning | Limit |
 |---|---|---|
 | `targets` | Target names the role may reach; `["*"]` or absent for all | A mail routed elsewhere is refused `blocked:role_target_not_allowed`, never rerouted. A target's own `allowedSenders` still apply: a role never lets a sender past them. A continued conversation is judged by its agent, as for [per-target senders](#per-target-senders) |
-| `tools` | The only tool names the role's turns may call | A ceiling, intersected with what the agent has: LLM tools of every source, `mcpcalls` and rule-driven `httpcalls` (by call name). It holds from the `CONVERSATION_START` turn on, survives a HITL resume, and is carried into an in-process delegation (`converseWithAgent`) and a follow-up check-back (`scheduleFollowup`, both conversation strategies). The model is only offered the permitted tools; LAZY loading is off under a ceiling (`discover_tools` is dropped and the permitted tools are offered directly). Tools that hand work to somewhere the ceiling cannot follow are **refused under any ceiling, even when named**: `handoff_to_team`, `addGroupTask` (the backlog a cadence works later), and EDDI's own MCP tools that start a group discussion, a conversation, a schedule or a cadence over the API (`discuss_with_group`, `start_group_discussion`, `add_team_task`, `chat_with_agent`, `talk_to_agent`, `create_conversation`, `create_schedule`, `followup_with_member`, `continue_group_discussion`, …). The ceiling does not cross an HTTP hop either (only the origin taint does), so under a ceiling an httpcall whose resolved request starts or runs a conversation (a write to `/agents/{id}/start`, `/agents/{conversationId}`, `/groups/{id}/conversations…` or `/a2a/…`) is refused whatever the call is named, and an A2A delegation is refused outright. A role with `tools` cannot reach a **GROUP** target — named, or through `["*"]` / no targets — whose members use their own tools |
+| `tools` | The only tool names the role's turns may call | A ceiling, intersected with what the agent has: LLM tools of every source, `mcpcalls` and rule-driven `httpcalls` (by call name). It holds from the `CONVERSATION_START` turn on, survives a HITL resume, and is carried into an in-process delegation (`converseWithAgent`) and a follow-up check-back (`schedule_followup`, both conversation strategies). The model is only offered the permitted tools; LAZY loading is off under a ceiling (`discover_tools` is dropped and the permitted tools are offered directly). Tools that hand work to somewhere the ceiling cannot follow are **refused under any ceiling, even when named**: `handoff_to_team`, `addGroupTask` (the backlog a cadence works later), and EDDI's own MCP tools that start a group discussion, a conversation, a schedule or a cadence over the API (`discuss_with_group`, `start_group_discussion`, `add_team_task`, `chat_with_agent`, `chat_managed`, `talk_to_agent`, `create_conversation`, `run_agent_tests`, `create_schedule`, `followup_with_member`, `continue_group_discussion`, …). The ceiling also covers an LLM task's `httpCallRag`: the named httpcall runs only when the role's `tools` name it, so a role that may call no tool gets no retrieval call either. The ceiling does not cross an HTTP hop either (only the origin taint does), so under a ceiling an httpcall whose resolved request starts or runs a conversation (a write to `/agents/{id}/start`, `/agents/{conversationId}`, `/groups/{id}/conversations…` or `/a2a/…`) is refused whatever the call is named, and an A2A delegation is refused outright. A role with `tools` cannot reach a **GROUP** target — named, or through `["*"]` / no targets — whose members use their own tools |
 | `maxTurnsPerSenderPerDay` | The per-sender daily cap | At most the integration's `maxTurnsPerSenderPerDay`; absent or `0` inherits it; the lower one always applies |
 | `approvalPolicy` | Reserved for the email approval gate | Only `"none"` is accepted until the gate ships |
 | `sendOut` | Reserved for send-out to third parties | Only `false` is accepted until send-out ships |
@@ -1056,7 +1074,10 @@ with credential shapes redacted (its first 3,000 characters).
   waits for review in turn. A pause of a later turn of the same conversation, after the review was decided, gets its
   decision mailed as a neutral notice, never with what the agent wrote. A turn that was not armed sends its pause and
   resume notices without its output too when the settings now ask for a review (`always`, or `external` with an
-  external recipient) — the same test that holds its reply.
+  external recipient) — the same test that holds its reply. So does the start of a conversation the approval gate
+  held ([waiting before the agent runs](#waiting-before-the-agent-runs)) under `firstContact`: whether the mail is a
+  first contact is decided when its own turn runs, and what the start turn wrote before a tool pause belongs to the
+  draft that turn's review shows.
 - **An approved reply is not lost with the resume event.** While a review waits, the mail's ledger row carries
   `approvalState` `email_gate:awaiting_review`. The resume observer sends the approved reply (or notes the
   rejection) and marks it `email_gate:review_settled`; when that observer missed the decision — a node that died, an
@@ -1114,6 +1135,9 @@ the mail as before.
 **Notification.** One notice per poll batch that held mail, at most one per integration and hour, goes to
 `ownerNotifyAddresses` through the system mailer, with the count and a link to the Manager's Approvals page. It never
 names a sender or a subject. The reviewer principals' own addresses are not used: EDDI cannot look up a user's address.
+A queue that nobody decides is normally not announced again: a poll that finds nothing held since the last notice
+carries that notice's time into the current hour, and only mail held after it is announced (on the next hour's poll at
+the earliest). If no poll gets that far for more than an hour, the waiting queue is announced once more.
 
 **Reviewing.** The Manager's **Approvals** page lists held mail as its own kind next to the pauses. Over REST and MCP:
 
@@ -1132,7 +1156,9 @@ names a sender or a subject. The reviewer principals' own addresses are not used
 - `runAndAllow` is `runOnce` plus the **exact sender address** added to the allowlist through the
   [sender-list path](#managing-senders): a new version, audited, the note as its reason. It needs edit access to the
   integration and is offered **only when the stored verdict is an aligned pass** — a forged From fails the allowlist
-  before authentication is looked at, so the reason alone cannot tell.
+  before authentication is looked at, so the reason alone cannot tell. The decision is judged on the integration as it
+  was read: a save in between makes it a `409`, and nothing is released or written. A `409` for a mail decided
+  meanwhile says whether the allowlist had been written.
 - **A mail released without an aligned pass** runs as an `email-anon:` identity (no memory), **never causes outgoing
   mail** — no reply, no pause notice, no rejected reply — and its turn may use **only the target's `readOnlyTools`**:
   every other tool call is refused, not paused, even under `approvalPolicy: none`, and no approval can widen it. A
@@ -1143,11 +1169,19 @@ names a sender or a subject. The reviewer principals' own addresses are not used
   verdict, and the sender only as domain plus pseudonym. The decision is committed first and the entry written after it,
   so an integration with auditing disabled, or an audit write that fails, leaves the decision in place with no entry: a
   successful decision is not proof that its actor and reason were recorded.
-- Who may decide: the integration's editors, plus `emailControl.review.reviewers` (default `eddi-approver`). A listed user id or role reaches the endpoints only if the caller also holds `eddi-admin`, `eddi-editor` or `eddi-approver` — the roles the held-mail endpoints admit. A
+- Who may decide: the integration's editors, plus `emailControl.review.reviewers` (default `eddi-approver`). An
+  **editor** is a caller who holds `eddi-admin` or `eddi-editor` **and** has edit access to the integration; the role
+  is asked as well as the access because, unless workspaces are enforced (`eddi.workspaces.enabled`), every caller has
+  edit access. So an `eddi-approver` is never an editor: they review only as `reviewers` allows and cannot run-and-allow.
+  A listed user id or role reaches the endpoints only if the caller also holds `eddi-admin`, `eddi-editor` or `eddi-approver` — the roles the held-mail endpoints admit. A
   conversation an email started can never decide held mail, nor read it: `decide_held_email`, `list_held_email`, the
   decision endpoint and the held-mail reads refuse it ([escalation guard](#a-mail-cannot-change-its-own-rules)) — held
   mail is other senders' untrusted text.
-- `runAndAllowOffered` is answered for the caller: true only for an aligned pass **and** a caller with edit access.
+- `runAndAllowOffered` is answered for the caller: true only for an aligned pass **and** an editor (see above).
+- `runAndAllow` adds the sender to the allowlist **as it is now**. If the allowlist is empty by then (every sender is
+  admitted) or already admits the sender, nothing is written and the mail is just released; the result carries the
+  warning `email.held-allowlist-open` or `email.held-sender-already-allowed`. Adding one address to an empty allowlist
+  would close the integration to everyone else.
 - A per-domain share counts only mail whose From authenticated (aligned pass): forged mail claiming a domain cannot use
   up that domain's share. Unauthenticated mail shares one bucket of `maxHeldPerSenderDomainPerDay`, whatever domain it
   claims. The caps count by when a mail was held.
@@ -1418,15 +1452,18 @@ client encrypts.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `emailControl.smime.sign` | `true` | `true`: sign when a signing connection is named; without one the mail goes out unsigned and the save warns `email.smime-no-certificate`, so upgrades and quick setups keep working. `"required"`: **never send unsigned** — a missing, expired, mismatched or unreadable certificate holds the outgoing mail (the ledger row waits with reason `smime_unavailable`, is tried again hourly without using up its attempts, and the owners are told once a day), and saving with an unusable certificate is refused. A reply still held `eddi.email.smime.max-hold` (default `72h`) after it was written is given up: `FAILED` with reason `smime_unavailable:expired`, an audit entry, and a final owner notice `smime_hold_expired` — it is never deleted silently by the ledger retention. `false`: never sign. Any other value is refused on a REST or MCP write; in a stored document (written by hand or a later version) it reads as `true`, with a WARN, so the integration still loads |
+| `emailControl.smime.sign` | `true` | `true`: sign when a signing connection is named; without one the mail goes out unsigned and the save warns `email.smime-no-certificate`, so upgrades and quick setups keep working. `"required"`: **never send unsigned** — a missing, expired, mismatched or unreadable certificate holds the outgoing mail (the ledger row waits with reason `smime_unavailable`, is tried again hourly without using up its attempts, and the owners are told once a day), and saving with an unusable certificate is refused. A reply still held `eddi.email.smime.max-hold` (default `72h`) after it was written is given up: `FAILED` with reason `smime_unavailable:expired`, an audit entry, and a final owner notice `smime_hold_expired` — it is never deleted silently by the ledger retention. `false`: never sign. Any other value is refused on a REST or MCP write; in a stored document (written by hand or a later version) it reads as `"required"`, with a WARN: the integration still loads but fails closed. With a signing connection named, mail that cannot be signed is held as above; with none, the configuration does not validate and the mailbox is not polled (an ERROR in the log) until the integration is saved again with `true`, `false` or `"required"` |
 | `emailControl.smime.connection` | *(none)* | Name of a connection of auth type [`SMIME_SIGNING`](connections.md#an-smime-signing-certificate) holding the certificate and key |
 | `emailControl.smime.minimumKey` | `"any"` | The weakest key the certificate may have. `"any"` accepts every RSA or EC key, as before this setting existed. `"strong"` requires RSA of at least 3072 bits or an elliptic curve of at least 384 bits (P-384, P-521): a weaker certificate is unusable (problem `key-strength`), so under `true` mail goes out unsigned and under `"required"` it is held and the save is refused. Any other value is refused on a REST or MCP write; in a stored document it reads as `"strong"`, with a WARN, so a floor that cannot be read is kept rather than dropped |
 
 Under `true`, a configured certificate that cannot sign (expired, say) does not stop mail: it goes out unsigned, the
 save warns `email.smime-certificate-unusable` and the daily check tells the owners.
 
-**The certificate** is a credential, so it lives on a connection, never in these settings. It must fit the mailbox,
-checked when the integration is saved and again every day (`eddi.email.smime.check-interval`, default `24h`):
+**The certificate** is a credential, so it lives on a connection, never in these settings. Naming it is using it: with
+workspaces enforced, the save is refused unless the caller may use that connection — the same answer as for a connection
+that does not exist, checked before anything else about it (the same holds for `platformConfig.connection`). It must
+fit the mailbox, checked when the integration is saved and again every day (`eddi.email.smime.check-interval`, default
+`24h`):
 
 - an `rfc822Name` subject alternative name — or, without one, the subject's e-mail attribute — equals `address`
   (compared normalised). A certificate for another address is refused under `required` and a warning otherwise;
@@ -1556,7 +1593,7 @@ Microsoft 365 tenant sends **unsigned** mail, which this mode refuses
 | `replyTemplate` | `{output}` | Wraps the agent's answer: Qute, with `{output}` and the answered mail's `{mail.subject}`, `{mail.from}`, `{mail.fromName}`, `{mail.date}`. The answer and the subject are data — a `{…}` the model writes is printed, never evaluated. At most 4000 characters |
 | `aiDisclosure` | `This reply was written by an AI assistant.` | Appended after a blank line to every reply. **An empty value switches it off**, and the save warns (`email.ai-disclosure-disabled`): transparency rules such as Art. 50 of the EU AI Act ([eu-ai-act-compliance.md](eu-ai-act-compliance.md)) expect people to know they are talking to an AI. At most 500 characters |
 | `threadParticipants` | `originalSenderOnly` | Who may continue a conversation ([Threads in conversation mode](#threads-in-conversation-mode)) |
-| `maxRepliesPerThreadPerHour` | `5` | At most this many replies per mail thread per hour, across all of its conversations (several senders in one thread share it), counted cluster-wide from the ledger (1 – 1000) |
+| `maxRepliesPerThreadPerHour` | `5` | At most this many replies per mail thread per hour, across the conversations of its participants (several senders in one thread share it), and per conversation, counted cluster-wide from the ledger (1 – 1000). A sender shares a thread's count only when they take part in it — see [Delivery, retries, limits](#delivery-retries-limits) |
 | `honorReplyTo` | `false` | `true`: reply to the mail's `Reply-To` when it names exactly one valid address. **Only for a web-form relay** that sends on behalf of its visitors; the save warns (`email.honor-reply-to`) |
 | `replyAudience` | `sender` | `thread`: also copy (`Cc`) the answered mail's internal recipients ([Replying to the thread](#replying-to-the-thread)). Needs `actWhen: addressed`, a non-empty `replyAllowedRecipients` and the default `identityMode`; the save warns (`email.reply-audience-thread`) |
 | `replyAllowedRecipients` | *(none)* | With `replyAudience: thread`, required: sender patterns (`user@domain`, `*@domain`, `*@*.domain`; never `*@*`), at most 50. Only recipients matching one are copied |
@@ -1688,8 +1725,12 @@ reply again, under the same Message-ID. The first attempt starts as soon as the 
 retried with backoff until `eddi.email.outbound.max-attempts`; a permanent refusal (5xx) or the last attempt ends the
 row `FAILED`, and the owners get the once-a-day `reply_failed` notice. The ledger holds no body: a retry re-reads the
 conversation and re-renders the reply under the Message-ID the row was given. A mail thread over
-`maxRepliesPerThreadPerHour` — counted over all of its conversations, and each conversation on its own as well — gets
-no further reply that hour — the row is `SUPPRESSED` (`THREAD_BUDGET`) and the owners
+`maxRepliesPerThreadPerHour` — counted over the conversations of its participants, and each conversation on its own as
+well — gets no further reply that hour. The thread is named by the first `References` id, which the sender writes, so
+a reply joins a thread's count only when this integration's ledger holds that first message **and** the sender takes
+part in the thread: they wrote it, it was sent to them, or its conversation is theirs or has sent them a reply. A
+sender who cites a thread they are no part of (or a message EDDI never saw, such as an announcement many people
+answer) is counted for their own conversation only, and cannot use up another thread's replies — the row is `SUPPRESSED` (`THREAD_BUDGET`) and the owners
 hear once a day (`thread_throttled`) — usually a mail loop the loop guard did not catch. Auto-replies to a reply are
 dropped by the loop guard like any automated mail.
 

@@ -683,8 +683,17 @@ public class EmailControl {
      * Reads {@link SignMode}. An unknown value fails on a mapper that fails on
      * unknown properties — the strict mapper of REST and MCP writes
      * ({@code StrictConfigurationParser}), which answers 400 — and reads as
-     * {@link SignMode#TRUE}, logged, on every other: the persistence mappers, ZIP
-     * import and sync.
+     * {@link SignMode#REQUIRED}, logged, on every other: the persistence mappers.
+     * Channel integrations are not part of a ZIP export or an agent sync, so a
+     * stored document reaches this only from the database (a later version's value
+     * after a rollback, or a hand edit).
+     * <p>
+     * {@code REQUIRED} fails closed: a value this version cannot read must not
+     * become {@code TRUE}, the one mode that may send unsigned. With a signing
+     * connection named, outgoing mail is signed or held and the owners are told;
+     * with none, the configuration no longer validates and the mailbox is not
+     * polled until the integration is saved again with a valid value. The cost is
+     * held mail after a rollback.
      */
     static final class SignModeDeserializer extends StdDeserializer<SignMode> {
 
@@ -712,9 +721,9 @@ public class EmailControl {
                 if (context.isEnabled(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)) {
                     throw InvalidFormatException.from(parser, e.getMessage(), value, SignMode.class);
                 }
-                LOGGER.warnf("emailControl.smime.sign holds an unknown value; reading it as true (sign when a certificate is configured). "
-                        + "Save the integration again to correct it.");
-                return SignMode.TRUE;
+                LOGGER.warnf("emailControl.smime.sign holds an unknown value; reading it as \"required\" (never send unsigned: "
+                        + "mail that cannot be signed is held). Save the integration again with true, false or \"required\" to correct it.");
+                return SignMode.REQUIRED;
             }
         }
     }

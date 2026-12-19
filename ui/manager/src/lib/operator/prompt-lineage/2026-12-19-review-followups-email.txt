@@ -1,0 +1,5 @@
+# Lines of the default operator instructions that revision note 2026-12-19-review-followups-email added. Generated; see history.txt.
+29668710
+bd03fc76
+c53a914d
+d0bbea0b

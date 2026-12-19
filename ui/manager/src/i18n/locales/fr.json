@@ -6253,7 +6253,8 @@
       "targetAddressDuplicate": "Chaque adresse de cible ne peut adresser qu'une seule cible.",
       "targetAllowedSendersInvalid": "Chaque expéditeur autorisé d'une cible doit être user@domain, *@domain ou *@*.domain.",
       "smimeConnectionRequired": "La signature « required » nécessite une connexion de signature : sans elle, chaque message sortant serait retenu.",
-      "smimeConnectionInvalid": "Un nom de connexion ne contient que des lettres, des chiffres, '.', '_' et '-'."
+      "smimeConnectionInvalid": "Un nom de connexion ne contient que des lettres, des chiffres, '.', '_' et '-'.",
+      "smimeNeedsSmtpHost": "La signature s'applique au courrier envoyé par le relais SMTP : renseignez un hôte SMTP ou désactivez la signature."
     },
     "warning": {
       "openTrigger": "Enregistré, mais n'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés et les e-mails non authentifiés sont traités.",
@@ -6272,6 +6273,8 @@
       "smimeUntrustedChain": "Enregistré, mais le certificat S/MIME ne mène pas à une racine de confiance publique : les logiciels de messagerie des destinataires afficheront la signature comme non fiable.",
       "replyReviewNoInternalDomains": "Enregistré. La relecture porte sur les réponses externes, mais aucun domaine interne n'est indiqué : chaque réponse attend une relecture.",
       "anonymousTools": "Enregistré. Les courriels non authentifiés sont traités : ils s'exécutent anonymement avec tous les outils de l'agent cible. Un courriel non authentifié libéré après examen jamais — il est limité aux outils en lecture seule.",
+      "addressedNeedsSignedTo": "Enregistré, mais « Uniquement les e-mails adressés à {{productName}} » ne lit que le champ À signé par le fournisseur de messagerie de l'expéditeur. Un premier e-mail envoyé à la boîte par un expéditeur dont le fournisseur ne signe pas le champ À est enregistré comme non adressé et reste sans réponse.",
+      "guardedPathForeignHost": "Enregistré, mais un agent ciblé par cette intégration possède un appel HTTP qui écrit, sur l'hôte d'un autre système, dans un chemin protégé par la garde d'escalade des e-mails. Cet appel est refusé à l'exécution pour un tour déclenché par un e-mail.",
       "replyAudienceThread": "Enregistré. Les réponses sont copiées aux destinataires autorisés du fil : ce que l'agent consulte leur parvient aussi, et cette intégration ne garde aucune mémoire à long terme par personne."
     },
     "defaultTargetHint": "La cible par défaut reçoit chaque e-mail dont le plus-tag (invoices+urgent@…) ou l'objet ne correspond au déclencheur d'aucune autre cible. Vous pourrez ajouter d'autres cibles après la création.",
@@ -6287,6 +6290,7 @@
     "repliesSection": "Réponses",
     "smtpHost": "Hôte SMTP",
     "smtpHostHint": "Obligatoire. La liste d'autorisation de la connexion doit aussi contenir smtp://<host>:587 ou smtps://<host> ; les mêmes identifiants se connectent.",
+    "smtpHostHintOptional": "La liste d'autorisation de la connexion doit aussi contenir smtp://<host>:587 ou smtps://<host> ; les mêmes identifiants se connectent.",
     "smtpPort": "Port SMTP",
     "fromName": "Nom de l'expéditeur",
     "fromNameHint": "Affiché à côté de l'adresse de la boîte aux lettres dans chaque réponse.",
@@ -6326,7 +6330,7 @@
     "actWhen": "Agir sur",
     "actWhenAddressed": "Uniquement les e-mails adressés à {{productName}}",
     "actWhenAlways": "Tous les e-mails",
-    "actWhenHint": "Adressé : une réponse à un e-mail envoyé par {{productName}}, une mention d'une cible (@finance) dans le texte propre de l'expéditeur, ou la boîte nouvellement ajoutée en À. Tout le reste — la boîte seulement en Cc du fil de quelqu'un — est enregistré comme non adressé et ne déclenche rien. Un filtre anti-bruit : qui peut faire agir un agent reste décidé par les réglages des expéditeurs.",
+    "actWhenHint": "Adressé : une réponse à un e-mail envoyé par {{productName}}, une mention d'une cible (@finance) dans le texte propre de l'expéditeur, ou la boîte nouvellement ajoutée en À. Tout le reste — la boîte seulement en Cc du fil de quelqu'un — est enregistré comme non adressé et ne déclenche rien. Un filtre anti-bruit : qui peut faire agir un agent reste décidé par les réglages des expéditeurs. Seul le champ À signé par le fournisseur de messagerie de l'expéditeur compte : si un fournisseur ne signe pas le champ À, un premier e-mail envoyé à la boîte n'est pas considéré comme adressé et reste sans réponse.",
     "aliases": "Alias",
     "aliasesHint": "Autres adresses qui livrent dans cette boîte (un alias, une liste de diffusion), séparées par des virgules, 20 au plus. Elles comptent comme celles de la boîte : un e-mail qui leur est envoyé l'adresse, un e-mail venant d'elles est ignoré.",
     "targetMentions": "Mentions",
@@ -6389,6 +6393,7 @@
       "sendFailed": "Le message de test n'a pas pu être envoyé.",
       "sentSigned": "(envoyé signé S/MIME)",
       "sentUnsigned": "(envoyé sans signature)",
+      "earlierSettings": "Ce test a été lancé avant le dernier enregistrement ou rechargement de la page : il reflète les paramètres enregistrés à son lancement, qui peuvent différer de ceux affichés ici.",
       "title": "Autotest de l'état d'envoi"
     },
     "sendingSection": "Envoi (SMTP)",

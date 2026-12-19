@@ -953,8 +953,8 @@ stored expired, so it is never served unverified and the next request refreshes 
 again.
 
 **When the grant goes bad.** A missing grant and one Google rejected (`invalid_grant`, so the
-grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll backs off,
-the integration's owners are told once a day (`mailbox_not_linked`), and the Manager marks the
+grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll waits one
+poll interval (never an escalated backoff, so a re-link is picked up by the next poll), the integration's owners are told once a day (`mailbox_not_linked`), and the Manager marks the
 mailbox for re-linking. Re-linking replaces the grant.
 
 **What it is not.** Not a person's mailbox, and not domain-wide delegation. Deleting an email

@@ -1935,8 +1935,10 @@ public class McpAdminTools {
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "decide_held_email", description = "Decide one mail an email integration held for review. decision: 'discard' drops it; "
             + "'runOnce' runs it at the next poll (it still meets the target's approvalPolicy); 'runAndAllow' also adds the exact sender "
-            + "address to the allowlist (a new version of the integration, audited, the note as reason) and needs edit access and an "
-            + "aligned DKIM pass (runAndAllowOffered in list_held_email). A mail released without an aligned pass runs anonymously, with the "
+            + "address to the allowlist (a new version of the integration, audited, the note as reason; allowlistVersion in the result) "
+            + "unless the allowlist is empty or already admits the sender, when it writes nothing and only releases the mail, with a "
+            + "warning. It needs edit access and an aligned DKIM pass (runAndAllowOffered in list_held_email). A conflict means nothing was "
+            + "released; its message says whether the allowlist was written. A mail released without an aligned pass runs anonymously, with the "
             + "target's readOnlyTools only, and never causes any outgoing mail. Audited. Never callable from a conversation an email "
             + "started.")
     public String decideHeldEmail(

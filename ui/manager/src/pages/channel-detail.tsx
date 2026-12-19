@@ -403,7 +403,7 @@ export function ChannelDetailPage() {
   } = useResolvedVersion(["channels"], id, searchParams.get("version"), getChannelCurrentVersion);
   const version = resolvedVersion ?? 1;
 
-  const { data: config, isLoading, isError, error, refetch } = useChannel(resolvedVersion !== undefined ? id! : "", version);
+  const { data: config, isError, error, refetch } = useChannel(resolvedVersion !== undefined ? id! : "", version);
   // Edit access, for the targeted edits (sender roles) that need it: the backend
   // refuses them anyway, this only keeps a viewer from being offered them.
   const { data: channelDescriptors } = useChannelDescriptors(50, 0, config?.name ?? "", resolvedVersion !== undefined && config !== undefined);
@@ -489,6 +489,10 @@ export function ChannelDetailPage() {
   const routeRef = useRef(`${id}@${version}`);
   routeRef.current = `${id}@${version}`;
   const seedGeneration = useRef(0);
+  // The version this page's own save wrote while the draft equalled what it sent:
+  // the form stays editable while that version loads, so its seed must keep what
+  // was typed meanwhile.
+  const savedVersionKey = useRef<string | null>(null);
   useEffect(() => {
     const key = `${id}@${version}`;
     // Not while a versionless link resolves: `version` is a placeholder 1 then.
@@ -504,9 +508,17 @@ export function ChannelDetailPage() {
       // Either way the form is seeded again: a save sent before this must not touch it.
       seedGeneration.current += 1;
       const previous = baselineRef.current;
-      if (sameChannel && adopts && previous !== null) {
-        // The version a sender-list change wrote: every field takes its stored value,
-        // except one the user edited on this page since it was seeded.
+      // The version this page just saved, and something was typed while it loaded.
+      const editedWhileLoading =
+        savedVersionKey.current === key && previous !== null && draftRef.current !== null && JSON.stringify(draftRef.current) !== previous;
+      // Cleared on every seed: a marker left from a version never seeded would else merge
+      // edits made on another version into it when the user returns.
+      savedVersionKey.current = null;
+      if (sameChannel && (adopts || editedWhileLoading) && previous !== null) {
+        // The version a sender-list change wrote, or the one this page's save wrote
+        // while the user kept typing: every field takes its stored value, except one
+        // the user edited on this page since it was seeded (or saved). The baseline is
+        // the stored version, so those edits stay unsaved for the guard.
         const base = JSON.parse(previous) as typeof config;
         setDraft((prev) => prev ? adoptStoredVersion(prev, base, config) : { ...config });
         setBaseline(JSON.stringify(config));
@@ -590,7 +602,7 @@ export function ChannelDetailPage() {
         toast.error(t("emailChannel.replyReview.internalDomainInvalid", "Enter a domain such as contoso.com, or *.contoso.com for its subdomains."));
         return;
       }
-      const controlProblems = emailControlProblems(draft.emailControl);
+      const controlProblems = emailControlProblems(draft.emailControl, draft.platformConfig?.smtpHost ?? "");
       if (controlProblems.length > 0) {
         toast.error(emailControlProblemMessage(controlProblems[0]!, t));
         return;
@@ -644,8 +656,15 @@ export function ChannelDetailPage() {
         // reseed that never comes.
         if (editedSinceSent) {
           seededFor.current = `${id}@${newVersion}`;
-          setDraftKey(`${id}@${newVersion}`);
+        } else {
+          savedVersionKey.current = `${id}@${newVersion}`;
         }
+        // Either way the draft on screen IS the new version: keep the form up
+        // while that version loads, and a failed load of it shows the refetch
+        // notice over the form instead of replacing the page with an error. When
+        // nothing was typed during the PUT, the effect above still reseeds the
+        // form from the stored document once that version arrives, as before.
+        setDraftKey(`${id}@${newVersion}`);
         setSearchParams({ version: String(newVersion) }, { replace: true });
       }
       if (!editedSinceSent && toSave !== draft) setDraft(toSave);
@@ -782,7 +801,10 @@ export function ChannelDetailPage() {
     );
   }
 
-  if (isLoading || !draft || !draftIsCurrent) {
+  // Not `isLoading`: after this page's own save the draft already belongs to the
+  // new version, whose first fetch is still loading, and the form stays up. A
+  // first load has no draft yet, and another channel or version is not current.
+  if (!draft || !draftIsCurrent) {
     return (
       <div className="space-y-6" data-testid="channel-detail-loading">
         <div className="h-8 w-48 bg-muted rounded animate-pulse" />
@@ -912,7 +934,18 @@ export function ChannelDetailPage() {
               ) : undefined
             }
             emailControl={draft.emailControl}
-            onEmailControlChange={(emailControl) => setDraft((prev) => prev ? { ...prev, emailControl } : prev)}
+            onEmailControlChange={(emailControl) =>
+              setDraft((prev) => {
+                if (!prev) return prev;
+                if (emailControl) return { ...prev, emailControl };
+                // Back at every default: drop the key rather than store null, so an
+                // integration saved without emailControl is not "changed" against its
+                // baseline (the backend omits null fields).
+                const next = { ...prev };
+                delete next.emailControl;
+                return next;
+              })
+            }
           />
         ) : null}
         {isEmail && (
