@@ -78,6 +78,21 @@ class RestRagIngestionTest {
         verify(ragIngestionService, never()).ingest(any(), any(), any(), any(), anyBoolean());
     }
 
+    /** A document index holds document chunks only: the operator cannot ingest. */
+    @Test
+    void ingestDocument_intoADocumentIndex_isRefusedAndNothingIsIngested() {
+        var config = new RagConfiguration();
+        config.setName("doc-index");
+        config.setDocumentIndex(true);
+        when(restRagStore.readRag("rag-123", 1)).thenReturn(config);
+
+        Response response = restRagIngestion.ingestDocument("rag-123", 1, null, "hello.txt", false, "hello");
+
+        assertEquals(400, response.getStatus());
+        assertTrue(String.valueOf(response.getEntity()).contains("document index"), String.valueOf(response.getEntity()));
+        verify(ragIngestionService, never()).ingest(any(), any(), any(), any(), anyBoolean());
+    }
+
     @Test
     void ingestDocument_withKbIdNamingThisKnowledgeBase_isAcceptedForOldClients() {
         var config = new RagConfiguration();
