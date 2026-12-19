@@ -24,3 +24,18 @@ Chat UI and one backend path.
   messages at 11:02. Both now use the step's stored `timestamp` (epoch milliseconds, or an ISO string)
   through the new `stepTimestamp` in `@eddi/core`, falling back to the read time only for a step
   without one.
+- **Stop after a failed turn says the message was not saved (F11, backend).** A say turn runs over the
+  stored state (the say path never persists `IN_PROGRESS`), so a turn sent after a failed one runs over
+  `ERROR`. `ConversationStepRunner.settleCancelledTurn` moved only `READY` / `IN_PROGRESS` to
+  `EXECUTION_INTERRUPTED` and left `ERROR` standing, so the chat's Stop verification read the same state
+  before and after the cancel and could not confirm the stop until its re-reads ran out (minutes): the
+  stopped message sat there with no notice, looking sent. A cancelled turn now records
+  `EXECUTION_INTERRUPTED` over `ERROR` too, as the agent-timeout watchdog already did. Still open: a
+  turn stopped in a conversation that is already `EXECUTION_INTERRUPTED` (two Stops in a row) has the
+  same unprovable read and gets its notice only when the re-reads run out.
+- **`GET /` with authentication on redirects to `/welcome` (F3).** The catch-all permission listed the
+  root itself (`/,/*`) beside the static-assets permit for `/`; two entries naming the same path must
+  both pass, so the bare host answered an empty `401` instead of the branded redirect page. The
+  catch-all is now `/*`. `GET`/`HEAD /` is that page and nothing else; any other method on `/` matches
+  only the static-assets entry, whose methods exclude it, and is denied. Pre-existing (6.7.1 behaves the
+  same).

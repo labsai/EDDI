@@ -1889,7 +1889,12 @@ class ConversationStepRunner {
     void settleCancelledTurn(String conversationId) {
         try {
             ConversationState runningState = conversationMemoryStore.getConversationState(conversationId);
-            if ((runningState == ConversationState.READY || runningState == ConversationState.IN_PROGRESS)
+            // ERROR is the state a say turn runs in after a failed turn (the say path
+            // never persists IN_PROGRESS). Leaving it stood told a client that verifies
+            // its Stop nothing: the conversation read the same before and after the
+            // cancel, so the stop could not be confirmed until its re-reads ran out.
+            if ((runningState == ConversationState.READY || runningState == ConversationState.IN_PROGRESS
+                    || runningState == ConversationState.ERROR)
                     && conversationMemoryStore.compareAndSetState(conversationId,
                             runningState, ConversationState.EXECUTION_INTERRUPTED)) {
                 cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);
