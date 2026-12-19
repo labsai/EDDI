@@ -933,8 +933,8 @@ eddi_attachment_shared_total                # Files shared from one conversation
 eddi_attachment_share_refused_total         # Share requests refused; tag: reason (not_found, depth, shares_per_turn, …)
 eddi_attachment_blob_bytes_total            # Bytes a blob backend of large files wrote (direction=in) or handed out (direction=out); tags: backend, direction
 eddi_attachment_blob_tombstones_total       # Cumulative failed immediate blob discards (a delete, or an upload that failed), left to the tombstone sweep; never reduced by a sweep, see pendingTombstones for the backlog; tag: backend
-eddi_document_images_extracted_total        # Images taken from a PDF into a part's blocks and stored as IMAGE files; one found again under its own id is not counted, a second draw of identical bytes is (the store keeps one copy); tag: origin (EMBEDDED)
-eddi_document_refused_total                 # Document content refused or left out; tag: reason (IMAGE_UNSUPPORTED_FORMAT, IMAGE_TOO_MANY_PIXELS, IMAGE_DERIVED_CAP, IMAGE_QUOTA, IMAGE_PER_DOCUMENT_CAP, …)
+eddi_document_images_extracted_total        # Images taken from a PDF into a part's blocks and stored as IMAGE files; one found again under its own id is not counted, a second draw of identical bytes is (the store keeps one copy); tag: origin (EMBEDDED, PAGE_RENDER for a page rendered whole, REGION_RENDER for a rendered figure or table)
+eddi_document_refused_total                 # Document content refused or left out; tag: reason (IMAGE_UNSUPPORTED_FORMAT, IMAGE_TOO_MANY_PIXELS, IMAGE_DERIVED_CAP, IMAGE_QUOTA, IMAGE_PER_DOCUMENT_CAP, RENDER_TIMEOUT when a read's page renders were abandoned at eddi.documents.render.deadline-seconds and rendering was disabled for the document, …)
 eddi_document_structure_duration_seconds    # Timer: working out a document's structure (its units) when it is not stored yet; tag: strategy (OUTLINE, HEADINGS, PAGES)
 eddi_document_blocks_total                  # Blocks put into a message as text and figures; tag: type (TEXT, IMAGE, IMAGE_NAMED, IMAGE_OMITTED)
 ```
@@ -956,6 +956,7 @@ eddi_document_jobs_queued                   # Jobs waiting, deployment-wide, as 
 eddi_document_jobs_running                  # Jobs running, deployment-wide, as the last sweep on this node counted them (gauge)
 eddi_document_job_requeued_total            # Running jobs put back in the queue because their heartbeat went stale (a node crashed or stalled)
 eddi_document_job_refused_total             # Job requests refused; tag: reason (queued_per_user, queued_deployment, processing_restricted, root_not_found, invalid, unavailable)
+eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure)
 ```
 
 A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. No tag carries a file name, a reference or a user id.
@@ -1406,6 +1407,48 @@ validation (a direct store write). It is counted once per document version and
 key, not on every refresh. A credential refusal means the connection changed
 after the integration was saved, for example it was switched to `PER_USER` or
 its allowlist no longer covers the platform.
+
+### Discord Channel Metrics
+
+```text
+eddi_discord_requests_refused_total         # Inbound Discord requests refused before the body was acted on; tag: reason (bad_signature|missing_header|malformed|stale_timestamp|unknown_application|application_mismatch|too_large|cluster_unavailable)
+eddi_discord_interactions_total             # Verified interactions; tag: outcome (handled|ping|duplicate|guild_refused|user_install_refused|dm_refused|channel_not_served|unsupported_channel|unknown_command|unsupported_type|help|busy)
+eddi_discord_thread_created_total           # Conversation threads; tag: source (deferred_response|own_message|existing|failed)
+eddi_discord_api_requests_total             # Outbound Discord calls; tags: route (followup|edit_original|get_original|create_message|start_thread|start_thread_from_message|get_application|get_channel|upsert_command|edit_channel|other), outcome (ok|client_error|unauthorized|rate_limited|server_error|network|circuit_open)
+eddi_discord_circuit_opened_total           # Per-integration breakers opened after five 401/403 answers to bot-token calls without a successful (2xx) answer in between
+eddi_discord_app_events_total               # Webhook events; tags: event (application_authorized|application_deauthorized|other), outcome (allowed|guild_not_allowed|user_install|erased|erasure_disabled|erasure_unproven|erasure_failed|key_disagreement|ignored)
+eddi_discord_key_disagreement_total         # Requests for an application whose integrations carry different public keys
+eddi_discord_group_runs_total               # Group discussions in a Discord thread; tag: outcome (started|continued|busy|not_owner|failed|start_failed|timeout|superseded|cluster_unavailable|budget_refused)
+eddi_discord_hitl_total                     # Discord approval cards; tag: outcome (card_posted|modal_opened|decision_accepted|decision_refused|plan_changed|decision_failed|correction_failed)
+```
+
+`handled` means a command passed triage; when every turn slot is taken the dispatch then also counts
+`busy` and no turn runs, so the two are not exclusive. A request without a signature header counts
+`missing_header`, not `bad_signature`, once it reaches signature verification (a blank signature or
+timestamp counts the same); an unsigned request for an unknown application counts
+`unknown_application` first. `bad_signature` at a low, steady rate is usually Discord probing the
+interactions endpoint with invalid signatures (it removes the URL if one is
+accepted), but the counter records the verification outcome whoever sent the
+request, so unrelated requests can produce the same series. `thread_created_total{source}` answers the D1 spike on a live
+system: `deferred_response` means Discord let EDDI start the thread from its
+deferred reply, `own_message` that it fell back to a message of the bot's own.
+`circuit_opened_total` rising means an integration's bot token was revoked or
+the bot lost access to its channel, or that five 403 answers in a row came from one route
+(for example `upsert_command` for a server where the command could not be registered) while the
+token and the channel are fine: check `eddi_discord_api_requests_total{outcome="unauthorized"}`
+by `route` before rotating the token or changing channel permissions (a 404 neither adds to nor
+clears the count; only a 2xx does); new bot-token calls are refused for ten minutes (replies that use
+the interaction token, `edit_original` and `followup`, are not stopped) so that the
+per-IP invalid-request budget every integration shares is not spent.
+`app_events_total{outcome="guild_not_allowed"}` is the bot added to a server
+outside its integrations' `allowedGuildIds` — alert on it. A non-zero
+`key_disagreement_total` means an integration reached the store without the
+save-time proof (an import); only the integrations holding the key that
+verified a request answer it, webhook events are ignored for that application
+(`app_events_total{outcome="key_disagreement"}`), and the odd integration
+should be re-saved with the application's correct public key copied from Discord (re-saving the unchanged key is rejected). `interactions_total{outcome="busy"}` is a command refused
+because `eddi.discord.max-concurrent-turns` commands were already being waited on. See
+[Discord](discord.md).
 
 ### Backup, Export & Sync Metrics
 

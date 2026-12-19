@@ -168,11 +168,12 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"tables":{"maxInlineRows":1},"library":{"memoryCard":false,"scopes":["team"]},
+                    {"tables":{"maxInlineRows":1},"library":{"retentionDays":30,"scopes":["team"]},
                      "index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
-            // structure=AUTO_EXPAND and unitForm are live since WP-2b.3.
+            // structure=AUTO_EXPAND and unitForm are live since WP-2b.3, library.memoryCard
+            // since WP-5a.3.
             assertEquals(7, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
@@ -187,7 +188,7 @@ class EffectiveDocumentsConfigTest {
         }
 
         @Test
-        @DisplayName("WP-5a.2: library.enabled, promote and the scopes self and global resolve; team and the card keys do not")
+        @DisplayName("WP-5a.2/5a.3: library.enabled, promote, the scopes self and global and the card keys resolve; team does not")
         void libraryKeys() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
                     {"library":{"enabled":true,"promote":"NEVER","scopes":["self","global"]}}
@@ -200,10 +201,10 @@ class EffectiveDocumentsConfigTest {
                     {"library":{"enabled":true,"scopes":["self","team"],"memoryCard":false,"maxCardsRecalled":2,"retentionDays":30}}
                     """), DocumentSettings.none());
             // A list with one element that is not live is ignored whole: the built-in
-            // ["self"].
-            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self"), List.of(), true, 5, null),
+            // ["self"]. memoryCard and maxCardsRecalled are live since WP-5a.3.
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self"), List.of(), false, 2, null),
                     withTeam.library());
-            assertEquals(4, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
+            assertEquals(2, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
         }
 
         @Test

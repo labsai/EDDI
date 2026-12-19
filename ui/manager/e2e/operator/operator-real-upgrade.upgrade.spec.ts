@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { navigateTo, API_BASE, waitForBackend } from "../fullstack/fullstack-helpers";
+import { readOperatorRevision } from "./operator-revision";
 
 /**
  * Operator REAL-upgrade E2E — the Platform Operator activated by the previous
@@ -51,11 +52,8 @@ const PREVIOUS_IMAGE =
   (JSON.parse(readFileSync(new URL("./previous-release.json", import.meta.url), "utf8")) as { image: string }).image;
 const IMAGE_UNDER_TEST = process.env.EDDI_IMAGE ?? "";
 
-const OPERATOR_REVISION = (
-  JSON.parse(readFileSync(new URL("../../src/lib/operator/operator-revision.json", import.meta.url), "utf8")) as {
-    revision: number;
-  }
-).revision;
+/** The revision this Manager provisions (base revision plus revision notes). */
+const OPERATOR_REVISION = readOperatorRevision();
 
 const LLM_BASE_URL = process.env.OPERATOR_E2E_LLM_BASE_URL ?? "http://llm-stub:8089/v1";
 const STUB_URL = process.env.OPERATOR_E2E_STUB_URL ?? "http://localhost:8089";

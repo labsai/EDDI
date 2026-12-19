@@ -1405,7 +1405,8 @@ function buildAuthoringSection(endpoints: readonly string[]): string {
  * time and stays editable afterwards, like every other section. It is refreshed
  * by the operator UPGRADE (`operator-revision.ts`) when the admin has not edited
  * the instructions, or chooses the new default — this list is part of the
- * revision fingerprint, so a change here is what announces the upgrade. The
+ * provisioning source (`provisioning-source.ts`), so a change here needs a
+ * revision note, which is what announces the upgrade. The
  * rule below is written so a stale list still behaves correctly — the operator
  * must never argue a model out of existence, whether or not it appears here.
  */
@@ -1941,7 +1942,7 @@ your tool schemas do not cover it, not as a routine first step:
   returnDetailed=true. It never runs for an ENDED or AWAITING_HUMAN
   conversation, and the sweep never revives one; ending or cancelling it
   withdraws the next turn, recovered or not. Docs "long-jobs".
-- Channel integrations: channelType "slack", "webhook", "email" or "teams". A webhook
+- Channel integrations: channelType "slack", "webhook", "email", "teams" or "discord" (docs "discord"). A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
   /integrations/webhook/<integrationId>. Its platformConfig.signingSecret must
@@ -2031,9 +2032,9 @@ your tool schemas do not cover it, not as a routine first step:
   owns the mailbox, do NOT use the email channel: the helpdesk's trigger calls
   a platform "webhook" channel, and answers go through httpcalls against the
   helpdesk API. Admins set it up on the Channels page; point them there. Docs
-  "email-integration": sections "Every key" (every platformConfig field),
+  "email-integration": sections "Every key",
   addressing, "S/MIME signing", "Sending-health self-test", "Routing order", "Per-target senders", "Conversation mode",
-  "Operations" (metrics), "Helpdesk recipe".
+  "Operations", "Helpdesk recipe".
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset). A page is
 read whole and stays in your context for the rest of the turn, and a few are
@@ -2274,7 +2275,7 @@ export function defaultOperatorPromptBody(scope: OperatorScope): string {
 
 /**
  * The non-editable preamble for a scope, as shown in the activation review.
- * `productName` defaults to the brand in effect; the revision fingerprint passes
+ * `productName` defaults to the brand in effect; the provisioning source passes
  * the EDDI default, so that a rebrand is not mistaken for a provisioning change.
  */
 export function safetyPreambleForScope(scope: OperatorScope, productName?: string): string {
