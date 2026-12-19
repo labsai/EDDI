@@ -4618,7 +4618,11 @@ public class IngestionPipeline {
                 store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(document.documentId())
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             } catch (UnsupportedFeatureException e) {
+                // The store refuses the deletion: the vectors stay, so the row goes back to
+                // describing them rather than retiring an image that is still retrievable.
                 replaceUnsupported = true;
+                restoreContentVersion(document.documentId(), known.get());
+                return;
             } catch (RuntimeException e) {
                 restoreContentVersion(document.documentId(), known.get());
                 LOGGER.warnf(e, "Could not remove the vectors of media '%s' of source '%s'",
