@@ -1,0 +1,1 @@
+Knows that actWhen "addressed" is opt-in and counts only a DKIM-signed To (warning email.addressed-needs-signed-to), and the unauthenticated:multipart_preamble ledger reason for a sender who is never answered.

@@ -1,11 +1,14 @@
-import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  OPERATOR_BASE_REVISION,
   OPERATOR_REVISION,
-  OPERATOR_REVISION_FINGERPRINT,
+  OPERATOR_REVISION_NOTES,
   assessOperatorUpgrade,
   buildUpgradeRequest,
   instructionsState,
+  isRevisionNote,
   logOutdatedOnce,
   operatorProvisioningSource,
   resetOutdatedLogForTests,
@@ -14,10 +17,6 @@ import {
 import { endpointsForScope, READ_ENDPOINTS } from "../tool-scopes";
 import { defaultOperatorPromptBody } from "../system-prompt";
 import { defaultOperatorConfig, type OperatorConfig } from "@/lib/api/operator";
-
-function fingerprint(): string {
-  return createHash("sha256").update(operatorProvisioningSource()).digest("hex").slice(0, 16);
-}
 
 /** A live operator provisioned at the CURRENT revision, with the current grant. */
 function currentOperator(overrides: Partial<OperatorConfig> = {}): OperatorConfig {
@@ -36,17 +35,26 @@ function currentOperator(overrides: Partial<OperatorConfig> = {}): OperatorConfi
 }
 
 describe("operator revision", () => {
-  it("is bumped whenever the prompt, allow-list or gate changes", () => {
-    // THE guard of this whole mechanism. Every existing operator is a snapshot;
-    // the only way a deployment learns that its snapshot is stale is this number
-    // going up. So a change to what provisioning builds, without a bump, would
-    // reach no existing operator — silently, which is the bug this replaced.
-    const actual = fingerprint();
-    expect(
-      actual,
-      `The operator's provisioning changed (prompt, allow-list or gate). Bump "revision" in ` +
-        `src/lib/operator/operator-revision.json to ${OPERATOR_REVISION + 1} and set "fingerprint" to "${actual}".`,
-    ).toBe(OPERATOR_REVISION_FINGERPRINT);
+  it("is the base revision plus one per note in revisions/", () => {
+    // The glob in operator-revision.ts and the files on disk must agree, or the
+    // Manager and the backend (which Maven feeds the same files) would compute
+    // different revisions. scripts/check-operator-revision.mjs is what requires a
+    // note when provisioning changes; this only checks the arithmetic.
+    const onDisk = readdirSync(resolve(__dirname, "../revisions")).filter(isRevisionNote).sort();
+    expect(OPERATOR_REVISION_NOTES.map((p) => p.slice(p.lastIndexOf("/") + 1))).toEqual(onDisk);
+    expect(OPERATOR_REVISION).toBe(OPERATOR_BASE_REVISION + onDisk.length);
+  });
+
+  it("names its notes so that no two branches pick the same file", () => {
+    for (const note of OPERATOR_REVISION_NOTES) {
+      expect(note, "revisions/README.md: name it YYYY-MM-DD-<slug>.txt").toMatch(/\/\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9.-]*\.txt$/);
+    }
+  });
+
+  it("counts every .txt as a note, and not the README", () => {
+    expect(isRevisionNote("./revisions/2026-12-17-x.txt")).toBe(true);
+    expect(isRevisionNote("./revisions/README.md")).toBe(false);
+    expect(isRevisionNote("./revisions/2026-12-17-x.md")).toBe(false);
   });
 
   it("is a positive integer, which the backend's startup check parses", () => {
@@ -54,7 +62,19 @@ describe("operator revision", () => {
     expect(OPERATOR_REVISION).toBeGreaterThanOrEqual(1);
   });
 
-  it("fingerprints only what provisioning derives, not the admin's choices", () => {
+  it("keeps the provisioning source loadable out of git, with no npm package or glob", () => {
+    // check-operator-revision.mjs renders this module at a PR's base and head with
+    // scripts/lib/git-module-loader.mjs, which resolves only relative imports and
+    // the two aliases. An npm import or import.meta.glob here would break the CI
+    // check for every PR, not just this one.
+    const text = readFileSync(resolve(__dirname, "../provisioning-source.ts"), "utf8");
+    const specifiers = [...text.matchAll(/^import[^"]*"([^"]+)"/gm)].map((m) => m[1]!);
+    expect(specifiers.length).toBeGreaterThan(0);
+    for (const specifier of specifiers) expect(specifier).toMatch(/^(\.\/|@eddi\/app-kit\/)/);
+    expect(text).not.toContain("import.meta.glob(");
+  });
+
+  it("covers only what provisioning derives, not the admin's choices", () => {
     const source = operatorProvisioningSource();
     // The default model lives in the model catalogue section of the prompt, so
     // it IS covered — but the admin's credential, environment and base URL are
