@@ -64,7 +64,7 @@ describe("HealthOverviewPage", () => {
     try {
       renderWithProviders(<HealthOverviewPage />);
       expect(await screen.findAllByTestId("health-overview-row")).toHaveLength(3);
-      await userEvent.selectOptions(screen.getByTestId("health-overview-period"), "30d");
+      await userEvent.click(screen.getByTestId("health-overview-period-30d"));
       await waitFor(() => expect(screen.queryAllByTestId("health-overview-row")).toHaveLength(0));
       release();
       expect(await screen.findAllByTestId("health-overview-row")).toHaveLength(3);
@@ -180,5 +180,26 @@ describe("HealthOverviewPage", () => {
     await waitFor(() => expect(screen.getAllByTestId("health-overview-row")).toHaveLength(first.length + 1));
     const ids = screen.getAllByTestId("health-overview-row").map((r) => r.getAttribute("data-agent-id"));
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("counts agents per status in the tiles, which double as the status filter (H4)", async () => {
+    server.use(healthPortfolioHandler("H4"));
+    renderWithProviders(<HealthOverviewPage />);
+    await screen.findAllByTestId("health-overview-row");
+    // The first page holds three agents and more pages follow: the counts are a lower bound.
+    const attention = screen.getByTestId("health-status-count-NEEDS_ATTENTION");
+    await waitFor(() => expect(attention.textContent).toMatch(/^\d+\+$/));
+    const tile = screen.getByTestId("health-status-filter-NEEDS_ATTENTION");
+    expect(tile).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(tile);
+    expect(tile).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows an error with a retry, not an empty list, and unknown counts when the portfolio cannot be loaded", async () => {
+    server.use(http.get("*/health/agents", () => HttpResponse.json({ message: "boom" }, { status: 500 })));
+    renderWithProviders(<HealthOverviewPage />);
+    expect(await screen.findByTestId("error-state-retry")).toBeInTheDocument();
+    expect(screen.queryByTestId("health-overview-empty")).toBeNull();
+    expect(screen.getByTestId("health-status-count-HEALTHY")).toHaveTextContent("—");
   });
 });

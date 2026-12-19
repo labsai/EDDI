@@ -14,11 +14,24 @@ them — and marks what is still coming.
 | H2b — Series & compare | Daily rollups, trends, version-to-version compare, change markers, REST/MCP | **Available** |
 | H3 — Outcomes | Sessions, engagement, resolved / escalated / abandoned, coverage, drill-down | **Available** |
 | H4 — Status | Health profiles, presets, status with reasons, `HEALTH` alerts | **Available** |
-| H4b — Owner report | Read-only, branded report links for people without Manager access | **Available** — the owner report page is in the Manager; links are created, listed and revoked over REST (the Manager's link screens are not built yet) |
+| H4b — Owner report | Read-only, branded report links for people without Manager access | **Available** — links are created, listed and revoked on the agent's Health panel in the Manager (**Report links**) or over REST; the owner opens them on the Manager's report page |
 | H5 — Business join | Outcome events from other systems matched by the agent's own references | Coming |
 
 The design and the decisions behind it are in
 [`planning/agent-health-plan.md`](../planning/agent-health-plan.md).
+
+## In the Manager
+
+- **Dashboard** — an *Agent health* card for the roles that may open the
+  overview: how many agents are in each status over the last 7 days, the agents
+  that need a look first (linked to their Health panel), and the open `HEALTH`
+  alerts (linked to the alert inbox, filtered to health alerts).
+- **Agent Health** (`/manage/health`) — the portfolio: one row per agent with
+  its status, top reason and key measures; the status tiles at the top count
+  the agents and filter the list.
+- **Agent → Health** — the panel of one agent: status and reasons, the changes
+  of the period, one card per section with trends, and the actions — compare
+  versions, the health profile, owner report links and the JSON/CSV export.
 
 ## How it is collected
 
@@ -1200,10 +1213,9 @@ alerts** — it never rolls back, pauses or changes an agent (plan decision 7).
 A business owner without a Manager account gets a read-only, branded link to an
 agent's health.
 
-> **Links are made over REST for now.** The owner opens the link in the
-> Manager's owner report page, which needs no sign-in. The Manager screens to
-> create, list and revoke links follow in a later release; until then use the
-> endpoints below.
+> **Make links on the agent's Health panel** (Manager → agent → Health →
+> **Report links**) or with the endpoints below. The owner opens the link in the
+> Manager's owner report page, which needs no sign-in.
 
 ```http
 POST /agents/{agentId}/health/reports

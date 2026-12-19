@@ -85,6 +85,13 @@ describe("labels the backend parameterises", () => {
     expect(measureLabel(t, { id: "apdex", label: "Response time (Apdex, T = 4 s)" })).toBe("health.measures.apdexWithT");
     expect(calls[0]![1]).toMatchObject({ t: "4 s" });
   });
+
+  // An agent with no timed turns gets the bare id as its label from the backend: it read "Apdex" in the
+  // overview row right beside the full "Response time (Apdex, T = 4 s)" of every other agent.
+  it("still says what the measure is when the backend label carries no T", () => {
+    const t = ((key: string, options?: unknown) => (typeof options === "string" ? options : key)) as unknown as TFunction;
+    expect(measureLabel(t, { id: "apdex", label: "Apdex" })).toBe("Response time (Apdex)");
+  });
 });
 
 describe("series without values", () => {

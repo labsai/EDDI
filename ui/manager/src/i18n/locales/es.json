@@ -3977,7 +3977,12 @@
       "incident_many": "{{failureClass}}: {{count}} de agentes, de {{from}} a {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agentes, de {{from}} a {{to}}",
       "loadMore": "Cargar más",
-      "emptyStatus": "Los estados de los agentes aún no se calculan en este despliegue, por lo que ningún agente coincide con un filtro de estado."
+      "emptyStatus": "Los estados de los agentes aún no se calculan en este despliegue, por lo que ningún agente coincide con un filtro de estado.",
+      "subtitle": "Qué agentes hacen su trabajo y cuáles te necesitan primero.",
+      "loadError": "No se pudo cargar la salud de los agentes.",
+      "noAgents": "Aún no hay agentes que mostrar",
+      "noAgentsHint": "Un agente aparece aquí cuando puedes verlo; su salud se completa a medida que la gente habla con él.",
+      "emptyFiltered": "Elige otro estado o quita el filtro para ver todos los agentes."
     },
     "measures": {
       "agentFailureRate": "Fallos causados por el agente",
@@ -4002,7 +4007,8 @@
       "distinctUsers": "Usuarios distintos",
       "returningUserShare": "Usuarios recurrentes",
       "turnsPerSession": "Turnos por sesión",
-      "apdexWithT": "Tiempo de respuesta (Apdex, T = {{t}})"
+      "apdexWithT": "Tiempo de respuesta (Apdex, T = {{t}})",
+      "apdexNoT": "Tiempo de respuesta (Apdex)"
     },
     "sections": {
       "reliability": "Fiabilidad",
@@ -4080,7 +4086,9 @@
     },
     "markers": {
       "title": "Cambios en este periodo"
-    }
+    },
+    "loadError": "No se pudo cargar la salud del agente.",
+    "noTrendSection": "Las tendencias aparecen cuando esta sección tiene datos de al menos dos días."
   },
   "hitl": {
     "loadingApprovalDetails": "Cargando detalles de aprobación…",
@@ -6679,7 +6687,8 @@
       "lt": "es menor que",
       "lte": "es como máximo",
       "contains": "contiene"
-    }
+    },
+    "sourceHealthShort": "Salud de agentes"
   },
   "groupLearning": {
     "betToggle": "Registrar como apuesta",

@@ -185,6 +185,7 @@ function Inbox({ agentId, params, setParam }: { agentId: string; params: URLSear
           <option value="RATING">{t("alerts.sourceRatingShort", "Ratings")}</option>
           <option value="CONVERSATION_ERROR">{t("alerts.sourceErrorShort", "Failed turns")}</option>
           <option value="OUTPUT_MATCH">{t("alerts.sourceOutputShort", "Turn results")}</option>
+          <option value="HEALTH">{t("alerts.sourceHealthShort", "Agent health")}</option>
         </select>
         <label className="flex items-center gap-2 text-sm">
           <input

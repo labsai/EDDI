@@ -3983,7 +3983,12 @@
       "incident_one": "{{failureClass}}: {{count}} agent, {{from}} to {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agents, {{from}} to {{to}}",
       "loadMore": "Load more",
-      "emptyStatus": "Agent statuses are not calculated on this deployment yet, so a status filter matches no agent."
+      "emptyStatus": "Agent statuses are not calculated on this deployment yet, so a status filter matches no agent.",
+      "subtitle": "Which agents are doing their job, and which need you first.",
+      "loadError": "The agents' health could not be loaded.",
+      "noAgents": "No agents to show yet",
+      "noAgentsHint": "An agent appears here once you may view it; its health fills in as people talk to it.",
+      "emptyFiltered": "Choose another status, or clear the filter to see every agent."
     },
     "measures": {
       "agentFailureRate": "Agent-caused failures",
@@ -4008,7 +4013,8 @@
       "distinctUsers": "Distinct users",
       "returningUserShare": "Returning users",
       "turnsPerSession": "Turns per session",
-      "apdexWithT": "Response time (Apdex, T = {{t}})"
+      "apdexWithT": "Response time (Apdex, T = {{t}})",
+      "apdexNoT": "Response time (Apdex)"
     },
     "sections": {
       "reliability": "Reliability",
@@ -4085,7 +4091,9 @@
     },
     "markers": {
       "title": "Changes in this period"
-    }
+    },
+    "loadError": "The agent's health could not be loaded.",
+    "noTrendSection": "Trends appear once this section has data on at least two days."
   },
   "hitl": {
     "loadingApprovalDetails": "Loading approval details…",
@@ -6624,7 +6632,8 @@
       "lt": "is less than",
       "lte": "is at most",
       "contains": "contains"
-    }
+    },
+    "sourceHealthShort": "Agent health"
   },
   "groupLearning": {
     "betToggle": "File as a bet",

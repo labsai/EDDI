@@ -3942,7 +3942,12 @@
       "incident_other": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}",
       "loadMore": "さらに読み込む",
       "incident_one": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}",
-      "emptyStatus": "このデプロイではエージェントのステータスがまだ算出されていないため、ステータスフィルターに一致するエージェントはありません。"
+      "emptyStatus": "このデプロイではエージェントのステータスがまだ算出されていないため、ステータスフィルターに一致するエージェントはありません。",
+      "subtitle": "どのエージェントが役目を果たしていて、どれを先に見るべきか。",
+      "loadError": "エージェントのヘルスを読み込めませんでした。",
+      "noAgents": "表示するエージェントはまだありません",
+      "noAgentsHint": "閲覧できるエージェントはここに表示され、利用されるにつれてヘルスが埋まっていきます。",
+      "emptyFiltered": "別のステータスを選ぶか、フィルターを解除してすべてのエージェントを表示してください。"
     },
     "measures": {
       "agentFailureRate": "エージェント起因の失敗",
@@ -3967,7 +3972,8 @@
       "distinctUsers": "ユニークユーザー",
       "returningUserShare": "リピーター",
       "turnsPerSession": "セッションあたりのターン数",
-      "apdexWithT": "応答時間（Apdex、T = {{t}}）"
+      "apdexWithT": "応答時間（Apdex、T = {{t}}）",
+      "apdexNoT": "応答時間（Apdex）"
     },
     "sections": {
       "reliability": "信頼性",
@@ -4044,7 +4050,9 @@
     },
     "markers": {
       "title": "この期間の変更"
-    }
+    },
+    "loadError": "エージェントのヘルスを読み込めませんでした。",
+    "noTrendSection": "このセクションに少なくとも2日分のデータがそろうと傾向が表示されます。"
   },
   "hitl": {
     "loadingApprovalDetails": "承認の詳細を読み込んでいます…",
@@ -6624,7 +6632,8 @@
       "lt": "より小さい",
       "lte": "以下",
       "contains": "含む"
-    }
+    },
+    "sourceHealthShort": "エージェントのヘルス"
   },
   "groupLearning": {
     "betToggle": "ベットとして登録",

@@ -3942,7 +3942,12 @@
       "incident_one": "{{failureClass}}: {{count}} Agent, {{from}} bis {{to}}",
       "incident_other": "{{failureClass}}: {{count}} Agents, {{from}} bis {{to}}",
       "loadMore": "Mehr laden",
-      "emptyStatus": "Agent-Status werden in dieser Installation noch nicht berechnet, daher passt kein Agent zu einem Statusfilter."
+      "emptyStatus": "Agent-Status werden in dieser Installation noch nicht berechnet, daher passt kein Agent zu einem Statusfilter.",
+      "subtitle": "Welche Agenten ihre Arbeit tun und welche Sie zuerst brauchen.",
+      "loadError": "Die Gesundheit der Agenten konnte nicht geladen werden.",
+      "noAgents": "Noch keine Agenten zum Anzeigen",
+      "noAgentsHint": "Ein Agent erscheint hier, sobald Sie ihn sehen dürfen; seine Gesundheit füllt sich, wenn Menschen mit ihm sprechen.",
+      "emptyFiltered": "Wählen Sie einen anderen Status oder heben Sie den Filter auf, um alle Agenten zu sehen."
     },
     "measures": {
       "agentFailureRate": "Vom Agent verursachte Fehler",
@@ -3967,7 +3972,8 @@
       "distinctUsers": "Verschiedene Nutzer",
       "returningUserShare": "Wiederkehrende Nutzer",
       "turnsPerSession": "Turns pro Sitzung",
-      "apdexWithT": "Antwortzeit (Apdex, T = {{t}})"
+      "apdexWithT": "Antwortzeit (Apdex, T = {{t}})",
+      "apdexNoT": "Antwortzeit (Apdex)"
     },
     "sections": {
       "reliability": "Zuverlässigkeit",
@@ -4044,7 +4050,9 @@
     },
     "markers": {
       "title": "Änderungen in diesem Zeitraum"
-    }
+    },
+    "loadError": "Die Gesundheit des Agenten konnte nicht geladen werden.",
+    "noTrendSection": "Trends erscheinen, sobald dieser Bereich an mindestens zwei Tagen Daten hat."
   },
   "hitl": {
     "loadingApprovalDetails": "Freigabedetails werden geladen …",
@@ -6624,7 +6632,8 @@
       "lt": "ist kleiner als",
       "lte": "ist höchstens",
       "contains": "enthält"
-    }
+    },
+    "sourceHealthShort": "Agent-Gesundheit"
   },
   "groupLearning": {
     "betToggle": "Als Wette anlegen",

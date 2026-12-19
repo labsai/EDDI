@@ -130,73 +130,76 @@ export function CompareDialog({
 
   return (
     <AccessibleDialog open={open} onClose={onClose} title={t("health.compare.title", "Compare versions")} maxWidth="max-w-3xl" testId="health-compare-dialog">
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-          <label htmlFor={fromId} className="flex items-center gap-1.5">
-            {t("health.compare.older", "Older")}
-            <select
-              id={fromId}
-              className={selectClass}
-              value={from ?? ""}
-              onChange={(e) => setChosenFrom(e.target.value === "" ? null : Number(e.target.value))}
-              data-testid="health-compare-from"
-            >
-              {from === null && <option value="">—</option>}
-              {olderOptions.map((v) => (
-                <option key={v} value={v}>{`v${v}`}</option>
-              ))}
-            </select>
-          </label>
-          <label htmlFor={toId} className="flex items-center gap-1.5">
-            {t("health.compare.newer", "Newer")}
-            <select
-              id={toId}
-              className={selectClass}
-              value={to ?? ""}
-              onChange={(e) => setChosenTo(e.target.value === "" ? null : Number(e.target.value))}
-              data-testid="health-compare-to"
-            >
-              {to === null && <option value="">—</option>}
-              {options.filter((v) => v > 1).map((v) => (
-                <option key={v} value={v}>{`v${v}`}</option>
-              ))}
-            </select>
-          </label>
-          <label htmlFor={daysId} className="flex items-center gap-1.5">
-            {t("health.compare.olderWindow", "Older version's last")}
-            <select id={daysId} className={selectClass} value={days} onChange={(e) => setDays(Number(e.target.value))} data-testid="health-compare-days">
-              {COMPARE_DAYS.map((d) => (
-                <option key={d} value={d}>{formatDays(d)}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {from === null && to === null && (
-          <p className="text-sm text-muted-foreground" data-testid="health-compare-needs-two">
-            {t("health.compare.needTwo", "This agent has only one version, so there is nothing to compare yet.")}
-          </p>
-        )}
-        {compare.isLoading && <Skeleton className="h-24 w-full" />}
-        {compare.isError && <p className="text-sm text-destructive" role="alert">{getErrorMessage(compare.error)}</p>}
-        {compare.data && (
-          <>
-            <p className="text-xs text-muted-foreground">
-              {[compare.data.from, compare.data.to]
-                .map((side) => `v${side.version}: ${side.window.from} – ${side.window.to}`)
-                .join(" · ")}
+      {/* The dialog body has no padding of its own: without this the content ran flush to the edges. */}
+      <div className="p-5">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+            <label htmlFor={fromId} className="flex items-center gap-1.5">
+              {t("health.compare.older", "Older")}
+              <select
+                id={fromId}
+                className={selectClass}
+                value={from ?? ""}
+                onChange={(e) => setChosenFrom(e.target.value === "" ? null : Number(e.target.value))}
+                data-testid="health-compare-from"
+              >
+                {from === null && <option value="">—</option>}
+                {olderOptions.map((v) => (
+                  <option key={v} value={v}>{`v${v}`}</option>
+                ))}
+              </select>
+            </label>
+            <label htmlFor={toId} className="flex items-center gap-1.5">
+              {t("health.compare.newer", "Newer")}
+              <select
+                id={toId}
+                className={selectClass}
+                value={to ?? ""}
+                onChange={(e) => setChosenTo(e.target.value === "" ? null : Number(e.target.value))}
+                data-testid="health-compare-to"
+              >
+                {to === null && <option value="">—</option>}
+                {options.filter((v) => v > 1).map((v) => (
+                  <option key={v} value={v}>{`v${v}`}</option>
+                ))}
+              </select>
+            </label>
+            <label htmlFor={daysId} className="flex items-center gap-1.5">
+              {t("health.compare.olderWindow", "Older version's last")}
+              <select id={daysId} className={selectClass} value={days} onChange={(e) => setDays(Number(e.target.value))} data-testid="health-compare-days">
+                {COMPARE_DAYS.map((d) => (
+                  <option key={d} value={d}>{formatDays(d)}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {from === null && to === null && (
+            <p className="text-sm text-muted-foreground" data-testid="health-compare-needs-two">
+              {t("health.compare.needTwo", "This agent has only one version, so there is nothing to compare yet.")}
             </p>
-            {[compare.data.from, compare.data.to].map(
-              (side) =>
-                hasNoValues(side.sections) && (
-                  // A version without turns in its window answers with empty values, not an error.
-                  <p key={side.version} className="text-sm text-muted-foreground" data-testid="health-compare-no-turns">
-                    {t("health.compare.noTurns", { version: side.version, defaultValue: "v{{version}} has no turns in its window, so it has no values." })}
-                  </p>
-                ),
-            )}
-            <CompareTable data={compare.data} />
-          </>
-        )}
+          )}
+          {compare.isLoading && <Skeleton className="h-24 w-full" />}
+          {compare.isError && <p className="text-sm text-destructive" role="alert">{getErrorMessage(compare.error)}</p>}
+          {compare.data && (
+            <>
+              <p className="text-xs text-muted-foreground">
+                {[compare.data.from, compare.data.to]
+                  .map((side) => `v${side.version}: ${side.window.from} – ${side.window.to}`)
+                  .join(" · ")}
+              </p>
+              {[compare.data.from, compare.data.to].map(
+                (side) =>
+                  hasNoValues(side.sections) && (
+                    // A version without turns in its window answers with empty values, not an error.
+                    <p key={side.version} className="text-sm text-muted-foreground" data-testid="health-compare-no-turns">
+                      {t("health.compare.noTurns", { version: side.version, defaultValue: "v{{version}} has no turns in its window, so it has no values." })}
+                    </p>
+                  ),
+              )}
+              <CompareTable data={compare.data} />
+            </>
+          )}
+        </div>
       </div>
     </AccessibleDialog>
   );

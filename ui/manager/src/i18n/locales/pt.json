@@ -3977,7 +3977,12 @@
       "incident_many": "{{failureClass}}: {{count}} de agentes, de {{from}} a {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agentes, de {{from}} a {{to}}",
       "loadMore": "Carregar mais",
-      "emptyStatus": "Os estados dos agentes ainda não são calculados nesta implantação, por isso nenhum agente corresponde a um filtro de estado."
+      "emptyStatus": "Os estados dos agentes ainda não são calculados nesta implantação, por isso nenhum agente corresponde a um filtro de estado.",
+      "subtitle": "Que agentes estão a fazer o seu trabalho e quais precisam de si primeiro.",
+      "loadError": "Não foi possível carregar a saúde dos agentes.",
+      "noAgents": "Ainda não há agentes para mostrar",
+      "noAgentsHint": "Um agente aparece aqui quando o pode ver; a sua saúde preenche-se à medida que as pessoas falam com ele.",
+      "emptyFiltered": "Escolha outro estado ou limpe o filtro para ver todos os agentes."
     },
     "measures": {
       "agentFailureRate": "Falhas causadas pelo agente",
@@ -4002,7 +4007,8 @@
       "distinctUsers": "Usuários distintos",
       "returningUserShare": "Usuários recorrentes",
       "turnsPerSession": "Turnos por sessão",
-      "apdexWithT": "Tempo de resposta (Apdex, T = {{t}})"
+      "apdexWithT": "Tempo de resposta (Apdex, T = {{t}})",
+      "apdexNoT": "Tempo de resposta (Apdex)"
     },
     "sections": {
       "reliability": "Confiabilidade",
@@ -4080,7 +4086,9 @@
     },
     "markers": {
       "title": "Mudanças neste período"
-    }
+    },
+    "loadError": "Não foi possível carregar a saúde do agente.",
+    "noTrendSection": "As tendências aparecem quando esta secção tiver dados de pelo menos dois dias."
   },
   "hitl": {
     "loadingApprovalDetails": "Carregando detalhes de aprovação…",
@@ -6679,7 +6687,8 @@
       "lt": "é menor que",
       "lte": "é no máximo",
       "contains": "contém"
-    }
+    },
+    "sourceHealthShort": "Saúde dos agentes"
   },
   "groupLearning": {
     "betToggle": "Registrar como aposta",

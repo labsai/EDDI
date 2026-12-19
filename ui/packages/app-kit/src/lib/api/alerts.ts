@@ -11,7 +11,11 @@ import { seg } from "./path-segment";
  * webhook targets (403 `WEBHOOK_ADMIN_ONLY`); a webhook is shown to them by host.
  */
 
-export type AlertSource = "RATING" | "CONVERSATION_ERROR" | "OUTPUT_MATCH";
+/**
+ * `HEALTH` rules watch an agent's health (status change, burn rate, critical trend): the inbox lists and
+ * filters their events, but the Manager's rule editor does not author them yet (create them over REST or MCP).
+ */
+export type AlertSource = "RATING" | "CONVERSATION_ERROR" | "OUTPUT_MATCH" | "HEALTH";
 export type MatchOp = "exists" | "eq" | "neq" | "in" | "gt" | "gte" | "lt" | "lte" | "contains";
 export type ErrorKind = "TURN_ERROR" | "TURN_INTERRUPTED" | "TURN_DEADLINE" | "COST_CEILING" | "TENANT_BUDGET";
 export type DigestMode = "NONE" | "HOURLY" | "DAILY";
@@ -49,6 +53,10 @@ export interface AlertCondition {
   value?: string | number | boolean | (string | number | boolean)[] | null;
   /** OUTPUT_MATCH: include the matched runtime value — honoured only with conversation review on. */
   includeValue?: boolean | null;
+  /** HEALTH: STATUS_CHANGE, BURN_RATE, CRITICAL_TREND (docs/agent-health.md, Health alerts). */
+  healthTriggers?: string[] | null;
+  /** HEALTH: the statuses a STATUS_CHANGE reports (WATCH and NEEDS_ATTENTION by default). */
+  healthStatuses?: string[] | null;
 }
 
 export interface DeliveryTarget {

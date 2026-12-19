@@ -3942,7 +3942,12 @@
       "incident_other": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}",
       "loadMore": "더 보기",
       "incident_one": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}",
-      "emptyStatus": "이 배포에서는 아직 에이전트 상태를 계산하지 않아 상태 필터와 일치하는 에이전트가 없습니다."
+      "emptyStatus": "이 배포에서는 아직 에이전트 상태를 계산하지 않아 상태 필터와 일치하는 에이전트가 없습니다.",
+      "subtitle": "어떤 에이전트가 제 역할을 하고 있고, 어떤 에이전트를 먼저 살펴야 하는지 보여 줍니다.",
+      "loadError": "에이전트 상태를 불러오지 못했습니다.",
+      "noAgents": "아직 표시할 에이전트가 없습니다",
+      "noAgentsHint": "볼 수 있는 에이전트가 여기에 나타나며, 사람들이 대화할수록 상태 정보가 채워집니다.",
+      "emptyFiltered": "다른 상태를 선택하거나 필터를 해제해 모든 에이전트를 보세요."
     },
     "measures": {
       "agentFailureRate": "에이전트로 인한 실패",
@@ -3967,7 +3972,8 @@
       "distinctUsers": "고유 사용자",
       "returningUserShare": "재방문 사용자",
       "turnsPerSession": "세션당 턴",
-      "apdexWithT": "응답 시간(Apdex, T = {{t}})"
+      "apdexWithT": "응답 시간(Apdex, T = {{t}})",
+      "apdexNoT": "응답 시간(Apdex)"
     },
     "sections": {
       "reliability": "신뢰성",
@@ -4044,7 +4050,9 @@
     },
     "markers": {
       "title": "이 기간의 변경 사항"
-    }
+    },
+    "loadError": "에이전트 상태를 불러오지 못했습니다.",
+    "noTrendSection": "이 섹션에 최소 이틀치 데이터가 쌓이면 추세가 표시됩니다."
   },
   "hitl": {
     "loadingApprovalDetails": "승인 세부 정보를 불러오는 중…",
@@ -6624,7 +6632,8 @@
       "lt": "보다 작음",
       "lte": "이하",
       "contains": "포함함"
-    }
+    },
+    "sourceHealthShort": "에이전트 상태"
   },
   "groupLearning": {
     "betToggle": "베팅으로 등록",

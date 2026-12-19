@@ -3977,7 +3977,12 @@
       "incident_many": "{{failureClass}} : {{count}} d'agents, du {{from}} au {{to}}",
       "incident_other": "{{failureClass}} : {{count}} agents, du {{from}} au {{to}}",
       "loadMore": "Charger plus",
-      "emptyStatus": "Les statuts des agents ne sont pas encore calculés sur ce déploiement : un filtre de statut ne correspond à aucun agent."
+      "emptyStatus": "Les statuts des agents ne sont pas encore calculés sur ce déploiement : un filtre de statut ne correspond à aucun agent.",
+      "subtitle": "Quels agents font leur travail, et lesquels ont besoin de vous d'abord.",
+      "loadError": "La santé des agents n'a pas pu être chargée.",
+      "noAgents": "Aucun agent à afficher pour le moment",
+      "noAgentsHint": "Un agent apparaît ici dès que vous pouvez le consulter ; sa santé se remplit à mesure que l'on converse avec lui.",
+      "emptyFiltered": "Choisissez un autre statut, ou retirez le filtre pour voir tous les agents."
     },
     "measures": {
       "agentFailureRate": "Échecs imputables à l'agent",
@@ -4002,7 +4007,8 @@
       "distinctUsers": "Utilisateurs distincts",
       "returningUserShare": "Utilisateurs récurrents",
       "turnsPerSession": "Tours par session",
-      "apdexWithT": "Temps de réponse (Apdex, T = {{t}})"
+      "apdexWithT": "Temps de réponse (Apdex, T = {{t}})",
+      "apdexNoT": "Temps de réponse (Apdex)"
     },
     "sections": {
       "reliability": "Fiabilité",
@@ -4080,7 +4086,9 @@
     },
     "markers": {
       "title": "Changements sur la période"
-    }
+    },
+    "loadError": "La santé de l'agent n'a pas pu être chargée.",
+    "noTrendSection": "Les tendances apparaissent dès que cette section a des données sur au moins deux jours."
   },
   "hitl": {
     "loadingApprovalDetails": "Chargement des détails d’approbation…",
@@ -6679,7 +6687,8 @@
       "lt": "est inférieur à",
       "lte": "est au plus",
       "contains": "contient"
-    }
+    },
+    "sourceHealthShort": "Santé des agents"
   },
   "groupLearning": {
     "betToggle": "Enregistrer comme pari",
