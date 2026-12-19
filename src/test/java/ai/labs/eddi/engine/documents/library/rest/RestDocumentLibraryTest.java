@@ -538,6 +538,15 @@ class RestDocumentLibraryTest {
         }
 
         @Test
+        @DisplayName("a removed document expires when the purge deletes it: its removal plus the grace days")
+        void removedExpiresAfterGrace() {
+            var removed = rest.removeDocument(PDF);
+            assertEquals(removed.removedAt().plus(Duration.ofDays(30)), removed.expiresAt());
+            var restored = rest.restoreDocument(PDF);
+            assertEquals(restored.lastAccessedAt().plus(Duration.ofDays(365)), restored.expiresAt(), "restoring brings retention back");
+        }
+
+        @Test
         @DisplayName("processingState is the newest job's state, else none")
         void processingState() {
             assertEquals("none", rest.readDocument(PDF).processingState());

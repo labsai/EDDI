@@ -606,9 +606,13 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     /**
      * The last opening plus the document's own retention, else the deployment's;
-     * {@code null} for none.
+     * {@code null} for none. A removed document is not deleted by its retention but
+     * purged after the grace period (WP-5a.4): its removal plus the grace days.
      */
     private Instant expiresAt(LibraryEntry entry) {
+        if (entry.removedAt() != null) {
+            return entry.removedAt().plus(Duration.ofDays(settings.libraryRemovalGraceDays()));
+        }
         int days = entry.retentionDays() != null ? entry.retentionDays() : settings.libraryLimits().defaultRetentionDays();
         Instant from = entry.lastAccessedAt() != null ? entry.lastAccessedAt() : entry.savedAt();
         if (days <= 0 || from == null) {
