@@ -1057,7 +1057,11 @@ public class RagSourceIngestionService {
         if (now.getCron() == null || now.getCron().isBlank()) {
             return "Source has no schedule in " + newest + " (scheduled version " + version + ")";
         }
-        if (!scheduled.sameScopeAs(now)) {
+        // A web source switched to sitemap keeps its ingested pages (same family), but
+        // a stale web
+        // schedule must not crawl beyond what the sitemap lists: the concrete type
+        // counts here.
+        if (!scheduled.typeOrDefault().equals(now.typeOrDefault()) || !scheduled.sameScopeAs(now)) {
             // A schedule that survived a failed synchronisation would list the old
             // scope in full and tombstone, as missing, what the newer version's runs
             // indexed from the new one. A cron-only change keeps the same scope and runs.
