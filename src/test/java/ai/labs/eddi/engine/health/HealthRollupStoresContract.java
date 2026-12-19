@@ -234,6 +234,45 @@ public interface HealthRollupStoresContract {
     }
 
     @Test
+    @DisplayName("a day stays behind from when it first became dirty: a deferral or a re-mark does not make it look new")
+    default void dirtySinceSurvivesDeferAndRemark() throws InterruptedException {
+        assertTrue(dirty().oldestDirtySince().isEmpty());
+        Instant beforeMark = Instant.now().minusMillis(1);
+        dirty().mark("agent", List.of(DAY));
+        Instant afterMark = Instant.now().plusMillis(1);
+        Thread.sleep(5);
+        HealthDirtyDay entry = dirty().oldest(1).get(0);
+
+        assertEquals(1, dirty().defer(entry, Instant.now().plusSeconds(3600)));
+        dirty().mark("agent", List.of(DAY));
+
+        assertEquals(DAY, dirty().earliestPending("agent", afterMark.plusMillis(2)).orElseThrow(),
+                "deferred and re-marked since, but dirty since the first mark");
+        Instant since = dirty().oldestDirtySince().orElseThrow();
+        assertFalse(since.isBefore(beforeMark.minusMillis(1)) || since.isAfter(afterMark), "since = the first mark: " + since);
+    }
+
+    @Test
+    @DisplayName("a day re-marked during its rollup is dirty only since that rollup began; the token it was read with moves nothing")
+    default void rolledUpFromMovesDirtySinceOfRemarkedEntry() {
+        dirty().mark("agent", List.of(DAY));
+        HealthDirtyDay read = dirty().oldest(1).get(0);
+        Instant rolledFrom = Instant.now().plusSeconds(600);
+
+        dirty().rolledUpFrom(read, rolledFrom);
+        assertTrue(dirty().oldestDirtySince().orElseThrow().isBefore(rolledFrom), "not re-marked: nothing moves");
+
+        dirty().mark("agent", List.of(DAY));
+        dirty().rolledUpFrom(read, rolledFrom);
+        assertEquals(rolledFrom.toEpochMilli(), dirty().oldestDirtySince().orElseThrow().toEpochMilli());
+        assertTrue(dirty().earliestPending("agent", rolledFrom).isEmpty(), "dirty since the rollup began, not before it");
+        assertEquals(DAY, dirty().earliestPending("agent", rolledFrom.plusMillis(1)).orElseThrow());
+
+        dirty().rolledUpFrom(read, rolledFrom.minusSeconds(60));
+        assertEquals(rolledFrom.toEpochMilli(), dirty().oldestDirtySince().orElseThrow().toEpochMilli(), "never moves back");
+    }
+
+    @Test
     @DisplayName("the self-heal watermark round-trips and is absent at first")
     default void watermark() {
         assertTrue(dirty().selfHealWatermark().isEmpty());

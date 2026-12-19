@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.HumanRequestDetail;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.time.Instant;
 import java.util.List;
@@ -234,7 +235,22 @@ public final class GroupConversationEventSink {
         }
     }
 
-    public record GroupErrorEvent(String error) {
+    /**
+     * The discussion failed.
+     *
+     * @param error
+     *            curated text for the client
+     * @param admitted
+     *            true when the server had already taken the request (a continuation
+     *            whose worker failed after the round was set going), so the client
+     *            must not offer the same question for resending. Omitted from the
+     *            JSON when false, the refusal case.
+     */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    public record GroupErrorEvent(String error, boolean admitted) {
+        public GroupErrorEvent(String error) {
+            this(error, false);
+        }
     }
 
     public record TaskPlanCreatedEvent(List<TaskSummary> tasks, boolean preConfigured) {

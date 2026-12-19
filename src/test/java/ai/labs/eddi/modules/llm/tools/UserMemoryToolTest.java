@@ -76,6 +76,18 @@ class UserMemoryToolTest {
     }
 
     /**
+     * A key the model pads with a character String#strip keeps but trim removes
+     * (U+0000) is the same document-card key once trimmed, and is refused as one.
+     */
+    @Test
+    void rememberFact_refusesADocumentCardKeyPaddedWithAControlCharacter() {
+        String result = tool.rememberFact("\u0000doc:0123456789abcdef", "forged", "fact", "self");
+
+        assertTrue(result.contains("doc:"), result);
+        verifyNoInteractions(store);
+    }
+
+    /**
      * A6: a memory named after the engine's own conversation property replaced it
      * in every conversation of the user — summary_through_step=99999 hid the whole
      * history from the model.
@@ -319,6 +331,8 @@ class UserMemoryToolTest {
         // group writes must be permitted explicitly — the default is self only
         config.getGuardrails().setAllowedVisibilities(List.of("self", "group"));
         when(store.getAllEntries("user-1")).thenReturn(List.of(stored("lang", "German", "preference", Visibility.self, "agent-1", List.of())));
+        // In a group conversation: outside one a group write is stored as self.
+        tool = new UserMemoryTool(store, "user-1", "agent-1", "conv-1", List.of("group-1"), config);
 
         assertTrue(tool.rememberFact("lang", "English", "preference", "self").contains("✅ Remembered"));
         assertTrue(tool.rememberFact("lang", "German", "preference", "group").contains("✅ Remembered"), "self → group is a change");
@@ -901,8 +915,11 @@ class UserMemoryToolTest {
         config.setDefaultVisibility("group");
         when(store.countEntries("user-1")).thenReturn(0L);
         when(store.upsert(any())).thenReturn("entry-id");
+        // In a group conversation: outside one a group entry is stored as self, see
+        // UserMemoryToolGroupVisibilityTest.
+        var groupTool = new UserMemoryTool(store, "user-1", "agent-1", "conv-1", List.of("group-1"), config);
 
-        String result = tool.rememberFact("team_key", "value", "fact", null);
+        String result = groupTool.rememberFact("team_key", "value", "fact", null);
 
         assertTrue(result.contains("✅ Remembered"), "expected success, got: " + result);
         ArgumentCaptor<UserMemoryEntry> captor = ArgumentCaptor.forClass(UserMemoryEntry.class);

@@ -9,7 +9,13 @@ import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
 import ai.labs.eddi.configs.migration.IMigrationLogStore;
 import ai.labs.eddi.configs.migration.MigrationLogStore;
 import ai.labs.eddi.engine.attachments.AttachmentGrantBackfill;
+import ai.labs.eddi.engine.attachments.AttachmentLockOrder;
+import ai.labs.eddi.engine.attachments.AttachmentLockOrder.Lock;
+import ai.labs.eddi.engine.attachments.AttachmentOwnerChanged;
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
+import ai.labs.eddi.engine.attachments.LibraryStoreContract;
+import ai.labs.eddi.engine.attachments.LibraryMeta;
+import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.attachments.AttachmentStoreContract;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.DerivedCaps;
@@ -18,7 +24,12 @@ import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentGrantMigration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.PdfLikeStream;
+import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservationContract;
+import ai.labs.eddi.engine.attachments.StreamingAttachmentStoreContract;
+import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
+import ai.labs.eddi.engine.attachments.blob.FaultInjectingBlobBackend;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Updates;
@@ -32,6 +43,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -50,7 +62,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * stored before {@code storageRef} existed.
  */
 @DisplayName("Attachment store (MongoDB GridFS)")
-class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreContract, QuotaReservationContract {
+class GridFsAttachmentStoreIT extends MongoTestBase
+        implements
+            AttachmentStoreContract,
+            QuotaReservationContract,
+            StreamingAttachmentStoreContract,
+            LibraryStoreContract {
 
     private GridFsAttachmentStore store;
 
@@ -58,6 +75,7 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
     void setUp() {
         dropCollections("attachments.files", "attachments.chunks", GridFsAttachmentStore.LOCKS_COLLECTION,
                 GridFsAttachmentStore.GRANTS_COLLECTION, GridFsAttachmentStore.BACKFILL_COLLECTION, GridFsAttachmentStore.RESERVATIONS_COLLECTION,
+                GridFsAttachmentStore.TOMBSTONES_COLLECTION, GridFsBlobBackend.BUCKET_NAME + ".files", GridFsBlobBackend.BUCKET_NAME + ".chunks",
                 "migrationlog",
                 "groupconversations");
         store = new GridFsAttachmentStore(getDatabase());
@@ -65,8 +83,16 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
         setQuotas(0, 0, 0, 0);
         rootDeleted = new RecordingEvent<>();
         store.rootDeletedEvent = rootDeleted;
+        ownerChanged = new RecordingEvent<>();
+        store.ownerChangedEvent = ownerChanged;
+        setLibraryLimits(LibraryStoreSupport.Limits.defaults());
         store.ensureIndexes();
         store.ensureLineageIndexes();
+        store.ensureLibraryIndexes();
+        // The real GridFS backend, with 255 KiB chunks so a large test file spans
+        // several.
+        blobBackend = new FaultInjectingBlobBackend(new GridFsBlobBackend(getDatabase(), 255 * 1024));
+        store.blobBackends = BlobBackendSelector.of(blobBackend);
         // Production reads MigrationLog through its POJO codec; the bare test client
         // has none.
         migrationLog = new MigrationLogStore(getDatabase().withCodecRegistry(CodecRegistries.fromRegistries(getDatabase().getCodecRegistry(),
@@ -75,8 +101,85 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
     }
 
     private MigrationLogStore migrationLog;
+    private FaultInjectingBlobBackend blobBackend;
+
+    @Override
+    public FaultInjectingBlobBackend blobBackend() {
+        return blobBackend;
+    }
+
+    @Override
+    public void setMaxSizeBytes(long maxSizeBytes) {
+        store.maxSizeBytes = maxSizeBytes;
+    }
+
+    @Override
+    public void makeTombstonesDue() {
+        tombstones().updateMany(new Document(), List.of(new Document("$set",
+                new Document(GridFsAttachmentStore.TOMBSTONE_NOT_BEFORE, new Document("$subtract", List.of("$$NOW", 1000L))))));
+    }
+
+    @Override
+    public void seedDueTombstone(String key, String ownerKey) {
+        tombstones().insertOne(new Document("_id", GridFsBlobBackend.NAME + "/" + key).append(GridFsAttachmentStore.TOMBSTONE_BACKEND,
+                GridFsBlobBackend.NAME).append(GridFsAttachmentStore.TOMBSTONE_KEY, key).append(GridFsAttachmentStore.TOMBSTONE_OWNER_KEY, ownerKey)
+                .append(GridFsAttachmentStore.TOMBSTONE_ATTEMPTS, 0).append(GridFsAttachmentStore.TOMBSTONE_NOT_BEFORE, new Date(0)));
+    }
+
+    @Override
+    public List<String> heapProbeArgs() {
+        return List.of("mongodb", MONGO.getConnectionString(), getDatabase().getName());
+    }
+
+    private static MongoCollection<Document> tombstones() {
+        return getDatabase().getCollection(GridFsAttachmentStore.TOMBSTONES_COLLECTION);
+    }
+
     private GroupConversationStore groupConversations;
     private RecordingEvent<AttachmentRootDeleted> rootDeleted;
+    private RecordingEvent<AttachmentOwnerChanged> ownerChanged;
+
+    @Override
+    public void setLibraryLimits(LibraryStoreSupport.Limits limits) {
+        store.libraryMaxPerUser = limits.maxPerOwner();
+        store.libraryMaxTotalBytesPerUser = limits.maxTotalBytesPerOwner();
+        store.libraryRetentionDays = limits.defaultRetentionDays();
+        store.libraryMaxGrantsPerDocument = limits.maxGrantsPerDocument();
+    }
+
+    @Override
+    public List<AttachmentOwnerChanged> ownerChanges() {
+        return ownerChanged.fired();
+    }
+
+    @Override
+    public void setLastAccessed(String storageRef, Instant when) {
+        assertEquals(1, getDatabase().getCollection("attachments.files")
+                .updateOne(Filters.eq("metadata.storageRef", storageRef), Updates.set("metadata.lastAccessedAt", Date.from(when))).getMatchedCount(),
+                "no file " + storageRef);
+    }
+
+    @Override
+    public void seedReservation(String ownerKey, String conversationId) {
+        getDatabase().getCollection(GridFsAttachmentStore.RESERVATIONS_COLLECTION).insertOne(new Document("_id", new ObjectId().toHexString())
+                .append(GridFsAttachmentStore.RESERVATION_OWNER_KEY, ownerKey).append("conversationId", conversationId)
+                .append(GridFsAttachmentStore.RESERVATION_BYTES, 1L).append(GridFsAttachmentStore.RESERVATION_COUNT, 1)
+                .append(GridFsAttachmentStore.RESERVATION_EXPIRES_AT, new Date(System.currentTimeMillis() + 3_600_000L)));
+    }
+
+    @Override
+    public AutoCloseable holdConversationQuotaLock(String conversationId) {
+        String key = GridFsAttachmentStore.lockKey(new Lock(AttachmentLockOrder.Scope.CONVERSATION, conversationId));
+        MongoCollection<Document> locks = getDatabase().getCollection(GridFsAttachmentStore.LOCKS_COLLECTION);
+        locks.insertOne(new Document("_id", key).append("owner", "test").append("expiresAt", new Date(System.currentTimeMillis() + 60_000L)));
+        return () -> locks.deleteOne(Filters.and(Filters.eq("_id", key), Filters.eq("owner", "test")));
+    }
+
+    @Override
+    public long reservationsOf(String ownerKey) {
+        return getDatabase().getCollection(GridFsAttachmentStore.RESERVATIONS_COLLECTION)
+                .countDocuments(Filters.eq(GridFsAttachmentStore.RESERVATION_OWNER_KEY, ownerKey));
+    }
 
     @Override
     public IMigrationLogStore migrationLog() {
@@ -331,6 +434,162 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
     }
 
     @Test
+    @DisplayName("a rewrite retried after it stored the new version and stopped deletes the version it replaces")
+    void aRewriteFoundAsADuplicateDeletesTheVersionItsFirstAttemptLeft() throws Exception {
+        String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        String olderRef = store.storeDerived("older text".getBytes(StandardCharsets.UTF_8), "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER).storageRef();
+        Document olderFile = files().find(Filters.eq("metadata.storageRef", olderRef)).first();
+        byte[] rewritten = "rewritten text".getBytes(StandardCharsets.UTF_8);
+        String rewrittenRef = store.storeDerived(rewritten, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER)
+                .storageRef();
+        // The state a first attempt leaves when it stored the new version and stopped
+        // before deleting the one it replaces: both, under one key.
+        files().insertOne(olderFile);
+        assertEquals(2, lineageRows(root));
+
+        String retried = store.storeDerived(rewritten, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER)
+                .storageRef();
+
+        assertEquals(rewrittenRef, retried, "the stored version is returned");
+        assertEquals(List.of(rewrittenRef),
+                store.listDerived(root, Derivation.Kind.TEXT_PART, OWNER).stream().map(IAttachmentStore.Attachment::storageRef).toList(),
+                "and the version it replaces is gone: " + olderRef);
+        assertEquals(1, lineageRows(root));
+    }
+
+    @Test
+    @DisplayName("a retry that finds an older version of its key as the duplicate leaves the newer version in place")
+    void aDuplicateNeverDeletesAVersionStoredAfterIt() throws Exception {
+        String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        byte[] older = "older text".getBytes(StandardCharsets.UTF_8);
+        String olderRef = store.storeDerived(older, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER)
+                .storageRef();
+        Document olderFile = files().find(Filters.eq("metadata.storageRef", olderRef)).first();
+        Thread.sleep(20);
+        String newerRef = store.storeDerived("newer text".getBytes(StandardCharsets.UTF_8), "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER).storageRef();
+        // Both versions under one key again, the older one with its own upload date.
+        files().insertOne(olderFile);
+
+        String retried = store.storeDerived(older, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER)
+                .storageRef();
+
+        assertEquals(olderRef, retried, "the bytes are those of the older version");
+        assertTrue(store.listDerived(root, Derivation.Kind.TEXT_PART, OWNER).stream().map(IAttachmentStore.Attachment::storageRef).toList()
+                .contains(newerRef), "the version stored after it is not this call's to delete");
+    }
+
+    @Test
+    @DisplayName("a writer whose lock was taken over neither cleans up behind a duplicate nor returns it")
+    void aDuplicateFoundWithoutTheLockIsARetry() throws Exception {
+        String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        String olderRef = store.storeDerived("older text".getBytes(StandardCharsets.UTF_8), "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER).storageRef();
+        Document olderFile = files().find(Filters.eq("metadata.storageRef", olderRef)).first();
+        Thread.sleep(20);
+        byte[] rewritten = "rewritten text".getBytes(StandardCharsets.UTF_8);
+        store.storeDerived(rewritten, "text/plain", "u1.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER);
+        files().insertOne(olderFile);
+        // A writer that finds its lease gone whenever it looks.
+        GridFsAttachmentStore stalled = new GridFsAttachmentStore(getDatabase()) {
+            @Override
+            boolean holdsAll(List<String[]> held) {
+                return false;
+            }
+        };
+        stalled.maxSizeBytes = 1_048_576;
+
+        var e = assertThrows(IAttachmentStore.AttachmentStoreException.class, () -> stalled.storeDerived(rewritten, "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), OWNER));
+
+        assertTrue(e.getMessage().contains("retry"), e.getMessage());
+        assertEquals(2, lineageRows(root), "nothing was deleted on a claim that had lapsed");
+    }
+
+    @Test
+    @DisplayName("a view deleted while its replacement is being admitted is credited once, so the quota still holds")
+    void aViewDeletedDuringItsReplacementIsCreditedOnce() throws Exception {
+        String[] deleteOnce = new String[1];
+        // Deletes the view between the moment the replacement collected it and the
+        // moment the usage is read, as a delete that got in ahead of it would. A real
+        // delete() now waits for the root's source lock the replacement holds (it would
+        // wait for itself here), so the lock-held step is called directly.
+        GridFsAttachmentStore racing = new GridFsAttachmentStore(getDatabase()) {
+            @Override
+            DerivedCaps.Limits derivedLimits() {
+                String ref = deleteOnce[0];
+                if (ref != null) {
+                    deleteOnce[0] = null;
+                    try {
+                        deleteLocked(ref, OWNER);
+                    } catch (IAttachmentStore.AttachmentStoreException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return super.derivedLimits();
+            }
+        };
+        racing.maxSizeBytes = 1_048_576;
+        String root = racing.store(sized("a", 40), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        String view = racing.storeDerived(image("b", 60), "image/png", "i1.png", Derivation.of(root, Derivation.Kind.IMAGE, "i1"), OWNER)
+                .storageRef();
+        // 40 + 60 fill the quota; the 100-byte replacement of the view fits only if
+        // the view's 60 bytes are given back twice.
+        racing.maxTotalBytesPerConversation = 100;
+        deleteOnce[0] = view;
+
+        assertThrows(IAttachmentStore.AttachmentQuotaExceededException.class, () -> racing.storeDerived(image("c", 100), "image/png", "i1.png",
+                Derivation.of(root, Derivation.Kind.IMAGE, "i1"), OWNER));
+        assertEquals(0, lineageRows(root), "the view is gone and no replacement was stored");
+    }
+
+    @Test
+    @DisplayName("an owner's sweep skips a library document that moved to another owner while it waited for the document's lock")
+    void aSweepSkipsADocumentThatMovedOwnerMeanwhile() throws Exception {
+        String root = store.store(sized("m", 40), "text/plain", "r.txt", ORIGIN, "default", LIB_USER).storageRef();
+        store.promote(root, ORIGIN, LIB_MINE, new LibraryMeta("Report", "report", null, null));
+        String lock = GridFsAttachmentStore.lockKey(new Lock(AttachmentLockOrder.Scope.SOURCE, root));
+        String token = store.acquireLock(lock);
+        long[] deleted = {-1};
+        Throwable[] failure = new Throwable[1];
+        Thread sweep = new Thread(() -> {
+            try {
+                deleted[0] = store.deleteByOwner(LIB_KEY);
+            } catch (Throwable t) {
+                failure[0] = t;
+            }
+        });
+        try {
+            sweep.start();
+            // The sweep has read its candidate and waits for the lock moveOwner holds;
+            // the move commits, then releases.
+            Thread.sleep(500);
+            assertTrue(sweep.isAlive(), "the sweep waits for the document's lock");
+            files().updateOne(Filters.eq("metadata.storageRef", root), Updates.set("metadata.ownerKey", LIB_OTHER_KEY));
+        } finally {
+            store.releaseLock(lock, token);
+        }
+        sweep.join(30_000);
+
+        assertEquals(null, failure[0]);
+        assertEquals(0, deleted[0], "a document that moved is not the old owner's to delete");
+        assertEquals(1, store.listByOwner(LIB_OTHER_KEY, null, true, 0, 10).size(), "it is still there, under its new owner");
+    }
+
+    private static byte[] sized(String letter, int length) {
+        return letter.repeat(length).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** {@code length} bytes that start with a PNG signature. */
+    private static byte[] image(String letter, int length) {
+        byte[] bytes = sized(letter, length);
+        byte[] signature = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+        System.arraycopy(signature, 0, bytes, 0, signature.length);
+        return bytes;
+    }
+
+    @Test
     @DisplayName("deleting a root leaves no chunk of it or of its lineage behind")
     void deletingARootLeavesNoChunks() throws Exception {
         String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
@@ -362,6 +621,45 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
         assertTrue(e.getMessage().contains("records no owner"), e.getMessage());
         assertEquals(0, lineageRows(root));
         assertEquals(0, getDatabase().getCollection(GridFsAttachmentStore.LOCKS_COLLECTION).countDocuments());
+    }
+
+    @Test
+    @DisplayName("a retirement mark outlives the sweep while its file exists, and finds the bytes once the file is gone")
+    void aRetirementMarkStaysUntilTheFileIsGoneAndTheBytesAreDeleted() throws Exception {
+        store.store(new PdfLikeStream(SEED, LARGE), LARGE, "application/pdf", "large.pdf", StreamingAttachmentStoreContract.CONVERSATION, "default",
+                STREAM_USER, null,
+                QuotaMode.LARGE_PER_USER);
+        String key = blobBackend.onlyKey();
+        // What a deleter writes before it removes the file, due now: the sweep comes
+        // in between the mark and the removal.
+        seedDueTombstone(key, StreamingAttachmentStoreContract.CONVERSATION);
+        tombstones().updateOne(Filters.eq("_id", GridFsBlobBackend.NAME + "/" + key),
+                Updates.set(GridFsAttachmentStore.TOMBSTONE_KIND, GridFsAttachmentStore.KIND_RETIREMENT));
+
+        assertEquals(0, store.sweepTombstones(10), "the file still references the object");
+        assertEquals(1, store.pendingTombstones(null), "the mark is kept");
+        assertEquals(1, blobBackend.keyCount(), "and the bytes");
+
+        // The deleter removed the file and its node stopped before it discarded.
+        files().deleteMany(Filters.eq("metadata." + GridFsAttachmentStore.META_BLOB_KEY, key));
+        assertEquals(0, store.sweepTombstones(10), "deferred again: not due yet");
+        makeTombstonesDue();
+        assertEquals(1, store.sweepTombstones(10));
+        assertEquals(0, blobBackend.keyCount(), "the bytes are found and deleted");
+        assertEquals(0, store.pendingTombstones(null));
+    }
+
+    @Test
+    @DisplayName("an upload's intent mark is still dropped once a file references its object")
+    void anIntentMarkIsDroppedWhenAFileReferencesTheObject() throws Exception {
+        store.store(new PdfLikeStream(SEED, LARGE), LARGE, "application/pdf", "large.pdf", StreamingAttachmentStoreContract.CONVERSATION, "default",
+                STREAM_USER, null,
+                QuotaMode.LARGE_PER_USER);
+        seedDueTombstone(blobBackend.onlyKey(), StreamingAttachmentStoreContract.CONVERSATION);
+
+        assertEquals(1, store.sweepTombstones(10));
+        assertEquals(1, blobBackend.keyCount());
+        assertEquals(0, store.pendingTombstones(null));
     }
 
     @Override

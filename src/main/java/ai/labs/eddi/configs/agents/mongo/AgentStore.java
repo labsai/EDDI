@@ -100,10 +100,9 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
      * current, so that PUT's version check still passed and its successor erased
      * the marker. Here the version moves on, and that PUT is refused as modified.
      * <p>
-     * Not through {@link #update} either: that reads from the nearest member, which
-     * right after the create may not have the agent yet, and its generation rule
-     * would make this an incompatible change. The stored configuration is written
-     * back unchanged except for the marker, so its generation is kept.
+     * Not through {@link #update} either: its generation rule would make this an
+     * incompatible change. The stored configuration is written back unchanged
+     * except for the marker, so its generation is kept.
      * <p>
      * The {@link HistorizedResourceStore} over the primary view is built per call,
      * so its per-id locks do not serialise the stamp against a same-node permanent
@@ -115,8 +114,8 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         RuntimeUtilities.checkNotNull(id, "id");
         RuntimeUtilities.checkNotNull(version, "version");
         RuntimeUtilities.checkNotNull(dynamicOrigin, "dynamicOrigin");
-        // From the primary: this runs right after the create, and a lagging nearest
-        // member would answer "not found" and fail the setup. The update below reads
+        // From the primary: this runs right after the create, and a lagging secondary
+        // would answer "not found" and fail the setup. The update below reads
         // through the same view and archives the version it read.
         IResourceStorage<AgentConfiguration> primary = resourceStorage.primaryReads();
         IResourceStorage.IResource<AgentConfiguration> current = primary.read(id, version);

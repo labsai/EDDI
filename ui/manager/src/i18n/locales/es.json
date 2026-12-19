@@ -433,7 +433,6 @@
     "onCapEvict": "Eliminar el más antiguo",
     "onCapReject": "Rechazar",
     "recallMostRecent": "Más reciente",
-    "recallMostRelevant": "Más relevante",
     "channels": "Conectores de canal",
     "channelsDesc": "Conecta este agente a canales de Slack. Cada conector se configura de forma independiente con sus propias credenciales, soportando configuraciones multi-workspace.",
     "noChannels": "No hay canales configurados",
@@ -584,7 +583,13 @@
       "tagPlaceholder": "p. ej. Respuesta incorrecta",
       "disclosure": "El chat indica que la valoración y el comentario llegan al equipo que gestiona este asistente. Los comentarios los ve quien pueda editar el agente; solo los administradores ven quién valoró.",
       "invalid": "Corrige los campos marcados en Valoraciones antes de guardar."
-    }
+    },
+    "recallMostAccessed": "Más consultado",
+    "visibilityGroup": "Grupo",
+    "storedValueUnknown": "{{value}} (valor desconocido)",
+    "recallOrderUnknownHint": "{{productName}} no conoce el orden de recuperación guardado, así que recupera las entradas más recientes. Elija uno de los dos órdenes.",
+    "hitlTimeoutFixBeforeSave": "Introduzca el tiempo de espera de aprobación como duración ISO-8601 (por ejemplo PT15M), o elija una política sin tiempo de espera, antes de guardar.",
+    "toolApprovalsFixBeforeSave": "Corrija el campo de aprobación de herramientas marcado en rojo (por ejemplo, el tiempo límite, como duración ISO-8601 tal como PT15M) antes de guardar."
   },
   "wizard": {
     "title": "Asistente de Agent"
@@ -785,7 +790,8 @@
     "createdDeleteFailed_other": "No se pudieron eliminar {{count}} configuraciones creadas durante esta edición",
     "discardDeleteCreated_one": "Eliminar también la configuración creada durante esta edición ({{count}})",
     "discardDeleteCreated_many": "Eliminar también las {{count}} configuraciones creadas durante esta edición",
-    "discardDeleteCreated_other": "Eliminar también las {{count}} configuraciones creadas durante esta edición"
+    "discardDeleteCreated_other": "Eliminar también las {{count}} configuraciones creadas durante esta edición",
+    "searchExisting": "Buscar configuraciones existentes por nombre o id"
   },
   "conversations": {
     "confirmDeleteSoft": "De forma predeterminada, es un borrado lógico: la conversación se oculta de las listas, pero sus datos se conservan en el servidor.",
@@ -961,7 +967,10 @@
     "count_many": "{{count}} recursos",
     "descriptionPlaceholder": "Describe esta configuración de {{type}}…",
     "viewingOldVersion": "Estás viendo la versión {{current}}. La más reciente es la versión {{latest}}.",
-    "switchToLatest": "Cambiar a la más reciente"
+    "switchToLatest": "Cambiar a la más reciente",
+    "mcpServerUrlHint": "La dirección del servidor MCP, que empieza por http:// o https://. Sin ella no se puede crear una configuración MCP.",
+    "oldVersionReadOnly": "Una versión anterior no se puede cambiar: cambie a la más reciente para editar.",
+    "newerVersionWhileEditing": "Mientras tanto se guardó una versión más reciente, así que estos cambios no se pueden guardar sobre ella: descártelos para cambiar a la más reciente."
   },
   "editor": {
     "compare": "Comparar",
@@ -1716,7 +1725,67 @@
     "temperatureBlocksSave": "La temperatura debe ser un número de 0 o más: corrígela antes de guardar.",
     "grPatternBlocksSave": "Un guardrail regex-filter tiene un patrón no válido (línea {{line}}): corrígelo antes de guardar.",
     "grPatternInvalid": "La línea {{line}} no es una expresión regular válida: {{detail}}",
-    "grPatternUnchecked": "La línea {{lines}} usa una sintaxis que esta página no puede comprobar. El servidor no comprueba los patrones al guardar ni al desplegar: una línea que no puede compilar se ignora en tiempo de ejecución."
+    "grPatternUnchecked": "La línea {{lines}} usa una sintaxis que esta página no puede comprobar. El servidor no comprueba los patrones al guardar, pero se niega a desplegar un agente con una línea que no puede compilar.",
+    "documents": {
+      "title": "Documentos (PDF)",
+      "desc": "Cómo trabaja este agente con archivos PDF: dividirlos en capítulos (unidades) que lee de uno en uno, y pasar archivos o unidades a los agentes en los que delega. Todos los campos son opcionales: uno vacío toma el valor predeterminado del despliegue.",
+      "handling": "Tratamiento",
+      "handlingDefault": "Predeterminado del despliegue (desactivado si no se define)",
+      "handlingOff": "Desactivado",
+      "handlingOnDemand": "Bajo demanda",
+      "handlingHint": "Bajo demanda da al agente describeDocument y readDocumentUnit mientras la conversación contenga un PDF.",
+      "delegation": "Puede pasar archivos a delegados",
+      "delegationDefault": "Predeterminado del despliegue (no si no se define)",
+      "allowed": "Permitido",
+      "notAllowed": "No permitido",
+      "delegationHint": "Permite que converse_with_agent pase archivos, y unidades de ellos, al agente con el que habla.",
+      "advanced": "Avanzado",
+      "unitsGroup": "Unidades",
+      "splitStrategy": "Estrategia de división",
+      "strategyDefault": "Predeterminado del despliegue (automática si no se define)",
+      "strategyAuto": "Automática",
+      "strategyOutline": "Marcadores",
+      "strategyHeadings": "Encabezados",
+      "strategyPages": "Páginas",
+      "strategyHint": "Automática sigue los marcadores del PDF si son utilizables; si no, los encabezados detectados por tamaño de letra; si no, ventanas de páginas.",
+      "pagesPerUnit": "Páginas por unidad",
+      "maxUnitTokens": "Tokens máx. por unidad",
+      "minUnitTokens": "Tokens mín. por unidad",
+      "maxUnits": "Unidades máx. por archivo",
+      "sharingGroup": "Compartir",
+      "maxFilesPerShare": "Archivos máx. por envío",
+      "maxSharesPerTurn": "Archivos compartidos máx. por turno",
+      "maxDepth": "Saltos máx. de un archivo",
+      "boundHint": "Un número de compartición por encima del límite del despliegue se rechaza al guardar; el rechazo indica el límite.",
+      "defaultN": "(predeterminado {{n}})",
+      "storedValue": "{{value}} (guardado; no ofrecido en esta versión)",
+      "negativeBlocksSave": "Un número de Documentos no puede ser negativo: corríjalo antes de guardar.",
+      "handlingAutoExpand": "Expansión automática",
+      "handlingAutoExpandHint": "La expansión automática añade: un PDF completo que el modelo no puede recibir como PDF se envía como sus primeras unidades, texto en orden de lectura (con figuras cuando las imágenes están activadas), en lugar de su texto plano.",
+      "unitForm": "Forma",
+      "unitFormDefault": "Valor predeterminado del despliegue (Automática si no se define)",
+      "unitFormAuto": "Automática",
+      "unitFormBlocks": "Bloques",
+      "unitFormHint": "Automática envía una parte de un PDF como PDF de sus páginas a un modelo que lee PDF; si no, como texto (con figuras cuando las imágenes están activadas). Bloques siempre envía el texto en orden de lectura, con figuras cuando las imágenes están activadas, igual en todos los proveedores.",
+      "imagesGroup": "Imágenes",
+      "imagesMode": "Imágenes del PDF",
+      "imagesModeDefault": "Valor predeterminado del despliegue (ninguna si no se define)",
+      "imagesModeEmbedded": "Imágenes incrustadas",
+      "imagesModeHint": "Imágenes incrustadas toma las imágenes que contiene el PDF, cada una en su lugar del texto; con el procesamiento activado, el agente recibe también extractDocumentImages. Sin ello no se toma ninguna imagen.",
+      "maxImagesPerUnit": "Imágenes máx. por unidad",
+      "maxEdgePx": "Lado más largo de la imagen (px)",
+      "minEdgePx": "Omitir imágenes menores que (px)",
+      "renderDpi": "Resolución de renderizado (DPI)",
+      "pageRender": "Renderizar páginas como imágenes",
+      "pageRenderScanned": "Páginas escaneadas",
+      "pageRenderVector": "Páginas escaneadas y figuras vectoriales",
+      "renderNever": "Nunca",
+      "renderAlways": "Siempre",
+      "renderDefault": "Valor predeterminado del despliegue (Nunca si no se define)",
+      "tablesImage": "Tablas como imágenes",
+      "tablesImageLowConfidence": "Cuando el texto de la tabla no es fiable",
+      "imagesHint": "Las imágenes extraídas con extractDocumentImages pasan a ser archivos de la conversación. El agente no las ve en el mismo turno: solo en un turno posterior, o un delegado al que se las entregue."
+    }
   },
   "outputEditor": {
     "labelPlaceholder": "Etiqueta del enlace...",
@@ -2154,8 +2223,8 @@
     "grantEmptyError": "Añade al menos un agente o elige «Todos los agentes». No se permite una lista vacía.",
     "grantCheckingImpact": "Comprobando los agentes desplegados…",
     "grantLosingAccessTitle": "Agentes desplegados que usan este secreto y perderían el acceso ({{count}})",
-    "grantLosingAccessBody": "Por ahora siguen funcionando — el permiso se comprueba al desplegar un agente, no al usar el secreto — pero su próximo despliegue será rechazado.",
-    "grantAcknowledge": "Entiendo que estos agentes no volverán a desplegarse hasta que se añadan de nuevo o su configuración deje de usar este secreto.",
+    "grantLosingAccessBody": "En el modo enforce (el predeterminado) pierden el acceso — de inmediato en este servidor y en los demás nodos del clúster cuando les llega el cambio — porque el permiso se comprueba cada vez que se usa el secreto, no solo al desplegar un agente: su próximo turno que lo necesite fallará, y también su próximo despliegue. En el modo warn solo se registra.",
+    "grantAcknowledge": "Entiendo que, con la aplicación de permisos en modo «enforce», estos agentes no volverán a desplegarse hasta que se añadan de nuevo o su configuración deje de usar este secreto.",
     "grantSaved": "Acceso actualizado para «{{key}}»",
     "grantImpactFailed": "No se pudo comprobar qué agentes desplegados usan este secreto, así que cualquiera podría perder el acceso.",
     "grantAcknowledgeUnchecked": "Guardar de todos modos sin saber a qué agentes desplegados afecta.",
@@ -2163,7 +2232,14 @@
     "keyExists": "Ya existe un secreto llamado «{{key}}». Añadirlo de nuevo reemplazaría su valor: usa Rotar para cambiar el valor y mantener quién puede usarlo.",
     "keyExistsRotate": "Rotar este secreto en su lugar",
     "rotateKeepsGrantAll": "Todos los agentes mantienen el acceso, como ahora.",
-    "rotateKeepsGrant": "El acceso sigue limitado a: {{agents}}"
+    "rotateKeepsGrant": "El acceso sigue limitado a: {{agents}}",
+    "grantConflict": "Alguien cambió quién puede usar esta clave desde que la abrió, así que no se guardó nada. Ahora está concedida a: {{agents}}.",
+    "grantConflictHostsSaved": "Desde que la abriste, alguien cambió quién puede usar esta clave. La lista de hosts se guardó, pero la concesión no. Ahora está concedida a: {{agents}}.",
+    "grantConflictAllAgents": "todos los agentes",
+    "grantConflictReload": "Empezar de nuevo desde el acceso actual",
+    "grantHostsConflict": "Alguien cambió a dónde se puede enviar esta clave desde que la abrió, así que no se guardó nada. Ahora se puede enviar a: {{hosts}}.",
+    "grantHostsConflictAny": "cualquier host",
+    "grantHostsConflictReload": "Empezar de nuevo desde los hosts actuales"
   },
   "audit": {
     "title": "Registro de auditoría",
@@ -2403,7 +2479,8 @@
     "oneTimeHelpZone": "Se ejecuta una sola vez en este momento y luego finaliza. Se interpreta en la hora de {{zone}} (la zona horaria de abajo).",
     "openKnowledgeBase": "Abrir la base de conocimiento",
     "serverOwnedHint": "La ejecuta el propio {{productName}} (reintentos de alertas, resúmenes y retención). No se puede cambiar, desactivar ni eliminar.",
-    "typeFollowUp": "Seguimiento del agente"
+    "typeFollowUp": "Seguimiento del agente",
+    "maxCostMustBePositive": "Introduzca un importe superior a 0 $ o marque Ilimitado. Un límite de 0 $ se interpreta como ningún límite."
   },
   "promptPreview": {
     "preview": "Vista previa",
@@ -2578,6 +2655,41 @@
       "typeUpload": "Archivos",
       "typeWebHint": "Rastrear un sitio web",
       "typeUploadHint": "Leer los archivos que subas aquí",
+      "typeGoogleDrive": "Google Drive",
+      "typeGoogleDriveHint": "Leer una unidad compartida de Google con una cuenta de servicio",
+      "driveConnection": "Conexión",
+      "driveConnectionHint": "Una conexión vinculada a SERVICE con la clave de la cuenta de servicio (OAUTH2_JWT_BEARER)",
+      "driveId": "ID de la unidad compartida",
+      "driveIdHint": "De la URL de la unidad: drive.google.com/drive/folders/<id>",
+      "driveMaxFilesHint": "Archivos que lee como máximo una ejecución",
+      "driveIncludeSubfolders": "Incluir subcarpetas",
+      "driveScope": {
+        "folders": "Carpetas que leer",
+        "wholeDrive": "Toda la unidad",
+        "remove": "Quitar {{folder}}",
+        "excluded": "Carpetas que omitir",
+        "noneExcluded": "Ninguna",
+        "pathLabel": "Ruta de la carpeta",
+        "include": "Incluir",
+        "exclude": "Excluir",
+        "browse": "Explorar la unidad",
+        "hint": "Una ruta se lee desde la raíz de la unidad, un nombre de carpeta por nivel. Se omite todo el subárbol de una carpeta excluida, incluso dentro de una carpeta que leer. Cambiar después el nombre de una carpeta en Drive no cambia lo que se lee.",
+        "saveToBrowse": "Guarde la fuente para explorar su unidad: la lista de carpetas se lee con la conexión guardada.",
+        "pickerTitle": "Elegir carpetas",
+        "loading": "Cargando carpetas…",
+        "loadFailed": "No se pudieron listar las carpetas: {{error}}",
+        "noSubfolders": "Sin subcarpetas",
+        "more": "Mostrar más carpetas",
+        "expand": "Mostrar las subcarpetas de {{folder}}",
+        "included": "Se lee",
+        "isExcluded": "Omitida"
+      },
+      "driveFormats": "Formatos",
+      "driveFormatsHint": "Separados por comas. Vacío lee todos: {{formats}}",
+      "driveExcludeHint": "Patrones de nombre de archivo que se omiten, separados por comas y sin distinguir mayúsculas — por ejemplo *DRAFT*",
+      "driveAudienceWarning": "Cualquier conversación de un agente que use esta base de conocimiento puede recuperar lo que indexa esta fuente, sea cual sea el uso compartido de cada archivo. Limítela a carpetas destinadas a ese público.",
+      "switchTypeDriveTitle": "¿Convertir esto en una fuente de Google Drive?",
+      "switchTypeDriveConfirm": "Cambiar a Google Drive",
       "cronHintUpload": "Déjalo vacío: los archivos subidos se leen al ejecutar la fuente",
       "maxFiles": "Máx. archivos",
       "maxFilesHint": "Cuántos archivos puede contener esta fuente",
@@ -2658,6 +2770,17 @@
       "chunks": "Fragmentos almacenados",
       "triggerScheduled": "Programada",
       "triggerManual": "Manual",
+      "triggerContinuation": "Continuada",
+      "workTitle": "Cola de trabajo",
+      "workQueued": "{{n}} en cola",
+      "workDeferred": "{{n}} en espera",
+      "workInFlight": "{{n}} en curso",
+      "workDone": "{{n}} hechos",
+      "workFailed": "{{n}} fallidos",
+      "workNextAttempt": "próximo intento {{time}}",
+      "workHint": "Los documentos que encontró el último listado se incrustan en segundo plano. Un límite de tasa solo hace esperar a un documento. Un error cuenta un intento; tras 5, el documento queda fallido hasta que cambie o se reintente.",
+      "workRetryFailed": "Reintentar fallidos",
+      "workRetryFailedError": "No se pudieron volver a poner en cola los documentos fallidos.",
       "failedCount": "{{failed}} fallidos",
       "stopCompleted": "Cubrió toda la fuente",
       "stopPageLimit": "Se detuvo en el límite de páginas: nada se consideró eliminado",
@@ -2665,6 +2788,10 @@
       "stopByteLimit": "Se detuvo en el límite de tamaño: nada se consideró eliminado",
       "stopTimeLimit": "Se detuvo en su presupuesto de tiempo: nada se consideró eliminado",
       "stopCancelled": "Se detuvo antes: cancelada, reemplazada o alcanzó su presupuesto de fragmentos",
+      "throttled": "En espera (límite de frecuencia)",
+      "throttledCount": "{{waiting}} en espera",
+      "stopThrottled": "En pausa por la cuota del proveedor. La limitación solo detiene la incrustación; el resto se retoma después y nada falla por ello. Si el listado estaba completo, se eliminaron los documentos que salieron de la fuente o de su ámbito",
+      "stopThrottledUntil": "En pausa por el límite de tasa del proveedor — acepta solicitudes de nuevo desde {{time}}. La limitación solo detiene la incrustación; el resto se retoma después y nada falla por ello. Si el listado estaba completo, se eliminaron los documentos que salieron de la fuente o de su ámbito",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s"
@@ -3830,6 +3957,7 @@
       "incidentTitle": "Un incidente de la plataforma afectó a varios agentes",
       "incidentBody": "Estos fallos proceden de los proveedores de modelos o de la plataforma, no de la configuración de los agentes, así que no se cuentan en su contra.",
       "empty": "Ningún agente coincide.",
+      "agentsTruncated": "Hay más agentes de los que abarca una vista general: los que superan el límite no se muestran ni se cuentan en los incidentes.",
       "sortAttention": "Lo urgente primero",
       "sortName": "Nombre",
       "sortTraffic": "Tráfico",
@@ -3850,7 +3978,7 @@
       "abandonmentRate": "Abandono",
       "deflectionRate": "Desvío",
       "outcomeCoverage": "Cobertura de resultados",
-      "ratingScore": "Valoración",
+      "ratingScore": "Valoración (límite inferior de confianza)",
       "ratingResponseRate": "Tasa de respuesta a valoraciones",
       "replyThumbsUp": "Respuestas valoradas como útiles",
       "guardrailTripRate": "Activaciones de guardarraíles",
@@ -5158,7 +5286,8 @@
       "warning": "Esto sustituye al propietario actual ({{owner}}). Perderá el control de este recurso.",
       "cascade_one": "Propietario cambiado en {{count}} recurso",
       "cascade_other": "Propietario cambiado en {{count}} recursos",
-      "cascade_many": "Propietario cambiado en {{count}} recursos"
+      "cascade_many": "Propietario cambiado en {{count}} recursos",
+      "reach": "Todo lo que aparece aquí también cambia de propietario, sea quien sea ahora. Su propietario actual pierde el control sobre ello."
     },
     "notifications": {
       "granted": "Acceso concedido a {{name}}",
@@ -6617,6 +6746,37 @@
     "rejected": "Cambio rechazado; no se aplicó nada",
     "approveBlockedDirty": "Guarda primero tus cambios de la cuota o recarga la página para descartarlos: guardarlos después de una aprobación sobrescribiría la cuota aprobada."
   },
+  "discordChannel": {
+    "setupTitle": "Configuración de Discord",
+    "applicationId": "ID de la aplicación",
+    "applicationIdHint": "Obligatorio. Developer Portal → General Information → Application ID.",
+    "publicKey": "Clave pública",
+    "publicKeyHint": "Obligatoria. Developer Portal → General Information → Public Key (64 caracteres hexadecimales). Es pública; {{productName}} verifica cada solicitud con ella.",
+    "connection": "Conexión",
+    "connectionHint": "Obligatoria. Una conexión estática SERVICE que envía 'Authorization: Bot ${vault:…}' con el token del bot y puede llegar a https://discord.com. Al guardar, {{productName}} pregunta a Discord a qué aplicación pertenece el token.",
+    "allowedGuildIds": "ID de servidores permitidos",
+    "allowedGuildIdsHint": "Obligatorio, separados por comas. Se rechazan los comandos de cualquier otro servidor.",
+    "channelId": "ID del canal de texto",
+    "channelIdHint": "Obligatorio. El canal de texto en el que responde esta integración; responde en los hilos que abre allí.",
+    "commandName": "Comando de barra",
+    "commandNameHint": "Opcional, en minúsculas, de 1 a 32 caracteres. Predeterminado: eddi.",
+    "hitlApproverUserIds": "ID de usuarios aprobadores",
+    "hitlApproverUserIdsHint": "Opcional, ID de usuarios de Discord separados por comas. Solo estos usuarios de Discord pueden aprobar o rechazar un turno en pausa desde la tarjeta de aprobación; déjelo vacío para tarjetas sin botones.",
+    "hitlApproverUserIdsInvalid": "Cada entrada debe ser un ID de usuario de Discord: de 17 a 20 dígitos, separados por comas.",
+    "interactionsUrl": "URL del endpoint de interacciones",
+    "interactionsUrlHint": "Pégala en Developer Portal → General Information → Interactions Endpoint URL. Una URL por aplicación; Discord la comprueba con un PING firmado. Si {{productName}} se ejecuta bajo un prefijo de ruta (quarkus.http.root-path, p. ej. /eddi) sin un proxy que lo elimine, añade el prefijo justo después del host.",
+    "eventsUrl": "URL de eventos webhook (opcional)",
+    "eventsUrlHint": "Developer Portal → Webhooks. Suscríbete a Application Authorized para recibir un aviso cuando el bot se añada a un servidor fuera de la lista permitida. Obligatoria si el borrado automático está activado (eddi.discord.erase-on-deauthorize): suscríbete entonces también a Application Deauthorized. Si {{productName}} se ejecuta bajo un prefijo de ruta (quarkus.http.root-path, p. ej. /eddi) sin un proxy que lo elimine, añade el prefijo justo después del host.",
+    "install": "Instalar el bot",
+    "installLink": "Abrir el enlace de instalación",
+    "installHint": "Instala la aplicación en un servidor con los scopes bot y applications.commands y los permisos de hilo que necesita. Desactiva User Install en el Developer Portal: se rechazan los comandos instalados por usuarios.",
+    "registerHint": "Registra el comando de barra en cada servidor permitido después de guardar, y de nuevo cuando cambien el nombre del comando o la lista de servidores.",
+    "registerStale": "Esta página muestra la versión {{version}}; el registro usaría la versión actual {{current}}. Abra la versión actual para registrar.",
+    "openCurrent": "Abrir la versión {{current}}",
+    "register": "Registrar comando de barra",
+    "registered": "Comando de barra registrado",
+    "registerPartial": "El registro falló en {{failed}} de {{total}} servidores"
+  },
   "emailLog": {
     "title": "Registro de correo",
     "description": "Cada correo que esta integración recibió o envió dentro del periodo de retención del registro (30 días, salvo que el despliegue lo haya cambiado), y por qué no se atendió un correo. El registro de correo no guarda asuntos ni cuerpos.",
@@ -6703,5 +6863,61 @@
     "maxPerDomain": "Como máximo por dominio remitente y día",
     "reviewers": "Revisores",
     "reviewersHint": "Además de los editores de esta integración: role:eddi-approver, role:eddi-editor o role:eddi-admin, o IDs de usuarios que tengan uno de esos roles. Vacío: eddi-approver. Ejecutar y permitir siempre requiere permiso de edición."
+  },
+  "ownerReport": {
+    "title": "Informe de salud del agente",
+    "loading": "Cargando el informe…",
+    "noToken": {
+      "title": "Este enlace está incompleto",
+      "text": "Abre el enlace completo que recibiste: termina con un código largo después de un signo #."
+    },
+    "notFound": {
+      "title": "Este informe no está disponible",
+      "text": "El enlace ha caducado o se ha revocado. Pide uno nuevo a la persona que te lo envió."
+    },
+    "busy": {
+      "title": "El informe está ocupado",
+      "text": "Demasiadas solicitudes en este momento. Vuelve a intentarlo en un minuto."
+    },
+    "error": {
+      "title": "No se pudo cargar el informe",
+      "text": "Algo salió mal en el servidor. Vuelve a intentarlo más tarde."
+    },
+    "retry": "Reintentar",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Datos hasta el {{date}}",
+    "reasons": "Por qué este estado",
+    "checks": "Comprobaciones",
+    "expires": "Este enlace funciona hasta el {{date}}.",
+    "column": {
+      "measure": "Indicador",
+      "value": "Valor",
+      "band": "Valoración"
+    },
+    "status": {
+      "healthy": "Saludable",
+      "watch": "En observación",
+      "needsAttention": "Requiere atención",
+      "notEnoughData": "Datos insuficientes"
+    },
+    "band": {
+      "green": "Bueno",
+      "amber": "En observación",
+      "red": "Malo",
+      "grey": "Datos insuficientes"
+    },
+    "section": {
+      "reliability": "Fiabilidad",
+      "effectiveness": "Eficacia",
+      "quality": "Calidad",
+      "efficiency": "Eficiencia",
+      "adoption": "Adopción",
+      "business": "Negocio"
+    },
+    "check": {
+      "pass": "Superado",
+      "fail": "Fallido",
+      "unknown": "Aún no ejecutado"
+    }
   }
 }

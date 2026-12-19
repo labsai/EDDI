@@ -6,7 +6,9 @@ package ai.labs.eddi.integrations.slack;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.api.IGroupConversationService;
@@ -35,11 +37,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -72,10 +76,12 @@ class SlackThreadParticipationTest {
     private static final String BOT = "UBOT";
     private static final String SECRET = "secret-a";
     private static final String AGENT = "agent-A";
+    private static final String GROUP = "group-G";
     private static final AtomicInteger IDS = new AtomicInteger();
 
     private ChannelTargetRouter router;
     private IConversationService conversationService;
+    private IGroupConversationService groupService;
     private IUserConversationStore userConversationStore;
     private SlackWebApiClient slackApi;
     private SimpleMeterRegistry meters;
@@ -88,6 +94,7 @@ class SlackThreadParticipationTest {
     void setUp() throws Exception {
         router = mock(ChannelTargetRouter.class);
         conversationService = mock(IConversationService.class);
+        groupService = mock(IGroupConversationService.class);
         userConversationStore = mock(IUserConversationStore.class);
         slackApi = mock(SlackWebApiClient.class);
         meters = new SimpleMeterRegistry();
@@ -95,7 +102,7 @@ class SlackThreadParticipationTest {
         doAnswer(inv -> caches.computeIfAbsent(inv.getArgument(0), k -> new FakeCache<>()))
                 .when(cacheFactory).getCache(anyString(), any(Duration.class));
         handler = new SlackEventHandler(router, mock(ObserveGate.class), mock(ToolCostTracker.class), slackApi,
-                conversationService, mock(IGroupConversationService.class), userConversationStore, cacheFactory,
+                conversationService, groupService, userConversationStore, cacheFactory,
                 new SlackConfig(5, SlackConfig.DEFAULT_GROUP_COMPLETION_TIMEOUT_SECONDS, 1,
                         SlackConfig.DEFAULT_API_RETRY_BASE_MS),
                 new InMemorySlackApprovalRecordStore(), mock(IUserMemoryStore.class), meters);
@@ -113,6 +120,204 @@ class SlackThreadParticipationTest {
         integration.setPlatformConfig(new HashMap<>(Map.of("signingSecret", SECRET, "botToken", "xoxb-a")));
         integration.setTargets(List.of(target()));
         when(router.integrationFor("slack", CHANNEL)).thenReturn(integration);
+    }
+
+    // ─── A thread locked to a group ───
+
+    @Test
+    @DisplayName("an unmentioned reply in a thread a group discussion started in continues that discussion, it starts no new one")
+    void unmentionedReplyInAGroupThread_continuesTheDiscussion() throws Exception {
+        var discussion = new GroupConversation();
+        discussion.setId("gc-1");
+        when(groupService.startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any())).thenReturn(discussion);
+        when(router.resolveTarget(eq("slack"), eq(CHANNEL), anyString()))
+                .thenReturn(new ResolvedTarget(groupTarget(), "plan the launch", integration, null, null));
+        var mention = mentionEvent("300.1", "300.1", "<@UBOT> plan the launch");
+        mention.remove("thread_ts");
+
+        handler.handleEventAsync(id(), mention, BOT, origin());
+        verify(groupService, timeout(2000)).startAndDiscussAsync(eq(GROUP), eq("plan the launch"), anyString(), any());
+        // The mapping is stored after the start call returns: wait for it, or the reply
+        // can overtake it.
+        waitFor(() -> "gc-1".equals(caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .get(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "300.1"))));
+
+        when(router.resolveThreadTarget("slack", CHANNEL, "300.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
+        handler.handleEventAsync(id(), threadReply("300.1", "300.5", "and the budget?"), BOT, origin());
+
+        verify(groupService, timeout(2000)).continueDiscussion(eq("gc-1"), eq("and the budget?"), any());
+        verify(groupService, after(300).times(1)).startAndDiscussAsync(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a continued discussion keeps its event's concurrency slot until it finishes: another event is refused meanwhile")
+    void continuationStaysInsideTheEventBound() throws Exception {
+        var cacheFactory = mock(ICacheFactory.class);
+        doAnswer(inv -> caches.computeIfAbsent(inv.getArgument(0), k -> new FakeCache<>()))
+                .when(cacheFactory).getCache(anyString(), any(Duration.class));
+        // One running event, no queue.
+        handler = new SlackEventHandler(router, mock(ObserveGate.class), mock(ToolCostTracker.class), slackApi,
+                conversationService, groupService, userConversationStore, cacheFactory,
+                new SlackConfig(5, SlackConfig.DEFAULT_GROUP_COMPLETION_TIMEOUT_SECONDS, 1, SlackConfig.DEFAULT_API_RETRY_BASE_MS, 1, 0),
+                new InMemorySlackApprovalRecordStore(), mock(IUserMemoryStore.class), meters);
+        var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(groupService.continueDiscussion(eq("gc-9"), anyString(), any())).thenAnswer(inv -> {
+            running.countDown();
+            release.await(10, TimeUnit.SECONDS);
+            return null;
+        });
+        // The discussion's mapping is seeded directly: starting it through a mention
+        // would leave that event's worker holding the only slot for an unknown time.
+        caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .put(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "900.1"), "gc-9");
+        when(router.resolveThreadTarget("slack", CHANNEL, "900.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
+        try {
+            assertEquals(SlackEventHandler.Admission.ACCEPTED,
+                    handler.handleEventAsync(id(), threadReply("900.1", "900.5", "and the budget?"), BOT, origin()));
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+
+            assertEquals(SlackEventHandler.Admission.OVERLOADED,
+                    handler.handleEventAsync(id(), threadReply("900.1", "900.6", "and the timeline?"), BOT, origin()));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @DisplayName("a group thread whose discussion cannot take a follow-up now gets a notice, not a new discussion")
+    void unmentionedReplyWhileTheDiscussionRuns_getsANotice() throws Exception {
+        var discussion = new GroupConversation();
+        discussion.setId("gc-2");
+        when(groupService.startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any())).thenReturn(discussion);
+        when(groupService.continueDiscussion(eq("gc-2"), anyString(), any()))
+                .thenThrow(new IGroupConversationService.GroupDiscussionException("Cannot continue: not COMPLETED"));
+        when(router.resolveTarget(eq("slack"), eq(CHANNEL), anyString()))
+                .thenReturn(new ResolvedTarget(groupTarget(), "plan the launch", integration, null, null));
+        var mention = mentionEvent("400.1", "400.1", "<@UBOT> plan the launch");
+        mention.remove("thread_ts");
+        handler.handleEventAsync(id(), mention, BOT, origin());
+        verify(groupService, timeout(2000)).startAndDiscussAsync(any(), any(), any(), any());
+        waitFor(() -> "gc-2".equals(caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .get(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "400.1"))));
+
+        when(router.resolveThreadTarget("slack", CHANNEL, "400.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
+        handler.handleEventAsync(id(), threadReply("400.1", "400.5", "status?"), BOT, origin());
+
+        verify(slackApi, timeout(2000)).postMessage(anyString(), eq(CHANNEL), eq("400.1"), eq(SlackEventHandler.DISCUSSION_NOT_CONTINUABLE_TEXT));
+        verify(groupService, after(300).times(1)).startAndDiscussAsync(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a reply signed for another integration cannot continue a discussion the previous integration of the channel started")
+    void replacedIntegration_cannotContinueThePreviousDiscussion() throws Exception {
+        var first = new GroupConversation();
+        first.setId("gc-old");
+        var second = new GroupConversation();
+        second.setId("gc-new");
+        when(groupService.startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any())).thenReturn(first, second);
+        when(router.resolveTarget(eq("slack"), eq(CHANNEL), anyString()))
+                .thenReturn(new ResolvedTarget(groupTarget(), "plan the launch", integration, null, null));
+        var mention = mentionEvent("600.1", "600.1", "<@UBOT> plan the launch");
+        mention.remove("thread_ts");
+        handler.handleEventAsync(id(), mention, BOT, origin());
+        verify(groupService, timeout(2000)).startAndDiscussAsync(any(), any(), any(), any());
+        waitFor(() -> "gc-old".equals(caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .get(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "600.1"))));
+
+        var replacement = new ChannelIntegrationConfiguration();
+        replacement.setName("int-b");
+        replacement.setChannelType("slack");
+        replacement.setPlatformConfig(new HashMap<>(Map.of("signingSecret", SECRET, "botToken", "xoxb-b")));
+        replacement.setTargets(List.of(groupTarget()));
+        when(router.integrationFor("slack", CHANNEL)).thenReturn(replacement);
+        when(router.resolveThreadTarget("slack", CHANNEL, "600.1")).thenReturn(new ResolvedTarget(groupTarget(), null, replacement, null, null));
+        handler.handleEventAsync(id(), threadReply("600.1", "600.5", "and the budget?"), BOT, origin());
+
+        verify(groupService, timeout(2000).times(2)).startAndDiscussAsync(any(), any(), any(), any());
+        verify(groupService, never()).continueDiscussion(eq("gc-old"), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a continuation that finds its discussion deleted removes only its own mapping, not a newer discussion's")
+    void deletedDiscussionDoesNotRemoveASuccessorsMapping() throws Exception {
+        var discussion = new GroupConversation();
+        discussion.setId("gc-old");
+        when(groupService.startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any())).thenReturn(discussion);
+        when(router.resolveTarget(eq("slack"), eq(CHANNEL), anyString()))
+                .thenReturn(new ResolvedTarget(groupTarget(), "plan the launch", integration, null, null));
+        var mention = mentionEvent("700.1", "700.1", "<@UBOT> plan the launch");
+        mention.remove("thread_ts");
+        handler.handleEventAsync(id(), mention, BOT, origin());
+        verify(groupService, timeout(2000)).startAndDiscussAsync(any(), any(), any(), any());
+
+        var cache = caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE);
+        var key = SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "700.1");
+        waitFor(() -> "gc-old".equals(cache.get(key)));
+        doAnswer(inv -> {
+            // A mention started a successor while this continuation was queued.
+            cache.put(key, "gc-successor");
+            throw new IResourceStore.ResourceNotFoundException("deleted");
+        }).when(groupService).continueDiscussion(eq("gc-old"), anyString(), any());
+        when(router.resolveThreadTarget("slack", CHANNEL, "700.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
+
+        handler.handleEventAsync(id(), threadReply("700.1", "700.5", "status?"), BOT, origin());
+
+        verify(slackApi, timeout(2000)).postMessage(anyString(), eq(CHANNEL), eq("700.1"), eq(SlackEventHandler.DISCUSSION_NOT_CONTINUABLE_TEXT));
+        assertEquals("gc-successor", cache.get(key));
+    }
+
+    @Test
+    @DisplayName("a continuation whose mapping was replaced by a mention meanwhile continues the current discussion, not its predecessor")
+    void supersededMapping_continuesTheCurrentDiscussion() throws Exception {
+        var cache = caches.computeIfAbsent(SlackEventHandler.THREAD_DISCUSSIONS_CACHE, k -> new FakeCache<>());
+        var key = SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "950.1");
+        cache.put(key, "gc-old");
+        cache.afterNextGet = () -> cache.put(key, "gc-successor");
+        when(router.resolveThreadTarget("slack", CHANNEL, "950.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
+
+        handler.handleEventAsync(id(), threadReply("950.1", "950.5", "status?"), BOT, origin());
+
+        verify(groupService, timeout(2000)).continueDiscussion(eq("gc-successor"), eq("status?"), any());
+        verify(groupService, never()).continueDiscussion(eq("gc-old"), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a threaded direct message that mentions the bot starts a new discussion; one that does not continues the remembered one")
+    void directMessageMention_startsANewDiscussion() throws Exception {
+        var started = new GroupConversation();
+        started.setId("gc-dm-new");
+        when(groupService.startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any())).thenReturn(started);
+        var cache = caches.computeIfAbsent(SlackEventHandler.THREAD_DISCUSSIONS_CACHE, k -> new FakeCache<>());
+        cache.put(SlackEventHandler.threadDiscussionKey("int-a", GROUP, "D0DM", "500.1"), "gc-dm-old");
+        when(router.resolveThreadTarget("slack", "D0DM", "500.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
+        var dmOrigin = new SlackEventHandler.EventOrigin("T1", "int-a", SECRET);
+
+        var mention = dmReply("500.1", "500.5", "<@UBOT> start over");
+        handler.handleEventAsync(id(), mention, BOT, dmOrigin);
+        verify(groupService, timeout(2000)).startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any());
+        verify(groupService, never()).continueDiscussion(anyString(), anyString(), any());
+        var dmKey = SlackEventHandler.threadDiscussionKey("int-a", GROUP, "D0DM", "500.1");
+        waitFor(() -> "gc-dm-new".equals(cache.get(dmKey)));
+
+        cache.put(SlackEventHandler.threadDiscussionKey("int-a", GROUP, "D0DM", "500.1"), "gc-dm-old");
+        handler.handleEventAsync(id(), dmReply("500.1", "500.6", "and the budget?"), BOT, dmOrigin);
+        verify(groupService, timeout(2000)).continueDiscussion(eq("gc-dm-old"), eq("and the budget?"), any());
+    }
+
+    private static Map<String, Object> dmReply(String threadTs, String ts, String text) {
+        var event = threadReply(threadTs, ts, text);
+        event.put("channel", "D0DM");
+        event.put("channel_type", "im");
+        return event;
+    }
+
+    private static ChannelTarget groupTarget() {
+        var target = new ChannelTarget();
+        target.setName("panel");
+        target.setType(ChannelTarget.TargetType.GROUP);
+        target.setTargetId(GROUP);
+        return target;
     }
 
     // ─── An unmentioned thread reply ───
@@ -630,6 +835,22 @@ class SlackThreadParticipationTest {
 
     private static final class FakeCache<K, V> extends ConcurrentHashMap<K, V> implements ICache<K, V> {
         private static final long serialVersionUID = 1L;
+
+        /**
+         * Runs once, right after the next {@code get}: a write that lands in between.
+         */
+        volatile Runnable afterNextGet;
+
+        @Override
+        public V get(Object key) {
+            V value = super.get(key);
+            Runnable hook = afterNextGet;
+            if (hook != null) {
+                afterNextGet = null;
+                hook.run();
+            }
+            return value;
+        }
 
         @Override
         public String getCacheName() {

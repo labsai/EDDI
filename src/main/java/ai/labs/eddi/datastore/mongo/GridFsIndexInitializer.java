@@ -49,7 +49,9 @@ public class GridFsIndexInitializer {
             GridFsAttachmentStore store = attachmentStore.get();
             store.ensureIndexes();
             store.ensureLineageIndexes();
+            store.ensureLibraryIndexes();
             store.ensureReservationIndexes();
+            store.ensureBlobIndexes();
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not prepare the attachment indexes; attachment lookups fall back to a scan: %s", sanitize(e.getMessage()));
         }

@@ -28,8 +28,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -78,6 +81,146 @@ class ChannelConnectionCredentialsTest {
     }
 
     @Nested
+    @DisplayName("Application proof at intake")
+    class IntakeProof {
+
+        private int proofRuns;
+        private List<String> proofResult = List.of();
+        private ChannelConnectionCredentials withProof;
+
+        @BeforeEach
+        void withProof() {
+            proofRuns = 0;
+            ChannelApplicationProof proof = new ChannelApplicationProof() {
+                @Override
+                public String channelType() {
+                    return "fakechat";
+                }
+
+                @Override
+                public List<String> prove(Map<String, String> platformConfig, Function<URI, ResolvedCredential> credential) {
+                    proofRuns++;
+                    return proofResult;
+                }
+            };
+            Instance<ChannelApplicationProof> proofs = mock(Instance.class);
+            when(proofs.iterator()).thenAnswer(call -> List.of(proof).iterator());
+            var registry = new ChannelTypeRegistry(List.of(new FakeChatChannelType()), meters);
+            withProof = new ChannelConnectionCredentials(instance, registry, connectionStore, accessGuard, proofs);
+        }
+
+        private ChannelIntegrationConfiguration binding() {
+            var config = new ChannelIntegrationConfiguration();
+            config.setName("imported");
+            config.setPlatformConfig(Map.of("connection", "bot", "appId", "app-1", "channelId", "C1"));
+            return config;
+        }
+
+        private ChannelConnectionCredentials restarted() {
+            Instance<ChannelApplicationProof> proofs = mock(Instance.class);
+            ChannelApplicationProof proof = new ChannelApplicationProof() {
+                @Override
+                public String channelType() {
+                    return "fakechat";
+                }
+
+                @Override
+                public List<String> prove(Map<String, String> platformConfig, Function<URI, ResolvedCredential> credential) {
+                    proofRuns++;
+                    awaitGate();
+                    return proofResult;
+                }
+            };
+            when(proofs.iterator()).thenAnswer(call -> List.of(proof).iterator());
+            return new ChannelConnectionCredentials(instance, new ChannelTypeRegistry(List.of(new FakeChatChannelType()), meters),
+                    connectionStore, accessGuard, proofs);
+        }
+
+        private volatile CountDownLatch gate;
+
+        private void awaitGate() {
+            var latch = gate;
+            if (latch != null) {
+                try {
+                    latch.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        private void awaitProven(ChannelConnectionCredentials subject, ChannelIntegrationConfiguration binding) throws Exception {
+            for (int i = 0; i < 200 && !subject.applicationProven(fake, binding); i++) {
+                Thread.sleep(10);
+            }
+        }
+
+        @Test
+        @DisplayName("a saved binding is accepted after a restart with no live call at all")
+        void savedBindingSurvivesARestart() {
+            assertEquals(List.of(), withProof.validateForSave(fake, binding().getPlatformConfig()));
+            var stored = binding();
+            stored.setKeyProof(withProof.proofOfSave(fake, stored.getPlatformConfig()).orElseThrow());
+            int runsBefore = proofRuns;
+
+            var afterRestart = restarted();
+            assertTrue(afterRestart.applicationProven(fake, stored));
+            assertEquals(runsBefore, proofRuns, "the stored proof needs no call to the remote API");
+        }
+
+        @Test
+        @DisplayName("a stored proof stops counting when the proven configuration changes (a key change, say)")
+        void aChangedKeyInvalidatesTheStoredProof() {
+            assertEquals(List.of(), withProof.validateForSave(fake, binding().getPlatformConfig()));
+            var stored = binding();
+            stored.setKeyProof(withProof.proofOfSave(fake, stored.getPlatformConfig()).orElseThrow());
+            var changed = binding();
+            changed.setPlatformConfig(Map.of("connection", "bot", "appId", "app-1", "channelId", "C1", "publicKey", "other"));
+            changed.setKeyProof(stored.getKeyProof());
+            proofResult = List.of("not the application's key");
+            assertFalse(restarted().applicationProven(fake, changed));
+        }
+
+        @Test
+        @DisplayName("an unproven binding is refused at once, without waiting for the proof, and answers once the background proof passes")
+        void backgroundProofAcceptsLater() throws Exception {
+            gate = new CountDownLatch(1);
+            var subject = restarted();
+            var imported = binding();
+            assertFalse(subject.applicationProven(fake, imported), "refused while the proof is still blocked");
+            assertFalse(subject.applicationProven(fake, imported));
+            gate.countDown();
+            awaitProven(subject, imported);
+            assertTrue(subject.applicationProven(fake, imported));
+            assertEquals(1, proofRuns, "deduplicated: one proof for the binding");
+        }
+
+        @Test
+        @DisplayName("a failed background proof is remembered briefly and the binding stays refused")
+        void backgroundProofFailureStaysRefused() throws Exception {
+            proofResult = List.of("not the application's key");
+            var subject = restarted();
+            var imported = binding();
+            assertFalse(subject.applicationProven(fake, imported));
+            for (int i = 0; i < 200 && proofRuns == 0; i++) {
+                Thread.sleep(10);
+            }
+            Thread.sleep(50);
+            assertFalse(subject.applicationProven(fake, imported));
+            assertFalse(subject.applicationProven(fake, imported));
+            assertEquals(1, proofRuns);
+        }
+
+        @Test
+        @DisplayName("unavailable connections refuse (fail closed); a type without a proof is not gated")
+        void failsClosed() {
+            when(instance.isResolvable()).thenReturn(false);
+            assertFalse(withProof.applicationProven(fake, binding()));
+            assertTrue(credentials.applicationProven(fake, binding()), "no proof is registered for the type");
+        }
+    }
+
+    @Nested
     @DisplayName("Save time")
     class SaveTime {
 
@@ -98,6 +241,23 @@ class ChannelConnectionCredentialsTest {
             assertTrue(errors.get(0).contains("no usable connection 'bot'"), errors.get(0));
             verify(resolver, never()).requireServiceTarget(any(), any(), any());
             assertEquals(1, rejected("fakechat", "connection_not_usable"));
+        }
+
+        /**
+         * o30-1: email is not connection-backed, so validateForSave skipped it, yet its
+         * mailbox login is the named connection's.
+         */
+        @Test
+        @DisplayName("requireUsableConnection: the USE check alone, for a type that is not connection-backed (email)")
+        void useCheckForEmail() {
+            assertEquals(List.of(), credentials.requireUsableConnection(Map.of("connection", "mailbox")));
+            verify(accessGuard).requireUseAccess(CONNECTION_ID, "connection");
+
+            doThrow(new ForbiddenException("no")).when(accessGuard).requireUseAccess(CONNECTION_ID, "connection");
+            var errors = credentials.requireUsableConnection(Map.of("connection", "${connection:mailbox}"));
+            assertEquals(1, errors.size());
+            assertTrue(errors.getFirst().contains("no usable connection 'mailbox'"), errors.getFirst());
+            assertEquals(List.of(), credentials.requireUsableConnection(Map.of("host", "imap.contoso.com")), "nothing named, nothing to check");
         }
 
         @Test

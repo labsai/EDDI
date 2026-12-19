@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.hitl.audit.HitlApprovalAudit;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.SuspendedGate;
 import ai.labs.eddi.engine.hitl.review.HitlDecisionRecords;
 import ai.labs.eddi.engine.hitl.review.HitlDecisionValidator;
 import ai.labs.eddi.engine.events.HitlResumeCompletedEvent;
@@ -2813,6 +2814,13 @@ class ConversationHitlService {
         if (effectivePolicy == HitlTimeoutPolicy.AUTO_APPROVE && hasMandatoryCall(pendingBatch)) {
             effectivePolicy = HitlTimeoutPolicy.WAIT_INDEFINITELY;
         }
+        // The same for a call the gate held because its category is suspended (its
+        // gate reason says so): it waits for a person. Decided here, on the call,
+        // because a call takes its policy from the most specific rule that matches
+        // it, which need not be the suspension's own WAIT_INDEFINITELY rule.
+        if (effectivePolicy == HitlTimeoutPolicy.AUTO_APPROVE && hasSuspendedCall(pendingBatch)) {
+            effectivePolicy = HitlTimeoutPolicy.WAIT_INDEFINITELY;
+        }
         memory.setHitlTimeoutPolicy(effectivePolicy);
         memory.setHitlApprovalTimeout(effectiveTimeout);
     }
@@ -2824,6 +2832,22 @@ class ConversationHitlService {
         }
         for (PendingToolCallBatch.PendingToolCall call : batch.getCalls()) {
             if (call != null && call.isMandatory()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the batch holds a call that was gated because its category is
+     * suspended ({@code SuspendedGate}), as its gate reason records.
+     */
+    static boolean hasSuspendedCall(PendingToolCallBatch batch) {
+        if (batch == null || batch.getCalls() == null) {
+            return false;
+        }
+        for (PendingToolCallBatch.PendingToolCall call : batch.getCalls()) {
+            if (call != null && call.getGateReason() != null && call.getGateReason().startsWith(SuspendedGate.REASON_PREFIX)) {
                 return true;
             }
         }

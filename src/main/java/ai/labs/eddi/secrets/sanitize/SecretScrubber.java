@@ -79,6 +79,50 @@ public class SecretScrubber {
     private static final Pattern KEY_LIKE_PATTERN = Pattern.compile("[a-zA-Z0-9_.+/~$\\-]{14,1022}");
 
     /**
+     * A dotted path into the template data model ({@code properties.trackingObj},
+     * {@code memory.current.output}, {@code userInfo.userId}): a root the
+     * templating engine provides, then identifier segments only. It names where a
+     * value lives, never the value, so the entropy heuristic does not judge it —
+     * {@code properties.trackingObj} scores 3.88 bits/char, and a behavior rule's
+     * {@code valuePath} or an LLM task's {@code pathToTargetArray} was exported as
+     * {@code ${vault:REDACTED}}, breaking the imported agent. A segment may not
+     * hold {@code -}, {@code +}, {@code /} or {@code ~}, so a key pasted behind a
+     * root is not an identifier path and is still judged. The name rules and the
+     * credential shape rules are unaffected.
+     */
+    private static final Pattern TEMPLATE_DATA_PATH = Pattern
+            .compile("(?:properties|memory|context|userInfo|conversationInfo|snippets|vars)(?:\\.[A-Za-z_][A-Za-z0-9_]{0,127}+){1,32}+");
+
+    /**
+     * A JSON member name made of word characters with no digit
+     * ({@code "conversationId":}) in a body template. Removed before the remainder
+     * of a vault-referencing value is judged token by token — see
+     * {@link #containsSecretMaterial(String)}: a member name is a name, and
+     * ordinary ones ({@code conversationId} 3.52, {@code userDisplayName} 3.51) sit
+     * over the entropy threshold. Only at a member position (the start of the text,
+     * or right after an opening brace or a comma), so quoted text in prose followed
+     * by a colon is not taken for a name. A member name holding a digit stays and
+     * is judged, so a random token used as a key is not hidden.
+     */
+    private static final Pattern JSON_MEMBER_NAME = Pattern.compile("(?:^|[{,])\\s*+\"([A-Za-z_\\-]{1,256}+)\"\\s*+:");
+
+    /**
+     * A member name scoring over this is random, not a name: ordinary camelCase
+     * names sit near 3.5 ({@code conversationId} 3.52), 20 distinct random letters
+     * at 4.3. Such a key is left in the text and judged like any token.
+     */
+    private static final double MEMBER_NAME_ENTROPY_CEILING = 4.0;
+
+    /**
+     * A relative URL path made of plain segments
+     * ({@code /administration/agents/setup}): judged segment by segment by
+     * {@link #isSecretLikeToken(String)}. No empty segment and no {@code +} or
+     * {@code =}, so a base64 key that happens to start with {@code /} is still
+     * judged whole.
+     */
+    private static final Pattern RELATIVE_URL_PATH = Pattern.compile("(?:/[A-Za-z0-9_.~\\-]{1,256}+){1,64}+/?+");
+
+    /**
      * A value that is exactly one {@code ${connection:…}} reference — the only
      * shape of connection reference any outbound path accepts, and therefore the
      * only one worth keeping legible. See {@link #scrubTextValue}.
@@ -114,7 +158,8 @@ public class SecretScrubber {
     /**
      * Fields whose value is a schema-fixed identifier — a discriminator, a name, or
      * a memory path — and therefore never a credential. Exempt from the entropy
-     * heuristic; see {@link #isStructuralFieldName(String)} for why.
+     * heuristic; see {@link #isStructuralFieldName(String, String, boolean)} for
+     * why.
      */
     private static final Set<String> STRUCTURAL_FIELD_NAMES = Set.of("type", "subtype", "name", "action", "actions", "expressions",
             "fromobjectpath", "toobjectpath", "behaviorrulename", "scope", "uri", "occurrence",
@@ -126,6 +171,35 @@ public class SecretScrubber {
             // titleGeneration.llmModel on an agent: "claude-haiku-4-5-20251001" scores over
             // it too.
             "llmmodel");
+
+    /**
+     * A connection's {@code authType} enum ("OAUTH2_AUTHORIZATION_CODE") scores
+     * over the entropy threshold as well. Exempt only as a member of the document
+     * itself, never in strict mode — see
+     * {@link #isStructuralFieldName(String, String, boolean)}. An {@code id} is
+     * exempt only conditionally — see {@link #WORD_IDENTIFIER}.
+     */
+    private static final String AUTH_TYPE_FIELD = "authtype";
+
+    /**
+     * A value made of letters joined by {@code _}, {@code -} or {@code .}, with no
+     * digit ({@code googleWorkspaceAssistant}). An {@code id} field holding one is
+     * an identifier and skips the entropy check; an {@code id} holding anything
+     * else — a random token in a {@code queryParams} map, say — is judged as
+     * before, which is why {@code id} is not a structural name outright.
+     */
+    private static final Pattern WORD_IDENTIFIER = Pattern.compile("[A-Za-z]++(?:[_.\\-][A-Za-z]++){0,64}+");
+
+    /**
+     * A path segment of four characters or more that mixes letters and digits. One
+     * in a relative path ({@link #RELATIVE_URL_PATH}) means the path is judged
+     * whole, as a single token, rather than segment by segment: segments under
+     * {@link #MIN_ENTROPY_LENGTH} are never judged on their own, so
+     * {@code /webhook/Xk9pQ2mL7zR4t}, {@code /aB3dE5g/H7jK9mN/pQ1rS3t} or a base64
+     * key with slashes would escape. A version segment ({@code v1}, {@code v12}) is
+     * too short to count.
+     */
+    private static final Pattern RANDOM_LOOKING_SEGMENT = Pattern.compile("(?=[^\\d]{0,256}+\\d)(?=[^A-Za-z]{0,256}+[A-Za-z])[^/]{4,256}+");
 
     /** Known secret field names (case-insensitive matching) */
     private static final Set<String> SECRET_FIELD_NAMES = Set.of("apikey", "api_key", "apitoken", "api_token", "password", "passwd", "secret",
@@ -257,9 +331,33 @@ public class SecretScrubber {
 
     private final ObjectMapper objectMapper;
 
+    /**
+     * Whether the export-only formatting exemptions are off: the template-path,
+     * JSON-member-name, relative-path, word-identifier-id and {@code authType}
+     * exemptions exist so an exported config round-trips, and they admit values a
+     * detector would otherwise hold back. A strict scrubber judges every value as
+     * the entropy heuristic alone does. It backs {@link #containsCredential}, whose
+     * callers (the legacy-properties migration, the change-note policy) keep a
+     * value out of storage and must not inherit an export convenience.
+     */
+    private final boolean strict;
+
+    /**
+     * The strict twin that answers {@link #containsCredential}; this one if strict.
+     */
+    private final SecretScrubber strictView;
+
     @Inject
     public SecretScrubber(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
+        this.strict = false;
+        this.strictView = new SecretScrubber(objectMapper, true);
+    }
+
+    private SecretScrubber(ObjectMapper objectMapper, boolean strict) {
+        this.objectMapper = objectMapper;
+        this.strict = strict;
+        this.strictView = this;
     }
 
     /**
@@ -300,7 +398,8 @@ public class SecretScrubber {
     /**
      * Whether scrubbing {@code json} would redact anything — that is, whether it
      * holds a value this class treats as a credential, judged by exactly the rules
-     * {@link #scrubJson(String)} applies. Nothing is changed.
+     * {@link #scrubJson(String)} applies, except the export-only formatting
+     * exemptions (see {@link #strict}), which it never takes. Nothing is changed.
      *
      * <p>
      * For callers that must keep a credential out of somewhere rather than mask it
@@ -312,6 +411,10 @@ public class SecretScrubber {
     public boolean containsCredential(String json) {
         if (json == null || json.isBlank()) {
             return false;
+        }
+        if (!strict) {
+            // Not the export view: see #strict.
+            return strictView.containsCredential(json);
         }
         try {
             JsonNode original = objectMapper.readTree(json);
@@ -453,7 +556,7 @@ public class SecretScrubber {
                 return structured;
             }
         }
-        String decided = scrubSingleValue(fieldName, parentFieldName, textValue);
+        String decided = scrubSingleValue(fieldName, parentFieldName, textValue, embedded);
         // A structural name only exempts the value from the entropy check (inside
         // scrubSingleValue): a provider key pasted into "model" or "llmModel" still
         // gets the shape rules below, or it would leave in the export as it is.
@@ -758,7 +861,7 @@ public class SecretScrubber {
      * The original whole-value decision: references, credential names, URLs and the
      * entropy heuristic.
      */
-    private String scrubSingleValue(String fieldName, String parentFieldName, String textValue) {
+    private String scrubSingleValue(String fieldName, String parentFieldName, String textValue, boolean embedded) {
         // A vault reference is a pointer to a secret, not a secret, and is left
         // legible so an operator can still see WHICH key the config used. A
         // connection reference is the same kind of pointer one level up — the
@@ -863,8 +966,8 @@ public class SecretScrubber {
 
         // Check 3: Shannon entropy on key-like strings — but never on a
         // field whose meaning is fixed by the configuration schema.
-        if (!isStructuralFieldName(fieldName) && textValue.length() >= MIN_ENTROPY_LENGTH && KEY_LIKE_PATTERN.matcher(textValue).matches()
-                && shannonEntropy(textValue) > ENTROPY_THRESHOLD) {
+        if (!isStructuralFieldName(fieldName, parentFieldName, embedded) && !isWordIdentifierId(fieldName, parentFieldName, textValue, embedded)
+                && isSecretLikeToken(textValue, !strict && (embedded || isRequestMaterial(fieldName, parentFieldName)))) {
             return REDACTED;
         }
 
@@ -1078,8 +1181,31 @@ public class SecretScrubber {
      * (check 1) still runs first, so a field actually called {@code token} or
      * {@code apiKey} is redacted regardless of what this returns.
      */
-    private static boolean isStructuralFieldName(String fieldName) {
-        return fieldName != null && STRUCTURAL_FIELD_NAMES.contains(normalizeFieldName(fieldName));
+    private boolean isStructuralFieldName(String fieldName, String parentFieldName, boolean embedded) {
+        if (fieldName == null) {
+            return false;
+        }
+        String name = normalizeFieldName(fieldName);
+        if (AUTH_TYPE_FIELD.equals(name)) {
+            // The connection enum is a member of the connection document itself. An
+            // authType nested anywhere else — an httpcall's custom query parameter, a
+            // header, a map inside a string — is caller-defined data and is judged.
+            return !strict && parentFieldName == null && !embedded;
+        }
+        return STRUCTURAL_FIELD_NAMES.contains(name);
+    }
+
+    /**
+     * An {@code id} field whose value is a {@link #WORD_IDENTIFIER} — an LLM task's
+     * {@code "googleWorkspaceAssistant"} scores over the entropy threshold and was
+     * exported as a placeholder.
+     */
+    private boolean isWordIdentifierId(String fieldName, String parentFieldName, String value, boolean embedded) {
+        // Only the configuration's own identifier, never a caller-defined parameter of
+        // the same name: an "id" in a query-parameter or header map, or inside a
+        // string-embedded document, is outbound data and is judged by entropy.
+        return !strict && !embedded && !isRequestMaterial(fieldName, parentFieldName) && !isQueryParamContainer(parentFieldName) && fieldName != null
+                && "id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches();
     }
 
     /**
@@ -1091,15 +1217,109 @@ public class SecretScrubber {
      * {@link #NON_KEY_CHARACTERS}), not just whitespace, so a credential followed
      * by a comma or wrapped in quotes is still judged on its own.
      * <p>
+     * JSON member names without a digit ({@link #JSON_MEMBER_NAME}) are taken out
+     * first, and a template path inside an expression
+     * ({@code {json:serialize(properties.x)}}) is exempt by
+     * {@link #isSecretLikeToken(String)}: an httpcall body template that also
+     * carries one vault reference was otherwise judged on its pointers and its key
+     * names, any of which can score over the threshold, and the whole body was
+     * exported as {@code ${vault:REDACTED}}. Expressions are not removed whole, so
+     * a literal inside one ({@code {properties.t.or('<key>')}}) is still judged,
+     * and the credential shape rules still run over the whole value afterwards.
+     * <p>
      * Field names are judged separately, by the caller — see
      * {@link #isReferenceScaffolding(String)}.
      */
-    private static boolean containsSecretMaterial(String remainder) {
+    private boolean containsSecretMaterial(String remainder) {
         if (remainder == null || remainder.isBlank()) {
             return false;
         }
-        for (String token : NON_KEY_CHARACTERS.split(remainder.trim())) {
-            if (token.length() >= MIN_ENTROPY_LENGTH && KEY_LIKE_PATTERN.matcher(token).matches() && shannonEntropy(token) > ENTROPY_THRESHOLD) {
+        String literals = strict
+                ? remainder
+                : JSON_MEMBER_NAME.matcher(remainder)
+                        .replaceAll(match -> shannonEntropy(match.group(1)) > MEMBER_NAME_ENTROPY_CEILING
+                                ? Matcher.quoteReplacement(match.group())
+                                : " ");
+        if (literals.isBlank()) {
+            return false;
+        }
+        String text = literals.trim();
+        int start = 0;
+        Matcher separator = NON_KEY_CHARACTERS.matcher(text);
+        while (start <= text.length()) {
+            int end = separator.find() ? separator.start() : text.length();
+            String token = text.substring(start, end);
+            if (!token.isEmpty() && isSecretLikeToken(token, !strict && TEMPLATE_DATA_PATH.matcher(token).matches() && isQuoted(text, start))) {
+                return true;
+            }
+            if (end >= text.length()) {
+                break;
+            }
+            start = separator.end();
+        }
+        return false;
+    }
+
+    /**
+     * Whether the token starting at {@code start} is quoted text: right behind a
+     * quote, or inside a single-quoted Qute argument of the {@code {…}} expression
+     * it sits in. A quoted argument is a literal the author wrote, never a path
+     * into the data model, so {@link #TEMPLATE_DATA_PATH} does not apply to it.
+     */
+    private static boolean isQuoted(String text, int start) {
+        if (start > 0 && (text.charAt(start - 1) == '\'' || text.charAt(start - 1) == '"')) {
+            return true;
+        }
+        int open = text.lastIndexOf('{', start);
+        int quotes = 0;
+        for (int i = open + 1; i < start; i++) {
+            if (text.charAt(i) == '\'') {
+                quotes++;
+            }
+        }
+        return open >= 0 && quotes % 2 == 1;
+    }
+
+    /**
+     * The entropy heuristic for one token: long enough, key-shaped, random enough —
+     * and not a path into the template data model ({@link #TEMPLATE_DATA_PATH}).
+     */
+    private boolean isSecretLikeToken(String token) {
+        return isSecretLikeToken(token, false);
+    }
+
+    private boolean isSecretLikeToken(String token, boolean quoted) {
+        if (token.length() < MIN_ENTROPY_LENGTH || !KEY_LIKE_PATTERN.matcher(token).matches()) {
+            return false;
+        }
+        if (strict) {
+            return shannonEntropy(token) > ENTROPY_THRESHOLD;
+        }
+        if (!quoted && TEMPLATE_DATA_PATH.matcher(token).matches()) {
+            return false;
+        }
+        if (RELATIVE_URL_PATH.matcher(token).matches() && !hasRandomLookingSegment(token)) {
+            // "/administration/agents/setup" scores over the threshold as a whole, so
+            // an httpcall's request.path was exported as a placeholder. A path of
+            // word-like segments is judged segment by segment: a long credential
+            // segment is still caught, ordinary words are not. A path with a segment
+            // that holds a digit falls through and is judged whole.
+            for (String segment : token.substring(1).split("/")) {
+                if (isSecretLikeToken(segment)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return shannonEntropy(token) > ENTROPY_THRESHOLD;
+    }
+
+    /**
+     * Whether any segment of a relative path is a {@link #RANDOM_LOOKING_SEGMENT}.
+     */
+    private static boolean hasRandomLookingSegment(String path) {
+        for (String segment : path.substring(1).split("/")) {
+            if (RANDOM_LOOKING_SEGMENT.matcher(segment).matches()) {
                 return true;
             }
         }

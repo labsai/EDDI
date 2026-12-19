@@ -12,6 +12,7 @@ import ai.labs.eddi.modules.llm.pricing.PriceOverride;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
@@ -19,6 +20,8 @@ import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.llm.impl.SummarizationService;
 import ai.labs.eddi.modules.llm.impl.SummaryCitations;
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.fasterxml.jackson.core.io.JsonStringEncoder;
@@ -152,8 +155,9 @@ public class DreamService {
     /**
      * The deploy-time vault-grant gate, re-run here because a Dream cycle is not a
      * deployment: it reads any stored agent version — a pinned, never-deployed one
-     * included — and hands {@code dream.parameters} straight to the model registry,
-     * which resolves {@code ${vault:…}} without a grant check. Field-injected and
+     * included. The model registry checks the grant again for the agent when it
+     * resolves {@code dream.parameters}; this earlier check rejects the whole cycle
+     * with the deploy gate's message before any memory is read. Field-injected and
      * null-checked so tests constructing the service directly need not provide it.
      */
     @Inject
@@ -373,6 +377,9 @@ public class DreamService {
         // Engine keys (conversation:*) are not memories either: the store refuses them,
         // so a consolidation over one would fail, and they are never loaded (A6).
         entries = entries.stream().filter(entry -> !IUserMemoryStore.isRefusedWriteKey(entry.key())).toList();
+        // A document library's memory cards are the library's: metadata kept in step
+        // with the document, never pruned, merged or rewritten by a consolidation.
+        entries = entries.stream().filter(entry -> !isDocumentCard(entry)).toList();
         if (dreamConfig.isCrossAgentMaintenance()) {
             return entries;
         }
@@ -388,6 +395,13 @@ public class DreamService {
                     + "the user's memories across agents.", foreign, entries.size(), LogSanitizer.sanitize(agentId));
         }
         return owned;
+    }
+
+    /**
+     * A document library's memory card (WP-5a.3): its key or its category says so.
+     */
+    static boolean isDocumentCard(UserMemoryEntry entry) {
+        return UserMemoryWriteRules.isDocumentCardKey(entry.key()) || UserMemoryWriteRules.isDocumentCategory(entry.category());
     }
 
     /**
@@ -442,8 +456,11 @@ public class DreamService {
             // Reading is safe because no foreign value is logged or sent anywhere, and
             // only keys this agent itself holds are considered. Resolution WRITES only
             // inside the agent-scoped set, exactly like pruning.
+            // A tainted entry (UserMemoryEntry#origin) takes no part: it must not mark an
+            // untainted one contested, nor be weighed against it.
             if (dreamConfig.isDetectContradictions()) {
-                var outcome = resolveContradictions(userId, userEntries, currentEntries, agentId, dreamConfig, conflicts);
+                var outcome = resolveContradictions(userId, untainted(userEntries), untainted(currentEntries), agentId, dreamConfig,
+                        conflicts);
                 contradictions = outcome.found();
                 if (outcome.written() > 0) {
                     userEntries = userMemoryStore.getAllEntries(userId);
@@ -454,9 +471,11 @@ public class DreamService {
             // 3. Summarize interactions (LLM-driven consolidation). Contested and
             // superseded entries are held back: merging a disputed value into a summary
             // would pick a winner after all, and consolidating a superseded one would
-            // bring the retired value back.
+            // bring the retired value back. Tainted entries are held back too: a summary
+            // built with one would be tainted, and so hide every untainted fact it merged
+            // from the conversations no mail started.
             if (dreamConfig.isSummarizeInteractions()) {
-                var outcome = summarizeInteractions(userId, agentId, acceptedOnly(currentEntries), dreamConfig, conflicts);
+                var outcome = summarizeInteractions(userId, agentId, acceptedOnly(untainted(currentEntries)), dreamConfig, conflicts);
                 summarized = outcome.entriesReduced();
                 estimatedCost = outcome.estimatedCostUsd();
                 summarizationError = outcome.error();
@@ -612,6 +631,17 @@ public class DreamService {
         return resolution;
     }
 
+    /**
+     * The entries no mail-started conversation wrote
+     * ({@link UserMemoryEntry#isTainted()}).
+     */
+    private static List<UserMemoryEntry> untainted(List<UserMemoryEntry> entries) {
+        if (entries.stream().noneMatch(UserMemoryEntry::isTainted)) {
+            return entries;
+        }
+        return entries.stream().filter(e -> !e.isTainted()).toList();
+    }
+
     /** The entries no contradiction holds back from consolidation. */
     private static List<UserMemoryEntry> acceptedOnly(List<UserMemoryEntry> entries) {
         if (entries.stream().allMatch(e -> e.assessment() == UserMemoryEntry.Assessment.ACCEPTED)) {
@@ -739,7 +769,7 @@ public class DreamService {
                 llmResult = summarizationService.summarizeWithUsage(
                         content, instructions,
                         config.getLlmProvider(), config.getLlmModel(),
-                        config.getParameters());
+                        config.getParameters(), SecretAccess.agent(agentId));
             } catch (Exception e) {
                 summarizationFailedCounter.increment();
                 if (isTransientLlmFailure(e)) {
@@ -807,7 +837,7 @@ public class DreamService {
                             && !tenantBudgetSpent(userId)) {
                         try {
                             var second = summarizationService.summarizeWithUsage(content, instructions + citationRetryFeedback(check),
-                                    config.getLlmProvider(), config.getLlmModel(), config.getParameters());
+                                    config.getLlmProvider(), config.getLlmModel(), config.getParameters(), SecretAccess.agent(agentId));
                             llmCallsMade++;
                             estimatedCostAccumulated += estimateCost(second, content.length(), config.getInputPricePer1M(),
                                     config.getOutputPricePer1M());
@@ -819,9 +849,19 @@ public class DreamService {
                                 outcome = SummaryCitations.OUTCOME_RETRIED;
                             }
                         } catch (Exception e) {
-                            // The first call of this group succeeded, so this is no configuration
-                            // fault to abort the phase over: the group is skipped, as on any failure.
                             summarizationFailedCounter.increment();
+                            if (isGrantRefusal(e)) {
+                                // The grant was narrowed after the first call: permanent, so the
+                                // phase fails. The groups already consolidated stay done (#1179).
+                                LOGGER.errorf("[DREAM] Citation retry for user='%s', group='%s' was refused a vault secret; "
+                                        + "consolidation is ABORTED for this cycle", LogSanitizer.sanitize(userId),
+                                        LogSanitizer.sanitize(group.getKey()));
+                                return new SummarizationOutcome(totalConsolidated, estimatedCostAccumulated,
+                                        "Memory consolidation citation retry was refused a vault secret (" + config.getLlmProvider() + "/"
+                                                + config.getLlmModel() + "): " + e.getMessage());
+                            }
+                            // Otherwise the first call of this group succeeded, so this is no
+                            // configuration fault to abort the phase over: the group is skipped.
                             LOGGER.warnf("[DREAM] Citation retry for user='%s', group='%s' failed (%s). Original entries are preserved.",
                                     LogSanitizer.sanitize(userId), LogSanitizer.sanitize(group.getKey()), e.getClass().getSimpleName());
                         }
@@ -848,6 +888,15 @@ public class DreamService {
                 LOGGER.warnf("[DREAM] Consolidation of group '%s' for user='%s' repeated %d of %d originals verbatim and "
                         + "dropped the rest, which were not duplicates. Skipping the group.", LogSanitizer.sanitize(group.getKey()),
                         LogSanitizer.sanitize(userId), consolidated.size(), groupEntries.size());
+                continue;
+            }
+
+            // 5c. A consolidated key in the document library's namespace would create or
+            // overwrite a memory card, which only the library writes.
+            if (consolidated.stream().anyMatch(c -> UserMemoryWriteRules.isDocumentCardKey(c.key()))) {
+                LOGGER.warnf("[DREAM] Consolidation of group '%s' for user='%s' named a key starting with '%s', which belongs to the "
+                        + "document library. Skipping the group.", LogSanitizer.sanitize(group.getKey()), LogSanitizer.sanitize(userId),
+                        UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
                 continue;
             }
 
@@ -972,12 +1021,14 @@ public class DreamService {
             Set<String> overwrittenOriginalIds = new LinkedHashSet<>();
             try {
                 for (var entry : consolidated) {
+                    // Derived from every original in the group: tainted when any of them is
+                    // (UserMemoryEntry#origin), so a consolidation cannot launder one.
                     var consolidatedEntry = new UserMemoryEntry(
                             null, userId, entry.key(), entry.value(),
                             groupEntries.getFirst().category(),
                             mergedVisibility, sourceAgent, mergedGroupIds,
                             "dream-consolidation", false, 0,
-                            earliestCreated, Instant.now(), writer);
+                            earliestCreated, Instant.now(), writer).withOrigin(UserMemoryEntry.originOf(groupEntries));
                     var toWrite = cite ? consolidatedEntry.withSourceEntryIds(sourceEntryIds(entry, groupEntries)) : consolidatedEntry;
                     // An entry that reuses an original is meant to overwrite it. Any other
                     // entry must be new: the collision check above ran before this write,
@@ -1074,6 +1125,44 @@ public class DreamService {
             Pattern.CASE_INSENSITIVE);
 
     /**
+     * Whether a vault grant refusal is anywhere in {@code throwable}'s cause chain
+     * (bounded, as in {@link #isTransientLlmFailure}).
+     */
+    static boolean isGrantRefusal(Throwable throwable) {
+        Throwable current = throwable;
+        for (int depth = 0; current != null && depth < 10; depth++, current = current.getCause()) {
+            // A secret that is changing (a rotation or a grant edit settling) is a
+            // temporary invalidation conflict, though it extends the refusal type: not a
+            // refusal. See isSecretChanging.
+            if (current instanceof SecretResolver.SecretNotGrantedException && !(current instanceof SecretResolver.SecretChangingException)) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a secret that was being rotated, or whose grant was being edited, is
+     * anywhere in {@code throwable}'s cause chain: the conflict is temporary, and
+     * the next attempt reads the settled secret.
+     */
+    static boolean isSecretChanging(Throwable throwable) {
+        Throwable current = throwable;
+        for (int depth = 0; current != null && depth < 10; depth++, current = current.getCause()) {
+            if (current instanceof SecretResolver.SecretChangingException) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Whether an LLM failure is transient (retry later succeeds) rather than a
      * permanent configuration fault (bad credentials, wrong endpoint, unknown
      * model). Only the latter should fail the schedule fire, because a FAILED fire
@@ -1092,6 +1181,17 @@ public class DreamService {
      * like.
      */
     static boolean isTransientLlmFailure(Throwable throwable) {
+        if (isGrantRefusal(throwable)) {
+            // A vault grant refusal is configuration, never a blip — even when the
+            // secret's name, quoted by a wrapping exception's message, contains "429"
+            // or "timeout". So the whole chain is checked before any message (#1179).
+            return false;
+        }
+        if (isSecretChanging(throwable)) {
+            // Settled by the next cycle, before any message is matched: the name
+            // quoted in its message must not decide either way.
+            return true;
+        }
         Throwable current = throwable;
         // Bounded walk — a self-referential cause chain must not spin forever.
         for (int depth = 0; current != null && depth < 10; depth++, current = current.getCause()) {

@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
+import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.connections.ConnectionResolver;
@@ -186,11 +187,23 @@ public class EmailChannelSupport {
             LOGGER.warn("Could not list email integrations to check address uniqueness", e);
             throw new ServiceUnavailableException("Could not verify that the mailbox address is unique. Please retry.");
         }
+        boolean passwordLogin = isPasswordLogin(settings);
         for (EmailIntegration other : others) {
-            if (!other.id().equals(excludeId) && settings.address() != null && settings.address().equals(other.settings().address())) {
+            if (other.id().equals(excludeId)) {
+                continue;
+            }
+            if (settings.address() != null && settings.address().equals(other.settings().address())) {
                 // Not naming the other integration: no enumeration oracle.
                 errors.add("Another email integration already polls the address in platformConfig.address. A mailbox address is unique "
                         + "per deployment, or every mail would be processed twice.");
+                break;
+            }
+            if (passwordLogin && sameLogin(settings, other.settings())) {
+                // A password connection logs in as its own user name, whatever
+                // platformConfig.address says: another address on the same connection and
+                // host is the same mailbox (o30-1).
+                errors.add("Another email integration already polls this folder through the connection in platformConfig.connection "
+                        + "and the same host. A folder is polled by one integration, or every mail would be processed twice.");
                 break;
             }
         }
@@ -227,6 +240,43 @@ public class EmailChannelSupport {
         if (!errors.isEmpty()) {
             throw new BadRequestException(String.join(" ", errors));
         }
+    }
+
+    /**
+     * Whether the integration's connection logs in with a user name and password
+     * (BASIC), so its login is the connection's user, not
+     * {@code platformConfig.address}. An OAuth connection logs in as the address,
+     * and one connection may legitimately open several mailboxes. Unknown (no
+     * resolver, a lookup failure) counts as not, and the address check alone
+     * applies — as before.
+     */
+    private boolean isPasswordLogin(EmailChannelSettings settings) {
+        if (settings.connection() == null || connectionResolver == null || !connectionResolver.isResolvable()) {
+            return false;
+        }
+        try {
+            return connectionResolver.get().authTypeOf("${connection:" + settings.connection() + "}").filter(AuthType.BASIC::equals).isPresent();
+        } catch (RuntimeException e) {
+            // Fail closed: an unknown auth type must not pass as non-BASIC, or the
+            // duplicate-login refusal is skipped.
+            LOGGER.warn("Could not look up the email connection's auth type to check mailbox uniqueness", e);
+            throw new ServiceUnavailableException("Could not verify that the mailbox login is unique. Please retry.");
+        }
+    }
+
+    private static boolean sameLogin(EmailChannelSettings settings, EmailChannelSettings other) {
+        // The folder too: two integrations polling different folders of one account
+        // never see the same mail.
+        return settings.connection() != null && settings.connection().equals(other.connection()) && settings.host() != null
+                && settings.host().equalsIgnoreCase(other.host()) && canonicalFolder(settings.folder()).equals(canonicalFolder(other.folder()));
+    }
+
+    /**
+     * IMAP defines {@code INBOX} as case-insensitive (RFC 9051); other folder names
+     * depend on the server and stay case-sensitive. An absent folder is the INBOX.
+     */
+    private static String canonicalFolder(String folder) {
+        return folder == null || "INBOX".equalsIgnoreCase(folder) ? "INBOX" : folder;
     }
 
     /**
@@ -391,6 +441,9 @@ public class EmailChannelSupport {
             }
             if (outcome.result().chain().untrusted()) {
                 warnings.add(EmailChannelSettings.WARNING_SMIME_UNTRUSTED_CHAIN);
+            }
+            if (outcome.result().key() != null && outcome.result().key().belowRecommended()) {
+                warnings.add(EmailChannelSettings.WARNING_SMIME_WEAK_KEY);
             }
         }
         return warnings;

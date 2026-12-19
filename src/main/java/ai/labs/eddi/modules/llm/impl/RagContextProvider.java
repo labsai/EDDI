@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -28,6 +29,7 @@ import dev.langchain4j.rag.content.retriever.ContentRetriever;
 import dev.langchain4j.rag.content.retriever.EmbeddingStoreContentRetriever;
 import dev.langchain4j.rag.query.Query;
 import dev.langchain4j.store.embedding.EmbeddingStore;
+import ai.labs.eddi.modules.ingestion.FolderScopeRetrievalFilter;
 import dev.langchain4j.store.embedding.filter.Filter;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.utils.RestUtilities;
@@ -87,6 +89,13 @@ public class RagContextProvider {
      * step URI and process, not one per turn. Holds URIs only.
      */
     private final Set<String> warnedDocumentIndexes = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Applies each Google Drive source's current folder scope to what is retrieved.
+     * Field-injected so a hand-built provider keeps working without it.
+     */
+    @Inject
+    FolderScopeRetrievalFilter folderScopes;
 
     @Inject
     public RagContextProvider(IAgentStore agentStore, IWorkflowStore workflowStore, IResourceClientLibrary resourceClientLibrary,
@@ -160,8 +169,9 @@ public class RagContextProvider {
             // DocumentIndexEligibility.namesDocumentIndex). When that cannot be
             // decided, the knowledge base is reported as failed, not searched.
             boolean documentIndex;
+            RagConfiguration current;
             try {
-                RagConfiguration current = DocumentIndexEligibility.isDocumentIndex(ragConfig)
+                current = DocumentIndexEligibility.isDocumentIndex(ragConfig)
                         ? null
                         : currentVersionOf(step.stepConfig(), ragConfig);
                 documentIndex = DocumentIndexEligibility.namesDocumentIndex(ragConfig, current);
@@ -243,11 +253,24 @@ public class RagContextProvider {
                     // than context that looks right and is not.
                     vectorSpaceGuard.requireCompatible(ragConfigId, ragConfig);
                 }
-                EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY);
-                EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig);
+                // Retrieval runs for the conversation's agent.
+                SecretAccess access = SecretAccess.agent(memory.getAgentId());
+                EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY, access);
+                EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, access);
+                // The model is held across opening the store, which can read vault grant
+                // metadata: a grant revoked in that window must stop the embedding call that
+                // would still send the key resolved when the model was built.
+                embeddingModelFactory.requireGranted(ragConfig, embeddingModelFactory.bindingOf(embeddingModel), access);
 
+                // A folder taken out of a Drive source's scope stops answering at once,
+                // not only once a complete listing has removed its vectors: matches
+                // outside the current scope are dropped, so more are asked for.
+                FolderScopeRetrievalFilter.Scopes scopes = folderScopes == null
+                        ? null
+                        : folderScopes.forKnowledgeBase(ragConfigId, current != null ? current : ragConfig);
+                int fetch = scopes == null ? maxResults : scopes.fetchSize(maxResults);
                 var retrieverBuilder = EmbeddingStoreContentRetriever.builder().embeddingStore(store).embeddingModel(embeddingModel)
-                        .maxResults(maxResults).minScore(minScore);
+                        .maxResults(fetch).minScore(minScore);
                 // Isolation at read time as well as at write time: a knowledge base in
                 // the per-id layout only ever sees chunks tagged with its own id, even
                 // in a physical table it shares.
@@ -265,6 +288,13 @@ public class RagContextProvider {
                     // The space the query model was built in, not the configuration
                     // resolved again now (see VectorSpaceGuard#requireCompatibleForWrite).
                     vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, ragConfig, embeddingModelFactory.spaceOf(embeddingModel));
+                }
+                if (scopes != null && scopes.active()) {
+                    relevant = relevant.stream()
+                            .filter(content -> content.textSegment() == null
+                                    || scopes.admits(content.textSegment().metadata()))
+                            .limit(maxResults)
+                            .toList();
                 }
 
                 LOGGER.debugf("RAG retrieval from KB '%s': %d results (maxResults=%d, minScore=%.2f)", kbName, relevant.size(), maxResults, minScore);

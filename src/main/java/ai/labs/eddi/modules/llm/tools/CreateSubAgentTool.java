@@ -84,6 +84,29 @@ public class CreateSubAgentTool {
         this.changeContext = changeContext;
         return this;
     }
+
+    /**
+     * Whether the LLM store would refuse what setup writes for the sub-agent, asked
+     * as the person whose credential the write carries. {@code null} (hand built)
+     * asks nothing.
+     */
+    public interface AuthoringCheck {
+        /** Whether a new LLM configuration on {@code provider} would be refused. */
+        boolean refusesProvider(String provider);
+
+        /** Whether a new LLM configuration with content logging on would be refused. */
+        boolean refusesContentLogging();
+    }
+
+    private AuthoringCheck authoringCheck;
+
+    /**
+     * The check against the LLM store's author policy; see {@link AuthoringCheck}.
+     */
+    public CreateSubAgentTool withAuthoringCheck(AuthoringCheck authoringCheck) {
+        this.authoringCheck = authoringCheck;
+        return this;
+    }
     private final DynamicAgentConfig config;
     private final List<String> createdAgentIds;
     private final Set<String> retainedAgentIds;
@@ -416,6 +439,24 @@ public class CreateSubAgentTool {
                     && (parentProfile == null || !resolvedProvider.equalsIgnoreCase(parentProfile.provider()))) {
                 return ("⚠️ Provider '%s' is restricted to administrators (eddi.llm.restricted-providers) and is not the parent's "
                         + "provider, so a sub-agent cannot use it.").formatted(resolvedProvider);
+            }
+            // Setup saves the sub-agent's LLM configuration through the LLM store with
+            // the credential of the person whose turn this is, and the store lets only an
+            // eddi-admin create one on a restricted provider — the parent's own included —
+            // or with content logging on. Refused here, with what to do, instead of as a
+            // setup failure after the parser and rules were already written; and before
+            // the cap below reserves a slot.
+            if (authoringCheck != null && authoringCheck.refusesProvider(resolvedProvider)) {
+                return ("⚠️ The parent's provider '%s' is restricted to administrators (eddi.llm.restricted-providers), and a "
+                        + "sub-agent's configuration is saved as the person whose turn this is, who is not an eddi-admin. A sub-agent "
+                        + "on this provider can only be created in a turn of an administrator; ask one, or continue without a "
+                        + "sub-agent.").formatted(resolvedProvider);
+            }
+            if (authoringCheck != null && agentSetupService.logsConversationContent() && authoringCheck.refusesContentLogging()) {
+                return "⚠️ This server writes content logging (logRequests, logResponses) into every new sub-agent's configuration "
+                        + "(eddi.setup.llm.log-conversation-content), which only an eddi-admin may set "
+                        + "(eddi.llm.content-logging.editors-allowed is off), and the person whose turn this is is not one. A "
+                        + "sub-agent can only be created in a turn of an administrator; ask one, or continue without a sub-agent.";
             }
             if (OpenAiCompatibleEndpoint.isType(resolvedProvider)) {
                 return "⚠️ Dynamic sub-agents cannot target a self-hosted OpenAI-compatible endpoint (provider 'openai-compatible') yet: "

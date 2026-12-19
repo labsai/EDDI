@@ -23,16 +23,19 @@ import java.util.Set;
  * <em>hosted</em> provider keeps {@code audit:cost} at 0, so cost ceilings,
  * tenant budgets and {@code unpricedPolicy=REFUSE} never fire for it. That is
  * allowed to stand (the author may know better), but it is made visible: a
- * warning at save and at deploy, the counter {@value #ZERO_PRICED_CALLS} per
- * call, and the deployment switch {@code eddi.llm.pricing.catalog-floor} that
- * stops a configuration pricing a catalogued model below the catalog.
+ * warning at save and at deploy, the counter {@value #ZERO_PRICED_EVALUATIONS}
+ * per pricing evaluation, and the deployment switch
+ * {@code eddi.llm.pricing.catalog-floor} that stops a configuration pricing a
+ * catalogued model below the catalog.
  */
 public final class ExplicitPrices {
 
     /**
-     * Counter of model calls priced at an explicit zero on a non-local provider.
+     * Counter of pricing evaluations at an explicit zero on a non-local provider.
+     * It counts each time a call's usage is priced, which can be more than once per
+     * model call, so it says that such prices are in use, not how many calls ran.
      */
-    public static final String ZERO_PRICED_CALLS = "eddi.llm.pricing.explicit_zero_calls";
+    public static final String ZERO_PRICED_EVALUATIONS = "eddi.llm.pricing.explicit_zero_evaluations";
 
     /**
      * Provider types that run on the operator's own hardware or endpoint: a zero
@@ -92,8 +95,8 @@ public final class ExplicitPrices {
     }
 
     /**
-     * Counts a priced call whose configuration says the model is free, when the
-     * provider is not a local one. {@code pricingModel} is the usage's
+     * Counts a pricing evaluation whose configuration says the model is free, when
+     * the provider is not a local one. {@code pricingModel} is the usage's
      * {@code "<type>/<model>"} key.
      */
     static void countIfZeroPriced(PriceOverride override, Object pricingModel) {
@@ -106,7 +109,7 @@ public final class ExplicitPrices {
         }
         String lower = type != null ? type.toLowerCase(Locale.ROOT) : null;
         String tag = lower != null && KNOWN_PROVIDERS.contains(lower) ? lower : "other";
-        Metrics.counter(ZERO_PRICED_CALLS, "provider", tag).increment();
+        Metrics.counter(ZERO_PRICED_EVALUATIONS, "provider", tag).increment();
     }
 
     /**

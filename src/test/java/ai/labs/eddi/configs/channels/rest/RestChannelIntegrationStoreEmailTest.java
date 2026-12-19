@@ -17,6 +17,8 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
+import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
+import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ForbiddenException;
@@ -99,6 +101,30 @@ class RestChannelIntegrationStoreEmailTest {
         config.setTargets(List.of(target));
         config.setDefaultTargetName("intake");
         return config;
+    }
+
+    /**
+     * o30-1: an email integration logs in to its mailbox with the named connection,
+     * so a save naming a connection the caller may not use is refused like one for
+     * a connection-backed type.
+     */
+    @Test
+    @DisplayName("email naming a connection the caller may not use: 400, nothing stored")
+    @SuppressWarnings("unchecked")
+    void emailConnectionNeedsUse() throws Exception {
+        var credentials = mock(ChannelConnectionCredentials.class);
+        when(credentials.validateForSave(any(), any())).thenReturn(List.of());
+        when(credentials.requireUsableConnection(any())).thenReturn(List.of("platformConfig.connection: no usable connection 'exo'"));
+        Instance<EmailChannelSupport> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(support);
+        var guarded = new RestChannelIntegrationStore(channelStore, mock(IDocumentDescriptorStore.class), mock(ResourceAccessGuard.class),
+                instance, null, null, ChannelTypeRegistry.builtIns(), credentials);
+
+        var error = assertThrows(BadRequestException.class, () -> guarded.createChannel(email(Map.of("requireAuthentication", "false"))));
+
+        assertTrue(error.getMessage().contains("no usable connection"), error.getMessage());
+        verify(channelStore, never()).create(any());
     }
 
     @Test

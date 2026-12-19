@@ -6,8 +6,10 @@ package ai.labs.eddi.configs.properties.model;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -55,12 +57,26 @@ import java.util.Objects;
  *            overwrote in place, whose own id is then listed), so the ids
  *            identify them in logs, backups and exports rather than pointing at
  *            live entries. Never null
+ * @param origin
+ *            the origin taint of the write that produced the value
+ *            ({@code TurnOrigin#EMAIL}: a conversation or discussion a mail
+ *            started), {@code null} for an untainted one and for an entry
+ *            stored before origins were recorded. Every value write sets it: a
+ *            conversation, tool or MCP write to its writer's taint, so such an
+ *            untainted rewrite of the key clears it; a REST write as
+ *            {@code UserMemoryWriteRules.originOfWrite} decides (an ordinary
+ *            user's write keeps the taint of the entry it replaces); a metadata
+ *            change (assessment, access count) leaves it. Any non-blank value
+ *            counts as tainted ({@link #isTainted()}), including one this
+ *            version does not know. A conversation that is not tainted itself
+ *            is shown no tainted entry: what a mail steered an agent into
+ *            writing must not reach work no mail started
  * @author ginccc
  * @since 6.0.0
  */
 public record UserMemoryEntry(String id, String userId, String key, Object value, String category, Visibility visibility, String sourceAgentId,
         List<String> groupIds, String sourceConversationId, boolean conflicted, int accessCount, Instant createdAt, Instant updatedAt,
-        Assessment assessment, String supersededBy, List<String> sourceEntryIds, String lastWriterAgentId) {
+        Assessment assessment, String supersededBy, List<String> sourceEntryIds, String lastWriterAgentId, String origin) {
 
     /**
      * Where an entry stands against the other entries holding the same key. Only
@@ -105,6 +121,44 @@ public record UserMemoryEntry(String id, String userId, String key, Object value
         assessment = assessment != null ? assessment : Assessment.ACCEPTED;
         supersededBy = assessment == Assessment.SUPERSEDED ? supersededBy : null;
         sourceEntryIds = sourceEntryIds == null ? List.of() : sourceEntryIds.stream().filter(Objects::nonNull).toList();
+        origin = origin == null || origin.isBlank() ? null : origin.trim();
+    }
+
+    /**
+     * The shape before {@code origin}: an untainted entry (or one whose origin the
+     * caller stamps afterwards with {@link #withOrigin}).
+     */
+    public UserMemoryEntry(String id, String userId, String key, Object value, String category, Visibility visibility, String sourceAgentId,
+            List<String> groupIds, String sourceConversationId, boolean conflicted, int accessCount, Instant createdAt, Instant updatedAt,
+            Assessment assessment, String supersededBy, List<String> sourceEntryIds, String lastWriterAgentId) {
+        this(id, userId, key, value, category, visibility, sourceAgentId, groupIds, sourceConversationId, conflicted, accessCount, createdAt,
+                updatedAt, assessment, supersededBy, sourceEntryIds, lastWriterAgentId, null);
+    }
+
+    /**
+     * Whether a tainted write produced this value: any recorded origin, a value
+     * this version does not know included — an unreadable origin fails closed.
+     */
+    @JsonIgnore
+    public boolean isTainted() {
+        return origin != null;
+    }
+
+    /** This entry with another origin. Nothing else changes. */
+    public UserMemoryEntry withOrigin(String newOrigin) {
+        return new UserMemoryEntry(id, userId, key, value, category, visibility, sourceAgentId, groupIds, sourceConversationId, conflicted,
+                accessCount, createdAt, updatedAt, assessment, supersededBy, sourceEntryIds, lastWriterAgentId, newOrigin);
+    }
+
+    /**
+     * The origin of a value derived from {@code sources} (a consolidation or
+     * merge): tainted when any of them is, with the first such origin.
+     */
+    public static String originOf(Collection<UserMemoryEntry> sources) {
+        if (sources == null) {
+            return null;
+        }
+        return sources.stream().filter(Objects::nonNull).map(UserMemoryEntry::origin).filter(Objects::nonNull).findFirst().orElse(null);
     }
 
     /**
@@ -157,13 +211,13 @@ public record UserMemoryEntry(String id, String userId, String key, Object value
     public UserMemoryEntry withAssessment(Assessment newAssessment, String newSupersededBy) {
         return new UserMemoryEntry(id, userId, key, value, category, visibility, sourceAgentId, groupIds, sourceConversationId,
                 newAssessment == Assessment.CONTESTED, accessCount, createdAt, updatedAt, newAssessment, newSupersededBy, sourceEntryIds,
-                lastWriterAgentId);
+                lastWriterAgentId, origin);
     }
 
     /** This entry with other recorded sources. Nothing else changes. */
     public UserMemoryEntry withSourceEntryIds(List<String> newSourceEntryIds) {
         return new UserMemoryEntry(id, userId, key, value, category, visibility, sourceAgentId, groupIds, sourceConversationId, conflicted,
-                accessCount, createdAt, updatedAt, assessment, supersededBy, newSourceEntryIds, lastWriterAgentId);
+                accessCount, createdAt, updatedAt, assessment, supersededBy, newSourceEntryIds, lastWriterAgentId, origin);
     }
 
     /**
@@ -229,9 +283,24 @@ public record UserMemoryEntry(String id, String userId, String key, Object value
      * group ids, so one stored with none — which is what every {@code longTerm}
      * property got — could be read by nobody, the writing agent included.
      */
+    /**
+     * A {@code Float} as the {@code Double} its decimal text names; anything else
+     * unchanged.
+     * <p>
+     * Both stores read a stored number back as a {@code Double}, but they wrote a
+     * {@code Float} differently: the MongoDB driver widens it bit for bit (4.2f
+     * became 4.199999809265137) while PostgreSQL writes Jackson's decimal text
+     * ("4.2"). So later conversations rendered another number on MongoDB than on
+     * PostgreSQL, and neither equalled the value the turn had set. Converting
+     * through the text stores what the author wrote, the same on both.
+     */
+    public static Object storableNumber(Object value) {
+        return value instanceof Float f && Float.isFinite(f) ? Double.valueOf(f.toString()) : value;
+    }
+
     public static UserMemoryEntry fromProperty(Property property, String userId, String agentId, String conversationId, Visibility visibility,
                                                List<String> groupIds) {
-        Object value = PropertyValues.valueOf(property);
+        Object value = storableNumber(PropertyValues.valueOf(property));
 
         Visibility vis = visibility != null ? visibility : Visibility.self;
 

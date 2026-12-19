@@ -432,7 +432,6 @@
     "onCapEvict": "淘汰最旧",
     "onCapReject": "拒绝",
     "recallMostRecent": "最新优先",
-    "recallMostRelevant": "最相关优先",
     "channels": "频道连接器",
     "channelsDesc": "将此代理连接到 Slack 频道。每个频道连接器都可以独立配置自己的凭据，支持多工作区设置。",
     "noChannels": "未配置频道",
@@ -583,7 +582,13 @@
       "tagPlaceholder": "例如：答案错误",
       "disclosure": "聊天会告知用户，其评价和评论会发送给运营此助手的团队。所有能编辑该智能体的人都能看到评论；只有管理员能看到是谁评价的。",
       "invalid": "保存前请修正“评价”中标出的字段。"
-    }
+    },
+    "recallMostAccessed": "最常访问优先",
+    "visibilityGroup": "群组",
+    "storedValueUnknown": "{{value}}（未知的值）",
+    "recallOrderUnknownHint": "{{productName}} 不认识已保存的召回顺序，因此会召回最新的条目。请从两种顺序中选择一种。",
+    "hitlTimeoutFixBeforeSave": "保存前，请以 ISO-8601 时长格式输入审批超时（例如 PT15M），或选择不带超时的策略。",
+    "toolApprovalsFixBeforeSave": "保存前请修正标红的工具审批字段（例如超时，需为 ISO-8601 时长，如 PT15M）。"
   },
   "wizard": {
     "title": "Agent 向导"
@@ -781,7 +786,8 @@
     "createdDeleteFailed_one": "无法删除本次编辑中创建的 {{count}} 个配置",
     "createdDeleteFailed_other": "无法删除本次编辑中创建的 {{count}} 个配置",
     "discardDeleteCreated_one": "同时删除本次编辑中创建的 {{count}} 个配置",
-    "discardDeleteCreated_other": "同时删除本次编辑中创建的 {{count}} 个配置"
+    "discardDeleteCreated_other": "同时删除本次编辑中创建的 {{count}} 个配置",
+    "searchExisting": "按名称或 ID 搜索现有配置"
   },
   "conversations": {
     "confirmDeleteSoft": "默认情况下这是软删除——对话会从列表中隐藏，但其数据仍保留在服务器上。",
@@ -949,7 +955,10 @@
     "emptyDescription": "创建您的第一个 {{type}} 以在 Workflow 中使用。",
     "descriptionPlaceholder": "描述此 {{type}} 配置…",
     "viewingOldVersion": "您正在查看版本 {{current}}。最新版本为 {{latest}}。",
-    "switchToLatest": "切换到最新版本"
+    "switchToLatest": "切换到最新版本",
+    "mcpServerUrlHint": "MCP 服务器的地址，以 http:// 或 https:// 开头。没有它就无法创建 MCP 配置。",
+    "oldVersionReadOnly": "旧版本无法更改：请切换到最新版本后再编辑。",
+    "newerVersionWhileEditing": "在此期间已保存了更新的版本，因此这些修改无法覆盖保存：请放弃修改以切换到最新版本。"
   },
   "editor": {
     "compare": "比较",
@@ -1698,7 +1707,67 @@
     "temperatureBlocksSave": "温度必须是不小于 0 的数字——请先修正再保存。",
     "grPatternBlocksSave": "regex-filter 护栏中有无效的模式（第 {{line}} 行）——请先修正再保存。",
     "grPatternInvalid": "第 {{line}} 行不是有效的正则表达式：{{detail}}",
-    "grPatternUnchecked": "第 {{lines}} 行使用了本页面无法检查的语法。服务器在保存或部署时不会检查模式：它无法编译的行会在运行时被忽略。"
+    "grPatternUnchecked": "第 {{lines}} 行使用了本页面无法检查的语法。服务器在保存时不会检查模式，但会拒绝部署包含无法编译的行的代理。",
+    "documents": {
+      "title": "文档（PDF）",
+      "desc": "此代理如何处理 PDF 文件：将其切分为逐个阅读的章节（单元），并把文件或单元交给它委派的代理。所有字段均为可选——留空则使用部署的默认值。",
+      "handling": "处理方式",
+      "handlingDefault": "部署默认值（未设置时为关闭）",
+      "handlingOff": "关闭",
+      "handlingOnDemand": "按需",
+      "handlingHint": "按需模式下，只要对话中有 PDF，代理即可使用 describeDocument 和 readDocumentUnit。",
+      "delegation": "可将文件交给被委派者",
+      "delegationDefault": "部署默认值（未设置时为否）",
+      "allowed": "允许",
+      "notAllowed": "不允许",
+      "delegationHint": "允许 converse_with_agent 将文件及其单元传给与之对话的代理。",
+      "advanced": "高级",
+      "unitsGroup": "单元",
+      "splitStrategy": "切分策略",
+      "strategyDefault": "部署默认值（未设置时为自动）",
+      "strategyAuto": "自动",
+      "strategyOutline": "大纲",
+      "strategyHeadings": "标题",
+      "strategyPages": "页面",
+      "strategyHint": "自动：若 PDF 有可用大纲则按大纲，否则按字号识别的标题，否则按页窗口。",
+      "pagesPerUnit": "每单元页数",
+      "maxUnitTokens": "每单元最大令牌数",
+      "minUnitTokens": "每单元最小令牌数",
+      "maxUnits": "每文件最大单元数",
+      "sharingGroup": "共享",
+      "maxFilesPerShare": "每次共享最大文件数",
+      "maxSharesPerTurn": "每轮最大共享文件数",
+      "maxDepth": "文件最大传递跳数",
+      "boundHint": "超过部署上限的共享数值在保存时会被拒绝，拒绝信息会注明上限。",
+      "defaultN": "（默认 {{n}}）",
+      "storedValue": "{{value}}（已存储；此版本不提供）",
+      "negativeBlocksSave": "文档中的数值不能为负数——请在保存前修正。",
+      "handlingAutoExpand": "自动展开",
+      "handlingAutoExpandHint": "自动展开会增加:模型无法以 PDF 形式接收的整个 PDF,将以其前几个单元发送——按阅读顺序排列的文本(启用图片时含图片),而不是纯文本。",
+      "unitForm": "形式",
+      "unitFormDefault": "部署默认值(未设置时为自动)",
+      "unitFormAuto": "自动",
+      "unitFormBlocks": "块",
+      "unitFormHint": "自动:对能读取 PDF 的模型,将 PDF 的一部分作为其页面的 PDF 发送,否则作为文本发送(启用图片时含图片)。块:始终按阅读顺序发送文本,启用图片时含图片,在所有提供商上都相同。",
+      "imagesGroup": "图片",
+      "imagesMode": "PDF 中的图片",
+      "imagesModeDefault": "部署默认值(未设置时为无)",
+      "imagesModeEmbedded": "嵌入的图片",
+      "imagesModeHint": "嵌入的图片会提取 PDF 中包含的图片,每张都位于其在文本中的位置;启用处理时,智能体还会获得 extractDocumentImages。不设置则不提取任何图片。",
+      "maxImagesPerUnit": "每个单元的最大图片数",
+      "maxEdgePx": "图片最长边(px)",
+      "minEdgePx": "跳过小于此尺寸的图片(px)",
+      "renderDpi": "渲染分辨率(DPI)",
+      "pageRender": "将页面渲染为图片",
+      "pageRenderScanned": "扫描页面",
+      "pageRenderVector": "扫描页面和矢量图",
+      "renderNever": "从不",
+      "renderAlways": "始终",
+      "renderDefault": "部署默认值(未设置时为从不)",
+      "tablesImage": "表格作为图片",
+      "tablesImageLowConfidence": "当表格文本不可靠时",
+      "imagesHint": "用 extractDocumentImages 提取的图片会成为对话中的文件。智能体在同一轮中看不到它们——只能在之后的轮次中看到,或由接收这些图片的委派对象看到。"
+    }
   },
   "outputEditor": {
     "labelPlaceholder": "链接标签...",
@@ -2126,8 +2195,8 @@
     "grantEmptyError": "请至少添加一个智能体，或选择“所有智能体”。不允许空列表。",
     "grantCheckingImpact": "正在检查已部署的智能体…",
     "grantLosingAccessTitle": "使用此密钥并将失去访问权限的已部署智能体（{{count}}）",
-    "grantLosingAccessBody": "它们目前仍在运行 — 授权在智能体部署时检查，而不是在使用密钥时 — 但下一次部署将被拒绝。",
-    "grantAcknowledge": "我明白，除非重新添加这些智能体，或其配置不再使用此密钥，它们将无法再次部署。",
+    "grantLosingAccessBody": "在 enforce 模式（默认）下，它们会失去访问权限 — 在本服务器上立即生效，在集群其他节点上待变更传达后生效 — 因为授权不仅在智能体部署时检查，每次使用密钥时也会检查：下一次需要它的对话轮次会失败，下一次部署也会被拒绝。在 warn 模式下仅记录日志。",
+    "grantAcknowledge": "我明白，在授权强制执行处于 enforce 模式时，除非重新添加这些智能体，或其配置不再使用此密钥，它们将无法再次部署。",
     "grantSaved": "已更新“{{key}}”的访问权限",
     "grantImpactFailed": "无法检查哪些已部署的智能体使用此密钥，因此其中任何一个都可能失去访问权限。",
     "grantAcknowledgeUnchecked": "仍然保存，但不知道会影响哪些已部署的智能体。",
@@ -2135,7 +2204,14 @@
     "keyExists": "名为“{{key}}”的密钥已存在。再次添加会替换其值 — 请使用“轮换”来更改值并保留可使用者。",
     "keyExistsRotate": "改为轮换此密钥",
     "rotateKeepsGrantAll": "所有代理保持访问权限，与现在相同。",
-    "rotateKeepsGrant": "访问权限仍仅限于：{{agents}}"
+    "rotateKeepsGrant": "访问权限仍仅限于：{{agents}}",
+    "grantConflict": "自您打开以来，有人更改了可以使用此密钥的对象，因此没有保存任何内容。它现在授予：{{agents}}。",
+    "grantConflictHostsSaved": "自你打开以来，有人更改了可以使用此密钥的对象。主机列表已保存，但授权未保存。现在已授权给：{{agents}}。",
+    "grantConflictAllAgents": "所有代理",
+    "grantConflictReload": "从当前授权重新开始",
+    "grantHostsConflict": "自您打开此密钥以来，有人更改了它可发送到的位置，因此未保存任何内容。它现在可以发送到：{{hosts}}。",
+    "grantHostsConflictAny": "任何主机",
+    "grantHostsConflictReload": "从当前主机重新开始"
   },
   "audit": {
     "title": "审计日志",
@@ -2375,7 +2451,8 @@
     "oneTimeHelpZone": "仅在此时刻触发一次，然后完成。按 {{zone}} 时间解读（即下方的时区）。",
     "openKnowledgeBase": "打开知识库",
     "serverOwnedHint": "由 {{productName}} 自身运行（告警重试、汇总和保留清理）。无法修改、停用或删除。",
-    "typeFollowUp": "智能体回访"
+    "typeFollowUp": "智能体回访",
+    "maxCostMustBePositive": "请输入大于 0 美元的金额，或勾选“无限制”。0 美元的上限会被视为没有上限。"
   },
   "promptPreview": {
     "preview": "预览",
@@ -2550,6 +2627,41 @@
       "typeUpload": "文件",
       "typeWebHint": "抓取网站",
       "typeUploadHint": "读取你在此上传的文件",
+      "typeGoogleDrive": "Google 云端硬盘",
+      "typeGoogleDriveHint": "使用服务账号读取 Google 共享云端硬盘",
+      "driveConnection": "连接",
+      "driveConnectionHint": "保存服务账号密钥的 SERVICE 绑定连接 (OAUTH2_JWT_BEARER)",
+      "driveId": "共享云端硬盘 ID",
+      "driveIdHint": "取自云端硬盘的 URL:drive.google.com/drive/folders/<id>",
+      "driveMaxFilesHint": "单次运行最多读取的文件数",
+      "driveIncludeSubfolders": "包含子文件夹",
+      "driveScope": {
+        "folders": "要读取的文件夹",
+        "wholeDrive": "整个云端硬盘",
+        "remove": "移除 {{folder}}",
+        "excluded": "要排除的文件夹",
+        "noneExcluded": "无",
+        "pathLabel": "文件夹路径",
+        "include": "包含",
+        "exclude": "排除",
+        "browse": "浏览云端硬盘",
+        "hint": "路径从云端硬盘的根目录开始读取,每一级一个文件夹名称。被排除的文件夹的整个子树都会跳过,即使位于要读取的文件夹内。之后在 Drive 中重命名文件夹不会改变读取的内容。",
+        "saveToBrowse": "保存该数据源后才能浏览其云端硬盘:文件夹列表使用已保存的连接读取。",
+        "pickerTitle": "选择文件夹",
+        "loading": "正在加载文件夹…",
+        "loadFailed": "无法列出文件夹:{{error}}",
+        "noSubfolders": "没有子文件夹",
+        "more": "显示更多文件夹",
+        "expand": "显示 {{folder}} 的子文件夹",
+        "included": "读取",
+        "isExcluded": "已排除"
+      },
+      "driveFormats": "格式",
+      "driveFormatsHint": "以逗号分隔。留空则读取全部:{{formats}}",
+      "driveExcludeHint": "要跳过的文件名模式,以逗号分隔,不区分大小写 — 例如 *DRAFT*",
+      "driveAudienceWarning": "使用此知识库的代理的每个对话都能检索此来源编入索引的内容,无论各文件的共享设置如何。请将其限定在面向该受众的文件夹。",
+      "switchTypeDriveTitle": "将其改为 Google 云端硬盘来源?",
+      "switchTypeDriveConfirm": "切换到 Google 云端硬盘",
       "cronHintUpload": "留空 — 运行来源时会读取已上传的文件",
       "maxFiles": "最大文件数",
       "maxFilesHint": "此来源可保存的文件数量",
@@ -2630,6 +2742,17 @@
       "chunks": "已存储分块",
       "triggerScheduled": "定时",
       "triggerManual": "手动",
+      "triggerContinuation": "续跑",
+      "workTitle": "工作队列",
+      "workQueued": "{{n}} 已排队",
+      "workDeferred": "{{n}} 等待中",
+      "workInFlight": "{{n}} 处理中",
+      "workDone": "{{n}} 已完成",
+      "workFailed": "{{n}} 失败",
+      "workNextAttempt": "下次尝试 {{time}}",
+      "workHint": "上次列举找到的文档会在后台嵌入。速率限制只会让文档等待。错误会计为一次尝试；5 次之后，文档会一直失败，直到它发生变化或被重试。",
+      "workRetryFailed": "重试失败项",
+      "workRetryFailedError": "无法将失败的文档重新排队。",
       "failedCount": "{{failed}} 个失败",
       "stopCompleted": "已覆盖整个来源",
       "stopPageLimit": "在页数上限处停止——未将任何内容视为已删除",
@@ -2637,6 +2760,10 @@
       "stopByteLimit": "在大小上限处停止——未将任何内容视为已删除",
       "stopTimeLimit": "在时间预算处停止——未将任何内容视为已删除",
       "stopCancelled": "提前停止——已取消、被取代或达到分块预算",
+      "throttled": "等待中（速率限制）",
+      "throttledCount": "{{waiting}} 个等待中",
+      "stopThrottled": "因提供商配额而暂停。限流只会停止嵌入；其余部分稍后处理，不会因此被算作失败。如果列举是完整的，已离开来源或其范围的文档已被移除",
+      "stopThrottledUntil": "因提供商速率限制而暂停 — 将从 {{time}} 起重新接受请求。限流只会停止嵌入；其余部分稍后处理，不会因此被算作失败。如果列举是完整的，已离开来源或其范围的文档已被移除",
       "hoursMinutes": "{{hours}} 小时 {{minutes}} 分钟",
       "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
       "seconds": "{{seconds}} 秒"
@@ -3796,6 +3923,7 @@
       "incidentTitle": "一次平台事件影响了多个智能体",
       "incidentBody": "这些故障来自模型提供方或平台，而不是智能体的配置，因此不计入智能体的故障。",
       "empty": "没有匹配的智能体。",
+      "agentsTruncated": "代理数量超出一个概览可覆盖的范围：超出上限的代理不会列出，也不计入事件。",
       "sortAttention": "最需要处理的优先",
       "sortName": "名称",
       "sortTraffic": "流量",
@@ -3815,7 +3943,7 @@
       "abandonmentRate": "放弃率",
       "deflectionRate": "分流率",
       "outcomeCoverage": "结果覆盖率",
-      "ratingScore": "评分",
+      "ratingScore": "评分（置信区间下限）",
       "ratingResponseRate": "评分回复率",
       "replyThumbsUp": "被评为有帮助的回复",
       "guardrailTripRate": "护栏触发",
@@ -5108,7 +5236,8 @@
       "done": "所有权已转移",
       "warning": "这将取代当前所有者（{{owner}}），其将失去对该资源的控制权。",
       "cascade_other": "已更改 {{count}} 项资源的所有者",
-      "cascade_one": "已更改 {{count}} 项资源的所有者"
+      "cascade_one": "已更改 {{count}} 项资源的所有者",
+      "reach": "此处列出的所有内容也会更换所有者，无论现在归谁所有。其当前所有者将失去对它的控制。"
     },
     "notifications": {
       "granted": "已向 {{name}} 授予访问权限",
@@ -6562,6 +6691,37 @@
     "rejected": "更改已拒绝；未应用任何内容",
     "approveBlockedDirty": "请先保存您对配额的编辑，或重新加载页面以放弃这些编辑：在批准后再保存会覆盖已批准的配额。"
   },
+  "discordChannel": {
+    "setupTitle": "Discord 设置",
+    "applicationId": "应用 ID",
+    "applicationIdHint": "必填。Developer Portal → General Information → Application ID。",
+    "publicKey": "公钥",
+    "publicKeyHint": "必填。Developer Portal → General Information → Public Key（64 个十六进制字符）。它是公开的；{{productName}} 用它验证每个请求。",
+    "connection": "连接",
+    "connectionHint": "必填。一个 SERVICE 类型的静态连接，发送带机器人令牌的 'Authorization: Bot ${vault:…}'，并允许访问 https://discord.com。保存时 {{productName}} 会向 Discord 询问该令牌属于哪个应用。",
+    "allowedGuildIds": "允许的服务器 ID",
+    "allowedGuildIdsHint": "必填，以逗号分隔。来自其他服务器的命令会被拒绝。",
+    "channelId": "文字频道 ID",
+    "channelIdHint": "必填。此集成回复的文字频道；它在自己于该频道创建的子区中回复。",
+    "commandName": "斜杠命令",
+    "commandNameHint": "可选，小写，1–32 个字符。默认：eddi。",
+    "hitlApproverUserIds": "审批人用户 ID",
+    "hitlApproverUserIdsHint": "可选，以逗号分隔的 Discord 用户 ID。只有这些 Discord 用户可以在审批卡片上批准或拒绝已暂停的轮次；留空则发布不带按钮的卡片。",
+    "hitlApproverUserIdsInvalid": "每一项都必须是 Discord 用户 ID：17–20 位数字，以逗号分隔。",
+    "interactionsUrl": "交互端点 URL",
+    "interactionsUrlHint": "粘贴到 Developer Portal → General Information → Interactions Endpoint URL。每个应用一个 URL；Discord 会用签名的 PING 检查它。如果 {{productName}} 运行在路径前缀（quarkus.http.root-path，例如 /eddi）下，且没有代理去除该前缀，请在主机名后直接加上该前缀。",
+    "eventsUrl": "Webhook 事件 URL（可选）",
+    "eventsUrlHint": "Developer Portal → Webhooks。订阅 Application Authorized，以便在机器人被添加到允许列表之外的服务器时收到警告。启用自动删除（eddi.discord.erase-on-deauthorize）时必须填写，并且还要订阅 Application Deauthorized。如果 {{productName}} 运行在路径前缀（quarkus.http.root-path，例如 /eddi）下，且没有代理去除该前缀，请在主机名后直接加上该前缀。",
+    "install": "安装机器人",
+    "installLink": "打开安装链接",
+    "installHint": "以 bot 和 applications.commands 范围及所需的子区权限将应用安装到服务器。请在 Developer Portal 中关闭 User Install：用户安装的命令会被拒绝。",
+    "registerHint": "保存后在每个允许的服务器中注册斜杠命令；命令名称或服务器列表变化时再注册一次。",
+    "registerStale": "此页面显示的是版本 {{version}}；注册将使用当前版本 {{current}}。请打开当前版本后再注册。",
+    "openCurrent": "打开版本 {{current}}",
+    "register": "注册斜杠命令",
+    "registered": "斜杠命令已注册",
+    "registerPartial": "在 {{total}} 个服务器中有 {{failed}} 个注册失败"
+  },
   "emailLog": {
     "title": "邮件日志",
     "description": "此集成在日志保留期内（默认 30 天，除非部署另行配置）收到或发送的每封邮件，以及某封邮件未被处理的原因。邮件日志不保存主题和正文。",
@@ -6648,5 +6808,61 @@
     "maxPerDomain": "每个发件域每天最多",
     "reviewers": "审核人",
     "reviewersHint": "除本集成的编辑者外：role:eddi-approver、role:eddi-editor 或 role:eddi-admin，或拥有其中一个角色的用户 ID。留空：eddi-approver。运行并允许始终需要编辑权限。"
+  },
+  "ownerReport": {
+    "title": "智能体健康报告",
+    "loading": "正在加载报告…",
+    "noToken": {
+      "title": "此链接不完整",
+      "text": "请打开您收到的完整链接：它以 # 号后的一长串代码结尾。"
+    },
+    "notFound": {
+      "title": "此报告不可用",
+      "text": "链接已过期或已被撤销。请向发送者索取新链接。"
+    },
+    "busy": {
+      "title": "报告繁忙",
+      "text": "当前请求过多。请一分钟后重试。"
+    },
+    "error": {
+      "title": "无法加载报告",
+      "text": "服务器出现问题。请稍后重试。"
+    },
+    "retry": "重试",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "数据截至 {{date}}",
+    "reasons": "此状态的原因",
+    "checks": "检查",
+    "expires": "此链接有效期至 {{date}}。",
+    "column": {
+      "measure": "指标",
+      "value": "数值",
+      "band": "评级"
+    },
+    "status": {
+      "healthy": "健康",
+      "watch": "观察",
+      "needsAttention": "需要关注",
+      "notEnoughData": "数据不足"
+    },
+    "band": {
+      "green": "良好",
+      "amber": "观察",
+      "red": "较差",
+      "grey": "数据不足"
+    },
+    "section": {
+      "reliability": "可靠性",
+      "effectiveness": "有效性",
+      "quality": "质量",
+      "efficiency": "效率",
+      "adoption": "使用情况",
+      "business": "业务"
+    },
+    "check": {
+      "pass": "通过",
+      "fail": "失败",
+      "unknown": "尚未运行"
+    }
   }
 }

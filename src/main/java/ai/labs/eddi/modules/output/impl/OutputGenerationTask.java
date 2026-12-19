@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.modules.output.IOutputFilter;
 import ai.labs.eddi.modules.output.IOutputGeneration;
 import ai.labs.eddi.modules.output.model.OutputEntry;
@@ -109,10 +110,16 @@ public class OutputGenerationTask implements ILifecycleTask {
                 List<IOutputFilter> outputFilters = createOutputFilters(memory, actions);
 
                 Map<String, List<OutputEntry>> outputs = outputGeneration.getOutputs(outputFilters);
-                outputs.forEach((action, outputEntries) -> outputEntries.forEach(outputEntry -> {
-                    List<OutputValue> outputValues = outputEntry.getOutputs();
-                    selectAndStoreOutput(currentStep, action, outputValues, false, true);
-                    storeQuickReplies(currentStep, outputEntry.getQuickReplies(), outputEntry.getAction(), false);
+                outputs.forEach((action, outputEntries) -> IntStream.range(0, outputEntries.size()).forEach(entryIndex -> {
+                    OutputEntry outputEntry = outputEntries.get(entryIndex);
+                    // Several entries of one action are separate bubbles, so each gets
+                    // its own data keys. Under the same key, storeData kept only the last
+                    // entry's: the earlier bubbles were never templated and their quick
+                    // replies never reached the next turn's parser. The first entry keeps
+                    // the plain key, so a single entry is stored as it always was.
+                    String keyPart = entryKeyPart(action, entryIndex);
+                    selectAndStoreOutput(currentStep, keyPart, outputEntry.getOutputs(), false, true);
+                    storeQuickReplies(currentStep, outputEntry.getQuickReplies(), keyPart, false);
                 }));
             }
         }
@@ -137,21 +144,25 @@ public class OutputGenerationTask implements ILifecycleTask {
     }
 
     /**
-     * Output supplied as {@code context} — by the caller of a turn, or by an
-     * httpcall's {@code postResponse} build instructions — is stored
-     * {@link IData#isVerbatim() verbatim}: it is data, so the templating task must
-     * not render it. A chat client could otherwise send {@code {vars.apiKey}} or
-     * {@code {#for i in 2000000000}} as "output" and have the server evaluate it.
-     * postResponse output has already been rendered once, with the HTTP response
-     * substituted in; a second pass would evaluate whatever the upstream API put
-     * into its response.
+     * Output supplied as {@code context} — by an httpcall's {@code postResponse}
+     * build instructions, or by a turn's caller only where an operator permits it
+     * ({@code ClientContextGuard} removes it from client context by default) — is
+     * stored {@link IData#isVerbatim() verbatim}: it is data, so the templating
+     * task must not render it. A chat client could otherwise send
+     * {@code {vars.apiKey}} or {@code {#for i in 2000000000}} as "output" and have
+     * the server evaluate it. postResponse output has already been rendered once,
+     * with the HTTP response substituted in; a second pass would evaluate whatever
+     * the upstream API put into its response.
      */
     private void storeContextOutput(IWritableConversationStep currentStep, List<IData<Context>> contextDataList) {
         contextDataList.forEach(contextData -> {
             String contextKey = contextData.getKey();
             Context context = contextData.getResult();
             String key = contextKey.substring((CONTEXT_IDENTIFIER + ":").length());
-            if (key.startsWith(MEMORY_OUTPUT_IDENTIFIER) && context.getType().equals(Context.ContextType.object)) {
+            // The same test ClientContextGuard uses to keep this shape out of client
+            // context: a reply here is only ever the engine's own (a postResponse), or
+            // one an operator let clients send (permitted-reserved-keys=output).
+            if (ClientContextGuard.isContextReply(key, context)) {
                 List<OutputValue> outputList = convertOutputMap(convertObjectToListOfMapsWithObjects(context.getValue()));
                 // A quickReply item inside client-sent output is a quick reply like any
                 // other client one — display only, see storeContextQuickReplies.
@@ -309,6 +320,15 @@ public class OutputGenerationTask implements ILifecycleTask {
             String message = "Error while fetching OutputConfigurationSet!\n" + e.getLocalizedMessage();
             throw new WorkflowConfigurationException(message, e);
         }
+    }
+
+    /**
+     * The action part of an entry's data keys: the action for the first entry,
+     * {@code <action>#<n>} for the n-th further one. {@code #} keeps it apart from
+     * the {@code :<index>} a multi-value entry appends.
+     */
+    static String entryKeyPart(String action, int entryIndex) {
+        return entryIndex == 0 ? action : action + "#" + entryIndex;
     }
 
     private String createOutputKey(String action, List<OutputValue> outputValues, String outputType, int idx) {

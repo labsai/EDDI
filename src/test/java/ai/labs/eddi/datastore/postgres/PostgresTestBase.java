@@ -69,6 +69,11 @@ public abstract class PostgresTestBase {
         return new SimpleDataSourceInstance(ds);
     }
 
+    /** The same minimal wrapper over a DataSource of the caller's. */
+    protected static Instance<DataSource> instanceOf(DataSource ds) {
+        return new SimpleDataSourceInstance(ds);
+    }
+
     /**
      * An {@link Instance} over a data source the test built itself (for example one
      * pointing at a fresh schema).

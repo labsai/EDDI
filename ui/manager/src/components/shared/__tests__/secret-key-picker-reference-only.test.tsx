@@ -414,8 +414,37 @@ describe("SecretKeyPicker default mode is unchanged", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("still renders a chip for the unbraced spellings it has always accepted", () => {
+  // The backend resolves only `${vault:…}`. A chip for an unbraced `vault:key`
+  // passed it off as a valid reference while it was saved, and sent to the
+  // provider, as that literal text.
+  it("shows an unbraced spelling as editable text, not as a valid-looking chip", () => {
     renderWithProviders(<SecretKeyPicker value="vault:openai-key" onChange={onChange} />);
+    const input = screen.getByTestId("secret-key-picker-input");
+    expect(input).toHaveValue("vault:openai-key");
+    expect(input).toHaveAttribute("type", "text");
+  });
+
+  it("puts an unbraced spelling into the braced form when the field is left", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<SecretKeyPicker value="vault:openai-key" onChange={onChange} />);
+    await user.click(screen.getByTestId("secret-key-picker-input"));
+    await user.tab();
+    expect(onChange).toHaveBeenLastCalledWith("${vault:openai-key}");
+  });
+
+  it("lets a reference be typed by hand: `${vault:` stays an input until it is finished", async () => {
+    function Harness() {
+      const [value, setValue] = useState("");
+      return <SecretKeyPicker value={value} onChange={setValue} />;
+    }
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    const input = screen.getByTestId("secret-key-picker-input");
+    await user.click(input);
+    // `{{` is a literal "{" for user-event; each character is a key press.
+    await user.keyboard("${{vault:openai-key}");
+    // Every key landed in the input; only the finished reference becomes a chip.
+    expect(screen.queryByTestId("secret-key-picker-input")).not.toBeInTheDocument();
     expect(screen.getByText("openai-key")).toBeInTheDocument();
   });
 });

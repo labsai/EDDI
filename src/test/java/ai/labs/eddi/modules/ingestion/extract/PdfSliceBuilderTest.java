@@ -22,10 +22,12 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.time.Duration;
 import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -190,6 +192,31 @@ class PdfSliceBuilderTest {
         void bytesThatAreNotAPdfAreRefused() {
             assertThrows(UnreadableDocumentException.class,
                     () -> builder.slice("not a pdf".getBytes(), 1, 1, 10L * 1024 * 1024, workDir));
+            assertNoWorkFiles();
+        }
+
+        @Test
+        @Timeout(30)
+        void aHostileStructureTreeIsNotCloned() throws IOException {
+            // 2^28 clones of nested arrays if Splitter copied the tree: hours of work or
+            // the whole heap, which no budget sees
+            Path slice = builder.slice(PdfFixtures.hostileStructureTree(28), 1, 1, 10L * 1024 * 1024, workDir);
+
+            try (PDDocument copy = Loader.loadPDF(slice.toFile())) {
+                assertEquals(1, copy.getNumberOfPages());
+                assertNull(copy.getDocumentCatalog().getStructureTreeRoot());
+            }
+        }
+
+        @Test
+        void aPassedDeadlineStopsTheCopy() {
+            var expired = new PdfSliceBuilder(
+                    new ExtractionLimits(200_000, 500, 5_000, 64, 64L * 1024 * 1024, Duration.ofNanos(1)));
+
+            var e = assertThrows(UnreadableDocumentException.class,
+                    () -> expired.slice(PdfFixtures.plain(2), 1, 1, 10L * 1024 * 1024, workDir, false));
+
+            assertTrue(e.getMessage().contains("took too long"), e.getMessage());
             assertNoWorkFiles();
         }
 

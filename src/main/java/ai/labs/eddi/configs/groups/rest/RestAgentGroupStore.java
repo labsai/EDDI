@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
@@ -43,6 +44,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
 
@@ -71,6 +73,17 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     /** Field-injected; {@code null} in tests built with {@code new}. */
     @Inject
     ILessonHistoryStore lessonHistoryStore;
+
+    /**
+     * Field-injected; {@code null} in tests built with {@code new}. A group runs
+     * its SERVICE judge, lesson consolidation and approved-result actions with the
+     * server's authority, resolving every {@code ${vault:<tenant>/…}} and
+     * {@code ${vars:<tenant>/…}} the configuration names. A group is never
+     * deployed, so the deploy-time space check agents get never saw it: the save is
+     * where the caller is known, and where it is checked.
+     */
+    @Inject
+    SpaceReferenceGuard spaceReferenceGuard;
 
     /** Field-injected so direct construction in tests keeps the secure default. */
     @ConfigProperty(name = "eddi.groups.team-budget.admin-only-edits", defaultValue = "true")
@@ -148,8 +161,17 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         AgentGroupConfiguration stored = restVersionInfo.read(id, version);
         return resourceAccessGuard != null && resourceAccessGuard.isAdmin()
                 ? stored
-                : ConfigSecretRedactor.redact(stored, AgentGroupConfiguration.class);
+                : ConfigSecretRedactor.redact(stored, AgentGroupConfiguration.class, NOT_CONFIGURATION);
     }
+
+    /**
+     * Maps in a group whose keys a designer names freely and whose values are
+     * labels, not credentials: the review reason codes and phase categories. Judged
+     * by key name, a reason code such as {@code LEAKED_SECRET} was read back to
+     * non-admins as the redaction marker, and every editor save of the group was
+     * then refused for carrying it.
+     */
+    public static final Set<String> NOT_CONFIGURATION = Set.of("hitlConfig.review.reasonCodes", "hitlConfig.review.phaseCategories");
 
     /**
      * Every agent the group will run must be one the caller may actually converse
@@ -211,6 +233,18 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     }
 
     /**
+     * The caller must belong to every space whose secrets or variables the group
+     * names, because the group's judge, lesson consolidation and approved-result
+     * action resolve them on the group's behalf. Workspace enforcement off, or an
+     * administrator, admits everything, as for agents.
+     */
+    private void requireMayUseSpaceReferences(AgentGroupConfiguration groupConfiguration) {
+        if (spaceReferenceGuard != null) {
+            spaceReferenceGuard.requireMayUse(groupConfiguration, "group");
+        }
+    }
+
+    /**
      * The group's own LLM settings (context-window summaries, stance summaries,
      * lesson consolidation, judges) name a provider too: a restricted one, or
      * content logging, needs an administrator unless the replaced version already
@@ -256,6 +290,7 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         // marker in place of the credential.
         RedactionMarkerGuard.requireNone(groupConfiguration);
         requireUseOnMembers(groupConfiguration);
+        requireMayUseSpaceReferences(groupConfiguration);
         // Resolved once: the version the checks read is the version updated.
         version = restVersionInfo.validateParameters(id, version);
         requireSlackNotifyUse(groupConfiguration);
@@ -290,6 +325,7 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     public Response createGroup(AgentGroupConfiguration groupConfiguration) {
         RedactionMarkerGuard.requireNone(groupConfiguration);
         requireUseOnMembers(groupConfiguration);
+        requireMayUseSpaceReferences(groupConfiguration);
         requireMayAuthorProvider(groupConfiguration, null);
         requireSlackNotifyUse(groupConfiguration);
         TeamBudgetEditPolicy.check(null, groupConfiguration == null ? null : groupConfiguration.getTeamBudget(), teamBudgetAdminOnlyEdits,
@@ -316,6 +352,7 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         // The copy is the caller's group: VIEW on the source is not USE on the agents
         // it runs, so the copy is held to the same check a create is.
         requireUseOnMembers(config);
+        requireMayUseSpaceReferences(config);
         requireMayAuthorProvider(config, null);
         TeamBudgetEditPolicy.check(null, config == null ? null : config.getTeamBudget(), teamBudgetAdminOnlyEdits, resourceAccessGuard);
         Response response = restVersionInfo.create(config);

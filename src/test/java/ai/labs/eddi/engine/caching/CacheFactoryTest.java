@@ -499,6 +499,13 @@ class CacheFactoryTest {
     }
 
     @Test
+    @DisplayName("the thread-lock cache is sized above the 1,000 default: a lock is what lets colleagues' replies be answered")
+    void threadLockCacheIsSized() {
+        assertTrue(CacheFactory.hasExplicitSize("channel-thread-locks"));
+        assertEquals(50_000L, CacheFactory.maximumSizeFor("channel-thread-locks", Duration.ofHours(24)));
+    }
+
+    @Test
     @DisplayName("the Teams activity dedup cache is shared through the DEDUP bucket and sized like the webhook one")
     void teamsDedupCacheIsShared() {
         assertEquals("DEDUP", CacheFactory.SHARED_BUCKETS.get(CacheFactory.TEAMS_ACTIVITY_DEDUP));
@@ -637,6 +644,14 @@ class CacheFactoryTest {
         void otherCachesStayCountBounded() {
             assertEquals(0, factory.maximumWeightFor("userConversations"));
             assertEquals(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS, factory.maximumWeightFor("tool-results"));
+        }
+
+        @Test
+        @DisplayName("the paginated tool responses, whole oversized results, are bounded by characters too")
+        void paginatedResponsesAreWeighed() {
+            assertEquals(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS, factory.maximumWeightFor("paginated-tool-responses"));
+            assertTrue(((CacheImpl<?, ?>) factory.getCache("paginated-tool-responses")).backingCache().policy().eviction().orElseThrow()
+                    .isWeighted(), "bounded by weight, not by entry count");
         }
     }
 }

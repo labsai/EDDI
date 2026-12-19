@@ -68,7 +68,8 @@ class OrgEntryPointBindingTest {
      * The platform-plane entry points. Adding one here is a decision: the class
      * then runs without an org binding.
      */
-    private static final List<String> PLATFORM_PLANE = List.of("McpDocResources", "McpDocTools", "McpVersionTools", "RestBuildInfo",
+    private static final List<String> PLATFORM_PLANE = List.of("McpDocResources", "McpDocTools", "McpVersionTools", "RestAuditCheckpoints",
+            "RestBuildInfo",
             "RestClusterAdmin", "RestCoordinatorAdmin", "RestDocs", "RestTenantQuota", "RestUpdateCheck");
 
     private record Source(String name, String text) {
@@ -278,7 +279,8 @@ class OrgEntryPointBindingTest {
     /** Code that runs outside resource methods (plan Appendix A.12). */
     private static final Pattern OUTSIDE_RESOURCE_METHODS = Pattern.compile(
             "implements[^{]*\\b(ContainerRequestFilter|ContainerResponseFilter|SecurityIdentityAugmentor|ExceptionMapper"
-                    + "|ReaderInterceptor|WriterInterceptor|MessageBodyReader|MessageBodyWriter|HttpAuthenticationMechanism)\\b"
+                    + "|ReaderInterceptor|WriterInterceptor|MessageBodyReader|MessageBodyWriter|HttpAuthenticationMechanism"
+                    + "|InitialResponseInfo|ToolFilter)\\b"
                     + "|@Server(Request|Response)Filter|@ServerExceptionMapper|@Observes\\s+(Router|Filters)\\b|@Route\\(");
     private static final Pattern BINDS_REQUEST = Pattern.compile("orgRequest\\.(runBound|callBound)\\(");
     private static final Pattern NEUTRAL = Pattern.compile("(?m)^@OrgNeutral\\(\"([^\"]+)\"\\)\\s*$");

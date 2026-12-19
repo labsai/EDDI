@@ -63,6 +63,20 @@ public interface IConversationService {
             throws AgentNotReadyException, ResourceStoreException, ResourceNotFoundException;
 
     /**
+     * {@link #startConversation(Environment, String, String, Map)} for the start of
+     * a schedule fire, with whether the schedule is an administrator's booking
+     * ({@code startedByAdminSchedule}): a continuation the
+     * {@code CONVERSATION_START} turn arms is then booked as the administrator's,
+     * as the scheduled message's own continuation is. A parameter, not a context
+     * entry: the context comes from callers and must not be able to claim it.
+     */
+    default ConversationResult startConversation(Environment environment, String agentId, String userId, Map<String, Context> context,
+                                                 boolean startedByAdminSchedule)
+            throws AgentNotReadyException, ResourceStoreException, ResourceNotFoundException {
+        return startConversation(environment, agentId, userId, context);
+    }
+
+    /**
      * End a conversation by setting its state to ENDED. Delegates to
      * {@link #endConversation(String, String)} with a {@code system:end} actor —
      * use the two-arg overload from an authenticated context so a pause-terminating
@@ -895,6 +909,21 @@ public interface IConversationService {
      */
     class ConversationAwaitingApprovalException extends Exception {
         public ConversationAwaitingApprovalException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * A rerun of a conversation that is {@code EXECUTION_INTERRUPTED}. A turn that
+     * was cancelled, disconnected or timed out stores no step (nor does a cancelled
+     * approval run its held-back step), so the last stored step is usually the turn
+     * before the interrupted one, and re-running it would repeat an answer nobody
+     * asked to retry. The state alone cannot tell that apart from the rarer
+     * interrupt that did store its step, so a rerun is refused in this state. Maps
+     * to HTTP 409; the message has to be sent again.
+     */
+    class NothingToRerunException extends IllegalStateException {
+        public NothingToRerunException(String message) {
             super(message);
         }
     }

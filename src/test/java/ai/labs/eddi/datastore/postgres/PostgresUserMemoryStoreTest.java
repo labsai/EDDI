@@ -6,9 +6,11 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Properties;
+import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.DocumentCardStoreChecks;
 import org.junit.jupiter.api.*;
 
 import javax.sql.DataSource;
@@ -48,6 +50,41 @@ class PostgresUserMemoryStoreTest extends PostgresTestBase {
         try {
             truncateTables(ds, "usermemories");
         } catch (SQLException ignored) {
+        }
+    }
+
+    @Nested
+    @DisplayName("Document library memory cards (WP-5a.3)")
+    class DocumentCards {
+
+        @Test
+        @DisplayName("cards take no place in the recall window")
+        void recallWindow() throws Exception {
+            DocumentCardStoreChecks.cardsTakeNoPlaceInTheRecallWindow(store);
+        }
+
+        @Test
+        @DisplayName("a card survives the round trip: write, recall order, visibility, remove")
+        void roundTrip() throws Exception {
+            DocumentCardStoreChecks.cardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("the user-memory erasure deletes the cards")
+        void erasure() throws Exception {
+            DocumentCardStoreChecks.userMemoryErasureDeletesCards(store);
+        }
+
+        @Test
+        @DisplayName("a card keeps a mail-started conversation's taint, and an untainted recall leaves it out")
+        void taint() throws Exception {
+            DocumentCardStoreChecks.taintedCardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("delete-all-memories and the properties delete keep the cards")
+        void bulkDeletes() throws Exception {
+            DocumentCardStoreChecks.bulkDeletesKeepCards(store);
         }
     }
 
@@ -233,6 +270,19 @@ class PostgresUserMemoryStoreTest extends PostgresTestBase {
             assertEquals("blue", found.get().value());
             assertEquals("preference", found.get().category());
             assertEquals(Visibility.self, found.get().visibility());
+        }
+
+        @Test
+        @DisplayName("a float longTerm property is stored as the decimal it was written as, and reads back equal to what undo compares")
+        void floatPropertyRoundTrip() throws IResourceStore.ResourceStoreException {
+            var property = new Property("score", 4.2f, Property.Scope.longTerm);
+            var entry = UserMemoryEntry.fromProperty(property, "user1", "agent1", "conv-1", Visibility.self);
+
+            store.upsert(entry);
+
+            Object stored = store.getByKey("user1", "score").orElseThrow().value();
+            assertEquals(4.2d, stored);
+            assertEquals(UserMemoryEntry.fromProperty(property, "user1", "agent1", null, Visibility.self).value(), stored);
         }
 
         @Test

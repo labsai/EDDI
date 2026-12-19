@@ -57,12 +57,21 @@ class DocumentsConfigValidatorTest {
 
     /** The design leaves whose key is not available in this version. */
     static Stream<List<String>> nonLiveDesignLeaves() throws Exception {
-        return designLeaves().filter(leaf -> !DocumentsConfigValidator.LIVE_KEYS.contains(leaf.get(0)));
+        // Live as a key, or with this value: structure=OFF is live, AUTO_EXPAND is not.
+        return designLeaves().filter(leaf -> !liveWithDesignValue(leaf));
     }
 
     /** The design leaves whose key is available in this version. */
     static Stream<List<String>> liveDesignLeaves() throws Exception {
-        return designLeaves().filter(leaf -> DocumentsConfigValidator.LIVE_KEYS.contains(leaf.get(0)));
+        return designLeaves().filter(DocumentsConfigValidatorTest::liveWithDesignValue);
+    }
+
+    private static boolean liveWithDesignValue(List<String> leaf) {
+        try {
+            return DocumentsConfigValidator.isLive(leaf.get(0), MAPPER.readTree(leaf.get(1)), DocumentsConfigValidator.LIVE_KEYS);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
@@ -135,6 +144,75 @@ class DocumentsConfigValidatorTest {
                 .containsAll(Set.of("sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
         assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
+    }
+
+    @Test
+    @DisplayName("WP-2b.2b makes images.mode, maxPerUnit, maxEdgePx and minEdgePx live")
+    void embeddedImageKeysAreLive() {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+    }
+
+    @Test
+    @DisplayName("WP-2b.4 makes images.pageRender, images.renderDpi and tables.image live; renderDpi is bounded by render.max-dpi")
+    void renderKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("images.pageRender", "images.renderDpi", "tables.image")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"images\":{\"pageRender\":\"SCANNED\",\"renderDpi\":200},\"tables\":{\"image\":\"ALWAYS\"}}"),
+                PATH);
+        var tooSharp = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"images\":{\"renderDpi\":201}}"), PATH));
+        assertTrue(tooSharp.getMessage().contains("eddi.documents.render.max-dpi"), tooSharp.getMessage());
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"images\":{\"pageRender\":\"SOMETIMES\"}}"), PATH));
+        // the table format is still not available
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"CSV\"}}"), PATH));
+    }
+
+    @Test
+    @DisplayName("WP-2b.3 makes structure=AUTO_EXPAND and unitForm live; both save")
+    void autoExpandAndUnitFormAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("structure=AUTO_EXPAND", "unitForm")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"structure\":\"AUTO_EXPAND\",\"unitForm\":\"BLOCKS\"}"), PATH);
+        DocumentsConfigValidator.validate(parse("{\"unitForm\":\"AUTO\"}"), PATH);
+        assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(parse("{\"unitForm\":\"NATIVE\"}"), PATH));
+    }
+
+    @Test
+    @DisplayName("WP-5a.2 makes library.enabled, library.promote and the scopes self and global live; team and the card keys stay unavailable")
+    void libraryKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("library.enabled", "library.promote", "library.scopes=self", "library.scopes=global")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        for (String notYet : List.of("library.scopes", "library.scopes=team", "library.teams", "library.retentionDays")) {
+            assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains(notYet), notYet);
+        }
+        assertDoesNotThrow(() -> DocumentsConfigValidator
+                .validate(parse("{\"library\":{\"enabled\":true,\"promote\":\"NEVER\",\"scopes\":[\"self\",\"global\"]}}"), PATH));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"TOOL\"}}"), PATH));
+        var team = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"scopes\":[\"self\",\"team\"]}}"), PATH));
+        assertEquals(PATH + ".library.scopes is not available in this version", team.getMessage());
+        var retention = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":30}}"), PATH));
+        assertEquals(PATH + ".library.retentionDays is not available in this version", retention.getMessage());
+        var promote = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"ALWAYS\"}}"), PATH));
+        assertTrue(promote.getMessage().contains("unknown value 'ALWAYS' (known: NEVER, TOOL)"), promote.getMessage());
+    }
+
+    @Test
+    @DisplayName("WP-5a.3 makes library.memoryCard and library.maxCardsRecalled live; maxCardsRecalled is bounded (built-in 5)")
+    void memoryCardKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("library.memoryCard", "library.maxCardsRecalled")));
+        assertDoesNotThrow(() -> DocumentsConfigValidator
+                .validate(parse("{\"library\":{\"enabled\":true,\"memoryCard\":false,\"maxCardsRecalled\":3}}"), PATH));
+        var tooMany = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"maxCardsRecalled\":6}}"), PATH));
+        assertTrue(tooMany.getMessage().contains("library.maxCardsRecalled"), tooMany.getMessage());
     }
 
     @Nested

@@ -130,5 +130,6 @@
   "conversation.send.notStoredTooLarge": "⚠️ The agent ran this turn, but its reply could not be saved: the conversation is full. Your message stays above. Start a new conversation to continue.",
   "conversation.send.notStoredRejected": "⚠️ The agent ran this turn, but its reply could not be saved because the conversation did not accept its data. Sending it again will not help.",
   "conversation.send.notStoredConflict": "⚠️ The agent ran this turn, but its reply could not be saved because the conversation changed in the meantime. Reload the conversation, then send your message again.",
-  "conversation.send.conversationFull": "⚠️ Your message was not sent — this conversation is full. Start a new conversation to continue."
+  "conversation.send.conversationFull": "⚠️ Your message was not sent — this conversation is full. Start a new conversation to continue.",
+  "conversation.stop.discarded": "This message and what had arrived of the reply were not saved: the turn was stopped before it finished. Send it again, or edit it, to continue."
 }

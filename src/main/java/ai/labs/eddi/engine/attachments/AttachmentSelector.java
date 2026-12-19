@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.attachments;
 
 import ai.labs.eddi.engine.memory.model.Attachment;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -48,13 +49,31 @@ public record AttachmentSelector(String storageRef, String pages, String unit, S
     public static final String META_DERIVED = "doc.derived";
     /** Metadata key of the root blob a derived view belongs to. */
     public static final String META_ROOT = "doc.root";
+    /**
+     * Metadata key of the root of the blob's lineage as the attachment store named
+     * it when the attachment was taken in — the blob's own reference, in the
+     * store's spelling, for a root. Written by intake only, never copied from what
+     * a client sends: the withholding rule reads it in place of a store lookup.
+     */
+    public static final String META_STORE_ROOT = "doc.storeRoot";
+    /**
+     * Metadata key that is {@code "true"} when the store named the blob a view of
+     * {@link #META_STORE_ROOT} (a slice, a split part) rather than the root itself.
+     * Written by intake only.
+     */
+    public static final String META_STORE_VIEW = "doc.storeView";
 
     /** The whole of the file {@code storageRef}. */
     public static AttachmentSelector wholeFile(String storageRef) {
         return new AttachmentSelector(storageRef, null, null, null);
     }
 
-    /** Whether this selector names the whole file rather than a part of it. */
+    /**
+     * Whether this selector names the whole file rather than a part of it. Not a
+     * property: a selector is persisted with a group task (WP 3.1), and a derived
+     * {@code wholeFile} key would not read back.
+     */
+    @JsonIgnore
     public boolean isWholeFile() {
         return pages == null && unit == null && split == null;
     }

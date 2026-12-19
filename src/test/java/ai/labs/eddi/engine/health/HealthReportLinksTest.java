@@ -83,10 +83,15 @@ class HealthReportLinksTest {
         CreatedReportLink created = links.create("a", null, HealthReportLinks.DEFAULT_SECTIONS, null, "alice", "https://eddi.example");
         ArgumentCaptor<HealthReportLink> stored = ArgumentCaptor.forClass(HealthReportLink.class);
         verify(store).create(stored.capture());
-        String token = created.path().substring(HealthReportLinks.UI_PATH.length());
+        assertTrue(created.path().startsWith(HealthReportLinks.UI_PATH + "#"), created.path());
+        String token = created.path().substring(created.path().indexOf('#') + 1);
         assertEquals(43, token.length());
         assertEquals(32, Base64.getUrlDecoder().decode(token).length);
-        assertEquals("https://eddi.example/manage/health-report/" + token, created.url());
+        assertEquals("https://eddi.example/manage/health-report#" + token, created.url());
+        assertEquals("https://eddi.example" + created.path(), created.url());
+        // The token is the fragment: nothing a browser sends for the page holds it.
+        String sentForThePage = created.url().substring(0, created.url().indexOf('#'));
+        assertFalse(sentForThePage.contains(token), "the token is in the URL fragment only");
         HealthReportLink link = stored.getValue();
         assertEquals(HealthReportLinks.hash(token), link.tokenHash());
         assertEquals(64, link.tokenHash().length());

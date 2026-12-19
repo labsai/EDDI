@@ -167,6 +167,8 @@ In the rare case that two deployed agents share both the name slug and the last 
 
 The adapter also accepts the bare agent id, the exact agent name, or the bare slug — the last two only when they match exactly one agent. An ambiguous name returns `400` listing the candidates rather than picking one.
 
+> **Address an agent by its canonical id in a URL.** `GET /v1/models/{id}` with the agent's *name* fails when the name contains `/`, `%`, `;` or `\`: an OpenAI SDK encodes the id into the path (`GET /v1/models/Sales%2FSupport`), and with OIDC on and `http-policy=permit` EDDI does not let a `/v1` path with an encoded slash, percent sign, semicolon or backslash past OIDC (fail closed; see [Security](security.md)). The caller gets OIDC's `401` with `WWW-Authenticate` instead of the adapter's answer. The canonical id (slug plus hex suffix), the agent id and names with spaces, dots or colons are unaffected, and so is `POST /v1/chat/completions`, which carries the model in the body.
+
 ### Stateless requests
 
 Both routes select the same behaviour — a throwaway conversation, ended as soon as the turn completes, with no entry in the managed-conversation store:
@@ -510,7 +512,7 @@ Notes worth knowing:
 - **`input_audio.data` is raw base64 with no `data:` prefix**, unlike every other binary payload in the protocol. `format` carries the type separately, and `mp3` maps to `audio/mpeg` (not `audio/mp3`, which is not a real media type).
 - **`file.file_id` is not supported.** It references a file uploaded through the OpenAI Files API, which EDDI does not implement. Such parts are skipped with a warning — send `file_data` inline instead.
 - **The declared `filename` wins over a generic data-URI type.** A `data:application/octet-stream` payload named `contract.pdf` is still treated as a PDF, because clients that base64 a file without sniffing it send the generic type.
-- **The per-turn cap (`eddi.attachments.max-per-turn`, default 5) counts all three types together.** Excess attachments are dropped with a warning rather than failing the turn.
+- **The per-turn cap (`eddi.attachments.max-per-turn`, default 5) counts all three types together, usable or not.** A part that carries nothing usable (a `file_id`, a `data:` URI without its payload) still takes a place, and each message logs one warning for its unusable parts, not one per part. Excess attachments are dropped with a warning rather than failing the turn.
 - Beyond PDFs, any type EDDI's text extractor handles (`.txt`, `.md`, `.csv`, `.json`, `.xml`, `.html`) is inlined as text.
 
 > **Open WebUI specifically** sends images as `image_url` and does *not* send documents as `file` parts — it runs its own RAG over uploads and injects the retrieved text into the prompt. **Where it injects matters a great deal to an EDDI agent — see [§5, RAG context](#rag-context-set-rag_system_contexttrue).** The `file` path is for the OpenAI SDK and other clients that send PDFs inline.

@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
+import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.model.AgentDeploymentStatus;
@@ -195,6 +196,12 @@ public class ChannelTargetRouter {
      */
     private final ICache<String, ChannelTarget> threadTargetLock;
 
+    /**
+     * Discord's own: it fails closed while the cluster's shared state is
+     * unreachable, and lasts as long as the thread's group discussion link.
+     */
+    private final ICache<String, ChannelTarget> discordThreadTargetLock;
+
     @Inject
     public ChannelTargetRouter(IChannelIntegrationStore channelStore,
             IDocumentDescriptorStore descriptorStore,
@@ -213,6 +220,7 @@ public class ChannelTargetRouter {
         this.secretResolver = secretResolver;
         this.vaultHostAllowlist = vaultHostAllowlist;
         this.threadTargetLock = cacheFactory.getCache("channel-thread-locks", Duration.ofHours(24));
+        this.discordThreadTargetLock = cacheFactory.getCache(CacheFactory.DISCORD_THREAD_TARGETS, Duration.ofDays(7));
         this.slackConfig = slackConfig;
     }
 
@@ -592,6 +600,29 @@ public class ChannelTargetRouter {
     }
 
     /**
+     * Every indexed integration of {@code channelType} that declares
+     * {@code applicationId}, channel-bound ones included, lowest routing key first.
+     * For an adapter that verifies a request with a key the application's
+     * integrations carry (Discord's public key) before it may route by channel.
+     * Treat the result as routing data: it says nothing about which of them owns
+     * the request.
+     */
+    public List<ChannelIntegrationConfiguration> integrationsDeclaringApplication(String channelType, String applicationId) {
+        refreshIfNeeded();
+        if (applicationId == null || applicationId.isBlank()) {
+            return List.of();
+        }
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        Optional<ChannelTypeDescriptor> descriptor = channelTypes.find(normalizedType);
+        if (descriptor.isEmpty()) {
+            return List.of();
+        }
+        return integrationsOf(normalizedType).stream()
+                .filter(cfg -> descriptor.get().applicationId(cfg.getPlatformConfig()).filter(applicationId::equals).isPresent())
+                .toList();
+    }
+
+    /**
      * Whether any integration of {@code channelType}, channel-bound or not,
      * declares {@code applicationId}. Lets an adapter refuse a token whose audience
      * no integration names before doing any work for it.
@@ -748,6 +779,16 @@ public class ChannelTargetRouter {
     }
 
     /**
+     * Whether no new-style integration of {@code channelType} is configured at all,
+     * from the router's cached index: a caller that can only act through one checks
+     * this before reading anything else.
+     */
+    public boolean hasNoIntegrations(String channelType) {
+        refreshIfNeeded();
+        return integrationsOf(channelType).isEmpty();
+    }
+
+    /**
      * Every configured signing identity of a channel type: each new-style
      * integration's name with its secret, then each legacy connector's secret with
      * a {@code null} name. Used to find which app signed an event whose channel
@@ -782,7 +823,7 @@ public class ChannelTargetRouter {
                                               String threadTs) {
         String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
         String lockKey = normalizedType + ":" + platformChannelId + ":" + threadTs;
-        ChannelTarget locked = threadTargetLock.get(lockKey);
+        ChannelTarget locked = lockCache(normalizedType).get(lockKey);
         if (locked == null) {
             return null;
         }
@@ -821,7 +862,68 @@ public class ChannelTargetRouter {
                                  String threadTs, ChannelTarget target) {
         String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
         String lockKey = normalizedType + ":" + platformChannelId + ":" + threadTs;
-        threadTargetLock.put(lockKey, target);
+        lockCache(normalizedType).put(lockKey, target);
+    }
+
+    /**
+     * The lock cache of a channel type. Discord's throws
+     * {@code ClusterUnavailableException} while the cluster's shared state cannot
+     * be reached, and so do the three methods that use it.
+     */
+    private ICache<String, ChannelTarget> lockCache(String normalizedType) {
+        return "discord".equals(normalizedType) ? discordThreadTargetLock : threadTargetLock;
+    }
+
+    /**
+     * Locks {@code target} for a thread that has no lock yet, atomically: of two
+     * first messages in one thread (on any nodes — the lock cache is shared in a
+     * cluster), one lock lands and both route to it.
+     *
+     * @return the target the thread is locked to now: {@code target}, or the one
+     *         another message locked first
+     */
+    public ChannelTarget claimThreadTarget(String channelType, String platformChannelId, String threadTs, ChannelTarget target) {
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        String lockKey = normalizedType + ":" + platformChannelId + ":" + threadTs;
+        ChannelTarget existing = lockCache(normalizedType).putIfAbsent(lockKey, target);
+        return existing != null ? existing : target;
+    }
+
+    /**
+     * Replaces a thread's lock, atomically, but only while it still holds
+     * {@code expected} (compared by type and id): of two commands that both found
+     * the same obsolete lock, one replacement lands and both route to it.
+     *
+     * @return the target the thread is locked to now: {@code target}, or the one
+     *         another command locked first
+     */
+    public ChannelTarget replaceThreadTarget(String channelType, String platformChannelId, String threadTs, ChannelTarget expected,
+                                             ChannelTarget target) {
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        String lockKey = normalizedType + ":" + platformChannelId + ":" + threadTs;
+        ICache<String, ChannelTarget> cache = lockCache(normalizedType);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            ChannelTarget current = cache.get(lockKey);
+            if (current == null) {
+                ChannelTarget existing = cache.putIfAbsent(lockKey, target);
+                return existing != null ? existing : target;
+            }
+            if (!current.equals(expected)) {
+                return current;
+            }
+            if (cache.replace(lockKey, current, target)) {
+                return target;
+            }
+        }
+        ChannelTarget current = cache.get(lockKey);
+        if (current != null) {
+            return current;
+        }
+        // The entry vanished (expired) after the lost races: a lock must still be
+        // stored
+        // for the answer to be shared, so claim it, or take the winner's.
+        ChannelTarget existing = cache.putIfAbsent(lockKey, target);
+        return existing != null ? existing : target;
     }
 
     /**
@@ -1660,6 +1762,10 @@ public class ChannelTargetRouter {
         copy.setName(src.getName());
         copy.setChannelType(src.getChannelType());
         copy.setDefaultTargetName(src.getDefaultTargetName());
+        // The proof a save recorded: without it a saved binding would be re-proven
+        // after
+        // every restart.
+        copy.setKeyProof(src.getKeyProof());
         copy.setPlatformConfig(new HashMap<>(src.getPlatformConfig()));
         if (src.getEmailControl() != null) {
             copy.setEmailControl(src.getEmailControl().copy());

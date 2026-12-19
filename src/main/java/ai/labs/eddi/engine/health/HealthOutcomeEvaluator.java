@@ -86,16 +86,21 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * Rows are ordered by their <em>capture</em> time, set on the turn's node
  * before the row waits on that node's health queue, so a row can reach the
  * store after the watermark passed its capture time; the replay catches a row
- * that late (the evaluation is idempotent). It gets at most half of the pass's
- * time and conversations; what it does not reach it resumes next pass from its
- * own position, instead of being skipped;</li>
+ * that late (the evaluation is idempotent). A row later than that carries the
+ * turn store's late-write stamp and is ordered by when it was written instead
+ * ({@link IHealthTurnStore#conversationsUpdatedBetween}), so the forward feed
+ * still reaches it. It gets at most half of the pass's time and conversations;
+ * what it does not reach it resumes next pass from its own position, instead of
+ * being skipped;</li>
  * <li>the <b>forward feed</b> then reads on from the watermark. While a replay
  * is pending, the stored watermark is kept within one overlap of it, so the
  * replay never trails it by more than that — and since the replay's own
  * position only moves on, the feed keeps moving too.</li>
  * </ul>
  * The first pass starts at the turn-row retention, so turns recorded before
- * outcomes existed are judged too, a bounded batch per pass.</li>
+ * outcomes existed are judged too, a bounded batch per pass: each forward query
+ * reads at most {@link #BACKFILL_WINDOW} past where it starts, so no page
+ * groups more than that window's rows however far behind the cursor is.</li>
  * </ol>
  * A conversation whose evaluation fails, in either part, sets the replay's
  * position back to its capture time, so the next passes retry it however far
@@ -113,10 +118,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * closed and keep their rows. Sessions are keyed by the step they genuinely
  * start at; a stored session whose first turns the retention removed keeps its
  * key. At most {@link #MAX_RANGE_TURNS} rows are read; when a range is longer,
- * its last (incomplete) session is left as stored. Sessions no longer found in
- * the range read (an undo removed a session's first turn) are deleted — never
- * one outside it. When every turn of the range was undone, the previous stored
- * session is judged again instead.
+ * its last (incomplete) session is left as stored. When that session is the
+ * whole range (one session of more than {@link #MAX_RANGE_TURNS} rows), it is
+ * not rewritten from a partial read, and a due one is put
+ * {@link #DUE_RETRY_MAX} back ({@link #holdOverlong}). Sessions no longer found
+ * in the range read (an undo removed a session's first turn) are deleted —
+ * never one outside it. When every turn of the range was undone, the previous
+ * stored session is judged again instead.
  * <p>
  * GDPR: the evaluation is part of Agent Health's async writer of the erasure
  * guarantee ({@link HealthErasureWriter}). Every evaluation runs through a
@@ -145,6 +153,11 @@ public class HealthOutcomeEvaluator {
     static final Duration MAX_RETRY = Duration.ofHours(1);
     /** Conversations read per page of the feed. */
     static final int FEED_PAGE = 500;
+    /**
+     * How far one forward feed query reads past where it starts: the bound of a
+     * backfill page, however far behind the cursor is (see {@code feed}).
+     */
+    static final Duration BACKFILL_WINDOW = Duration.ofDays(1);
     /** Due sessions read per pass. */
     static final int DUE_PAGE = 1_000;
     /** The most conversations one pass evaluates. */
@@ -272,6 +285,10 @@ public class HealthOutcomeEvaluator {
      */
     private final Cache<String, FeedFailure> feedFailures = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(MAX_RETRY.multipliedBy(2))
             .build();
+    /**
+     * Over-long sessions already warned about, so the WARN is daily, not per pass.
+     */
+    private final Cache<String, Boolean> overlongWarned = Caffeine.newBuilder().maximumSize(1_000).expireAfterWrite(Duration.ofDays(1)).build();
     /** {@link #MAX_RANGE_TURNS}, lowered by tests. */
     private int maxRangeTurns = MAX_RANGE_TURNS;
     /** {@link #FEED_PAGE}, lowered by tests. */
@@ -725,6 +742,15 @@ public class HealthOutcomeEvaluator {
             replayAt = oldest;
             replayAfter = null;
         }
+        // Each feed page groups every row between its start and its end: the replay
+        // reads no further than the watermark (it stops there anyway), and each forward
+        // query no further than BACKFILL_WINDOW past where it starts, so a cursor far
+        // behind (the first pass's backfill from the retention, a long outage) costs
+        // each page one window of rows instead of everything up to now. A window read
+        // to its end is followed by the next one while the pass has time and room, so
+        // an empty history is still crossed in one pass.
+        Instant replayUntil = min(until, watermark.plusMillis(1));
+        Instant forwardUntil = min(until, watermark.plus(BACKFILL_WINDOW));
         Set<String> seen = new HashSet<>();
         // A failed direct retry, by the capture it tried: see firstInPass.
         Map<String, Instant> retriedCaptures = new HashMap<>();
@@ -772,14 +798,14 @@ public class HealthOutcomeEvaluator {
         }
 
         replay : while (!replayDone) {
-            if (!replayAt.isBefore(until)) {
+            if (!replayAt.isBefore(replayUntil)) {
                 replayDone = true;
                 break;
             }
             if (!clock.instant().isBefore(replayDeadline) || done[0] >= replayLimit) {
                 break;
             }
-            List<ConversationActivity> page = turnStore.conversationsUpdatedBetween(replayAt, replayAfter, until, feedPage);
+            List<ConversationActivity> page = turnStore.conversationsUpdatedBetween(replayAt, replayAfter, replayUntil, feedPage);
             read = true;
             for (ConversationActivity activity : page) {
                 if (!behind(activity, watermark, afterId)) {
@@ -814,7 +840,11 @@ public class HealthOutcomeEvaluator {
             if (!clock.instant().isBefore(deadline) || done[0] >= maxConversations) {
                 break;
             }
-            List<ConversationActivity> page = turnStore.conversationsUpdatedBetween(forwardAt, forwardAfter, until, feedPage);
+            if (!forwardAt.isBefore(forwardUntil)) {
+                // The window is read: the next one, while the pass has time and room.
+                forwardUntil = min(until, forwardAt.plus(BACKFILL_WINDOW));
+            }
+            List<ConversationActivity> page = turnStore.conversationsUpdatedBetween(forwardAt, forwardAfter, forwardUntil, feedPage);
             read = true;
             for (ConversationActivity activity : page) {
                 if (!clock.instant().isBefore(deadline) || done[0] >= maxConversations) {
@@ -829,7 +859,7 @@ public class HealthOutcomeEvaluator {
                 forwardAfter = activity.conversationId();
             }
             if (page.size() < feedPage) {
-                forwardAt = until;
+                forwardAt = forwardUntil;
                 forwardAfter = null;
             }
         }
@@ -1107,6 +1137,9 @@ public class HealthOutcomeEvaluator {
             // The last session read may go on past the rows read: leave it as stored.
             HealthOutcome partial = sessions.remove(sessions.size() - 1);
             deleteBefore = partial.sessionNo();
+            if (sessions.isEmpty()) {
+                holdOverlong(conversationId, stored.get(partial.sessionNo()), evaluatedAt);
+            }
         }
         Set<Integer> stale = stale(inRange, deleteBefore, undone, sessions);
         if (!stale.isEmpty()) {
@@ -1152,6 +1185,35 @@ public class HealthOutcomeEvaluator {
         // since it was observed stays (it was made due above).
         outcomeStore.deleteObservedSessions(conversationId, stale, observed);
         return sessions.size();
+    }
+
+    /**
+     * A single session longer than {@link #MAX_RANGE_TURNS} rows: the range read
+     * holds nothing but its first rows, so nothing is written and the stored row is
+     * left as it is: its turns, end, day and outcome stay those it had when it was
+     * last written. When that row is due, its due time is moved
+     * {@link #DUE_RETRY_MAX} on ({@link IHealthOutcomeStore#scheduleDue}, which
+     * leaves a rating mark in place), so it does not head every pass's due page and
+     * is not read again in full every pass. A WARN, at most daily per conversation,
+     * names it. Never throws.
+     */
+    private void holdOverlong(String conversationId, HealthOutcome stored, Instant now) {
+        if (stored == null) {
+            return;
+        }
+        if (overlongWarned.asMap().putIfAbsent(conversationId, Boolean.TRUE) == null) {
+            LOGGER.warnf("Agent Health session %d of conversation %s has more than %d turn rows and is no longer re-evaluated; its "
+                    + "stored figures are those of its first rows", stored.sessionNo(), sanitize(conversationId), maxRangeTurns);
+        }
+        if (stored.dueAt() == null || stored.dueAt().isAfter(now)) {
+            return;
+        }
+        try {
+            outcomeStore.scheduleDue(conversationId, List.of(stored.sessionNo()), now.plus(DUE_RETRY_MAX));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not put back over-long Agent Health session %s of conversation %s: %s", stored.sessionNo(),
+                    sanitize(conversationId), sanitize(e.getMessage()));
+        }
     }
 
     /**
@@ -1414,6 +1476,10 @@ public class HealthOutcomeEvaluator {
     /** Whether the rating was saved before, and this save changed it. */
     private static boolean changed(ConversationRating rating) {
         return rating.createdAt() != null && rating.updatedAt() != null && rating.updatedAt().isAfter(rating.createdAt());
+    }
+
+    private static Instant min(Instant a, Instant b) {
+        return a.isBefore(b) ? a : b;
     }
 
     private static Instant ratingTime(ConversationRating rating) {

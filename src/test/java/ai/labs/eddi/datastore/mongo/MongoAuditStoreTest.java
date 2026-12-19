@@ -5,7 +5,9 @@
 package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.engine.audit.AuditStore;
+import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import org.bson.Document;
 import org.junit.jupiter.api.*;
 
 import java.time.Instant;
@@ -301,6 +303,49 @@ class MongoAuditStoreTest extends MongoTestBase {
     private static AuditEntry atSameMillis(String convId, String userId, Instant timestamp) {
         return new AuditEntry(UUID.randomUUID().toString(), convId, "agent1", 1, userId, "test", 0, "task", "t", 0, 1L,
                 null, null, null, null, null, 0.0, timestamp, null, null);
+    }
+
+    /**
+     * One read answers both seed questions: no row at all is NO_ENTRIES (the ledger
+     * then skips the count), a row without a sequence is UNSEQUENCED (the ledger
+     * still counts), and maxSequence keeps reporting UNSEQUENCED for both.
+     */
+    @Test
+    @DisplayName("maxSequenceOrNoEntries tells a conversation with no rows from one with unsequenced rows")
+    void maxSequenceOrNoEntriesTellsNoRowsFromLegacyRows() {
+        store.appendEntry(createEntry("conv_a", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(0L));
+        store.appendEntry(createEntry("conv_a", "agent1", 1, "user1", "llm", "langchain", 0, 1, 10L).withSequence(3L));
+        store.appendEntry(createEntry("conv_legacy", "agent1", 1, "user1", "parser", "input", 0, 0, 10L));
+
+        assertEquals(3L, store.maxSequenceOrNoEntries("conv_a"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_legacy"));
+        assertEquals(IAuditStore.NO_ENTRIES, store.maxSequenceOrNoEntries("conv_none"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv_none"), "maxSequence's contract is unchanged");
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv_legacy"));
+        assertEquals(3L, store.maxSequence("conv_a"));
+
+        // a corrupt or hand-edited row holding the sentinel value, or below it, is
+        // counted
+        store.appendEntry(createEntry("conv_minus2", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(-2L));
+        store.appendEntry(createEntry("conv_minus5", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(-5L));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_minus2"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_minus5"));
+    }
+
+    /**
+     * A document written before the sequence field existed has no field at all; a
+     * missing field sorts last on the descending sort, so it reads as UNSEQUENCED
+     * (rows exist, count them) and never as NO_ENTRIES.
+     */
+    @Test
+    @DisplayName("maxSequenceOrNoEntries reads a document without a sequence field as UNSEQUENCED")
+    void maxSequenceOrNoEntriesReadsAMissingFieldAsUnsequenced() {
+        getDatabase().getCollection("audit_ledger")
+                .insertOne(new Document("_id", UUID.randomUUID().toString()).append("conversationId", "conv_old"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_old"));
+
+        store.appendEntry(createEntry("conv_old", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(2L));
+        assertEquals(2L, store.maxSequenceOrNoEntries("conv_old"), "a sequenced row sorts ahead of the field-less one");
     }
 
     // ─── Helpers ────────────────────────────────────────────────

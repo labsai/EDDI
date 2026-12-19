@@ -12,6 +12,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.GroupMemoryAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.ForbiddenException;
@@ -252,13 +253,19 @@ public class McpMemoryTools {
             return errorJson("agentId is required");
         if (IUserMemoryStore.isRefusedWriteKey(key))
             return errorJson(safeMessage(new IUserMemoryStore.ReservedMemoryKeyException(key), "The key is reserved"));
+        // Checked before the category is normalised: fromToolCall would quietly turn
+        // "document" into "fact".
+        if (UserMemoryWriteRules.isDocumentCategory(category))
+            return errorJson("category must be one of " + UserMemoryWriteRules.CATEGORIES);
         try {
             var vis = visibility != null && !visibility.isBlank() ? Visibility.valueOf(visibility.trim().toLowerCase()) : Visibility.self;
             List<String> groups = groupIds == null || groupIds.isBlank()
                     ? List.of()
                     : Arrays.stream(groupIds.split(",")).map(String::trim).filter(g -> !g.isEmpty()).toList();
 
-            var entry = UserMemoryEntry.fromToolCall(userId, agentId, null, groups, key, value, category, vis);
+            // The caller's taint (UserMemoryEntry#origin): an MCP call a mail-started turn
+            // made carries it, and no untainted conversation is then shown the value.
+            var entry = UserMemoryEntry.fromToolCall(userId, agentId, null, groups, key, value, category, vis).withOrigin(TurnOrigin.current());
             // The same floor the REST API enforces — MCP used to accept a key REST
             // rejected, any value size, and a group entry with no group.
             String violation = UserMemoryWriteRules.validate(entry);
@@ -290,6 +297,10 @@ public class McpMemoryTools {
                 // names nothing (a typo, an id from the other datastore) told the caller
                 // a deletion had happened.
                 return errorJson("Memory entry not found: " + entryId);
+            }
+            if (UserMemoryWriteRules.isDocumentCardKey(existing.get().key())) {
+                // A memory card goes with its library document.
+                return errorJson(UserMemoryWriteRules.documentCardKeyRefusal());
             }
             if (IUserMemoryStore.isReservedKey(existing.get().key())) {
                 // The Art. 18 flag is lifted through the GDPR admin unrestrict endpoint, which

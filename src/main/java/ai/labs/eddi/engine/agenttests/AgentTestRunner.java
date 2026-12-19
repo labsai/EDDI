@@ -828,6 +828,13 @@ public class AgentTestRunner {
         List<ExpectationFailure> failures = new ArrayList<>(ExpectationEvaluator.evaluate(turn.expect(), observed, captured, scrub));
         calls.stream().filter(c -> c.outcome() == ToolMockRegistry.Outcome.NOT_EXECUTED)
                 .forEach(c -> failures.add(new ExpectationFailure("unmockedTool", "a mock for '" + c.tool() + "'", "NOT_EXECUTED")));
+        if (pipelineFailed(observed.conversationState()) && (turn.expect() == null || turn.expect().conversationState() == null)) {
+            // A turn whose pipeline failed is a failed turn unless the case says that
+            // state is what it expects. Left to the expectations alone it passed
+            // whenever they held on the wreckage (none at all, toolNotCalled, a cost
+            // limit), and as the last turn of a case nothing after it failed either.
+            failures.add(new ExpectationFailure("conversationState", "a turn that completed", observed.conversationState()));
+        }
         Map<String, String> capturedNow = capture(turn, observed, captured, scrub, failures);
         return new TurnResult(index, turn.input(), failures.isEmpty(), round(observed.costUsd()),
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), observed.actions(),
@@ -847,6 +854,16 @@ public class AgentTestRunner {
     private static String deciderOf(RunContext ctx, String userId) {
         String principal = ctx.authority() != null ? ctx.authority().principal() : null;
         return principal != null && !principal.isBlank() ? principal : userId;
+    }
+
+    /**
+     * Whether a turn ended in a state that means its pipeline did not finish: a
+     * task failed, or the turn was interrupted. A pause or an ended conversation is
+     * an outcome the agent chose, and is judged by the expectations.
+     */
+    private static boolean pipelineFailed(String conversationState) {
+        return ConversationState.ERROR.name().equals(conversationState)
+                || ConversationState.EXECUTION_INTERRUPTED.name().equals(conversationState);
     }
 
     /**

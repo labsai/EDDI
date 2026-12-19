@@ -393,7 +393,7 @@ public class ConversationMemoryUtilities {
         // prompt, history, tool results) — resume machinery, like a tool pause's
         // transcript, which never reaches this view either.
         return key.startsWith("audit:") || key.contains(":trace:") || key.endsWith("Error")
-                || key.equals(HitlRevisionCandidate.STEP_KEY);
+                || key.equals(HitlRevisionCandidate.STEP_KEY) || key.equals(MemoryKeys.RERUN_FAILED_TASKS.key());
     }
 
     /**

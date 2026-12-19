@@ -470,6 +470,38 @@ class JetStreamEventBusHardeningTest {
         assertEquals(2, flushes.get(), "the refusals inside the interval are repaired by one resync at its end");
     }
 
+    @Test
+    @DisplayName("C4: a genuine event refused as expired (signed before this node started) resyncs, rate-limited; a forged one does not")
+    void expiredRejectionResyncs() throws Exception {
+        ClusterMessageSigner sender = new ClusterMessageSigner(ClusterSigningConfig.of(KEY, List.of(), true, Duration.ofSeconds(60)), registry);
+        // this node's clock is an hour ahead of the sender's: every event reads as
+        // expired
+        ClusterMessageSigner verifier = new ClusterMessageSigner(ClusterSigningConfig.of(KEY, List.of(), true, Duration.ofSeconds(60)), registry)
+                .withClock(() -> System.currentTimeMillis() + 3_600_000L);
+        JetStreamEventBus bus = new JetStreamEventBus(connections, registry, verifier, Duration.ZERO);
+        bus.startCluster();
+        AtomicInteger flushes = new AtomicInteger();
+        bus.onResync(flushes::incrementAndGet);
+        String subject = "eddi.EDDI.evt." + ClusterEvent.SECRET_CHANGED;
+
+        ClusterMessageSigner attacker = new ClusterMessageSigner(
+                ClusterSigningConfig.of("another-key-that-is-long-enough-to-pass", List.of(), true, Duration.ofSeconds(60)), registry);
+        byte[] forged = event(ClusterEvent.SECRET_CHANGED, "n3");
+        bus.receive(subject, attacker.sign(subject, forged, null, ClusterEvent.VERSION), forged, 1);
+        Thread.sleep(200);
+        assertEquals(0, flushes.get(), "a forged event is dropped without a resync");
+
+        byte[] genuine = event(ClusterEvent.SECRET_CHANGED, "n2");
+        Headers headers = sender.sign(subject, genuine, null, ClusterEvent.VERSION);
+        bus.receive(subject, headers, genuine, 2);
+        waitFor(() -> flushes.get() == 1);
+        for (int i = 0; i < 5; i++) {
+            bus.receive(subject, headers, genuine, 3 + i); // replays: at most one more resync, at the interval's end
+        }
+        Thread.sleep(200);
+        assertEquals(1, flushes.get(), "replays of the refused event do not flush the caches again inside the interval");
+    }
+
     private static Headers withSignature(Headers signed, String signature) {
         Headers copy = new Headers();
         for (String key : signed.keySet()) {
