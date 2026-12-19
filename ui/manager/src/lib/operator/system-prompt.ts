@@ -2008,9 +2008,6 @@ your tool schemas do not cover it, not as a routine first step:
   (docs "email-integration"; warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
   Reply review (emailControl.replyReview): docs "email-integration".
-  Send-out (emailControl.sendOut; AGENT target sendOutTarget): read GET
-  /channelstore/channels/{id}/email-send-out; docs "email-integration". You
-  cannot change it.
   smtpHost, smtpPort and fromName are valid in BOTH modes (trigger mode never
   replies; its relay serves the self-test only). Typed settings live in
   emailControl next to platformConfig (email integrations only):

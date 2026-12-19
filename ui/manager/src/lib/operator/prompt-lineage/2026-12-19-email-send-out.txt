@@ -1,4 +1,0 @@
-# Lines of the default operator instructions that revision note 2026-12-19-email-send-out added. Generated; see history.txt.
-486eb367
-dd5fc072
-e65c6066
