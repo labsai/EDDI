@@ -223,6 +223,36 @@ class DocumentImageToolsTest {
     }
 
     @Test
+    @DisplayName("listAttachments offers an extracted figure only what works with it: handing it on, never readDocumentUnit")
+    void listedFigureIsNotOfferedToReadDocumentUnit() {
+        tools().extractDocumentImages("report.pdf", "u2");
+        var read = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, Set.of(),
+                () -> ConversationListing.of(CONV, store, Set.of(), AttachmentContextExtractor.recordedDerived(memory)));
+
+        List<String> figureLines = read.listAttachments().lines().filter(l -> l.contains(" — image p.")).toList();
+
+        assertEquals(2, figureLines.size(), figureLines.toString());
+        for (String line : figureLines) {
+            assertFalse(line.contains("readDocumentUnit"), line);
+            assertTrue(line.contains("hand it to another agent by this name"), line);
+        }
+    }
+
+    @Test
+    @DisplayName("readDocumentUnit on a figure's name says it is an image to hand on, not a unit to name")
+    void readDocumentUnitOnAFigure() {
+        tools().extractDocumentImages("report.pdf", "u2");
+        String figure = recorded().get(0).getFileName();
+        var documentTools = new DocumentTools(memory, store, structure, new AttachmentTextExtractor(50_000), SPLIT,
+                TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + "t"), 10);
+
+        String out = documentTools.readDocumentUnit(figure, "");
+
+        assertTrue(out.startsWith("'" + figure + "' is an image, not a document"), out);
+        assertTrue(out.contains("Hand it to another agent by this name"), out);
+    }
+
+    @Test
     @DisplayName("the description tells the model it cannot see the images this turn")
     void description() throws Exception {
         String description = String.join("", DocumentImageTools.class.getMethod("extractDocumentImages", String.class, String.class)

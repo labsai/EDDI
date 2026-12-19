@@ -21,8 +21,11 @@ import java.io.OutputStream;
 import java.io.StringWriter;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * The one {@link PDFTextStripper} EDDI reads PDF text with: the ingestion
@@ -393,6 +396,37 @@ public final class BoundedTextStripper extends PDFTextStripper {
             throw refusal();
         }
         super.processOperator(operator, operands);
+    }
+
+    /**
+     * The text of the pages {@link #setStartPage}..{@link #setEndPage}, each page's
+     * lines in reading order — top to bottom, left to right within a row — as the
+     * blocks of a document's parts give them ({@code PageLayout.readingOrder}),
+     * rather than in the order the content stream draws them: a generated PDF that
+     * draws a table's bottom row first reads here as it is printed. Lines end in
+     * {@code \n} and blank ones are left out. Every bound of {@link #getText}
+     * holds: the lines are the ones it lays out.
+     */
+    public String getTextInReadingOrder(PDDocument document) throws IOException {
+        LineListener previous = listener;
+        Map<Integer, List<PageLayout.Line>> pages = new TreeMap<>();
+        setLineListener((page, text, x, xEnd, top, fontSize, runs) -> pages.computeIfAbsent(page, p -> new ArrayList<>())
+                .add(new PageLayout.Line(text, x, xEnd, top, fontSize, runs)));
+        try {
+            getText(document);
+        } finally {
+            setLineListener(previous);
+        }
+        StringBuilder out = new StringBuilder();
+        for (List<PageLayout.Line> lines : pages.values()) {
+            for (PageLayout.Line line : PageLayout.readingOrder(lines)) {
+                String text = line.text().strip();
+                if (!text.isEmpty()) {
+                    out.append(text).append('\n');
+                }
+            }
+        }
+        return out.toString();
     }
 
     @Override

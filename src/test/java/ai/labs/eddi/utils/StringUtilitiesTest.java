@@ -93,4 +93,13 @@ class StringUtilitiesTest {
         List<String> result = StringUtilities.parseCommaSeparatedString("only");
         assertEquals(List.of("only"), result);
     }
+
+    @Test
+    void endSentence_addsAPeriodOnlyWhereNoneEndsTheText() {
+        assertEquals("This file could not be read as a PDF.", StringUtilities.endSentence("This file could not be read as a PDF."));
+        assertEquals("the file is too large.", StringUtilities.endSentence("the file is too large"));
+        assertEquals("Really?", StringUtilities.endSentence("Really?  "));
+        assertEquals("", StringUtilities.endSentence(null));
+        assertEquals("", StringUtilities.endSentence(" "));
+    }
 }

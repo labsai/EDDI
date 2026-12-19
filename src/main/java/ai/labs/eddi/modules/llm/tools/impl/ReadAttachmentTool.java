@@ -111,7 +111,13 @@ public class ReadAttachmentTool {
         int number = 0;
         for (ConversationListing.Entry e : entries) {
             sb.append(++number).append(". ").append(e.displayName());
-            if (e.derived()) {
+            if (e.derived() && isImage(e.mimeType())) {
+                // A figure extractDocumentImages recorded: no tool reads it as text. It is
+                // shown to a model on a delegate's turn or a later turn of this one.
+                sb.append(" [image from a file of this conversation (").append(e.mimeType())
+                        .append("); no tool reads it as text: hand it to another agent by this name; it may be shown to you "
+                                + "on a later turn]\n");
+            } else if (e.derived()) {
                 // A recorded part: its label and pages are in its name. No reference: it
                 // is the source file's, which has its own line.
                 sb.append(" [part of a file of this conversation (").append(e.mimeType())
@@ -215,5 +221,9 @@ public class ReadAttachmentTool {
 
     private static String display(Attachment a) {
         return a.filename() != null ? a.filename() : a.storageRef();
+    }
+
+    private static boolean isImage(String mimeType) {
+        return mimeType != null && mimeType.strip().toLowerCase(Locale.ROOT).startsWith("image/");
     }
 }

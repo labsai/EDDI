@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -136,7 +137,7 @@ public final class DocumentsConfigValidator {
             JsonNode value = leaf.getValue();
             String field = fieldPath + "." + path;
             if (!isLive(path, value, liveKeys)) {
-                throw new IllegalArgumentException(field + " is not available in this version");
+                throw new IllegalArgumentException(notAvailable(path, value, field, liveKeys));
             }
             checkEnum(path, value, field);
             checkNumber(path, value, field, bounds);
@@ -213,6 +214,36 @@ public final class DocumentsConfigValidator {
                 leaves.put(path, value);
             }
         }
+    }
+
+    /**
+     * The refusal of a value that is not available. A name no version accepts — not
+     * among the design's names, a typo such as {@code ON_DEMAD} — on a key that has
+     * values available in this version is answered with those values: "not
+     * available in this version" would tell the operator to wait for an upgrade. A
+     * name the design knows but this version has not shipped, and every key with no
+     * value available, keep the "not available" refusal.
+     */
+    private static String notAvailable(String path, JsonNode value, String field, Set<String> liveKeys) {
+        Set<String> known = ENUM_VALUES.get(path);
+        if (known != null) {
+            String unknown = null;
+            if (value.isArray()) {
+                for (JsonNode element : value) {
+                    if (!element.isTextual() || !known.contains(element.asText())) {
+                        unknown = element.asText();
+                        break;
+                    }
+                }
+            } else if (!value.isTextual() || !known.contains(value.asText())) {
+                unknown = value.asText();
+            }
+            List<String> accepted = known.stream().filter(name -> liveKeys.contains(path + "=" + name)).sorted().toList();
+            if (unknown != null && !accepted.isEmpty()) {
+                return field + " has unknown value '" + unknown + "' (accepted in this version: " + String.join(", ", accepted) + ")";
+            }
+        }
+        return field + " is not available in this version";
     }
 
     private static void checkEnum(String path, JsonNode value, String field) {

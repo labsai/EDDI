@@ -47,6 +47,22 @@ public final class StringUtilities {
         return sb.toString();
     }
 
+    /**
+     * {@code text} ended as a sentence: with a period added unless it already ends
+     * in {@code .}, {@code !} or {@code ?} (trailing white space is dropped). For a
+     * reason that ends a sentence of its own — an exception message such as "This
+     * file could not be read as a PDF." — spliced into a longer one, which
+     * otherwise ends in "..". {@code null} gives an empty string.
+     */
+    public static String endSentence(String text) {
+        String s = text == null ? "" : text.stripTrailing();
+        if (s.isEmpty()) {
+            return s;
+        }
+        char last = s.charAt(s.length() - 1);
+        return last == '.' || last == '!' || last == '?' ? s : s + ".";
+    }
+
     public static String joinStrings(String delimiter, Collection<?> values) {
         return joinStrings(delimiter, values.toArray());
     }

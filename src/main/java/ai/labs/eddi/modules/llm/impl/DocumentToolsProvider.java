@@ -33,8 +33,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 /**
  * {@code describeDocument} and {@code readDocumentUnit} — the document tools of
  * an LLM task whose {@code documents.structure} is not {@code OFF} — and
- * {@code extractDocumentImages} when its {@code documents.images.mode} is set
- * too.
+ * {@code extractDocumentImages} when it also takes images from documents: its
+ * {@code documents.images.mode} is set, or {@code images.pageRender} or
+ * {@code tables.image} is other than {@code NEVER}.
  * <p>
  * <b>Gated by absence (I8).</b> The tools are assembled only when the task's
  * effective {@code documents.structure} is not {@code OFF} <em>and</em> the
