@@ -76,7 +76,7 @@ public class SendOutTestSupport {
         configuration.setDefaultTargetName("clerk");
         sendOut(new EmailControl.SendOut(true, List.of("*@customer.com", "bob@company.com", "carol@company.com"), null, null, null, null, null,
                 null), List.of("company.com"));
-        when(directory.find(INTEGRATION)).thenAnswer(invocation -> Optional.of(new EmailIntegrationDirectory.EmailIntegration(INTEGRATION,
+        when(directory.find(INTEGRATION)).thenReturn(Optional.of(new EmailIntegrationDirectory.EmailIntegration(INTEGRATION,
                 configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
         try {
             when(transport.send(anyString(), any(), any(), anyString()))

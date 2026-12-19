@@ -1533,9 +1533,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * Checks and normalises a whole {@code emailControl}: the sender roles (which
      * only narrow) and the send-out settings, each kept when the other is edited.
      *
+     * Every problem is reported at once, as one {@code BadRequestException} thrown
+     * by the checks this calls.
+     *
      * @return the normalised control, or {@code null} when it holds nothing
-     * @throws BadRequestException
-     *             with every problem
      */
     static EmailControl validateEmailControl(EmailControl control, List<ChannelTarget> targets, Map<String, String> platformConfig) {
         if (control == null) {
