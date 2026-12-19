@@ -4205,6 +4205,18 @@
       "EXECUTION_INTERRUPTED": "中断",
       "ERROR": "エラー",
       "AWAITING_HUMAN": "人の対応待ち"
+    },
+    "health": {
+      "title": "エージェントのヘルス",
+      "window": "過去7日間",
+      "all": "すべてのエージェント",
+      "error": "エージェントのヘルスを読み込めませんでした。",
+      "empty": "評価するエージェントはまだありません。エージェントが利用されるとヘルスが表示されます。",
+      "unrated": "このデプロイではまだステータスが計算されていません。",
+      "allClear": "今は対応が必要なエージェントはありません。",
+      "needsLook": "確認が必要",
+      "openAlerts_one": "未対応のヘルスアラート {{count}} 件",
+      "openAlerts_other": "未対応のヘルスアラート {{count}} 件"
     }
   },
   "gdpr": {

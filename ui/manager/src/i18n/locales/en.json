@@ -4246,6 +4246,18 @@
       "EXECUTION_INTERRUPTED": "Interrupted",
       "ERROR": "Error",
       "AWAITING_HUMAN": "Awaiting human"
+    },
+    "health": {
+      "title": "Agent health",
+      "window": "last 7 days",
+      "all": "All agents",
+      "error": "Agent health could not be loaded.",
+      "empty": "No agents to rate yet. Health fills in once people talk to your agents.",
+      "unrated": "Statuses are not calculated on this deployment yet.",
+      "allClear": "No agent needs attention right now.",
+      "needsLook": "Needs a look",
+      "openAlerts_one": "{{count}} open health alert",
+      "openAlerts_other": "{{count}} open health alerts"
     }
   },
   "gdpr": {

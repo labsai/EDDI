@@ -4205,6 +4205,18 @@
       "EXECUTION_INTERRUPTED": "已中断",
       "ERROR": "错误",
       "AWAITING_HUMAN": "等待人工"
+    },
+    "health": {
+      "title": "代理健康",
+      "window": "最近 7 天",
+      "all": "所有代理",
+      "error": "无法加载代理健康状况。",
+      "empty": "暂无可评估的代理。用户与代理对话后，健康数据会逐步填充。",
+      "unrated": "此部署尚未计算状态。",
+      "allClear": "目前没有需要关注的代理。",
+      "needsLook": "需要查看",
+      "openAlerts_one": "{{count}} 条未处理的健康告警",
+      "openAlerts_other": "{{count}} 条未处理的健康告警"
     }
   },
   "gdpr": {

@@ -4205,6 +4205,18 @@
       "EXECUTION_INTERRUPTED": "Unterbrochen",
       "ERROR": "Fehler",
       "AWAITING_HUMAN": "Wartet auf Mensch"
+    },
+    "health": {
+      "title": "Agent-Gesundheit",
+      "window": "letzte 7 Tage",
+      "all": "Alle Agenten",
+      "error": "Die Agent-Gesundheit konnte nicht geladen werden.",
+      "empty": "Noch keine Agenten zu bewerten. Die Gesundheit füllt sich, sobald Menschen mit Ihren Agenten sprechen.",
+      "unrated": "Status werden auf dieser Installation noch nicht berechnet.",
+      "allClear": "Gerade braucht kein Agent Aufmerksamkeit.",
+      "needsLook": "Bitte ansehen",
+      "openAlerts_one": "{{count}} offener Gesundheitsalarm",
+      "openAlerts_other": "{{count}} offene Gesundheitsalarme"
     }
   },
   "gdpr": {

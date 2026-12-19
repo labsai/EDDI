@@ -4241,6 +4241,19 @@
       "EXECUTION_INTERRUPTED": "Interrompida",
       "ERROR": "Erro",
       "AWAITING_HUMAN": "Aguardando uma pessoa"
+    },
+    "health": {
+      "title": "Saúde dos agentes",
+      "window": "últimos 7 dias",
+      "all": "Todos os agentes",
+      "error": "Não foi possível carregar a saúde dos agentes.",
+      "empty": "Ainda não há agentes para avaliar. A saúde preenche-se quando as pessoas falam com os seus agentes.",
+      "unrated": "Os estados ainda não são calculados nesta instalação.",
+      "allClear": "Nenhum agente precisa de atenção neste momento.",
+      "needsLook": "A rever",
+      "openAlerts_one": "{{count}} alerta de saúde aberto",
+      "openAlerts_many": "{{count}} de alertas de saúde abertos",
+      "openAlerts_other": "{{count}} alertas de saúde abertos"
     }
   },
   "gdpr": {
