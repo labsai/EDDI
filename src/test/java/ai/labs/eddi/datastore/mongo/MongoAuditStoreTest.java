@@ -12,8 +12,11 @@ import org.junit.jupiter.api.*;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -248,6 +251,58 @@ class MongoAuditStoreTest extends MongoTestBase {
             assertEquals(store.maxSequence(id), maxima.get(id), "agrees with maxSequence for " + id);
         }
         assertTrue(store.maxSequences(List.of()).isEmpty());
+    }
+
+    // ─── Equal timestamps (scheduling-alerts-audit-2) ───────────
+
+    /**
+     * A turn's fast tasks are stamped in the same millisecond. Ordered by timestamp
+     * alone, a window that cut through such a tie group kept some sequences and
+     * dropped others, and chain verification reported an intact conversation
+     * BROKEN.
+     */
+    @Test
+    @DisplayName("chain-order windows are contiguous on the chain even inside a same-millisecond tie group")
+    void chainOrderIsContiguousAcrossEqualTimestamps() {
+        Instant sameMillis = Instant.parse("2026-12-01T10:00:00.123Z");
+        for (long sequence = 0; sequence < 6; sequence++) {
+            store.appendEntry(atSameMillis("conv_ties", "user_ties", sameMillis).withSequence(sequence));
+        }
+
+        assertEquals(List.of(5L, 4L, 3L), sequencesOf(store.getEntriesInChainOrder("conv_ties", 0, 3)));
+        assertEquals(List.of(2L, 1L, 0L), sequencesOf(store.getEntriesInChainOrder("conv_ties", 3, 3)));
+    }
+
+    /**
+     * The erasure sweep pages through a user's rows; without a unique tie-breaker a
+     * page boundary inside a tie group could leave a row on neither page.
+     */
+    @Test
+    @DisplayName("a user's pages cover every row exactly once when timestamps are equal")
+    void userPagesCoverEveryRowWithEqualTimestamps() {
+        Instant sameMillis = Instant.parse("2026-12-01T10:00:00.123Z");
+        Set<String> written = new HashSet<>();
+        for (int i = 0; i < 7; i++) {
+            AuditEntry entry = atSameMillis("conv_user_ties_" + i, "user_ties", sameMillis);
+            written.add(entry.id());
+            store.appendEntry(entry);
+        }
+
+        List<String> seen = new ArrayList<>();
+        for (int skip = 0; skip < 7; skip += 2) {
+            store.getEntriesByUserId("user_ties", skip, 2).forEach(entry -> seen.add(entry.id()));
+        }
+        assertEquals(7, seen.size(), "no row twice");
+        assertEquals(written, new HashSet<>(seen), "and none missing");
+    }
+
+    private static List<Long> sequencesOf(List<AuditEntry> entries) {
+        return entries.stream().map(AuditEntry::sequence).toList();
+    }
+
+    private static AuditEntry atSameMillis(String convId, String userId, Instant timestamp) {
+        return new AuditEntry(UUID.randomUUID().toString(), convId, "agent1", 1, userId, "test", 0, "task", "t", 0, 1L,
+                null, null, null, null, null, 0.0, timestamp, null, null);
     }
 
     /**

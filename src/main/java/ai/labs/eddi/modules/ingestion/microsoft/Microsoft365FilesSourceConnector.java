@@ -1,0 +1,492 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.ingestion.microsoft;
+
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.IngestionSource.Microsoft365FilesSource;
+import ai.labs.eddi.integrations.microsoft.graph.GraphCall;
+import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
+import ai.labs.eddi.integrations.microsoft.graph.GraphException;
+import ai.labs.eddi.modules.ingestion.connector.Coverage;
+import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
+import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
+import ai.labs.eddi.modules.ingestion.connector.Partition;
+import ai.labs.eddi.modules.ingestion.connector.SourceConnector;
+import ai.labs.eddi.modules.ingestion.connector.SourceContext;
+import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
+import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
+import ai.labs.eddi.modules.ingestion.connector.SourceError;
+import ai.labs.eddi.modules.ingestion.connector.SourceException;
+import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
+import ai.labs.eddi.modules.ingestion.connector.StopReason;
+import ai.labs.eddi.modules.ingestion.connector.WorkItem;
+import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
+import ai.labs.eddi.utils.LogSanitizer;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * A SharePoint document library (or a OneDrive) as a knowledge source, read
+ * through Microsoft Graph — type {@code microsoft365Files}, phase S1 of the
+ * ingestion source plan (§7).
+ *
+ * <h2>Discovery: Graph {@code delta}, style B</h2>
+ * <p>
+ * One call is both the backfill and the change feed: {@code GET
+ * /drives/{id}/root/delta} pages through every item of the library
+ * ({@code @odata.nextLink}) and ends with an {@code @odata.deltaLink}, which
+ * the next run resumes from and which returns only what changed. Each page's
+ * link is checkpointed once its items are handed over, so a library larger than
+ * one run is read over several, and the framework stores a link only when
+ * everything before it was recorded. A first run with {@code startFromLatest}
+ * asks for {@code token=latest} and ingests only later changes. A link Graph no
+ * longer accepts ({@code 410 Gone}, with {@code resyncChangesApplyDifferences}
+ * or {@code resyncChangesUploadDifferences}) is
+ * {@link SourceError.CursorInvalid}: the framework lists the library again,
+ * which is the comparison with local state Microsoft asks for.
+ *
+ * <p>
+ * {@code maxFiles} is checked at the end of a page, never in the middle of one:
+ * the run stops on the page where it reaches the limit, with that page
+ * checkpointed. Every run therefore gets at least one page further, whatever
+ * the page holds — files without a usable version, files that cannot be read
+ * and are downloaded again on every replay.
+ *
+ * <p>
+ * The cursor is {@code {"v":1,"link":"https://graph.microsoft.com/..."}}. The
+ * Graph client follows only links on its own host and path.
+ *
+ * <h2>Items</h2>
+ * <ul>
+ * <li>a file with a {@code file} facet and a readable extension is a document,
+ * keyed by its item id (stable across renames and moves), versioned by its
+ * content: {@code file.hashes.quickXorHash}, else {@code cTag}, else
+ * {@code eTag} (see {@link #versionOf});</li>
+ * <li>a {@code deleted} item the knowledge base holds is a {@code DELETE};</li>
+ * <li>folders, files of other types and files over {@code maxFileBytes} are
+ * skipped.</li>
+ * </ul>
+ *
+ * <h2>Content</h2>
+ * <p>
+ * {@code /content}, through {@link GraphClient#downloadContent}. Until
+ * 2027-04-01 Graph answers with a redirect to a pre-authenticated
+ * ({@code tempauth}) download URL, which is fetched without the Graph token.
+ * From then on Graph returns the content on the same request, as it already
+ * does for an app a tenant opted in with
+ * {@code Set-SPOTenantPreAuthSettings -UseGraphUrlIsEnabled}.
+ *
+ * <h2>Permissions</h2>
+ * <p>
+ * An app-only {@code OAUTH2_CLIENT_CREDENTIALS} connection with
+ * {@code Sites.Selected} (read, granted on the site) or
+ * {@code Lists.SelectedOperations.Selected} (read, granted on the library).
+ * Never a tenant-wide read permission. Every Graph call carries the decorated
+ * {@code User-Agent}, from the client.
+ */
+@ApplicationScoped
+public class Microsoft365FilesSourceConnector implements SourceConnector {
+
+    private static final Logger LOGGER = Logger.getLogger(Microsoft365FilesSourceConnector.class);
+
+    static final String HINT_NAME = "name";
+    static final String HINT_MIME_TYPE = "mimeType";
+    static final String HINT_WEB_URL = "webUrl";
+    static final String HINT_PATH = "path";
+    static final String HINT_MODIFIED_AT = "modifiedAt";
+    static final String HINT_AUTHOR = "author";
+
+    private static final int CURSOR_VERSION = 1;
+    private static final String PERMISSION_HINT = "Grant the connection's app read access to this site "
+            + "(Sites.Selected) or library (Lists.SelectedOperations.Selected).";
+
+    private final GraphClient graph;
+    private final DocumentExtractors extractors;
+    private final ObjectMapper objectMapper;
+
+    @Inject
+    public Microsoft365FilesSourceConnector(GraphClient graph, DocumentExtractors extractors, ObjectMapper objectMapper) {
+        this.graph = graph;
+        this.extractors = extractors;
+        this.objectMapper = objectMapper;
+    }
+
+    /** A file's name and link come from the delta listing. */
+    @Override
+    public boolean reportsCitationAtDiscovery() {
+        return true;
+    }
+
+    @Override
+    public String type() {
+        return IngestionSource.TYPE_MICROSOFT_365_FILES;
+    }
+
+    private static Microsoft365FilesSource config(SourceContext context) {
+        return context.source().getMicrosoft365Files();
+    }
+
+    private static GraphCall call(SourceContext context, String driveId, String operation) {
+        return GraphCall.service(config(context).getConnection(), driveId == null ? null : "drive:" + driveId, operation);
+    }
+
+    /**
+     * The library is the one partition, keyed by its drive id — resolved from the
+     * site and library name every run, so a renamed library is found again and a
+     * deleted one fails rather than reading nothing.
+     */
+    @Override
+    public List<Partition> listPartitions(SourceContext context) throws SourceException {
+        Microsoft365FilesSource config = config(context);
+        if (config.getDriveId() != null && !config.getDriveId().isBlank()) {
+            return List.of(new Partition(config.getDriveId(), null));
+        }
+        String siteId = resolveSiteId(context, config.getSite());
+        String wanted = config.driveNameOrDefault();
+        String link = "/sites/" + id(siteId) + "/drives?$select=id,name";
+        // Paged like every Graph collection; a site with more libraries than this is
+        // better named by driveId.
+        for (int page = 0; link != null && page < MAX_DRIVE_PAGES; page++) {
+            JsonNode drives = get(context, null, "sharepoint.drives", link);
+            for (JsonNode drive : drives.path("value")) {
+                if (wanted.equalsIgnoreCase(drive.path("name").asText())) {
+                    return List.of(new Partition(id(drive.path("id").asText()), drive.path("name").asText()));
+                }
+            }
+            String next = drives.path("@odata.nextLink").asText(null);
+            link = next == null || next.isBlank() ? null : next;
+        }
+        throw new SourceException(new SourceError.NotFound("Site '" + config.getSite() + "' has no document library named '"
+                + wanted + "' that the connection can see. " + PERMISSION_HINT));
+    }
+
+    private String resolveSiteId(SourceContext context, String site) throws SourceException {
+        int colon = site.indexOf(':');
+        String host = colon < 0 ? site : site.substring(0, colon);
+        String path = colon < 0 ? "" : site.substring(colon + 1);
+        StringBuilder address = new StringBuilder("/sites/").append(GraphClient.segment(host));
+        if (!path.isEmpty() && !"/".equals(path)) {
+            address.append(':');
+            for (String segment : path.split("/")) {
+                if (!segment.isEmpty()) {
+                    address.append('/').append(GraphClient.segment(segment));
+                }
+            }
+        }
+        address.append("?$select=id");
+        String id = get(context, null, "sharepoint.site", address.toString()).path("id").asText(null);
+        if (id == null || id.isBlank()) {
+            throw new SourceException(new SourceError.NotFound("Graph returned no id for site '" + site + "'."));
+        }
+        return id;
+    }
+
+    @Override
+    public void verifyAccess(SourceContext context, Partition partition) throws SourceException {
+        get(context, partition.id(), "sharepoint.drive", "/drives/" + id(partition.id()) + "?$select=id");
+    }
+
+    @Override
+    public DiscoveryResult discover(DiscoveryContext context) throws SourceException {
+        SourceContext source = context.source();
+        Microsoft365FilesSource config = config(source);
+        String driveId = context.partition().id();
+        String resumeLink = context.cursor().map(this::linkOf).orElse(null);
+        boolean fromNothing = resumeLink == null;
+        // "From now" only for a source that never ingested anything. Without a cursor
+        // after that — a reset, an expired token, a resync — starting from now would
+        // skip every change since the last good cursor without a trace.
+        boolean fromLatest = fromNothing && config.isStartFromLatest() && !context.hasIngestedDocuments();
+        String link = fromNothing
+                ? "/drives/" + id(driveId) + "/root/delta" + (fromLatest ? "?token=latest" : "")
+                : resumeLink;
+        // With token=latest the first answer is only a link: nothing was listed, so
+        // absence must mean nothing.
+        boolean listsEverything = fromNothing && !fromLatest;
+        // A listing from nothing over a source that already holds documents (a reset
+        // cursor, an
+        // expired token) is the only thing that can find what was deleted meanwhile:
+        // Graph reports
+        // no deletions for a fresh enumeration. Listed over several runs it concludes
+        // nothing, so
+        // maxFiles does not cut it short; only the deadline and a cancel can.
+        boolean resyncOfIngested = listsEverything && context.hasIngestedDocuments();
+
+        // Files to download, not files seen: a page whose files are all unchanged costs
+        // nothing and must not count.
+        int toRead = 0;
+        while (true) {
+            if (context.isCancelled()) {
+                return new DiscoveryResult(StopReason.CANCELLED, Coverage.PARTIAL, null, null);
+            }
+            if (Instant.now().isAfter(context.deadline())) {
+                return new DiscoveryResult(StopReason.TIME_LIMIT, Coverage.PARTIAL, null, null);
+            }
+            JsonNode page = get(source, driveId, "sharepoint.delta", link);
+            for (JsonNode item : page.path("value")) {
+                // Each stop below is mid-page: the page gets no checkpoint and is replayed
+                // next run, where what was recorded comes back unchanged by its version.
+                if (context.isCancelled()) {
+                    return new DiscoveryResult(StopReason.CANCELLED, Coverage.PARTIAL, null, null);
+                }
+                if (Instant.now().isAfter(context.deadline())) {
+                    // Per item, because each one is downloaded and embedded before the next.
+                    return new DiscoveryResult(StopReason.TIME_LIMIT, Coverage.PARTIAL, null, null);
+                }
+                if (handle(context, item, config)) {
+                    toRead++;
+                }
+            }
+            String next = page.path("@odata.nextLink").asText(null);
+            String delta = page.path("@odata.deltaLink").asText(null);
+            if (next != null && !next.isBlank()) {
+                context.checkpoint(cursorOf(next));
+                if (toRead >= config.maxFilesOrDefault() && !resyncOfIngested) {
+                    // At a page boundary only. Stopping mid-page replays that page next run,
+                    // and a page whose files all count again (no usable version, unreadable
+                    // formats downloaded every time) would stop at the same place for ever.
+                    return new DiscoveryResult(StopReason.PAGE_LIMIT, Coverage.PARTIAL,
+                            "maxFiles (" + config.maxFilesOrDefault() + ") reached", null);
+                }
+                link = next;
+                continue;
+            }
+            if (delta == null || delta.isBlank()) {
+                throw new SourceException(new SourceError.Transient("Graph ended a delta page with neither a next "
+                        + "nor a delta link"));
+            }
+            return new DiscoveryResult(StopReason.COMPLETED, listsEverything ? Coverage.FULL_LISTING : Coverage.INCREMENTAL,
+                    null, cursorOf(delta));
+        }
+    }
+
+    /**
+     * One delta item.
+     *
+     * @return whether a document was handed over that has to be downloaded — new,
+     *         or changed by its cTag
+     */
+    private boolean handle(DiscoveryContext context, JsonNode item, Microsoft365FilesSource config) {
+        String id = item.path("id").asText(null);
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        if (item.has("deleted")) {
+            // Only what the knowledge base holds: a delete of something never ingested
+            // (a folder, a skipped file) is nothing to do.
+            if (context.knownVersion(id).isPresent()) {
+                context.accept(WorkItem.delete(id, context.partition()));
+            }
+            return false;
+        }
+        if (!item.has("file") || item.has("root")) {
+            return false;
+        }
+        String name = item.path("name").asText("");
+        long size = item.path("size").asLong(0);
+        boolean tooLarge = size > config.maxFileBytesOrDefault();
+        if (!readable(name) || tooLarge) {
+            if (tooLarge) {
+                LOGGER.infof("File '%s' of source '%s' is skipped: %d bytes is over maxFileBytes (%d)", LogSanitizer.sanitize(name),
+                        LogSanitizer.sanitize(context.source().source().getName()), size, config.maxFileBytesOrDefault());
+            }
+            // A file the knowledge base holds that is now renamed to a format nothing
+            // reads, or has grown past the limit: its old text must not keep answering
+            // until the next full resync.
+            if (context.knownVersion(id).isPresent()) {
+                context.accept(WorkItem.delete(id, context.partition()));
+            }
+            return false;
+        }
+        Map<String, String> hints = new LinkedHashMap<>();
+        hints.put(HINT_NAME, name);
+        putIfText(hints, HINT_MIME_TYPE, item.path("file").path("mimeType"));
+        putIfText(hints, HINT_WEB_URL, item.path("webUrl"));
+        putIfText(hints, HINT_MODIFIED_AT, item.path("lastModifiedDateTime"));
+        putIfText(hints, HINT_AUTHOR, item.path("lastModifiedBy").path("user").path("displayName"));
+        String parent = parentPath(item.path("parentReference").path("path").asText(null));
+        hints.put(HINT_PATH, parent == null ? name : parent + "/" + name);
+        String version = versionOf(item);
+        boolean unchanged = version != null && context.knownVersion(id).map(known -> version.equals(known.versionToken())).orElse(false);
+        // With its citation: a renamed file keeps its quickXorHash and is not
+        // downloaded,
+        // and only the listing knows its new name and link.
+        context.accept(WorkItem.upsert(id, version, context.partition(), hints, new WorkItem.Citation(name, hints.get(HINT_WEB_URL))));
+        return !unchanged;
+    }
+
+    /**
+     * What decides whether a file changed, known before it is downloaded.
+     *
+     * <p>
+     * Microsoft's pages disagree on whether {@code delta} returns {@code cTag} for
+     * a SharePoint library: the delta reference says it is omitted on OneDrive for
+     * Business, the scan guidance says to use it. Without a version every file of
+     * every listing would be downloaded again. So the content hash comes first —
+     * {@code quickXorHash}, the one hash Microsoft guarantees on business drives —
+     * then {@code cTag}, which moves with the content only, then {@code eTag},
+     * which also moves with a rename: a renamed file is downloaded once more, and
+     * the hash of its text then finds nothing to re-embed. The prefixes keep the
+     * three apart, so a file whose answer changes kind is read once, never mistaken
+     * for unchanged.
+     *
+     * @return null when the item carries none of them
+     */
+    static String versionOf(JsonNode item) {
+        String hash = item.path("file").path("hashes").path("quickXorHash").asText(null);
+        if (hash != null && !hash.isBlank()) {
+            return "qxh:" + hash;
+        }
+        String cTag = item.path("cTag").asText(null);
+        if (cTag != null && !cTag.isBlank()) {
+            return cTag;
+        }
+        String eTag = item.path("eTag").asText(null);
+        return eTag == null || eTag.isBlank() ? null : "etag:" + eTag;
+    }
+
+    private static void putIfText(Map<String, String> hints, String key, JsonNode value) {
+        if (value.isTextual() && !value.asText().isBlank()) {
+            hints.put(key, value.asText());
+        }
+    }
+
+    /**
+     * The library-relative folder of a {@code parentReference.path} such as
+     * {@code /drives/b!x/root:/Policies/HR}; null when Graph omits it, which delta
+     * often does.
+     */
+    static String parentPath(String path) {
+        if (path == null) {
+            return null;
+        }
+        int root = path.indexOf("root:");
+        if (root < 0) {
+            return null;
+        }
+        String relative = path.substring(root + "root:".length());
+        return relative.isEmpty() ? "" : relative;
+    }
+
+    private static boolean readable(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot >= 0 && DocumentExtractors.supportedExtensions().contains(name.substring(dot).toLowerCase(Locale.ROOT));
+    }
+
+    @Override
+    public SourceDocument fetch(WorkItem item, SourceContext context) throws SourceException {
+        Microsoft365FilesSource config = config(context);
+        String driveId = item.partitionId();
+        byte[] content;
+        try {
+            content = graph.downloadContent(call(context, driveId, "sharepoint.content"),
+                    "/drives/" + id(driveId) + "/items/" + id(item.documentId()) + "/content",
+                    config.maxFileBytesOrDefault());
+        } catch (GraphException e) {
+            throw new SourceException(classify(e), e);
+        }
+        String name = item.hints().getOrDefault(HINT_NAME, item.documentId());
+        String mimeType;
+        try {
+            mimeType = extractors.resolveMimeType(name, content);
+        } catch (UnreadableDocumentException e) {
+            throw new SourceException(new SourceError.Permanent(e.getMessage()), e);
+        }
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put(SourceMetadataKeys.TITLE, name);
+        metadata.put(SourceMetadataKeys.CITATION_URL, item.hints().get(HINT_WEB_URL));
+        metadata.put(SourceMetadataKeys.PATH, item.hints().get(HINT_PATH));
+        metadata.put(SourceMetadataKeys.MIME_TYPE, mimeType);
+        metadata.put(SourceMetadataKeys.MODIFIED_AT, item.hints().get(HINT_MODIFIED_AT));
+        metadata.put(SourceMetadataKeys.AUTHOR, item.hints().get(HINT_AUTHOR));
+        metadata.put(SourceMetadataKeys.PARTITION_ID, driveId);
+        metadata.put(SourceMetadataKeys.PROVIDER, IngestionSource.TYPE_MICROSOFT_365_FILES);
+        return new SourceDocument(item.documentId(), new Content.FileBytes(content, mimeType), item.versionToken(), null, false, metadata);
+    }
+
+    /**
+     * A Graph id spliced into a path as it is — site ids carry commas, drive ids
+     * {@code !}, and Graph's own examples send both unencoded — after checking that
+     * it holds nothing that could change the path or the query.
+     */
+    static String id(String value) throws SourceException {
+        if (value == null || !GRAPH_ID.matcher(value).matches()) {
+            throw new SourceException(new SourceError.Rejected("Not a Graph id: " + LogSanitizer.sanitize(String.valueOf(value))));
+        }
+        return value;
+    }
+
+    /** Not dots alone: {@code ..} would be a path step, not an id. */
+    private static final Pattern GRAPH_ID = Pattern.compile("^(?!\\.+$)[A-Za-z0-9!_.,-]{1,200}$");
+
+    private static final int MAX_DRIVE_PAGES = 20;
+
+    private JsonNode get(SourceContext context, String driveId, String operation, String pathOrLink) throws SourceException {
+        try {
+            JsonNode node = graph.getJson(call(context, driveId, operation), pathOrLink);
+            if (node == null) {
+                throw new SourceException(new SourceError.Transient("Graph answered " + operation + " with no body"));
+            }
+            return node;
+        } catch (GraphException e) {
+            throw new SourceException(classify(e), e);
+        }
+    }
+
+    /** What a Graph failure means for ingestion. */
+    static SourceError classify(GraphException e) {
+        String reason = e.getMessage();
+        return switch (e.kind()) {
+            case CREDENTIAL, UNAUTHORIZED -> new SourceError.Auth(reason);
+            case FORBIDDEN -> new SourceError.Auth(reason + " " + PERMISSION_HINT);
+            case NOT_FOUND -> new SourceError.NotFound(reason);
+            case CURSOR_INVALID -> new SourceError.CursorInvalid(reason);
+            case THROTTLED -> new SourceError.Throttled(reason, e.retryAfter());
+            case TOO_LARGE -> new SourceError.Permanent(reason);
+            case POLICY, BAD_REQUEST -> new SourceError.Rejected(reason);
+            case SERVER, TRANSPORT -> new SourceError.Transient(reason);
+        };
+    }
+
+    private String cursorOf(String link) {
+        ObjectNode cursor = objectMapper.createObjectNode();
+        cursor.put("v", CURSOR_VERSION);
+        cursor.put("link", link);
+        return cursor.toString();
+    }
+
+    /**
+     * The link a stored cursor resumes from.
+     *
+     * @throws IllegalStateException
+     *             never; an unreadable cursor reads as none, so the library is
+     *             listed again
+     */
+    private String linkOf(String cursor) {
+        try {
+            JsonNode node = objectMapper.readTree(cursor);
+            if (node.path("v").asInt() == CURSOR_VERSION && node.path("link").isTextual()) {
+                return node.path("link").asText();
+            }
+        } catch (IOException e) {
+            // Falls through: listed again from the start.
+        }
+        LOGGER.warn("A stored SharePoint cursor could not be read; the library is listed in full");
+        return null;
+    }
+}

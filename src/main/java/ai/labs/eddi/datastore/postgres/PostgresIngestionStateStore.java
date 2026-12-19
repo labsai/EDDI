@@ -20,6 +20,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -100,6 +101,22 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             """;
 
     /**
+     * One row per (source, partition): where that partition's discovery resumes. A
+     * table of its own rather than columns on {@code rag_ingestion_sources},
+     * because a source has as many cursors as partitions.
+     */
+    private static final String CREATE_CURSORS_TABLE = """
+            CREATE TABLE IF NOT EXISTS rag_ingestion_cursors (
+                source_id TEXT NOT NULL,
+                partition_id TEXT NOT NULL,
+                cursor_value TEXT NOT NULL,
+                listing_started_at TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL,
+                PRIMARY KEY (source_id, partition_id)
+            )
+            """;
+
+    /**
      * Removals of a removed source's content that were refused and are owed a retry
      * — see {@link IIngestionStateStore#recordPendingCleanup}. Its own table: rows
      * of {@code rag_ingestion_sources} go with {@link #purgeSource}.
@@ -117,6 +134,19 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 vectors_removed BOOLEAN NOT NULL DEFAULT FALSE,
                 record_id TEXT,
                 state_generation TEXT
+            )
+            """;
+
+    /**
+     * Spend per source and calendar month (UTC). Not removed by a purge — see
+     * {@code IIngestionStateStore#addSpend}.
+     */
+    private static final String CREATE_SPEND_TABLE = """
+            CREATE TABLE IF NOT EXISTS rag_ingestion_spend (
+                source_id TEXT NOT NULL,
+                month CHAR(7) NOT NULL,
+                usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                PRIMARY KEY (source_id, month)
             )
             """;
 
@@ -236,6 +266,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 statement.execute(CREATE_DOCUMENTS_TABLE);
                 statement.execute(CREATE_RUNS_TABLE);
                 statement.execute(CREATE_SOURCES_TABLE);
+                statement.execute(CREATE_CURSORS_TABLE);
+                statement.execute(CREATE_SPEND_TABLE);
                 statement.execute(CREATE_PENDING_CLEANUPS_TABLE);
                 statement.execute(CREATE_PENDING_CLEANUPS_INDEX);
                 for (String alter : ADD_FENCING_COLUMNS) {
@@ -492,6 +524,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void invalidateContent(String sourceId) {
+        // Cursors first, so a crash in between leaves a full listing that re-checks
+        // documents, never a cursor that resumes past forgotten hashes.
+        clearCursors(sourceId);
         String sql = """
                 UPDATE rag_ingestion_documents
                    SET content_hash = NULL, etag = NULL, last_modified = NULL
@@ -538,6 +573,94 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public double monthlySpend(String sourceId, YearMonth month) {
+        String sql = "SELECT usd FROM rag_ingestion_spend WHERE source_id = ? AND month = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, month.toString());
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() ? resultSet.getDouble("usd") : 0.0;
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to read a source's spend", e);
+        }
+    }
+
+    @Override
+    public void addSpend(String sourceId, YearMonth month, double usd) {
+        if (!(usd > 0) || !Double.isFinite(usd)) {
+            return;
+        }
+        // One statement: two instances adding at once both land.
+        String sql = """
+                INSERT INTO rag_ingestion_spend (source_id, month, usd) VALUES (?, ?, ?)
+                ON CONFLICT (source_id, month) DO UPDATE SET usd = rag_ingestion_spend.usd + EXCLUDED.usd
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, month.toString());
+            statement.setDouble(3, usd);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record a source's spend", e);
+        }
+    }
+
+    @Override
+    public List<PartitionCursor> cursors(String sourceId) {
+        String sql = "SELECT * FROM rag_ingestion_cursors WHERE source_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            List<PartitionCursor> cursors = new ArrayList<>();
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    cursors.add(new PartitionCursor(resultSet.getString("partition_id"),
+                            resultSet.getString("cursor_value"),
+                            toInstant(resultSet.getTimestamp("listing_started_at")),
+                            toInstant(resultSet.getTimestamp("updated_at"))));
+                }
+            }
+            return cursors;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to read a source's cursors", e);
+        }
+    }
+
+    @Override
+    public boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
+                              String runId) {
+        if (cursor == null || cursor.length() > MAX_CURSOR_LENGTH || runId == null) {
+            return false;
+        }
+        // Fenced in the statement itself, the insert included: the row is written only
+        // while the run is still the source's RUNNING one. The reaper fails a run in
+        // a single update, so from that moment this matches nothing.
+        String sql = """
+                INSERT INTO rag_ingestion_cursors
+                    (source_id, partition_id, cursor_value, listing_started_at, updated_at)
+                SELECT ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP)
+                 WHERE EXISTS (SELECT 1 FROM rag_ingestion_runs
+                                WHERE run_id = ? AND source_id = ? AND status = 'RUNNING')
+                ON CONFLICT (source_id, partition_id) DO UPDATE SET
+                    cursor_value = EXCLUDED.cursor_value,
+                    listing_started_at = EXCLUDED.listing_started_at,
+                    updated_at = EXCLUDED.updated_at
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, partitionId);
+            statement.setString(3, cursor);
+            statement.setTimestamp(4, listingStartedAt == null ? null : Timestamp.from(listingStartedAt));
+            statement.setTimestamp(5, Timestamp.from(Instant.now()));
+            statement.setString(6, runId);
+            statement.setString(7, sourceId);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to store a cursor", e);
+        }
+    }
+
+    @Override
     public boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId, String claimId) {
         String sql = """
                 INSERT INTO rag_ingestion_sources (source_id, store_fingerprint, updated_at)
@@ -555,6 +678,29 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to record a source's store fingerprint", e);
+        }
+    }
+
+    @Override
+    public void clearCursor(String sourceId, String partitionId) {
+        String sql = "DELETE FROM rag_ingestion_cursors WHERE source_id = ? AND partition_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, partitionId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a cursor", e);
+        }
+    }
+
+    @Override
+    public void clearCursors(String sourceId) {
+        String sql = "DELETE FROM rag_ingestion_cursors WHERE source_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a source's cursors", e);
         }
     }
 
@@ -776,6 +922,12 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setString(2, expectedGeneration);
             statement.executeUpdate();
         }
+        // In the same transaction: a cursor vouches for the state just purged, and kept
+        // it would resume a change feed over an empty source.
+        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM rag_ingestion_cursors WHERE source_id = ?")) {
+            statement.setString(1, sourceId);
+            statement.executeUpdate();
+        }
         return PurgeOutcome.PURGED;
     }
 
@@ -949,6 +1101,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             for (String sql : new String[]{
                     "DELETE FROM rag_ingestion_documents WHERE source_id = ?",
                     "DELETE FROM rag_ingestion_runs WHERE source_id = ?",
+                    "DELETE FROM rag_ingestion_cursors WHERE source_id = ?",
                     "DELETE FROM rag_ingestion_sources WHERE source_id = ?"}) {
                 try (PreparedStatement statement = connection.prepareStatement(sql)) {
                     statement.setString(1, sourceId);

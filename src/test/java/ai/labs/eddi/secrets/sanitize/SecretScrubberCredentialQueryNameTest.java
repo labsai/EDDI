@@ -77,6 +77,29 @@ class SecretScrubberCredentialQueryNameTest {
         assertTrue(path.contains("sig={properties.sig}"), path);
     }
 
+    /**
+     * m08-3: the absolute form of the same URL lost the pointer — {@code api_key=
+     * ${vault:prodKey}} and {@code svc:${vault:pw}@host} became
+     * {@code ${vault:REDACTED}} — while the relative form above kept it.
+     */
+    @Test
+    @DisplayName("a pointer in an absolute URL's query or userinfo stays legible, and a live value beside it does not")
+    void pointerKeptInAbsoluteUrl() throws Exception {
+        String query = scrubbedField("""
+                {"targetServerUrl":"https://api.example.com/v1?api_key=${vault:prodKey}&lang=en"}""", "/targetServerUrl");
+        String userInfo = scrubbedField("""
+                {"targetServerUrl":"https://svc:${vault:pw}@db.example.com/v1"}""", "/targetServerUrl");
+        String mixed = scrubbedField("""
+                {"targetServerUrl":"https://api.example.com/v1?api_key=${vault:prodKey}&access_token=fixturefixturefixturefixture"}""",
+                "/targetServerUrl");
+
+        assertTrue(query.contains("api_key=${vault:prodKey}"), query);
+        assertTrue(query.contains("lang=en"), query);
+        assertTrue(userInfo.contains("svc:${vault:pw}@db.example.com"), userInfo);
+        assertTrue(mixed.contains("api_key=${vault:prodKey}"), mixed);
+        assertFalse(mixed.contains("fixturefixturefixturefixture"), "the live token beside the pointer is still redacted: " + mixed);
+    }
+
     @Test
     @DisplayName("a form body's key field is data, not a query credential")
     void formBodyUntouched() throws Exception {

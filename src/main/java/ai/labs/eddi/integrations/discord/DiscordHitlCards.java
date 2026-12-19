@@ -238,7 +238,7 @@ public final class DiscordHitlCards {
                     approve = "approve".equals(value) ? Boolean.TRUE : "reject".equals(value) ? Boolean.FALSE : null;
                 }
                 case FIELD_REASON -> reason = trimmed(component.path("value").asText(null), REASON_MAX);
-                case FIELD_ANSWER -> answer = trimmed(component.path("value").asText(null), ANSWER_MAX);
+                case FIELD_ANSWER -> answer = capped(component.path("value").asText(null), ANSWER_MAX);
                 default -> {
                     // ignored
                 }
@@ -252,6 +252,17 @@ public final class DiscordHitlCards {
         Map<String, Object> data = DiscordApiClient.messageBody(headline, 0);
         data.put("components", List.of());
         return Map.of("type", 7, "data", data);
+    }
+
+    /**
+     * The edited answer as the reviewer typed it: leading indentation (a code
+     * block, YAML) is content, so only a blank answer counts as none.
+     */
+    private static String capped(String value, int max) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     private static String trimmed(String value, int max) {

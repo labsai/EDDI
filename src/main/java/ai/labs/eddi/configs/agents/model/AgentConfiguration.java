@@ -107,6 +107,31 @@ public class AgentConfiguration {
     private Integer compatibilityGeneration;
 
     /**
+     * {@code true} when whoever wrote this version held one of
+     * {@code eddi.caller-identity.author-roles}, {@code false} otherwise.
+     * <p>
+     * <strong>Owned by the store</strong>, like {@link #compatibilityGeneration}:
+     * {@code AgentStore} sets it on every create and update from the identity of
+     * the request doing the write and ignores whatever the body carries, so a copy,
+     * an export, an import or a sync cannot carry it into a version an author did
+     * not write. A version is immutable, so the mark answers "who assembled
+     * <em>this</em> version" for good.
+     * <p>
+     * {@code CallerTokenChainPolicy} reads it before {@code ${caller:token}} is
+     * released: the token of the person chatting goes out only from an agent
+     * version (and a workflow version) an author assembled.
+     * <p>
+     * <strong>Absent</strong> only on a version saved before 6.8, because every
+     * write since sets {@code true} or {@code false}. Such a version releases no
+     * caller token until an author saves it again, unless
+     * {@code eddi.caller-identity.grandfather-pre-upgrade-versions} accepts it.
+     *
+     * @since 6.8.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean callerTokenAuthor;
+
+    /**
      * Cryptographic identity for inter-agent trust. Empty until an admin generates
      * a signing key with {@code POST /agentstore/agents/{id}/signing-keys}, which
      * adds the public key here and stores the private key in the Secrets Vault.
@@ -220,6 +245,14 @@ public class AgentConfiguration {
 
     public void setCompatibilityGeneration(Integer compatibilityGeneration) {
         this.compatibilityGeneration = compatibilityGeneration;
+    }
+
+    public Boolean getCallerTokenAuthor() {
+        return callerTokenAuthor;
+    }
+
+    public void setCallerTokenAuthor(Boolean callerTokenAuthor) {
+        this.callerTokenAuthor = callerTokenAuthor;
     }
 
     public List<Capability> getCapabilities() {
