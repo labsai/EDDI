@@ -53,8 +53,9 @@ The first full CI run of the PR failed in two places, and one code-quality findi
 - Operator: the revision note `2026-12-19-feat-sharepoint-s1` and its prompt-lineage fragment
   replace the shared revision number this branch used to bump, following main's #1701.
 
-**Left open for a decision** (verified, not fixed here): a purge or a cursor reset on a
-`startFromLatest` source is treated as a fresh source and skips the existing library; a full
-resync that spans several runs never reconciles deletions; a throttled site or library lookup fails
-the run instead of stopping it as `THROTTLED`; and queued work rows from before a library change
-can still be fetched from the old drive.
+**Left open for a decision** (checked against the code, not fixed here): a purge or a cursor reset
+on a `startFromLatest` source is treated as a fresh source and skips the existing library; a full
+resync that spans several runs never reconciles deletions; and a throttled site or library lookup
+fails the run instead of stopping it as `THROTTLED`. Plausible from the code but not reproduced:
+queued work rows from before a library change can still be fetched from the old drive, because the
+save does not retire them and `fetch` reads the drive recorded on each row.

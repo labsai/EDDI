@@ -636,9 +636,9 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   its \`name\`, the embedding provider and model, the vector store type and its
   connection parameters, the chunking settings, the default retrieval
   parameters, and any ingestion \`sources\` (website; \`sitemap\`: only the pages
-  its sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`;
-  \`microsoft365Files\`: SharePoint, delta-synced:
+  its sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`:
   docs/rag.md; each has an \`id\`, optional \`cron\`).
+  \`microsoft365Files\`: a SharePoint library.
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
