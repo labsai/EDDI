@@ -85,3 +85,10 @@ Chat UI and one backend path.
 - **The chat's Streaming toggle shows the agent's choice (F9).** For an agent with
   `conversationControls.streaming: false` it stayed pressed while every turn went out unstreamed; it now
   shows off, cannot be pressed, and says why.
+- **Two more misleading screens (F9).** An S/MIME signing certificate's (and a static credential's)
+  connection page showed "Advanced → Token endpoint timeout", which only the OAuth token client reads;
+  the section is shown for `OAUTH2_*` connections only. The Platform Operator's activation form opened on
+  "No credentials" on a deployment with authentication on and then warned that it cannot work; it now
+  preselects "Your identity" there. Not changed: the `404`s for `/variablestore/variables/default/platform.operator`
+  (no operator yet) and `/connections/mine` (account linking off) are logged by the browser itself for a
+  failed request, so they stay until those reads are replaced by an endpoint that answers "none".

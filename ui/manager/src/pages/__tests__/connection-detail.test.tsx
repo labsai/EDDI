@@ -196,6 +196,27 @@ describe("ConnectionDetailPage", () => {
     expect(screen.getByTestId("connection-client-id")).toHaveValue("0Xy1abcDEF");
   });
 
+  // Only the OAuth token client reads timeoutMs: an S/MIME certificate showed a
+  // "Token endpoint timeout" field that does nothing.
+  it("offers the token endpoint timeout only for an OAuth connection", async () => {
+    renderPreSeeded(SEEDED);
+    expect(await screen.findByTestId("connection-timeout")).toBeInTheDocument();
+  });
+
+  it("hides the token endpoint timeout for an S/MIME signing certificate", async () => {
+    renderPreSeeded({
+      ...SEEDED,
+      name: "smime",
+      authType: "SMIME_SIGNING",
+      binding: "SERVICE",
+      oauth: null,
+      smimeSigning: { certificate: "${vault:smime-pem}", password: null },
+      baseUrlAllowlist: ["smtps://smtp.example.com"],
+    });
+    expect(await screen.findByTestId("connection-name-input")).toHaveValue("smime");
+    expect(screen.queryByTestId("connection-timeout")).not.toBeInTheDocument();
+  });
+
   it("disables the name, because every grant is filed under it", async () => {
     // A rename orphans every linked account, and the next connection created
     // under the old name inherits them. The backend refuses; so does the form.
