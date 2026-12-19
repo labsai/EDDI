@@ -87,8 +87,8 @@ class CascadingModelExecutorFormatRetryTest {
     }
 
     private void models(FaultInjectingChatModel first, FaultInjectingChatModel second) throws Exception {
-        when(registry.getOrCreate(eq("openai"), anyMap())).thenReturn(first);
-        when(registry.getOrCreate(eq("anthropic"), anyMap())).thenReturn(second);
+        when(registry.getOrCreate(eq("openai"), anyMap(), any())).thenReturn(first);
+        when(registry.getOrCreate(eq("anthropic"), anyMap(), any())).thenReturn(second);
     }
 
     private static CascadeStep step(String type, Consumer<CascadeStep> tweak) {
@@ -363,7 +363,7 @@ class CascadingModelExecutorFormatRetryTest {
         var second = FaultInjectingChatModel.script(Step.text(VALID));
         var third = FaultInjectingChatModel.script(Step.text(PROSE)).repeatLast();
         models(first, second);
-        when(registry.getOrCreate(eq("gemini"), anyMap())).thenReturn(third);
+        when(registry.getOrCreate(eq("gemini"), anyMap(), any())).thenReturn(third);
         var cascade = cascade(plain("openai"), step("anthropic", s -> s.setConfidenceThreshold(0.5)), plain("gemini"));
         cascade.setEvaluationStrategy("judge_model");
 

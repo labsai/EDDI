@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -137,6 +138,16 @@ public final class ArgumentFields {
         private final String raw;
         private JsonNode root;
         private boolean changed;
+        /**
+         * Each JSON-encoded string decoded once, keyed by the string's node: every
+         * pointer into it shares one tree, so one field's rewrite is not undone when
+         * another's is encoded back.
+         */
+        private final Map<JsonNode, Embedded> decodedStrings = new IdentityHashMap<>();
+        /** Rewrites applied so far; see {@link Field#replace}. */
+        private int edits;
+        /** Bumped when the whole document is replaced: older fields point nowhere. */
+        private int generation;
 
         private Document(String raw, JsonNode root) {
             this.raw = raw;
@@ -186,35 +197,55 @@ public final class ArgumentFields {
                     continue;
                 }
                 if (pointer.isEmpty()) {
-                    add(selected, chars, new Field(this, "", null, null, true));
+                    add(selected, chars, new Field(this, "", null, null, true, null));
                     continue;
                 }
                 List<String> segments = new ArrayList<>();
                 for (String segment : pointer.substring(1).split("/", -1)) {
                     segments.add(segment);
                 }
-                walk(root, null, null, segments, 0, pointer, selected, chars);
+                walk(root, null, null, segments, 0, pointer, selected, chars, null);
             }
             return selected;
         }
 
-        private void walk(JsonNode node, JsonNode parent, Object key, List<String> segments, int index, String pointer, List<Field> out, int[] chars)
+        private void walk(JsonNode node, JsonNode parent, Object key, List<String> segments, int index, String pointer, List<Field> out, int[] chars,
+                          Embedded embedded)
                 throws TooLargeException {
             if (index == segments.size()) {
-                add(out, chars, new Field(this, pointer, parent, key, false));
+                add(out, chars, new Field(this, pointer, parent, key, false, embedded));
+                return;
+            }
+            if (node.isTextual()) {
+                // The pointer goes on past a string. A tool whose schema declares an
+                // object or array accepts that argument JSON-encoded as a string, and the
+                // executor sends it decoded (ToolArgumentSchemaValidator), so the fields
+                // inside are what is sent: they are screened, and a rewrite is written
+                // back into the string. Stopping here selected nothing, and a guardrail
+                // on /body/comment did not run at all for such a call.
+                Embedded shared = decodedStrings.get(node);
+                if (shared == null) {
+                    JsonNode decoded = decodedContainer(node.textValue());
+                    if (decoded == null) {
+                        return;
+                    }
+                    shared = new Embedded(parent, key, decoded, embedded, node);
+                    decodedStrings.put(node, shared);
+                }
+                walk(shared.decoded, null, null, segments, index, pointer, out, chars, shared);
                 return;
             }
             String segment = segments.get(index);
             if (WILDCARD.equals(segment)) {
                 if (node.isArray()) {
                     for (int i = 0; i < node.size(); i++) {
-                        walk(node.get(i), node, i, segments, index + 1, pointer, out, chars);
+                        walk(node.get(i), node, i, segments, index + 1, pointer, out, chars, embedded);
                     }
                 } else if (node.isObject()) {
                     Iterator<Map.Entry<String, JsonNode>> members = node.fields();
                     while (members.hasNext()) {
                         Map.Entry<String, JsonNode> member = members.next();
-                        walk(member.getValue(), node, member.getKey(), segments, index + 1, pointer, out, chars);
+                        walk(member.getValue(), node, member.getKey(), segments, index + 1, pointer, out, chars, embedded);
                     }
                 }
                 return;
@@ -223,12 +254,12 @@ public final class ArgumentFields {
             if (node.isObject()) {
                 JsonNode child = node.get(name);
                 if (child != null) {
-                    walk(child, node, name, segments, index + 1, pointer, out, chars);
+                    walk(child, node, name, segments, index + 1, pointer, out, chars, embedded);
                 }
             } else if (node.isArray() && isIndex(name)) {
                 int i = Integer.parseInt(name);
                 if (i < node.size()) {
-                    walk(node.get(i), node, i, segments, index + 1, pointer, out, chars);
+                    walk(node.get(i), node, i, segments, index + 1, pointer, out, chars, embedded);
                 }
             }
         }
@@ -248,7 +279,7 @@ public final class ArgumentFields {
         private void collectStrings(JsonNode node, JsonNode parent, Object key, String pointer, List<Field> out, int[] chars)
                 throws TooLargeException {
             if (node.isTextual()) {
-                add(out, chars, new Field(this, pointer, parent, key, false));
+                add(out, chars, new Field(this, pointer, parent, key, false, null));
             } else if (node.isArray()) {
                 for (int i = 0; i < node.size(); i++) {
                     collectStrings(node.get(i), node, i, pointer + "/" + i, out, chars);
@@ -280,6 +311,79 @@ public final class ArgumentFields {
             }
             return key instanceof Integer i ? parent.get(i) : parent.get((String) key);
         }
+
+        /** Stores {@code value} at {@code key} of {@code parent}, or as the root. */
+        private void set(JsonNode parent, Object key, JsonNode value) {
+            if (parent instanceof ObjectNode object) {
+                object.set((String) key, value);
+            } else if (parent instanceof ArrayNode array) {
+                array.set((Integer) key, value);
+            } else {
+                // A bare string as the whole arguments: the document is that string.
+                root = value;
+            }
+        }
+    }
+
+    /**
+     * The object or array a string holds as JSON, or {@code null} when it holds
+     * none (plain text, a number, invalid JSON).
+     */
+    static JsonNode decodedContainer(String text) {
+        String trimmed = text == null ? "" : text.strip();
+        if (trimmed.isEmpty() || (trimmed.charAt(0) != '{' && trimmed.charAt(0) != '[')) {
+            return null;
+        }
+        try {
+            JsonNode decoded = MAPPER.readTree(trimmed);
+            return decoded != null && (decoded.isObject() || decoded.isArray()) ? decoded : null;
+        } catch (JsonProcessingException e) {
+            return null;
+        }
+    }
+
+    /**
+     * A JSON-encoded string a pointer went into: where the string is
+     * ({@code parent} and {@code key}, in the outer document or an outer embedded
+     * one) and what it decoded to.
+     */
+    private static final class Embedded {
+        private final JsonNode parent;
+        private final Object key;
+        private final JsonNode decoded;
+        private final Embedded outer;
+        /** The string node this tree was decoded from, or last encoded into. */
+        private JsonNode encoded;
+
+        Embedded(JsonNode parent, Object key, JsonNode decoded, Embedded outer, JsonNode encoded) {
+            this.parent = parent;
+            this.key = key;
+            this.decoded = decoded;
+            this.outer = outer;
+            this.encoded = encoded;
+        }
+
+        /**
+         * Encodes the decoded document again, into the string it came from. False, and
+         * nothing written, when that string was replaced since (a pointer to the string
+         * itself was rewritten): this tree no longer says what is sent.
+         */
+        boolean writeBack(Document document) {
+            if (document.node(parent, key) != encoded) {
+                return false;
+            }
+            try {
+                JsonNode next = TextNode.valueOf(MAPPER.writeValueAsString(decoded));
+                document.set(parent, key, next);
+                encoded = next;
+                // The string may sit inside an outer decoded document, which is itself a
+                // string of the arguments: encode that one too.
+                return outer == null || outer.writeBack(document);
+            } catch (JsonProcessingException e) {
+                // A tree Jackson built itself always serializes.
+                throw new IllegalStateException("tool-call arguments could not be serialized", e);
+            }
+        }
     }
 
     /**
@@ -294,14 +398,21 @@ public final class ArgumentFields {
         private final JsonNode parent;
         private final Object key;
         private final boolean wholeDocument;
+        private final Embedded embedded;
+        /** The document's generation when this field was selected. */
+        private final int generation;
         private String text;
+        /** The document's edit count when {@link #text} was read. */
+        private int editsAtText;
 
-        private Field(Document document, String pointer, JsonNode parent, Object key, boolean wholeDocument) {
+        private Field(Document document, String pointer, JsonNode parent, Object key, boolean wholeDocument, Embedded embedded) {
             this.document = document;
             this.pointer = pointer;
             this.parent = parent;
             this.key = key;
             this.wholeDocument = wholeDocument;
+            this.embedded = embedded;
+            this.generation = document.generation;
         }
 
         /**
@@ -317,6 +428,7 @@ public final class ArgumentFields {
          */
         public String text() {
             if (text == null) {
+                editsAtText = document.edits;
                 JsonNode node = wholeDocument ? document.root : document.node(parent, key);
                 if (node == null) {
                     text = "";
@@ -342,35 +454,49 @@ public final class ArgumentFields {
             if (replacement == null) {
                 return false;
             }
+            if (document.generation != generation) {
+                // The whole document was replaced after this field was selected: it
+                // points into a tree that is no longer sent.
+                return false;
+            }
             if (replacement.equals(text())) {
                 return true;
             }
             if (wholeDocument) {
+                if (document.edits != editsAtText) {
+                    // Another field was rewritten after this text was read: replacing the
+                    // document with a rewrite of the older text would undo that rewrite.
+                    return false;
+                }
                 try {
                     JsonNode parsed = MAPPER.readTree(replacement);
                     if (parsed == null || parsed.isMissingNode()) {
                         return false;
                     }
                     document.root = parsed;
+                    document.generation++;
                 } catch (JsonProcessingException e) {
                     return false;
                 }
             } else {
                 JsonNode current = document.node(parent, key);
-                if (current == null || !current.isTextual()) {
+                if (current == null || !current.isTextual() || !current.textValue().equals(text)) {
+                    // Changed since it was read - the string an encoded field lives in,
+                    // rewritten through another pointer: a rewrite of the old text would
+                    // put back what that one removed.
                     return false;
                 }
-                if (parent instanceof ObjectNode object) {
-                    object.set((String) key, TextNode.valueOf(replacement));
-                } else if (parent instanceof ArrayNode array) {
-                    array.set((Integer) key, TextNode.valueOf(replacement));
-                } else {
-                    // A bare string as the whole arguments: the document is that string.
-                    document.root = TextNode.valueOf(replacement);
+                document.set(parent, key, TextNode.valueOf(replacement));
+                // Inside a JSON-encoded argument what is sent is that string; if it was
+                // replaced meanwhile, this rewrite cannot reach it.
+                if (embedded != null && !embedded.writeBack(document)) {
+                    document.set(parent, key, current);
+                    return false;
                 }
             }
             text = replacement;
             document.changed = true;
+            document.edits++;
             return true;
         }
     }

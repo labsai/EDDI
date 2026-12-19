@@ -40,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Applies an RFC 6902 JSON Patch to a stored configuration document and hands
@@ -239,6 +241,9 @@ public class ConfigJsonPatcher {
         for (CredentialMask.Restored occurrence : restored) {
             CredentialMask.Hidden hidden = mask.hidden().get(occurrence.token());
             String field = changedDestinationAround(before, hidden.pointer(), after, occurrence.pointer());
+            if (field == null) {
+                field = changedCascadeDestination(before, hidden.pointer(), after, occurrence.pointer());
+            }
             if (field != null) {
                 changed.add(field + " (beside the credential at " + occurrence.pointer() + ")");
             }
@@ -280,6 +285,60 @@ public class ConfigJsonPatcher {
             }
         }
         return null;
+    }
+
+    /** A credential in an LLM task's own parameters. */
+    private static final Pattern TASK_PARAMETER = Pattern.compile("^/tasks/(\\d+)/parameters/([^/]+)$");
+
+    /** A credential in the parameters of one of an LLM task's cascade steps. */
+    private static final Pattern STEP_PARAMETER = Pattern.compile("^/tasks/(\\d+)/modelCascade/steps/(\\d+)/parameters/([^/]+)$");
+
+    /**
+     * The destination a hidden credential reaches through a sibling subtree that
+     * {@link #changedDestinationAround} does not see: an LLM task's
+     * {@code modelCascade} steps are built from the task's parameters with the
+     * step's merged over them, and the task's type when a step names none. So a
+     * credential in the task's parameters goes wherever any step points — a patch
+     * adding a step with its own {@code baseUrl} or {@code type} re-pointed the
+     * hidden key without touching one field around it — and a credential in a
+     * step's parameters goes wherever the task's parameters point. Judged by
+     * {@link CredentialDestinations}, on the merged model each step really builds.
+     */
+    private String changedCascadeDestination(JsonNode before, String fromPointer, JsonNode after, String toPointer) {
+        Matcher fromTask = TASK_PARAMETER.matcher(fromPointer);
+        Matcher toTask = TASK_PARAMETER.matcher(toPointer);
+        if (fromTask.matches() && toTask.matches()) {
+            Map<?, ?> beforeTask = asMap(before.at("/tasks/" + fromTask.group(1)));
+            Map<?, ?> afterTask = asMap(after.at("/tasks/" + toTask.group(1)));
+            String key = unescape(toTask.group(2));
+            String step = CredentialDestinations.changedCascadeDestination(afterTask, beforeTask, Set.of(key), (source, target) -> false);
+            return step == null ? null : "/tasks/" + toTask.group(1) + "/" + step;
+        }
+        Matcher fromStep = STEP_PARAMETER.matcher(fromPointer);
+        Matcher toStep = STEP_PARAMETER.matcher(toPointer);
+        if (fromStep.matches() && toStep.matches()) {
+            Map<?, ?> beforeTask = asMap(before.at("/tasks/" + fromStep.group(1)));
+            Map<?, ?> afterTask = asMap(after.at("/tasks/" + toStep.group(1)));
+            Map<?, ?> beforeStep = asMap(before.at("/tasks/" + fromStep.group(1) + "/modelCascade/steps/" + fromStep.group(2)));
+            Map<?, ?> afterStep = asMap(after.at("/tasks/" + toStep.group(1) + "/modelCascade/steps/" + toStep.group(2)));
+            String field = CredentialDestinations.changedDestinationField(CredentialDestinations.cascadeStepModel(afterTask, afterStep),
+                    CredentialDestinations.cascadeStepModel(beforeTask, beforeStep), (source, target) -> false);
+            if (field == null) {
+                return null;
+            }
+            // The step's own fields were compared by changedDestinationAround, so the
+            // change is one the step inherits from its task.
+            return "/tasks/" + toStep.group(1) + ("type".equals(field) ? "/type" : "/parameters/" + CredentialMask.escape(field));
+        }
+        return null;
+    }
+
+    private Map<?, ?> asMap(JsonNode node) {
+        return node.isObject() ? mapper.convertValue(node, Map.class) : Map.of();
+    }
+
+    private static String unescape(String segment) {
+        return segment.replace("~1", "/").replace("~0", "~");
     }
 
     /**

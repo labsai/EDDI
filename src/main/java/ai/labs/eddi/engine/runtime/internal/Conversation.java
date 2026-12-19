@@ -6,9 +6,11 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.TurnAuditBuffer;
+import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.health.TurnExecutions;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
@@ -24,6 +26,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IConversationProperties;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
@@ -41,6 +44,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.ArrayList;
 
 import static ai.labs.eddi.engine.memory.ContextUtilities.storeContextLanguageInLongTermMemory;
@@ -408,6 +412,17 @@ public class Conversation implements IConversation {
      */
     public static final String KEY_CONTESTED_MEMORIES = ContestedMemoryMarker.KEY;
 
+    /**
+     * Conversation property holding the user's document library cards (WP-5a.3): a
+     * list of {@code {name, title, pages, savedAt}} maps, most recently saved or
+     * opened first, at most the agent's {@code documents.library.maxCardsRecalled}.
+     * Present only when there is at least one card and the user may have a library.
+     * A designer shows it with {@code {properties.document_library}}; EDDI puts
+     * nothing into a prompt by itself. A long-term memory of the same name wins,
+     * with a WARN, as for {@link #KEY_CONTESTED_MEMORIES}.
+     */
+    public static final String KEY_DOCUMENT_LIBRARY = "document_library";
+
     private static boolean precedes(UserMemoryEntry a, UserMemoryEntry b) {
         int byScope = Integer.compare(scopeRank(a.visibility()), scopeRank(b.visibility()));
         if (byScope != 0) {
@@ -462,9 +477,20 @@ public class Conversation implements IConversation {
             // A member that requires peer verification is shown no agent text that no
             // signature covers: a group- or global-visible memory whose value another
             // agent wrote is such text. The store leaves those out before the limit.
-            List<UserMemoryEntry> visible = memory.isPeerVerificationRequired()
-                    ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries)
-                    : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
+            // A conversation no mail started is shown no entry a mail-started one wrote
+            // (UserMemoryEntry#origin); the store leaves those out before the limit
+            // too. A tainted conversation reads everything: it can be tainted no more.
+            boolean tainted = TurnOrigin.ofConversation(memory.getOrigin(), userId) != null;
+            List<UserMemoryEntry> visible;
+            if (tainted) {
+                visible = memory.isPeerVerificationRequired()
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries, true)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true);
+            } else {
+                visible = memory.isPeerVerificationRequired()
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
+            }
             List<UserMemoryEntry> entries = mostSpecificPerKey(visible);
 
             Map<String, Object> contested = new LinkedHashMap<>();
@@ -507,12 +533,60 @@ public class Conversation implements IConversation {
                 LOGGER.debugf("[MEMORY] Loaded %d user properties for user='%s', agent='%s'", entries.size(), userId, agentId);
             }
 
+            // The library's cards are not among `visible` (the stores leave category
+            // document out of a recall, so cards never take the places of memories):
+            // they are loaded on their own, capped, into one property.
+            loadDocumentCards(memory, store, userId, agentId, tainted);
+
             // Everything just loaded came FROM the store — it is by definition already
             // persisted and must not be re-upserted at the end of this turn.
             captureLongTermBaseline();
         } catch (IResourceStore.ResourceStoreException e) {
             throw new LifecycleException("Failed to load user properties: " + e.getLocalizedMessage(), e);
         }
+    }
+
+    /**
+     * Loads the user's document library cards into {@link #KEY_DOCUMENT_LIBRARY}:
+     * at most the largest {@code documents.library.maxCardsRecalled} of this
+     * agent's workflows, only for a user who may have a library. As for memories, a
+     * conversation no mail started is shown no card a mail-started one wrote. A
+     * failure costs the cards, never the conversation.
+     */
+    private void loadDocumentCards(IConversationMemory memory, IUserMemoryStore store, String userId, String agentId, boolean tainted) {
+        int max = documentCardsRecalled();
+        if (max <= 0 || !propertiesHandler.isLibraryUser()) {
+            return;
+        }
+        try {
+            List<Map<String, Object>> cards = DocumentCardWriter.recall(store, userId, agentId, memory.isPeerVerificationRequired(), tainted, max);
+            if (cards.isEmpty()) {
+                return;
+            }
+            Property occupant = memory.getConversationProperties().get(KEY_DOCUMENT_LIBRARY);
+            if (occupant != null && occupant.getScope() == Scope.longTerm) {
+                LOGGER.warnf("[MEMORY] Not exposing %d document library cards as '%s' for agent='%s': a memory of that name exists",
+                        cards.size(), KEY_DOCUMENT_LIBRARY, sanitize(agentId));
+                return;
+            }
+            memory.getConversationProperties().put(KEY_DOCUMENT_LIBRARY,
+                    new Property(KEY_DOCUMENT_LIBRARY, new ArrayList<Object>(cards), Scope.conversation));
+        } catch (Exception e) {
+            LOGGER.warnf("[MEMORY] Could not load the document library cards for agent='%s': %s", sanitize(agentId),
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    private int documentCardsRecalled() {
+        int max = 0;
+        if (executableWorkflows != null) {
+            for (IExecutableWorkflow workflow : executableWorkflows) {
+                if (workflow != null) {
+                    max = Math.max(max, workflow.documentCardsRecalled());
+                }
+            }
+        }
+        return max;
     }
 
     private ConversationState getConversationState() {
@@ -561,12 +635,148 @@ public class Conversation implements IConversation {
      * it, so the claim must come from the new run or not at all — else Agent Health
      * would record the old run's claim on the replacement turn.
      */
-    private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME);
+    private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME,
+            MemoryKeys.RERUN_FAILED_TASKS.key());
+
+    /**
+     * Where the turn being rerun failed, per workflow id: the absolute index and
+     * type of the earliest failed task, from the step's {@code taskErrors}. Set for
+     * the duration of {@link #rerun} only; empty otherwise.
+     */
+    private Map<String, FailedTask> rerunFailedTasks = Map.of();
+
+    /**
+     * A failed task's position in its workflow, as {@code taskErrors} records it.
+     */
+    record FailedTask(int index, String type) {
+    }
 
     @Override
     public void rerun(final Map<String, Context> contexts) throws ConversationNotReadyException, LifecycleException {
-        runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
+        // The turn being rerun failed in a task before the restart point (an httpcall,
+        // an MCP call, a property setter): restart at that task too. Restarting at the
+        // model alone answered without the data the failed task should have fetched,
+        // reported the turn READY, and left its failure record on the step.
+        // Nothing is read or cleared for a rerun that runStep refuses anyway.
+        if (getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
+            throw new ConversationNotReadyException(
+                    "The last turn was interrupted: a rerun would repeat the turn before it, so send the message again");
+        }
+        // Only a turn that failed (ERROR): a turn that continued past a failed task and
+        // completed keeps the ordinary restart point. Checked before anything is
+        // cleared, so a refused rerun changes nothing.
+        checkIfConversationInProgress();
+        // The failed task is located by its position, not by its type: a workflow
+        // with two tasks of one type (two httpcalls steps) must not run the first
+        // again when the second failed. A failure recorded without a position (before
+        // taskErrors carried one) restarts where every rerun does.
+        Map<String, FailedTask> failedTasks = getConversationState() == ConversationState.ERROR ? failedTasksOfCurrentStep() : Map.of();
+        // A position in a workflow this agent no longer has means nothing.
+        if (!failedTasks.isEmpty()) {
+            failedTasks.keySet().retainAll(executableWorkflows.stream().map(IExecutableWorkflow::getWorkflowId).collect(Collectors.toSet()));
+        }
+        if (failedTasks.isEmpty()) {
+            runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
+            return;
+        }
+        clearFailureRecord();
+        rerunFailedTasks = failedTasks;
+        try {
+            // The tasks before the failed one keep what they produced (and the workflows
+            // before it are not run again), so no result type is cleared: a result is
+            // dropped only when the task that wrote it runs again.
+            runStep("", contexts, false, List.of(), RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
+        } finally {
+            rerunFailedTasks = Map.of();
+        }
     }
+
+    /**
+     * The earliest failed task per workflow that the current step records
+     * ({@code taskErrors}, written by the lifecycle for every failed task). An
+     * entry without a position is left out. The index is read as any number: the
+     * stores hand back what their JSON mapping decoded.
+     */
+    private Map<String, FailedTask> failedTasksOfCurrentStep() {
+        IWritableConversationStep step = conversationMemory.getCurrentStep();
+        Map<String, FailedTask> failed = new HashMap<>();
+        if (step == null) {
+            return failed;
+        }
+        // The position the lifecycle recorded for every failure that stopped the turn,
+        // whatever the onFailure policy left in the caller-facing digest.
+        IData<List<Map<String, Object>>> recorded = step.getLatestData(MemoryKeys.RERUN_FAILED_TASKS);
+        if (recorded != null && recorded.getResult() != null && !recorded.getResult().isEmpty()) {
+            // Only the tasks that stopped the turn: the digest also lists a failure the
+            // pipeline continued past (continueOnFailure), which is not where it stopped.
+            collectFailedTasks(recorded.getResult(), failed);
+            return failed;
+        }
+        // Legacy fallback: a turn recorded before the stop position was kept apart.
+        ConversationOutput output = step.getConversationOutput();
+        Object errors = output == null ? null : output.get(MemoryKeys.TASK_ERRORS);
+        if (errors instanceof List<?> list) {
+            collectFailedTasks(list, failed);
+        }
+        return failed;
+    }
+
+    private static void collectFailedTasks(List<?> entries, Map<String, FailedTask> failed) {
+        for (Object error : entries) {
+            if (error instanceof Map<?, ?> digest && digest.get(ILifecycleManager.KEY_FAILED_WORKFLOW_ID) instanceof String workflowId
+                    && digest.get(ILifecycleManager.KEY_FAILED_TASK_INDEX) instanceof Number index && digest.get("taskType") instanceof String type
+                    && !type.isBlank() && index.intValue() >= 0) {
+                failed.merge(workflowId, new FailedTask(index.intValue(), type), (a, b) -> a.index() <= b.index() ? a : b);
+            }
+        }
+    }
+
+    /**
+     * Removes the failure the rerun is about to retry: the {@code taskErrors}
+     * output and, under strict write, the {@code task_failed_<id>} actions. Left in
+     * place they kept saying the turn failed after it succeeded, and the next
+     * turn's rules still saw the failure actions.
+     */
+    private void clearFailureRecord() {
+        IWritableConversationStep step = conversationMemory.getCurrentStep();
+        // Removed, not reset: a reset leaves an empty list, which still reads as
+        // "this turn reported task errors" to a client that checks for the key.
+        ConversationOutput output = step.getConversationOutput();
+        if (output != null) {
+            output.remove(MemoryKeys.TASK_ERRORS);
+        }
+        IData<List<String>> actions = step.getLatestData(MemoryKeys.ACTIONS);
+        if (actions != null && actions.getResult() != null && actions.getResult().stream().anyMatch(Conversation::isFailureAction)) {
+            List<String> kept = actions.getResult().stream().filter(action -> !isFailureAction(action)).toList();
+            var replaced = new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(kept));
+            replaced.setPublic(actions.isPublic());
+            step.storeData(replaced);
+        }
+        // injectFailureAction also appended the action to the conversation output,
+        // which
+        // is what the returned "actions" list reads: a retry that adds no action would
+        // otherwise still report the failure it has just handled.
+        if (output != null && output.get(MemoryKeys.ACTIONS.key()) instanceof List<?> outputActions
+                && outputActions.stream().anyMatch(action -> action instanceof String name && isFailureAction(name))) {
+            List<Object> keptOutput = outputActions.stream().filter(action -> !(action instanceof String name && isFailureAction(name)))
+                    .collect(Collectors.toCollection(ArrayList::new));
+            if (keptOutput.isEmpty()) {
+                output.remove(MemoryKeys.ACTIONS.key());
+            } else {
+                output.put(MemoryKeys.ACTIONS.key(), keptOutput);
+            }
+        }
+    }
+
+    private static boolean isFailureAction(String action) {
+        return action != null && action.startsWith(TASK_FAILED_ACTION_PREFIX);
+    }
+
+    /**
+     * The prefix of the action the lifecycle adds for a failed task under strict
+     * write.
+     */
+    static final String TASK_FAILED_ACTION_PREFIX = "task_failed_";
 
     @Override
     public void say(final String message, final Map<String, Context> contexts) throws LifecycleException, ConversationNotReadyException {
@@ -586,6 +796,14 @@ public class Conversation implements IConversation {
                          List<String> clearedResultTypes, List<String> clearedStepKeys, List<String> restartTaskTypes)
             throws ConversationNotReadyException, LifecycleException {
 
+        // No rerun after an interruption: an interrupted turn usually stored no step,
+        // so the current one is the turn before it.
+        // Refused at admission too (ConversationService); this is the backstop for a
+        // state that changed while the rerun was queued.
+        if (!startNewStep && getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
+            throw new ConversationNotReadyException(
+                    "The last turn was interrupted: a rerun would repeat the turn before it, so send the message again");
+        }
         // Auto-recover from transient interrupted state
         if (getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
             LOGGER.infof("Auto-recovering conversation %s from EXECUTION_INTERRUPTED",
@@ -608,6 +826,12 @@ public class Conversation implements IConversation {
             newTurn = startNewStep;
 
             if (startNewStep) {
+                // What a stopped turn kept for its rerun (keepStepPropertiesForRerun) ends
+                // here, with the turn it belonged to.
+                var failedStep = conversationMemory.getCurrentStep();
+                if (failedStep != null && failedStep.getData(MemoryKeys.RERUN_FAILED_TASKS.key()) != null) {
+                    removeOldInvalidProperties();
+                }
                 startNextStep();
                 // The turn's starting point for undo — see recordPropertyChanges.
                 propertiesAtTurnStart = conversationMemory instanceof ConversationMemory cm ? cm.serializedProperties() : null;
@@ -778,9 +1002,22 @@ public class Conversation implements IConversation {
      * earlier task set.
      */
     private void clearStepScopedPropertiesUnlessPaused(boolean paused) {
-        if (!paused) {
+        if (!paused && !keepStepPropertiesForRerun()) {
             removeOldInvalidProperties();
         }
+    }
+
+    /**
+     * A turn that stopped at a recorded task keeps its step-scoped properties: a
+     * rerun restarts at that task, and a request template of the task may read what
+     * an earlier property setter of the same turn set, which the rerun does not run
+     * again. A new turn drops them before it starts ({@link #runStep}), so they
+     * never reach another turn.
+     */
+    private boolean keepStepPropertiesForRerun() {
+        var step = conversationMemory.getCurrentStep();
+        // Not asked of the state: on the say path it turns ERROR only after this runs.
+        return step != null && step.getData(MemoryKeys.RERUN_FAILED_TASKS.key()) != null;
     }
 
     private void startNextStep() {
@@ -1133,6 +1370,9 @@ public class Conversation implements IConversation {
         String userId = conversationMemory.getUserId();
         String agentId = conversationMemory.getAgentId();
         String conversationId = conversationMemory.getConversationId();
+        // Every value this conversation writes carries its taint, so a conversation no
+        // mail started is not shown it (UserMemoryEntry#origin).
+        String origin = TurnOrigin.ofConversation(conversationMemory.getOrigin(), userId);
 
         AgentConfiguration.UserMemoryConfig config = conversationMemory.getUserMemoryConfig();
 
@@ -1154,6 +1394,17 @@ public class Conversation implements IConversation {
             for (Map.Entry<String, Property> propertyEntry : conversationMemory.getConversationProperties().entrySet()) {
                 Property property = propertyEntry.getValue();
                 if (property == null || property.getScope() != Scope.longTerm) {
+                    continue;
+                }
+                if (UserMemoryWriteRules.isDocumentCardKey(propertyEntry.getKey())) {
+                    // A document library's memory card is the library's: a property setter
+                    // naming such a key must not create or overwrite one.
+                    if (!property.equals(longTermBaseline.get(propertyEntry.getKey()))) {
+                        LOGGER.warnf("Not persisting longTerm property '%s' of conversation %s: keys starting with '%s' belong to the "
+                                + "document library", sanitize(propertyEntry.getKey()), sanitize(conversationId),
+                                UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
+                    }
+                    pending.remove(propertyEntry.getKey());
                     continue;
                 }
                 if (IUserMemoryStore.isRefusedWriteKey(propertyEntry.getKey())) {
@@ -1204,7 +1455,7 @@ public class Conversation implements IConversation {
                 // value another agent last wrote, which it was not shown: the property may
                 // be a fact the user just gave it, and the write makes it the value's
                 // writer, so the agent is shown the value again.
-                UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds);
+                UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds).withOrigin(origin);
                 if (makeUp) {
                     // Only if the slot still holds what was read (null: it was empty): a value
                     // another conversation wrote between the read and this write is newer
@@ -1353,18 +1604,18 @@ public class Conversation implements IConversation {
         long now = System.currentTimeMillis();
         properties.forEach((key, property) -> {
             if (property != null && property.getScope() == Scope.longTerm && !property.equals(longTermBaseline.get(key))) {
-                boolean newlyOwed = pending.add(key);
+                pending.add(key);
                 // When this conversation changed it: a later make-up write yields to a
                 // value another conversation wrote after this time (F4). A key this turn
                 // merely carries over (the baseline is empty after a pause or an error)
-                // keeps the time it was first owed.
-                if (property.equals(longTermAtTurnStart.get(key))) {
-                    // An older marker without a time (saved before the times were kept)
-                    // stays without one, which counts as old.
-                    if (newlyOwed) {
-                        since.putIfAbsent(key, now);
-                    }
-                } else {
+                // keeps the time it was first owed. A key that becomes owed only because
+                // the baseline is empty — this conversation never changed it, or changed
+                // it in a turn whose write already landed — gets no time: it counts as
+                // old, so any value the store holds for it stands and it is written only
+                // when the store has none. Stamping "now" on it would let this
+                // conversation's stale copy overwrite a value another conversation (or
+                // an admin edit) stored while this one was paused.
+                if (!property.equals(longTermAtTurnStart.get(key))) {
                     since.put(key, now);
                 }
             }
@@ -1772,7 +2023,11 @@ public class Conversation implements IConversation {
                 // Persisted copy is scrubbed of inline base64 payloads; the live payload
                 // has already been captured into ATTACHMENTS memory for this turn.
                 Context persistedCopy = AttachmentContextExtractor.scrubInlinePayload(key, context.get(key));
-                contextData.add(new Data<>(KEY_CONTEXT + ":" + key, persistedCopy));
+                // No possibleResults: the two-argument constructor repeats the value there
+                // as a one-element list, which nothing reads for a context entry and which
+                // stored every context value twice in the step (and a third time in the
+                // turn's output, the copy clients read).
+                contextData.add(new Data<>(KEY_CONTEXT + ":" + key, persistedCopy, List.of()));
             }
         }
         return contextData;
@@ -1781,6 +2036,7 @@ public class Conversation implements IConversation {
     private void executeWorkflows(List<IData<?>> data, List<String> lifecycleTaskTypes)
             throws LifecycleException, ConversationStopException, ConversationPauseException {
         boolean first = true;
+        boolean reachedFailedWorkflow = false;
         for (IExecutableWorkflow executableWorkflow : executableWorkflows) {
             var step = conversationMemory.getCurrentStep();
             step.setCurrentWorkflowId(executableWorkflow.getWorkflowId());
@@ -1804,7 +2060,21 @@ public class Conversation implements IConversation {
             }
             first = false;
             ILifecycleManager lifecycleManager = executableWorkflow.getLifecycleManager();
-            lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
+            String workflowId = executableWorkflow.getWorkflowId();
+            FailedTask failed = workflowId == null ? null : rerunFailedTasks.get(workflowId);
+            if (failed != null) {
+                lifecycleManager.rerunFromFailedTask(conversationMemory, failed.index(), failed.type(), lifecycleTaskTypes);
+                reachedFailedWorkflow = true;
+            } else if (reachedFailedWorkflow) {
+                // The failure stopped the turn before this workflow started: it has run
+                // nothing yet, so it runs in full, not from the output restart point.
+                lifecycleManager.executeLifecycle(conversationMemory, new LinkedList<>());
+            } else if (!rerunFailedTasks.isEmpty()) {
+                // A workflow before the one that failed completed in the failed turn.
+                continue;
+            } else {
+                lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
+            }
         }
         pauseForReplyReviewIfAsked();
     }

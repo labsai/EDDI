@@ -667,6 +667,25 @@ class SlackInteractivityHandlerTest {
     }
 
     @Test
+    void decidedGroupCard_settlesAnOlderTrackedCardBeforeItsRecordGoes() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        when(slackApi.updateMessage(anyString(), anyString(), anyString(), anyString(), any())).thenReturn(true);
+        // An older pause of the group whose card is still tracked, and a later pause
+        // that is now decided: the sweep reads the later record as proof the older
+        // pause was approved, so that evidence must not vanish unanswered.
+        String currentValue = value(GROUP_SUBJECT);
+        Instant olderPause = PAUSED_AT.minusSeconds(60);
+        notified(INT_NAME, GROUP_SUBJECT, olderPause);
+        approvalRecords.markPosted(INT_NAME, GROUP_SUBJECT, ISlackApprovalRecordStore.pauseEpochOf(olderPause), "1600000000.000100");
+
+        handler.handlePayload(approvePayload("U_APPROVER", currentValue));
+
+        verify(slackApi).updateMessage(anyString(), eq("C_APPROVAL"), eq("1600000000.000100"),
+                eq(SlackPauseNotifier.GROUP_DECIDED_TEXT), any());
+        assertEquals(List.of(), approvalRecords.findBySubject(INT_NAME, GROUP_SUBJECT));
+    }
+
+    @Test
     void unboundLegacyValue_isRefused() throws Exception {
         bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
         // "<integration>|<subject>" with no card id: a card posted before card

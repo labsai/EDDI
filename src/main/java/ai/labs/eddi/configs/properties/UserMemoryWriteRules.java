@@ -42,8 +42,34 @@ public final class UserMemoryWriteRules {
      * properties API).
      */
     public static final List<String> CATEGORIES = List.of("preference", "fact", "context", "legacy", "property");
+    /**
+     * Longest accepted {@code origin}, in characters: the width of the PostgreSQL
+     * {@code origin} column, so that both stores take the same values.
+     */
+    public static final int MAX_ORIGIN_LENGTH = 32;
+
+    /**
+     * The category of a document library's memory cards (WP-5a.3). Written by
+     * server code only ({@link #validateServerWrite}); every external writer and
+     * the memory tool are refused it. Not in {@link #CATEGORIES}, the list shown to
+     * models and clients.
+     */
+    public static final String DOCUMENT_CATEGORY = "document";
+
+    /**
+     * Prefix of every memory card's key: {@code doc:<card id>}. No external writer
+     * and no memory tool may create, overwrite or delete a key with it.
+     */
+    public static final String DOCUMENT_CARD_KEY_PREFIX = "doc:";
+
+    /**
+     * {@link #CATEGORIES} plus {@link #DOCUMENT_CATEGORY}: what server code may
+     * write.
+     */
+    public static final List<String> SERVER_CATEGORIES = List.of("preference", "fact", "context", "legacy", "property", DOCUMENT_CATEGORY);
 
     private static final Set<String> CATEGORY_SET = Set.copyOf(CATEGORIES);
+    private static final Set<String> SERVER_CATEGORY_SET = Set.copyOf(SERVER_CATEGORIES);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private UserMemoryWriteRules() {
@@ -54,6 +80,49 @@ public final class UserMemoryWriteRules {
      *         entry may be written
      */
     public static String validate(UserMemoryEntry entry) {
+        String violation = validateShape(entry, CATEGORY_SET, CATEGORIES);
+        if (violation != null) {
+            return violation;
+        }
+        if (isDocumentCardKey(entry.key())) {
+            return documentCardKeyRefusal();
+        }
+        return null;
+    }
+
+    /**
+     * {@link #validate} for the one server-side writer of memory cards
+     * ({@code DocumentCardWriter}): the same rules, except that category
+     * {@link #DOCUMENT_CATEGORY} and {@code doc:} keys are accepted. Never call it
+     * for data a client, a model or a tool sent.
+     *
+     * @return a message naming the first violated rule, or {@code null}
+     */
+    public static String validateServerWrite(UserMemoryEntry entry) {
+        return validateShape(entry, SERVER_CATEGORY_SET, SERVER_CATEGORIES);
+    }
+
+    /**
+     * Whether {@code key} is a document library's memory card key
+     * ({@value #DOCUMENT_CARD_KEY_PREFIX}…), ignoring surrounding whitespace and
+     * case. Such keys are written and deleted by the server only.
+     */
+    public static boolean isDocumentCardKey(String key) {
+        return key != null && key.strip().regionMatches(true, 0, DOCUMENT_CARD_KEY_PREFIX, 0, DOCUMENT_CARD_KEY_PREFIX.length());
+    }
+
+    /** Whether {@code category} is {@link #DOCUMENT_CATEGORY}, ignoring case. */
+    public static boolean isDocumentCategory(String category) {
+        return category != null && DOCUMENT_CATEGORY.equalsIgnoreCase(category.strip());
+    }
+
+    /** The refusal every external path gives for a card key. */
+    public static String documentCardKeyRefusal() {
+        return "Memory keys starting with '" + DOCUMENT_CARD_KEY_PREFIX + "' belong to the document library and cannot be written or "
+                + "deleted here";
+    }
+
+    private static String validateShape(UserMemoryEntry entry, Set<String> categorySet, List<String> categories) {
         if (entry == null) {
             return "Request body is required";
         }
@@ -75,13 +144,45 @@ public final class UserMemoryWriteRules {
         if (entry.visibility() == Visibility.group && (entry.groupIds() == null || entry.groupIds().isEmpty())) {
             return "groupIds is required for group visibility — without a group no one can read the entry";
         }
-        if (entry.category() != null && !CATEGORY_SET.contains(entry.category())) {
-            return "category must be one of " + CATEGORIES;
+        if (entry.category() != null && !categorySet.contains(entry.category())) {
+            return "category must be one of " + categories;
         }
         if (valueLength(entry.value()) > MAX_VALUE_CHARS) {
             return "value must not exceed " + MAX_VALUE_CHARS + " characters";
         }
+        if (entry.origin() != null && entry.origin().length() > MAX_ORIGIN_LENGTH) {
+            return "origin must not exceed " + MAX_ORIGIN_LENGTH + " characters";
+        }
         return null;
+    }
+
+    /**
+     * The origin an external write stores ({@link UserMemoryEntry#origin}). The
+     * taint is provenance, so the request body alone does not decide it:
+     * <ul>
+     * <li>a tainted request (a mail-started turn calling EDDI's API) stores its
+     * taint, whatever the body says;</li>
+     * <li>an administrator's untainted write stores the body's origin: a body that
+     * echoes what it read keeps the taint, one without it clears it;</li>
+     * <li>anyone else's untainted write keeps the origin of the entry it replaces
+     * (none for a new entry): an ordinary user can neither set the taint nor clear
+     * it by writing over the value.</li>
+     * </ul>
+     *
+     * @param writerTaint
+     *            the request's taint ({@code TurnOrigin.current()}), or null
+     * @param requested
+     *            the origin the body names, or null
+     * @param administrator
+     *            whether the caller holds {@code eddi-admin}
+     * @param replaced
+     *            the origin of the entry the write replaces, or null
+     */
+    public static String originOfWrite(String writerTaint, String requested, boolean administrator, String replaced) {
+        if (writerTaint != null) {
+            return writerTaint;
+        }
+        return administrator ? requested : replaced;
     }
 
     /**
@@ -107,7 +208,7 @@ public final class UserMemoryWriteRules {
                 statement.category() != null ? statement.category() : "fact", statement.visibility(), statement.sourceAgentId(),
                 statement.groupIds(), statement.sourceConversationId(), false, statement.accessCount(), statement.createdAt(),
                 statement.updatedAt(), UserMemoryEntry.Assessment.ACCEPTED, null, List.of(),
-                statement.lastWriterAgentId() != null ? statement.lastWriterAgentId() : statement.sourceAgentId());
+                statement.lastWriterAgentId() != null ? statement.lastWriterAgentId() : statement.sourceAgentId(), statement.origin());
     }
 
     private static int valueLength(Object value) {

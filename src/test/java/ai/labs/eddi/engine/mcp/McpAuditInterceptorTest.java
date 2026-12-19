@@ -158,7 +158,10 @@ class McpAuditInterceptorTest {
 
         assertEquals("ok", interceptor.audit(context));
 
-        verify(recorder, never()).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(200), any(), any());
+        // Not never().recordToolCall(anyString(), anyString(), …): an unmarked method
+        // has no subject, so a wrong record would pass null there, which anyString()
+        // never matches — that assertion could not fail.
+        verifyNoInteractions(recorder);
     }
 
     @Test

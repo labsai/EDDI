@@ -43,6 +43,17 @@ public interface IHealthDirtyDayStore {
     boolean clear(HealthDirtyDay entry);
 
     /**
+     * After a rollup of the entry's day that began at {@code rolledFrom} could not
+     * {@link #clear} it because the day was marked again meanwhile: what is still
+     * dirty dates from {@code rolledFrom} at the earliest, so the entry's
+     * {@code dirtySince} moves up to it. Without this a busy agent's today,
+     * re-marked during most passes, would keep the first mark of the day as its
+     * {@code dirtySince} and always look behind. Only an entry that no longer
+     * carries {@code entry.token()} is touched.
+     */
+    void rolledUpFrom(HealthDirtyDay entry, Instant rolledFrom);
+
+    /**
      * Moves an entry whose rollup failed to the back of the queue (its
      * {@code markedAt} becomes {@code now}) and counts the attempt — only while it
      * still carries {@code entry.token()}.
@@ -53,21 +64,37 @@ public interface IHealthDirtyDayStore {
     int defer(HealthDirtyDay entry, Instant now);
 
     /**
-     * The earliest day of the agent that is waiting for the rollup and was marked
-     * before {@code markedBefore} — a day marked more recently is merely waiting
-     * for the next pass, not behind.
+     * The earliest day of the agent that is waiting for the rollup and has been
+     * waiting since before {@code markedBefore} — a day that became dirty more
+     * recently is merely waiting for the next pass, not behind.
+     * <p>
+     * Judged on when the entry was first marked ({@code dirtySince}), not on
+     * {@code markedAt}: every re-mark and every deferral of a failed rollup moves
+     * {@code markedAt} to now, so a day whose rollup keeps failing, or an active
+     * agent's today while the rollup is not running, would never count as behind.
      */
     Optional<LocalDate> earliestPending(String agentId, Instant markedBefore);
 
     /**
      * The earliest day of the agent, on or after {@code from}, that is waiting for
-     * the rollup and was either marked before {@code markedBefore} or has failed a
-     * rollup at least once — a failed day is {@link #defer deferred}, which moves
-     * its {@code markedAt} forward, yet its daily rows are still stale. Bounded
-     * below so that an older pending day outside the window cannot hide a newer one
+     * the rollup and has been waiting since before {@code markedBefore} (judged on
+     * {@code dirtySince}, as {@link #earliestPending}) or has failed a rollup at
+     * least once — a failed day is {@link #defer deferred}, which moves its
+     * {@code markedAt} forward, yet its daily rows are still stale; the attempts
+     * also cover an entry written before {@code dirtySince} existed. Bounded below
+     * so that an older pending day outside the window cannot hide a newer one
      * inside it.
      */
     Optional<LocalDate> earliestPendingFrom(String agentId, LocalDate from, Instant markedBefore);
+
+    /**
+     * When the longest-waiting entry first became dirty, or empty when the queue is
+     * empty — for the rollup lag gauge. Unlike {@link #oldest}, a re-mark or a
+     * deferral does not make an entry look younger.
+     */
+    default Optional<Instant> oldestDirtySince() {
+        return oldest(1).stream().map(HealthDirtyDay::markedAt).filter(at -> at != null).findFirst();
+    }
 
     /** Where the rollup's self-heal pass stopped last, if it ever ran. */
     Optional<Instant> selfHealWatermark();

@@ -86,6 +86,8 @@ public class MongoHealthEventStore implements IHealthEventStore {
         // retention deletes by day.
         events.createIndex(Indexes.ascending(FIELD_STATE, FIELD_RECEIVED, "_id"),
                 new IndexOptions().name("idx_health_events_pending").background(true));
+        // The per-agent cap counts an agent's pending events on every ingest.
+        events.createIndex(Indexes.ascending(FIELD_STATE, FIELD_AGENT), new IndexOptions().name("idx_health_events_pending_agent").background(true));
         events.createIndex(Indexes.ascending(FIELD_AGENT, FIELD_DAY), new IndexOptions().name("idx_health_events_agent_day").background(true));
         events.createIndex(Indexes.ascending(FIELD_CONVERSATION), new IndexOptions().name("idx_health_events_conversation").background(true));
         events.createIndex(Indexes.ascending(FIELD_USER), new IndexOptions().name("idx_health_events_user").sparse(true).background(true));

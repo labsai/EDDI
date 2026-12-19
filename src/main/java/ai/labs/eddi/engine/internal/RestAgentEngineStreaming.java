@@ -52,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -410,6 +411,8 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         conversationService.requireInputWithinLimit(inputData);
         // Untyped context entries, likewise a plain 400 before the stream opens.
         RestAgentEngine.requireTypedContext(inputData.getContext());
+        // Oversized context: the same 413, also before the stream opens.
+        clientContextGuard.requireWithinLimits(inputData.getContext());
 
         // Engine-reserved context keys are only ever set by EDDI itself — see
         // ClientContextGuard. Same boundary as the non-streaming twin.
@@ -800,6 +803,13 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             // an empty one.
             code = "restriction_status_unavailable";
             message = ProcessingRestrictionUnavailableExceptionMapper.messageOf(restrictionUnavailable);
+        } else if (e instanceof RejectedExecutionException) {
+            // The node is draining for shutdown, or its coordinator / in-flight capacity
+            // is spent: the turn never ran, so it is safe to send again (the REST twin
+            // answers 503 capacity_exceeded). A fixed text: the exception's message is
+            // not this class's own.
+            code = CAPACITY_EXCEEDED_CODE;
+            message = "The server cannot take this turn right now; send it again";
         } else {
             return logAndBuildOpaqueErrorEvent(context, e);
         }
@@ -1277,6 +1287,14 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
     static final String INTERNAL_ERROR_CODE = "internal_error";
 
     /**
+     * A turn refused before it ran because the node is draining for shutdown or its
+     * turn capacity is spent — the REST twin's {@code 503 capacity_exceeded}.
+     * Retryable: nothing ran, and another node (or this one a moment later) can
+     * take it.
+     */
+    static final String CAPACITY_EXCEEDED_CODE = "capacity_exceeded";
+
+    /**
      * Error codes a client may simply retry after a moment: the condition is
      * temporary (a deployment finishing, a store failing over, a busy
      * conversation). Every other code needs a change first — a decision, a new
@@ -1285,7 +1303,7 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
      * each sender states it ({@link #typedError(String, String, boolean)}).
      */
     static final Set<String> RETRYABLE_ERROR_CODES = Set.of("agent_not_ready", "quota_accounting_unavailable", "restriction_status_unavailable",
-            "conversation_busy");
+            "conversation_busy", CAPACITY_EXCEEDED_CODE);
 
     /**
      * An {@code error} event body: {@code message}, a stable {@code code} and

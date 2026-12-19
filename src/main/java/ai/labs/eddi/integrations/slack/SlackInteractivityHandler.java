@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore.SlackApprovalRecord;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -30,7 +31,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -203,17 +204,17 @@ public class SlackInteractivityHandler {
         String planHash = parsed.value().planHash();
         if (parsed.value().isGroup()) {
             resolveGroup(parsed.value().groupConversationId(), parsed.verdict(), parsed.slackUserId(), pauseId, planHash,
-                    auth, parsed.approvalChannelId(), parsed.messageTs());
+                    auth, parsed.approvalChannelId(), parsed.messageTs(), authorized.card());
         } else {
             resolveConversation(parsed.value().subject(), parsed.verdict(), parsed.slackUserId(), pauseId, planHash,
-                    auth, parsed.approvalChannelId(), parsed.messageTs());
+                    auth, parsed.approvalChannelId(), parsed.messageTs(), authorized.card());
         }
     }
 
     /**
      * An interaction that passed every check: who may act, on which card and pause.
      */
-    private record Authorized(ChannelIntegrationConfiguration integration, String auth, String pauseId) {
+    private record Authorized(ChannelIntegrationConfiguration integration, String auth, String pauseId, SlackApprovalRecord card) {
     }
 
     /**
@@ -265,65 +266,50 @@ public class SlackInteractivityHandler {
         // posted for the subject, and that card must be for the pause the subject is
         // in now. A button without a card id predates card binding and cannot be tied
         // to one card, so it is refused.
-        String subject = parsed.value().subject();
-        String cardId = parsed.value().cardId();
-        if (cardId == null) {
-            LOGGER.warnf("SLACK_HITL_DECISION_REFUSED | integration=%s | subject=%s | user=%s | reason=button is not "
-                    + "bound to an approval card",
-                    sanitize(integration.getName()), sanitize(subject), sanitize(parsed.slackUserId()));
-            return null;
-        }
-        List<SlackApprovalRecord> records;
-        try {
-            records = approvalRecords.findBySubject(integration.getName(), subject);
-        } catch (RuntimeException e) {
-            // Fail closed, and leave the card intact so the approver can retry.
-            LOGGER.warnf("Could not read Slack HITL approval records for %s — decision refused: %s",
-                    sanitize(subject), e.getMessage());
-            return null;
-        }
-        if (records.isEmpty()) {
-            LOGGER.warnf("SLACK_HITL_DECISION_REFUSED | integration=%s | subject=%s | user=%s | reason=no approval card "
-                    + "was posted for this subject by this integration",
-                    sanitize(integration.getName()), sanitize(subject), sanitize(parsed.slackUserId()));
-            return null;
-        }
-        SlackApprovalRecord card = records.stream().filter(r -> r.matchesCard(cardId)).findFirst().orElse(null);
-        if (card == null) {
-            LOGGER.warnf("SLACK_HITL_DECISION_REFUSED | integration=%s | subject=%s | user=%s | reason=button does not "
-                    + "belong to an approval card this integration posted for this subject",
-                    sanitize(integration.getName()), sanitize(subject), sanitize(parsed.slackUserId()));
-            return null;
-        }
-        // Reading the pause and resuming are two steps. The decision therefore names
-        // the pause the card was matched against (HitlDecision.pauseId), and the
+        // The checks themselves are ChatHitlNotices.checkCard, shared with the other
+        // chat adapters. Reading the pause and resuming are two steps, so the decision
+        // names the pause the card was matched against (HitlDecision.pauseId) and the
         // engine re-checks it under the resume CAS: a resume and re-pause landing in
-        // between is refused there (PauseMismatchException /
-        // GroupPauseMismatchException,
-        // handled as "already resolved") instead of approving the newer request.
-        PauseState pause = currentPause(parsed.value());
-        if (pause == PauseState.UNKNOWN) {
-            return null; // could not read the subject — leave the card so it can be retried
-        }
-        if (!pause.paused()) {
-            if (react) {
+        // between is refused there (handled as "already resolved").
+        String subject = parsed.value().subject();
+        String[] recordsFailure = new String[1];
+        List<SlackApprovalRecord> recorded = new ArrayList<>();
+        ChatHitlNotices.CardCheck check = ChatHitlNotices.checkCard(parsed.value().cardId(), () -> {
+            try {
+                List<SlackApprovalRecord> found = approvalRecords.findBySubject(integration.getName(), subject);
+                if (found != null) {
+                    recorded.addAll(found);
+                }
+                return found;
+            } catch (RuntimeException e) {
+                recordsFailure[0] = e.getMessage();
+                throw e;
+            }
+        }, () -> currentPause(parsed.value()));
+        if (!check.accepted()) {
+            String refusal = switch (check.verdict()) {
+                case NOT_BOUND -> "button is not bound to an approval card";
+                case NO_CARD_POSTED -> "no approval card was posted for this subject by this integration";
+                case UNKNOWN_CARD -> "button does not belong to an approval card this integration posted for this subject";
+                case EARLIER_PAUSE -> "card was posted for an earlier pause";
+                default -> null;
+            };
+            if (check.verdict() == ChatHitlNotices.CardVerdict.RECORDS_UNREADABLE) {
+                // Fail closed, and leave the card intact so the approver can retry.
+                LOGGER.warnf("Could not read Slack HITL approval records for %s — decision refused: %s", sanitize(subject),
+                        recordsFailure[0]);
+            } else if (refusal != null) {
+                LOGGER.warnf("SLACK_HITL_DECISION_REFUSED | integration=%s | subject=%s | user=%s | reason=%s",
+                        sanitize(integration.getName()), sanitize(subject), sanitize(parsed.slackUserId()), refusal);
+            }
+            // An unreadable pause leaves the card so it can be retried; a resolved or
+            // superseded pause shows it as resolved.
+            if (react && check.cardIsStale()) {
                 finalizeAlreadyResolved(auth, parsed.approvalChannelId(), parsed.messageTs());
             }
             return null;
         }
-        if (!card.matchesPause(pause.pausedAt())) {
-            // A card from an EARLIER pause of this subject: that pause was resolved,
-            // and this card must not approve the one that followed it — even when a
-            // newer card for the current pause exists.
-            LOGGER.warnf("SLACK_HITL_DECISION_REFUSED | integration=%s | subject=%s | user=%s | reason=card was posted "
-                    + "for an earlier pause",
-                    sanitize(integration.getName()), sanitize(subject), sanitize(parsed.slackUserId()));
-            if (react) {
-                finalizeAlreadyResolved(auth, parsed.approvalChannelId(), parsed.messageTs());
-            }
-            return null;
-        }
-        String pauseId = HitlDecision.pauseIdOf(pause.pausedAt());
+        String pauseId = check.pauseId();
         // A modal is bound to the pause it was opened for: a submission for an earlier
         // pause must not decide the current one.
         if (parsed.metadata() != null && parsed.metadata().pauseId() != null && !parsed.metadata().pauseId().equals(pauseId)) {
@@ -332,7 +318,9 @@ public class SlackInteractivityHandler {
             }
             return null;
         }
-        return new Authorized(integration, auth, pauseId);
+        // checkCard accepted, so one recorded card matches the presented id.
+        SlackApprovalRecord card = recorded.stream().filter(r -> r.matchesCard(parsed.value().cardId())).findFirst().orElse(null);
+        return new Authorized(integration, auth, pauseId, card);
     }
 
     // === 6.7 — edit and reject-with-reason modals (SlackHitlEditModal) ===
@@ -352,7 +340,7 @@ public class SlackInteractivityHandler {
             decision.setPauseId(authorized.pauseId());
             decision.setPlanHash(parsed.value().planHash());
             resolveConversationDecision(conversationId, decision, parsed.slackUserId(), authorized.auth(), parsed.approvalChannelId(),
-                    parsed.messageTs());
+                    parsed.messageTs(), authorized.card());
             return;
         }
         if (authorized.auth() == null || parsed.triggerId() == null) {
@@ -537,17 +525,17 @@ public class SlackInteractivityHandler {
     }
 
     private void resolveConversation(String conversationId, HitlVerdict verdict, String slackUserId, String pauseId, String planHash,
-                                     String auth, String approvalChannelId, String messageTs) {
+                                     String auth, String approvalChannelId, String messageTs, SlackApprovalRecord card) {
         resolveConversationDecision(conversationId, buildDecision(verdict, slackUserId, pauseId, planHash), slackUserId, auth,
-                approvalChannelId, messageTs);
+                approvalChannelId, messageTs, card);
     }
 
     private void resolveConversationDecision(String conversationId, HitlDecision decision, String slackUserId, String auth,
-                                             String approvalChannelId, String messageTs) {
+                                             String approvalChannelId, String messageTs, SlackApprovalRecord card) {
         HitlVerdict verdict = decision.getVerdict();
         try {
             conversationService.resumeConversation(conversationId, decision, null);
-            finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, resolutionDetail(decision));
+            finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, resolutionDetail(decision), card);
         } catch (IConversationService.PlanMismatchException e) {
             // The plan this card was posted for is not the pending one. Nothing ran and
             // the pause is untouched. The card's buttons can never succeed again (they
@@ -584,12 +572,12 @@ public class SlackInteractivityHandler {
     }
 
     private void resolveGroup(String groupConversationId, HitlVerdict verdict, String slackUserId, String pauseId, String planHash,
-                              String auth, String approvalChannelId, String messageTs) {
+                              String auth, String approvalChannelId, String messageTs, SlackApprovalRecord card) {
         var request = new GroupApprovalRequest();
         request.setDecision(buildDecision(verdict, slackUserId, pauseId, planHash));
         try {
             groupConversationService.resumeDiscussion(groupConversationId, request, null);
-            finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, null);
+            finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, null, card);
         } catch (IGroupConversationService.GroupPlanMismatchException e) {
             // As for a conversation: not resolved, nothing changed, the card says why.
             LOGGER.warnf("Slack HITL decision for group %s refused: the card's plan is not the pending one",
@@ -616,50 +604,41 @@ public class SlackInteractivityHandler {
     }
 
     /**
-     * Whether the decision's subject is paused right now, and since when.
-     * {@link #UNKNOWN} means it could not be read (a transient store failure).
-     */
-    private record PauseState(boolean paused, Instant pausedAt) {
-        static final PauseState UNKNOWN = new PauseState(false, null);
-        static final PauseState NOT_PAUSED = new PauseState(false, Instant.EPOCH);
-    }
-
-    /**
      * Read the subject's current pause identity: a conversation's
      * {@code hitlPausedAt} while it is {@code AWAITING_HUMAN}, or a group's
      * {@code pausedAt} while it is {@code AWAITING_APPROVAL}. A subject that is
      * gone reads as not paused (idempotent "already resolved").
      */
-    private PauseState currentPause(SlackHitlSupport.ActionValue value) {
+    private ChatHitlNotices.PauseState currentPause(SlackHitlSupport.ActionValue value) {
         if (value.isGroup()) {
             String groupConversationId = value.groupConversationId();
             try {
                 GroupConversation gc = groupConversationService.readGroupConversation(groupConversationId);
                 if (gc == null || gc.getState() != GroupConversationState.AWAITING_APPROVAL) {
-                    return PauseState.NOT_PAUSED;
+                    return ChatHitlNotices.PauseState.NOT_PAUSED;
                 }
-                return new PauseState(true, gc.getPausedAt());
+                return ChatHitlNotices.PauseState.pausedSince(gc.getPausedAt());
             } catch (IResourceStore.ResourceNotFoundException | GroupConversationGoneException e) {
-                return PauseState.NOT_PAUSED;
+                return ChatHitlNotices.PauseState.NOT_PAUSED;
             } catch (Exception e) {
                 LOGGER.warnf("Could not read group discussion %s for a Slack HITL decision: %s",
                         sanitize(groupConversationId), e.getMessage());
-                return PauseState.UNKNOWN;
+                return ChatHitlNotices.PauseState.UNREADABLE;
             }
         }
         String conversationId = value.subject();
         try {
             ConversationMemorySnapshot snapshot = conversationService.getConversationMemorySnapshot(conversationId);
             if (snapshot == null || snapshot.getConversationState() != ConversationState.AWAITING_HUMAN) {
-                return PauseState.NOT_PAUSED;
+                return ChatHitlNotices.PauseState.NOT_PAUSED;
             }
-            return new PauseState(true, snapshot.getHitlPausedAt());
+            return ChatHitlNotices.PauseState.pausedSince(snapshot.getHitlPausedAt());
         } catch (IResourceStore.ResourceNotFoundException e) {
-            return PauseState.NOT_PAUSED;
+            return ChatHitlNotices.PauseState.NOT_PAUSED;
         } catch (Exception e) {
             LOGGER.warnf("Could not read conversation %s for a Slack HITL decision: %s",
                     sanitize(conversationId), e.getMessage());
-            return PauseState.UNKNOWN;
+            return ChatHitlNotices.PauseState.UNREADABLE;
         }
     }
 
@@ -724,8 +703,15 @@ public class SlackInteractivityHandler {
         return decision.getReasonCode() != null ? " (" + decision.getReasonCode() + ")" : null;
     }
 
+    /**
+     * Writes the decision and the approver on the card, and then drops the card's
+     * record: the card now says what happened, and a tracked record would let the
+     * pause-card sweep ({@code SlackPauseNotifier}) overwrite that with its neutral
+     * "no longer waiting" text. A card whose update failed keeps its record, so the
+     * sweep still replaces its buttons.
+     */
     private void finalizeMessage(String auth, String channelId, String messageTs,
-                                 HitlVerdict verdict, String slackUserId, String detail) {
+                                 HitlVerdict verdict, String slackUserId, String detail, SlackApprovalRecord card) {
         if (auth == null || messageTs == null) {
             return; // cannot update without a token/message ts
         }
@@ -734,10 +720,64 @@ public class SlackInteractivityHandler {
                 ? "✅ Approved" + suffix + " by <@" + slackUserId + ">"
                 : "⛔ Rejected" + suffix + " by <@" + slackUserId + ">";
         try {
-            slackApi.updateMessage(auth, channelId, messageTs, text,
-                    SlackHitlSupport.buildResolvedBlocks(text));
+            if (slackApi.updateMessage(auth, channelId, messageTs, text, SlackHitlSupport.buildResolvedBlocks(text)) && card != null) {
+                settleOlderGroupCards(auth, card);
+                forgetCard(card);
+            }
         } catch (SlackDeliveryException e) {
             LOGGER.warnf("Failed to update HITL approval message %s: %s", sanitize(messageTs), e.getMessage());
+        }
+    }
+
+    /**
+     * Before a decided group card's record goes: the sweep reads the records of
+     * LATER pauses as proof that an older pause was approved
+     * ({@code SlackPauseNotifier#movedOnSince}), and this record is about to be
+     * deleted. A group can only have a later pause because the older one was
+     * approved, so a card still tracked for an older pause is settled here with the
+     * "decided" text instead of being left for a sweep that would no longer know.
+     * An older card whose update fails keeps its record and is settled by the sweep
+     * as before (only an unreadable transcript and a failed update together can
+     * then mislabel it).
+     */
+    private void settleOlderGroupCards(String auth, SlackApprovalRecord card) {
+        if (card.subject() == null || !card.subject().startsWith(SlackHitlSupport.GROUP_VALUE_PREFIX)) {
+            return;
+        }
+        try {
+            long epoch = Long.parseLong(card.pauseEpoch());
+            for (SlackApprovalRecord older : approvalRecords.findBySubject(card.integrationName(), card.subject())) {
+                if (older.messageTs() == null || older.approvalChannelId() == null || older.pauseEpoch() == null) {
+                    continue;
+                }
+                long olderEpoch;
+                try {
+                    olderEpoch = Long.parseLong(older.pauseEpoch());
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                if (olderEpoch >= epoch) {
+                    continue;
+                }
+                try {
+                    slackApi.updateMessage(auth, older.approvalChannelId(), older.messageTs(), SlackPauseNotifier.GROUP_DECIDED_TEXT,
+                            SlackHitlSupport.buildResolvedBlocks(SlackPauseNotifier.GROUP_DECIDED_TEXT));
+                    forgetCard(older);
+                } catch (SlackDeliveryException e) {
+                    LOGGER.debugf("Could not settle the older Slack approval card for %s: %s", sanitize(card.subject()), e.getMessage());
+                }
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Older Slack approval cards of %s not settled: %s", sanitize(card.subject()), e.getMessage());
+        }
+    }
+
+    private void forgetCard(SlackApprovalRecord card) {
+        try {
+            approvalRecords.delete(card.integrationName(), card.subject(), card.pauseEpoch());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not drop the record of the decided Slack approval card for %s: %s", sanitize(card.subject()),
+                    e.getMessage());
         }
     }
 

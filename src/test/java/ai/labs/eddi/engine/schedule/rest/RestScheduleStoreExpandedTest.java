@@ -138,6 +138,34 @@ class RestScheduleStoreExpandedTest {
         }
 
         @Test
+        @DisplayName("a non-administrator's edit of what runs drops the administrator booking; a rename and an administrator's own edit keep it")
+        void editByANonAdministratorDropsTheAdministratorBooking() throws Exception {
+            var guard = mock(ResourceAccessGuard.class);
+            setField(sut, "resourceAccessGuard", guard);
+            var stored = makeCronSchedule("s1");
+            stored.setCreatorAdmin(true);
+            when(scheduleStore.readSchedule("s1")).thenReturn(stored);
+
+            when(guard.isAdmin()).thenReturn(false);
+            var rename = makeCronSchedule("s1");
+            rename.setName("renamed");
+            rename.setAgentId(stored.getAgentId());
+            rename.setMessage(stored.getMessage());
+            sut.updateSchedule("s1", rename);
+            assertTrue(rename.isCreatorAdmin(), "a rename does not change what the schedule runs");
+
+            var byEditor = makeCronSchedule("s1");
+            byEditor.setAgentId("another-agent");
+            sut.updateSchedule("s1", byEditor);
+            assertFalse(byEditor.isCreatorAdmin(), "an edit of what runs is not the administrator's approval");
+
+            when(guard.isAdmin()).thenReturn(true);
+            var byAdmin = makeCronSchedule("s1");
+            sut.updateSchedule("s1", byAdmin);
+            assertTrue(byAdmin.isCreatorAdmin(), "the administrator's own edit keeps the booking");
+        }
+
+        @Test
         @DisplayName("should throw NotFoundException when schedule does not exist")
         void notFound() throws Exception {
             when(scheduleStore.readSchedule("missing"))
@@ -628,6 +656,32 @@ class RestScheduleStoreExpandedTest {
         }
 
         @Test
+        @DisplayName("a refused health-rollup schedule is answered with its own name and purpose, not the alert one")
+        @SuppressWarnings("unchecked")
+        void healthRollupRefusalNamesItself() throws Exception {
+            var s = new ScheduleConfiguration();
+            s.setAgentId("agent-1");
+            s.setCronExpression("0 9 * * *");
+            s.setMessage("hello");
+            s.setName("health-rollup");
+
+            String refused = String.valueOf(sut.createSchedule(s).getEntity());
+
+            assertTrue(refused.contains("health-rollup") && refused.contains("healthType") && refused.contains("Agent Health"), refused);
+            assertFalse(refused.contains("alert"), refused);
+
+            var stored = makeHeartbeatSchedule("sys-health");
+            stored.setName("health-rollup");
+            stored.setAgentId(null);
+            stored.setMetadata(Map.of("healthType", "rollup"));
+            when(scheduleStore.readSchedule("sys-health")).thenReturn(stored);
+            Response delete = sut.deleteSchedule("sys-health");
+            assertEquals(409, delete.getStatus());
+            String message = ((Map<String, String>) delete.getEntity()).get("message");
+            assertTrue(message.contains("Agent Health") && !message.contains("alert"), message);
+        }
+
+        @Test
         @DisplayName("the stored alerts-maintenance schedule cannot be updated, deleted or disabled — 409 SYSTEM_SCHEDULE")
         @SuppressWarnings("unchecked")
         void systemScheduleIsProtected() throws Exception {
@@ -644,6 +698,39 @@ class RestScheduleStoreExpandedTest {
             }
             verify(scheduleStore, never()).deleteSchedule("sys");
             verify(scheduleStore, never()).updateSchedule(eq("sys"), any());
+        }
+
+        @Test
+        @DisplayName("the document job sweeper is server-minted: its marker and name are refused, and the stored one is protected")
+        @SuppressWarnings("unchecked")
+        void documentJobSweeperIsServerMinted() throws Exception {
+            var marked = new ScheduleConfiguration();
+            marked.setAgentId("agent-1");
+            marked.setCronExpression("0 9 * * *");
+            marked.setMessage("hello");
+            marked.setMetadata(Map.of("documentJobType", "sweeper"));
+            var named = new ScheduleConfiguration();
+            named.setAgentId("agent-1");
+            named.setCronExpression("0 9 * * *");
+            named.setMessage("hello");
+            named.setName(" Document-Job-Sweeper ");
+            for (var body : List.of(marked, named)) {
+                assertEquals(400, sut.createSchedule(body).getStatus());
+                assertEquals(400, sut.updateSchedule("s1", body).getStatus());
+            }
+            verify(scheduleStore, never()).createSchedule(any());
+
+            var stored = makeHeartbeatSchedule("sweeper");
+            stored.setName("document-job-sweeper");
+            stored.setAgentId(null);
+            stored.setMetadata(Map.of("documentJobType", "sweeper"));
+            when(scheduleStore.readSchedule("sweeper")).thenReturn(stored);
+            for (Response response : List.of(sut.updateSchedule("sweeper", makeHeartbeatSchedule("sweeper")), sut.deleteSchedule("sweeper"),
+                    sut.disableSchedule("sweeper"))) {
+                assertEquals(409, response.getStatus());
+                assertEquals("SYSTEM_SCHEDULE", ((Map<String, String>) response.getEntity()).get("error"));
+            }
+            verify(scheduleStore, never()).deleteSchedule("sweeper");
         }
 
         @Test

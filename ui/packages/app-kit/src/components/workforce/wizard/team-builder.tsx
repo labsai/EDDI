@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect } from "react";
+import { clientId } from "../../../lib/client-id";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronUp, Plus, Sparkles, X } from "lucide-react";
 import { cn } from "../../../lib/utils";
@@ -542,7 +543,7 @@ function TeamBuilder({
     onMembersChange([
       ...members,
       {
-        id: crypto.randomUUID(),
+        id: clientId("slot"),
         displayName: "",
         role: "",
         mode: "new",

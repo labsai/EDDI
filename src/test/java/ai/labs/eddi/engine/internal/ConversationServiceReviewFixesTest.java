@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
@@ -34,6 +35,7 @@ import org.mockito.MockitoAnnotations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -132,6 +134,34 @@ class ConversationServiceReviewFixesTest {
         conversationService.reportCancelledTurnAsInterrupted(CONVERSATION_ID, memory, snapshot);
 
         assertEquals(ConversationState.EXECUTION_INTERRUPTED, snapshot.getConversationState());
+    }
+
+    @Test
+    @DisplayName("a turn whose model call the cancel stopped (ERROR) is reported as EXECUTION_INTERRUPTED, without the stop's error")
+    void cancelDuringATaskIsReportedInterrupted() throws Exception {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(memory.isCancelled()).thenReturn(true);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.ERROR);
+        snapshot.setError(new TurnError(TurnError.TURN_FAILED, false, null, "stream cancelled"));
+        when(conversationMemoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.READY);
+
+        conversationService.reportCancelledTurnAsInterrupted(CONVERSATION_ID, memory, snapshot);
+
+        assertEquals(ConversationState.EXECUTION_INTERRUPTED, snapshot.getConversationState());
+        assertNull(snapshot.getError());
+    }
+
+    @Test
+    @DisplayName("a turn that failed without a cancel keeps reporting ERROR")
+    void uncancelledErrorStaysError() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.ERROR);
+
+        conversationService.reportCancelledTurnAsInterrupted(CONVERSATION_ID, memory, snapshot);
+
+        assertEquals(ConversationState.ERROR, snapshot.getConversationState());
     }
 
     @Test

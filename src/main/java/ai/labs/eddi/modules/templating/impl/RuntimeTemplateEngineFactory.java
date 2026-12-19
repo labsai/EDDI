@@ -20,11 +20,15 @@ import io.quarkus.qute.TemplateNode.Origin;
 import io.quarkus.qute.ValueResolver;
 import io.quarkus.qute.WhenSectionHelper;
 import io.quarkus.qute.WithSectionHelper;
+import org.jboss.logging.Logger;
 
 import java.math.BigDecimal;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
  * Builds the Qute {@link Engine} EDDI renders its <em>runtime</em> templates
@@ -332,8 +336,33 @@ public final class RuntimeTemplateEngineFactory {
                 return result.toString();
             }
             String text = decimals.appliesTo(null, result) ? decimals.map(result, expression) : result.toString();
-            return NotationSafeData.stripNotation(text);
+            String stripped = NotationSafeData.stripNotation(text);
+            if (!stripped.equals(text)) {
+                reportStripped(expression);
+            }
+            return stripped;
         }
+
+        /**
+         * Says once per expression and node, at WARN, that a value it emitted lost its
+         * notation — an agent that took a whole expression from an API or the model
+         * otherwise just stops matching its rules. Later changes of the same expression
+         * go to DEBUG. Names the expression, never the value (data).
+         */
+        private static void reportStripped(Expression expression) {
+            String source = expression == null ? "?" : sanitize(expression.toOriginalString());
+            if (REPORTED_EXPRESSIONS.size() < MAX_REPORTED_EXPRESSIONS && REPORTED_EXPRESSIONS.add(source)) {
+                LOGGER.warnf("A quick reply's expressions template ({%s}) emitted a value holding expression notation; '(', ')' and ',' "
+                        + "were removed, and a value of '*' was dropped. Values from data can no longer form expressions: write the "
+                        + "expression in the template and substitute only names.", source);
+            } else {
+                LOGGER.debugf("Expression notation removed from a value of {%s} in a quick reply's expressions", source);
+            }
+        }
+
+        private static final Logger LOGGER = Logger.getLogger(NotationStrippingMapper.class);
+        private static final int MAX_REPORTED_EXPRESSIONS = 1000;
+        private static final Set<String> REPORTED_EXPRESSIONS = ConcurrentHashMap.newKeySet();
     }
 
     /**

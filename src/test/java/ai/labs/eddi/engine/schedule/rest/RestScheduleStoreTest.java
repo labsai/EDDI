@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.runtime.internal.LessonConsolidationService;
 import ai.labs.eddi.engine.runtime.internal.ScheduleFireExecutor;
 import ai.labs.eddi.engine.runtime.internal.SchedulePollerService;
@@ -21,6 +22,10 @@ import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -1191,6 +1196,25 @@ class RestScheduleStoreTest {
         Response response = rest.updateSchedule("lc2", body);
 
         assertEquals(400, response.getStatus());
+        verify(scheduleStore, never()).updateSchedule(anyString(), any());
+    }
+
+    @Test
+    void enableSchedule_ofTheAuditCheckpointSchedule_requiresAdmin() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("cp1");
+        // Owned by the caller, so the ordinary ownership check admits them and only the
+        // checkpoint-specific admin check can refuse.
+        stored.setUserId("editor-1");
+        stored.setMetadata(AuditCheckpointSchedules.checkpointMetadata());
+        when(scheduleStore.readSchedule("cp1")).thenReturn(stored);
+        var guard = mock(ResourceAccessGuard.class);
+        when(guard.isAdmin()).thenReturn(false);
+        setField(rest, "resourceAccessGuard", guard);
+
+        Response response = rest.enableSchedule("cp1");
+
+        assertEquals(403, response.getStatus());
         verify(scheduleStore, never()).updateSchedule(anyString(), any());
     }
 
@@ -3285,6 +3309,73 @@ class RestScheduleStoreTest {
         doThrow(new ForbiddenException("no")).when(guard).requireAccess("kb-1", AccessLevel.EDIT, "RAG configuration");
 
         assertThrows(ForbiddenException.class, () -> rest.fireNow("i1"));
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
+    void fireNow_ingestionWithoutUseOnTheSourceConnection_is403AndDoesNotFire() throws Exception {
+        asEditor("editor-1");
+        enforcedGuard();
+        var ingestion = makeCronSchedule("i2");
+        ingestion.setMetadata(RagIngestionSchedules.metadata("kb-1", 3, "src-1"));
+        when(scheduleStore.readSchedule("i2")).thenReturn(ingestion);
+        var source = new IngestionSource();
+        source.setId("src-1");
+        var knowledgeBase = new RagConfiguration();
+        knowledgeBase.setSources(List.of(source));
+        var ragStore = mock(IRagStore.class);
+        // The version the fire itself will run, from the schedule's metadata.
+        when(ragStore.read("kb-1", 3)).thenReturn(knowledgeBase);
+        var access = mock(SourceConnectionAccess.class);
+        doThrow(new ForbiddenException("no usable connection")).when(access).requireMayUse(source);
+        setField(rest, "ragStore", ragStore);
+        setField(rest, "sourceConnectionAccess", access);
+
+        assertThrows(ForbiddenException.class, () -> rest.fireNow("i2"));
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
+    void fireNow_continuationChecksTheConnectionOfTheCurrentVersion() throws Exception {
+        asEditor("editor-1");
+        enforcedGuard();
+        var continuation = makeCronSchedule("i4");
+        continuation.setMetadata(RagIngestionSchedules.continuationMetadata("kb-1", "src-1"));
+        when(scheduleStore.readSchedule("i4")).thenReturn(continuation);
+        var source = new IngestionSource();
+        source.setId("src-1");
+        var current = new RagConfiguration();
+        current.setSources(List.of(source));
+        var ragStore = mock(IRagStore.class);
+        var currentId = mock(IResourceStore.IResourceId.class);
+        when(currentId.getVersion()).thenReturn(4);
+        when(ragStore.getCurrentResourceId("kb-1")).thenReturn(currentId);
+        when(ragStore.read("kb-1", 4)).thenReturn(current);
+        var access = mock(SourceConnectionAccess.class);
+        doThrow(new ForbiddenException("no usable connection")).when(access).requireMayUse(source);
+        setField(rest, "ragStore", ragStore);
+        setField(rest, "sourceConnectionAccess", access);
+
+        assertThrows(ForbiddenException.class, () -> rest.fireNow("i4"));
+        verify(ragStore, never()).read("kb-1", 1);
+        verify(ragStore).read("kb-1", 4);
+        verify(access).requireMayUse(source);
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
+    void fireNow_ingestionWhoseKnowledgeBaseCannotBeRead_isRefusedNotWavedThrough() throws Exception {
+        asEditor("editor-1");
+        enforcedGuard();
+        var ingestion = makeCronSchedule("i3");
+        ingestion.setMetadata(RagIngestionSchedules.metadata("kb-1", 1, "src-1"));
+        when(scheduleStore.readSchedule("i3")).thenReturn(ingestion);
+        var ragStore = mock(IRagStore.class);
+        when(ragStore.read("kb-1", 1)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        setField(rest, "ragStore", ragStore);
+        setField(rest, "sourceConnectionAccess", mock(SourceConnectionAccess.class));
+
+        assertThrows(ForbiddenException.class, () -> rest.fireNow("i3"));
         verify(fireExecutor, never()).fire(any(), any(), anyInt());
     }
 

@@ -62,6 +62,10 @@ final class AuditStoreFailures {
     static boolean isAlreadyStored(Throwable failure) {
         Throwable current = failure;
         for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++, current = current.getCause()) {
+            if (current instanceof AuditStoreInitializationException) {
+                // a schema step that lost a catalog race also says 23505: not an entry
+                return false;
+            }
             if (current instanceof SQLException sql) {
                 return UNIQUE_VIOLATION.equals(sql.getSQLState());
             }
@@ -79,6 +83,11 @@ final class AuditStoreFailures {
     static boolean isEntryRejected(Throwable failure) {
         Throwable current = failure;
         for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++, current = current.getCause()) {
+            if (current instanceof AuditStoreInitializationException) {
+                // the store could not prepare itself: an outage, whatever state its cause
+                // carries
+                return false;
+            }
             if (current instanceof SQLException sql) {
                 return rejectsContent(sql);
             }

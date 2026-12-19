@@ -5,9 +5,12 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.multipdf.Splitter;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.jboss.logging.Logger;
 
 import java.io.FilterOutputStream;
@@ -28,8 +31,11 @@ import java.util.List;
  * The pages are copied with PDFBox's {@link Splitter}, which imports each page
  * ({@code PDDocument.importPage}) and repairs what a bare import gets wrong:
  * resources inherited from the page tree, links to pages outside the range,
- * form-field parents that would drag in other pages, and the structure tree of
- * a tagged PDF. Everything a page references is copied with it, so a slice of a
+ * form-field parents that would drag in other pages. The structure tree of a
+ * tagged PDF is <em>not</em> copied: it is removed from the loaded source
+ * before the split, because Splitter clones it recursively without remembering
+ * the arrays it has cloned, and a hostile tree costs exponential work that no
+ * budget sees. Everything a page references is copied with it, so a slice of a
  * document whose pages share large fonts or images can be nearly as big as the
  * document; the output is therefore written through a counting stream that
  * <strong>aborts as soon as it passes {@code maxBytes}</strong>
@@ -37,11 +43,12 @@ import java.util.List;
  * text.
  * <p>
  * The source is read under the same decode bounds as every other PDF path: the
- * {@link PdfStreamBudget} pre-scan of the raw bytes (the only step the time
- * limit applies to), then a {@link PdfDecodeBudget} armed on the
- * <em>calling</em> thread for the whole load, copy and save, which bounds what
- * is decoded but not how long it takes. Nothing here hands work to another
- * thread.
+ * {@link PdfStreamBudget} pre-scan of the raw bytes, then a
+ * {@link PdfDecodeBudget} armed on the <em>calling</em> thread for the whole
+ * load, copy and save, which bounds what is decoded. The time limit is checked
+ * by the pre-scan, before each page is copied and before the slice is saved,
+ * and an interrupted thread stops at the same points. Nothing here hands work
+ * to another thread.
  * <p>
  * The slice is written to a temporary file in {@code workDir} (owner read/write
  * only where the file system supports POSIX permissions). The caller owns the
@@ -118,7 +125,7 @@ public class PdfSliceBuilder {
         boolean done = false;
         try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
             try {
-                write(pdf, firstPage, lastPage, maxBytes, file);
+                write(pdf, firstPage, lastPage, maxBytes, file, deadline);
             } catch (StackOverflowError e) {
                 // As in PdfStructureExtractor: the parser's own recursion over a hostile page
                 // tree or a broken cross-reference table. It has unwound by here.
@@ -152,7 +159,8 @@ public class PdfSliceBuilder {
         }
     }
 
-    private void write(byte[] pdf, int firstPage, int lastPage, long maxBytes, Path file) throws IOException {
+    private void write(byte[] pdf, int firstPage, int lastPage, long maxBytes, Path file, Instant deadline)
+            throws IOException {
         // The source stays open until the slice is saved: the imported pages share its
         // objects (fonts, images, content streams) rather than owning copies.
         try (PDDocument source = BoundedPdfLoader.load(pdf,
@@ -165,7 +173,20 @@ public class PdfSliceBuilder {
                 throw new UnreadableDocumentException(
                         "This PDF has " + pageCount + " page(s); pages " + firstPage + "-" + lastPage + " do not exist.");
             }
-            Splitter splitter = new Splitter();
+            // The structure tree is not copied: a slice for a model needs no tags, and
+            // Splitter clones /K recursively without remembering arrays it has cloned, so
+            // a few KB of arrays that each name the next one twice cost 2^n copies that
+            // neither budget sees (no stream is decoded) and no deadline interrupts.
+            COSDictionary catalog = source.getDocumentCatalog().getCOSObject();
+            catalog.removeItem(COSName.STRUCT_TREE_ROOT);
+            catalog.removeItem(COSName.MARK_INFO);
+            Splitter splitter = new Splitter() {
+                @Override
+                protected void processPage(PDPage page) throws IOException {
+                    requireBefore(deadline);
+                    super.processPage(page);
+                }
+            };
             splitter.setStartPage(firstPage);
             splitter.setEndPage(lastPage);
             splitter.setSplitAtPage(lastPage - firstPage + 1);
@@ -176,11 +197,15 @@ public class PdfSliceBuilder {
                 if (parts.size() != 1 || parts.get(0).getNumberOfPages() != lastPage - firstPage + 1) {
                     throw new UnreadableDocumentException("The pages of this PDF could not be copied.");
                 }
+                requireBefore(deadline);
                 try (OutputStream out = new CappedOutputStream(Files.newOutputStream(file), maxBytes)) {
                     parts.get(0).save(out);
                 } catch (OverLimit e) {
                     throw new SliceTooLargeException(e.maxBytes);
                 }
+                // Saving reads every object the slice shares with the source; a cap
+                // refusal PDFBox swallowed on the way still refuses the slice.
+                BoundedPdfLoader.requireWithinCap(source);
             } finally {
                 for (PDDocument part : parts) {
                     closeQuietly(part);
@@ -198,6 +223,12 @@ public class PdfSliceBuilder {
                     : Files.createTempFile(workDir, "eddi-slice-", ".pdf");
         } catch (IOException e) {
             throw new UnreadableDocumentException("No work file could be created for a PDF slice.", e);
+        }
+    }
+
+    private static void requireBefore(Instant deadline) {
+        if (Instant.now().isAfter(deadline) || Thread.currentThread().isInterrupted()) {
+            throw new UnreadableDocumentException(BoundedTextStripper.TOO_LONG);
         }
     }
 

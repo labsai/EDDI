@@ -172,7 +172,9 @@ Both shapes are read in every dialect:
 
 A part must carry exactly one of the bytes and the URI. Base64 may use the
 standard or the URL-safe alphabet. A message may also be files alone; the turn's
-input text is then empty.
+input text is then `(1 file attached, no message text)` (or `(N files …)`): the
+engine records no user message for an empty input, and the files are handed to
+the model on the turn's user message.
 
 **Where the files go.** Each file is stored through the attachment store into
 the **task's conversation**, as a REST upload would be, and the turn names it
@@ -225,6 +227,17 @@ conversation, and its files move there: each is deleted from the ended
 conversation, then stored into the fresh one, so a peer at its quota can still
 move them. The message's files are held in memory until they are stored, at
 most `eddi.a2a.files.max-per-message` × `eddi.attachments.max-size-bytes`.
+When the files were stored but the turn does not run — the conversation is
+busy, awaiting an approval or ended, or the turn is refused before it starts
+(a tenant quota, turn capacity, an undeployed agent) — the files are deleted
+again, so a retried message does not store a second copy against the quotas.
+
+A URI part is fetched by the server, before the turn and inside the request's
+in-flight slot. The URIs of one message share
+`eddi.a2a.files.fetch-budget-seconds` (default 30, never longer than
+`eddi.a2a.task-timeout-seconds`): the budget is checked before each fetch, each
+fetch gets at most what is left of it, and once it is spent the message is
+refused with `-32602`, as is a fetch that is answered only after it.
 Inline bytes also arrive inside the JSON body, so the request-body limit
 (`eddi.http.limits.default-max-body-size`, raised automatically to fit one
 base64-encoded attachment: about 27.7 MB with the defaults) bounds them first.
@@ -471,7 +484,8 @@ Configure remote A2A agents in your LLM task configuration. They are discovered 
 3. **Endpoint:** the configured `url`. A card is authored by the peer and is not allowed to redirect the call (or change what a HITL approval fingerprint pins); only when `url` names the card document itself is the card's interface URL used — and then only if it is on the same origin (scheme, host, port) as the card, because the configured credential is sent to that endpoint. A card naming another origin is refused. The URL is validated like any other target.
 4. **Mapping:** Each skill becomes a `ToolSpecification` with a `message` parameter
 5. **Execution:** When the LLM calls the tool, one send is made in the peer's dialect. The result is read in any of the three shapes. A task that did not complete reaches the model as such — `A2A agent task failed: …`, `… needs more input: …`, `… is still working …` — never as an answer.
-6. **Caching:** Agent Cards are cached for 5 minutes to avoid redundant fetches, per `url` and `apiKey`: a card fetched with one credential — which may list skills the peer shows only to that caller — is never served to a config with another credential or none. Configs naming the same `apiKey` reference share a card.
+6. **Caching:** Agent Cards are cached for 5 minutes to avoid redundant fetches, per `url` and `apiKey`: a card fetched with one credential — which may list skills the peer shows only to that caller — is never served to a config with another credential or none. Configs naming the same `apiKey` reference share a card. For a `${connection:…}` apiKey the key also carries the binding of the connection document the fetch's credential was resolved from (what it names, after `${vars:…}` expansion), so a rebound connection is another key. The card's tools are handed out only when the asking agent's grant was checked against that same binding and under the same vault revisions of the secrets behind it: the grant check is made between two reads of those revisions, and a card is matched against the revisions both reads agree on. If the connection is rebound while the card is fetched, the card is used for nothing and cached nowhere: no revision of the new binding's secrets was read before its request, and one read after it could name a later revision than the credential sent. The grant is read again and the peer is skipped for that turn; the next discovery checks and fetches the new binding. A cached card is also used only while the vault secrets behind its binding keep the revision the card was fetched with: a secret replaced under the same reference refetches the card, while a grant-only edit keeps it. A card is cached only when its request carried the binding checked and the secrets behind it have the same revisions after the fetch as the grant check read before it; a secret replaced during the fetch leaves the card uncached and its tools withheld for that turn. That holds when this node missed the invalidation of the replaced value too: the refetch resolves the credential outside agent grants, and the secret cache releases a value on that path, as on every other, only while it was read from the revision this node knows as current, so the refetch reads and sends the new value rather than the one still cached. One exception: when the secret's current revision cannot be read at all (a vault outage with nothing cached about it), the cached value is still served rather than the reference failing; the revisions cannot be read for the grant check either, so for an agent whose grant is checked the peer contributes no tools on that turn and nothing is fetched. Withholding a card for its revisions applies under `eddi.vault.grant-enforcement=enforce` only: under `warn` the grant refuses nothing, and neither does this.
+7. **Refused calls:** a task call whose credential is refused for the calling agent (a grant narrowed since the tools were assembled, a connection rebound) is not sent. It fails as a tool error the model reads (`Error: the A2A agent could not be called: …`) and is never cached as the tool's answer. A tool opted into result caching (`toolCacheScopes`) is answered from the cache only while the calling agent's grant still admits it: the grant is read before the cache is consulted, so a success cached before a revocation is not served after it, and results are kept apart by the credential binding the grant was checked for and by the revision of each vault secret behind it (a direct `${vault:…}` key or a `${connection:…}` one alike), so a peer rebound to another credential, or whose secret was replaced under the same reference, is not answered with the old one's result; a revision that cannot be read bypasses the cache for that call. Agent-card discovery sends the credential of the connection document the grant was checked on, or nothing: a connection rebound in between is refused before the card request is sent. A card fetched over the network has its tools handed out only after the agent's grant is read again; a card served from the cache does not need that second read.
 
 ### Sending files to a peer
 

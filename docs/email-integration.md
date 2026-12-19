@@ -222,8 +222,10 @@ curl -X POST http://localhost:7070/channelstore/channels \
 
 Saving checks, besides the keys below: the host passes the [mail socket policy](security.md#mail-sockets--safesocketconnector)
 (a DNS name that resolves to public addresses only, on `eddi.email.allowed-hosts` when that is set), the connection
-exists, may log in by `BASIC` or OAuth, is not `PER_USER`, and its allowlist names the IMAP origin; and no other email
-integration of the deployment polls the same address (otherwise every mail would run twice). Saving creates the
+exists, you may use it (USE access, as for any connection an integration names), it may log in by `BASIC` or OAuth,
+is not `PER_USER`, and its allowlist names the IMAP origin; and no other email integration of the deployment polls the
+same mailbox (otherwise every mail would run twice). The same mailbox means the same address, or, for a `BASIC`
+connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. Saving creates the
 poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
 
 The **first poll** sets the cursor to the end of the folder: mail already in the mailbox when the integration is
@@ -265,7 +267,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `attachments` | `drop` | `drop`: not passed on. `metadata`: name, type, size. `store`: allowed types into the attachment store and the turn |
 | `attachmentMimeTypes` | *(empty)* | Required for `store`: `type/subtype` or `type/*`. Executables are never stored, whatever this says; archives are never expanded |
 | `maxMessageBytes` | `26214400` (25 MB) | Checked from the server's `RFC822.SIZE` before the mail is downloaded, and again while it is; 1 KB – 50 MB |
-| `stripQuotedHistory` | `true` | Remove recognised quoted history (`>` blocks, Outlook/Gmail/Apple quote markers). Unrecognised text is kept; forwards are never stripped |
+| `stripQuotedHistory` | `true` | Remove recognised quoted history (`>` blocks, Outlook/Gmail/Apple quote markers). An Outlook plain-text header block counts only with all of From, Sent/Date, To and Subject within a few lines, so a sender's own `From:` / `To:` / `Date:` list is kept. Unrecognised text is kept; forwards are never stripped |
 | `inputTemplate` | see below | The turn's input, a Qute template over `mail` (at most 4000 characters) |
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
@@ -644,6 +646,14 @@ tool, a decision rule of a tainted discussion — is stored with the taint, in M
 later edit removes it. A cadence run that pulls a tainted task starts a tainted discussion, even though the cadence's
 schedule itself is not tainted, and the results such a run writes back taint the tasks they land on.
 
+**Persistent memory carries it as well.** A `longTerm` property, a `rememberFact`, or a RETRO lesson a tainted
+conversation or discussion writes is stored with `origin: "email"` on the memory entry, in MongoDB and PostgreSQL
+alike, and a conversation no mail started is not shown it — not loaded as a property, not recalled, not quoted into
+another team's RETRO. An untainted write of the same key clears it. A document library's
+memory card saved or opened by a tainted conversation is tainted the same way, and an untainted open does not clear
+it. Details in
+[user memory](user-memory.md#data-model).
+
 **Going through EDDI's own API does not shed it.** Every HTTP request a tainted turn sends carries
 `X-Eddi-Turn-Origin: email`: `httpcalls` (set after the configured headers, so a configuration cannot replace it),
 the built-in tools on the outbound client (on every redirect hop), MCP calls (`mcpcalls` and LLM MCP tools) and the
@@ -705,7 +715,10 @@ refused above. Refused unless approved:
   not its workspace) and `/groupstore/templates`, and the legacy store names `LegacyPathRewriteFilter` still
   accepts — and to deploy, undeploy, the setup endpoints under `/administration/agents` and `/backup/import`.
 
-An approved call passes because a person saw it. For an `httpcalls` tool whose request resolves ahead of execution,
+An approved call passes because a person saw it. A tool-approval timeout that approves on its own (`timeoutPolicy:
+AUTO_APPROVE`, decided by `system:timeout`) is not a person: the call still runs, as that policy says, but for a
+mail-started turn a configuration write inside it is refused like an unapproved one, and the request is sent with
+`X-Eddi-Approved-Call: false`. For an `httpcalls` tool whose request resolves ahead of execution,
 the approval card shows the request the call will send, and the approval is
 [pinned](hitl.md#request-pinning--approval-binds-to-a-request-not-a-tool-name) to it as for any other conversation; an
 MCP tool has no request to resolve and is approved on its name and arguments. In
@@ -1400,7 +1413,8 @@ Integrations row.
 
 Mail the integration sends through **its own SMTP relay** — replies, pause notices and the [self-test](#sending-health-self-test)
 — is S/MIME-signed by default once a signing certificate is configured: a clear-signed `multipart/signed` message
-(detached `application/pkcs7-signature`, SHA-256; RSA PKCS#1 v1.5 or ECDSA by the key's type). The recipient's mail
+(detached `application/pkcs7-signature`; RSA PKCS#1 v1.5 or ECDSA by the key's type). The digest follows the key:
+SHA-256 for RSA and P-256, SHA-384 for P-384, SHA-512 for P-521, named in the `micalg` parameter. The recipient's mail
 client shows it as signed by the mailbox, the signature survives forwarding, and a client without S/MIME still shows the
 text. It is signed immediately before SMTP submission, after the body is final. Owner notices, digests and HITL
 notifications go through the deployment's system mailer and are **not** signed.
@@ -1429,6 +1443,7 @@ client encrypts.
 |---|---|---|
 | `emailControl.smime.sign` | `true` | `true`: sign when a signing connection is named; without one the mail goes out unsigned and the save warns `email.smime-no-certificate`, so upgrades and quick setups keep working. `"required"`: **never send unsigned** — a missing, expired, mismatched or unreadable certificate holds the outgoing mail (the ledger row waits with reason `smime_unavailable`, is tried again hourly without using up its attempts, and the owners are told once a day), and saving with an unusable certificate is refused. A reply still held `eddi.email.smime.max-hold` (default `72h`) after it was written is given up: `FAILED` with reason `smime_unavailable:expired`, an audit entry, and a final owner notice `smime_hold_expired` — it is never deleted silently by the ledger retention. `false`: never sign. Any other value is refused on a REST or MCP write; in a stored document (written by hand or a later version) it reads as `"required"`, with a WARN: the integration still loads but fails closed. With a signing connection named, mail that cannot be signed is held as above; with none, the configuration does not validate and the mailbox is not polled (an ERROR in the log) until the integration is saved again with `true`, `false` or `"required"` |
 | `emailControl.smime.connection` | *(none)* | Name of a connection of auth type [`SMIME_SIGNING`](connections.md#an-smime-signing-certificate) holding the certificate and key |
+| `emailControl.smime.minimumKey` | `"any"` | The weakest key the certificate may have. `"any"` accepts every RSA or EC key, as before this setting existed. `"strong"` requires RSA of at least 3072 bits or an elliptic curve of at least 384 bits (P-384, P-521): a weaker certificate is unusable (problem `key-strength`), so under `true` mail goes out unsigned and under `"required"` it is held and the save is refused. Any other value is refused on a REST or MCP write; in a stored document it reads as `"strong"`, with a WARN, so a floor that cannot be read is kept rather than dropped |
 
 Under `true`, a configured certificate that cannot sign (expired, say) does not stop mail: it goes out unsigned, the
 save warns `email.smime-certificate-unusable` and the daily check tells the owners.
@@ -1445,6 +1460,10 @@ fit the mailbox, checked when the integration is saved and again every day (`edd
   extended key usage, when present, includes `emailProtection`;
 - it is valid now. Within 30 days of expiry the save warns `email.smime-certificate-expiring`, the owners get the notice
   `certificate_expiring` once a day, and `eddi_email_smime_certificate_days_left{integration}` shows the days left;
+- its key. It must be RSA or EC: an RSASSA-PSS or Ed25519 certificate cannot sign and is refused (`key-type`). Under
+  `minimumKey: "strong"` a P-256 or RSA-2048 key is refused (`key-strength`). Whatever the setting, a
+  usable certificate on P-256 or on RSA below 3072 bits saves with the warning `email.smime-weak-key` — see
+  [Cryptography](cryptography.md) for why;
 - its chain is sound. Best, it builds to a root in the JDK trust store. A bundle that builds from the leaf through
   its intermediate(s) to a root that is **not** in the JDK trust store — shipped with the bundle, or absent from it, as
   in the usual `.p12` of an S/MIME-only CA (leaf and intermediate, no root) — still signs, with the warning

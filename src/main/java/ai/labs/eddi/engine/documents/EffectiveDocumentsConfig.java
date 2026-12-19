@@ -76,8 +76,13 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
         NONE
     }
 
+    /**
+     * Whether the agent may put files into the library itself: {@link #TOOL} gives
+     * it {@code saveToLibrary}; {@link #NEVER} leaves saving to the user, through
+     * REST and the Manager.
+     */
     public enum Promote {
-        TOOL
+        TOOL, NEVER
     }
 
     public enum OnReady {
@@ -94,6 +99,11 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
         }
     }
 
+    /**
+     * @param mode
+     *            {@code null} — the default — means no image is taken from a
+     *            document; {@link ImageMode#EMBEDDED} takes the images it embeds
+     */
     public record Images(ImageMode mode, PageRender pageRender, int maxPerUnit, int maxEdgePx, int minEdgePx, int renderDpi) {
     }
 
@@ -152,6 +162,26 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
     }
 
     /**
+     * This configuration for a task whose {@code maxContextTokens} is
+     * {@code maxContextTokens}: {@code split.maxUnitTokens} is <em>configured, not
+     * discovered</em> — no context-window figure exists at runtime — so a task that
+     * caps its context gets units no larger than that cap. Unchanged when the cap
+     * is {@code null} or not positive (the default is −1) or already above the unit
+     * size. Every consumer of a task's split goes through this, so the unit ids the
+     * document tools show, the ones sharing resolves and the ones the forwarder
+     * names agree.
+     */
+    public EffectiveDocumentsConfig withContextLimit(Integer maxContextTokens) {
+        if (maxContextTokens == null || maxContextTokens <= 0 || split == null || split.maxUnitTokens() <= maxContextTokens) {
+            return this;
+        }
+        var clamped = new Split(split.strategy(), split.pagesPerUnit(), maxContextTokens, Math.min(split.minUnitTokens(), maxContextTokens),
+                split.maxUnits());
+        return new EffectiveDocumentsConfig(structure, clamped, unitForm, images, tables, audio, embeddedFiles, derived, sharing, library, index,
+                large, bridge, clampWarnings);
+    }
+
+    /**
      * Everything at its built-in default: what an agent that configures nothing
      * gets.
      */
@@ -186,7 +216,9 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
                 r.intValue("split.maxUnitTokens", sp.getMaxUnitTokens(), 12_000),
                 r.intValue("split.minUnitTokens", sp.getMinUnitTokens(), 500),
                 r.intValue("split.maxUnits", sp.getMaxUnits(), 60));
-        var images = new Images(r.enumValue("images.mode", im.getMode(), ImageMode.class, ImageMode.EMBEDDED),
+        // images.mode has no "off" value: absent, it resolves to null and no image is
+        // extracted
+        var images = new Images(r.enumValue("images.mode", im.getMode(), ImageMode.class, null),
                 r.enumValue("images.pageRender", im.getPageRender(), PageRender.class, PageRender.NEVER),
                 r.intValue("images.maxPerUnit", im.getMaxPerUnit(), 20),
                 r.intValue("images.maxEdgePx", im.getMaxEdgePx(), 1568),

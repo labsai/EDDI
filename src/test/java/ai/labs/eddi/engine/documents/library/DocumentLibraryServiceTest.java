@@ -1,0 +1,377 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.library;
+
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.LibraryMeta;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.engine.security.spaces.SpaceTenants;
+import ai.labs.eddi.engine.security.spaces.Subjects;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * WP-5a.2: the library service — identity, names, save, list, open and soft
+ * removal — against the in-memory store's library.
+ */
+@DisplayName("DocumentLibraryService")
+class DocumentLibraryServiceTest {
+
+    private static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
+    private static final String CONV_2 = "64b7f0c2a1d3e4f5a6b7c8da";
+    private static final String REPORT = "6560a1b2c3d4e5f6a7b8c9d0";
+    private static final String MINUTES = "6560a1b2c3d4e5f6a7b8c9d1";
+    private static final String AGENT = "6560a1b2c3d4e5f6a7b8ca01";
+    private static final String OTHER_AGENT = "6560a1b2c3d4e5f6a7b8ca02";
+
+    // Numeric, not unicode escapes: the formatter would decode those into invisible
+    // characters.
+    private static final char RIGHT_TO_LEFT_OVERRIDE = (char) 0x202E;
+    private static final char NUL = (char) 0;
+    private static final char ZERO_WIDTH_SPACE = (char) 0x200B;
+
+    private InMemoryAttachmentStore store;
+    private SimpleMeterRegistry meters;
+    private DocumentLibraryService service;
+    private LibraryUser alice;
+
+    @BeforeEach
+    void setUp() {
+        store = spy(new InMemoryAttachmentStore().put(REPORT, "annual-report.pdf", "application/pdf", 1200, CONV).put(MINUTES,
+                "minutes.txt", "text/plain", 40, CONV));
+        meters = new SimpleMeterRegistry();
+        service = new DocumentLibraryService(store, meters);
+        alice = LibraryIdentity.of("alice", Provenance.VERIFIED, false).orElseThrow();
+    }
+
+    private Caller caller(String agent, String conversation) {
+        return new Caller(alice, agent, conversation);
+    }
+
+    private double refused(Reason reason) {
+        var counter = meters.find(DocumentLibraryService.METER_REFUSED).tag("reason", reason.tag()).counter();
+        return counter == null ? 0 : counter.count();
+    }
+
+    @Nested
+    @DisplayName("identity (I2)")
+    class Identity {
+
+        @Test
+        @DisplayName("verified with a user id: the owner key is the personal space's tenant, as erasure computes it")
+        void verified() {
+            LibraryUser user = LibraryIdentity.of("alice", Provenance.VERIFIED, false).orElseThrow();
+            assertEquals(SpaceTenants.tenantFor(Subjects.personalSpace("alice")), user.ownerKey());
+            assertEquals(OwnerScope.USER, user.owner().scope());
+            assertEquals("alice", user.owner().ownerUserId());
+        }
+
+        @Test
+        @DisplayName("self-asserted or unknown provenance: no library, unless the operator allows self-asserted ids")
+        void selfAsserted() {
+            assertTrue(LibraryIdentity.of("alice", Provenance.SELF_ASSERTED, false).isEmpty());
+            assertTrue(LibraryIdentity.of("alice", null, false).isEmpty());
+            assertTrue(LibraryIdentity.of("alice", Provenance.SELF_ASSERTED, true).isPresent());
+        }
+
+        @Test
+        @DisplayName("a blank user id never has a library, whatever the setting")
+        void blankUser() {
+            assertTrue(LibraryIdentity.of(" ", Provenance.VERIFIED, true).isEmpty());
+            assertTrue(LibraryIdentity.of(null, Provenance.VERIFIED, true).isEmpty());
+        }
+
+        @Test
+        @DisplayName("read from the conversation's memory")
+        void fromMemory() {
+            var memory = new ConversationMemory(CONV, AGENT, 1, "alice");
+            assertTrue(LibraryIdentity.verifiedUser(memory, false).isEmpty(), "a memory without provenance is not verified");
+            memory.setResolutionProvenance(Provenance.VERIFIED);
+            assertEquals(Optional.of(alice), LibraryIdentity.verifiedUser(memory, false));
+        }
+    }
+
+    @Nested
+    @DisplayName("qualified names")
+    class Names {
+
+        @Test
+        @DisplayName("mine/<slug> and team:<path>/<slug> parse and format; unqualified and malformed names do not parse")
+        void parse() {
+            assertEquals(Optional.of(QualifiedName.mine("annual-report")), QualifiedName.parse(" Mine/Annual-Report "));
+            QualifiedName team = QualifiedName.parse("team:finance/emea/budget").orElseThrow();
+            assertEquals(QualifiedName.Kind.TEAM, team.kind());
+            assertEquals("finance/emea", team.team());
+            assertEquals("team:finance/emea/budget", team.format());
+            assertEquals(Optional.empty(), QualifiedName.parse("annual-report"));
+            assertEquals(Optional.empty(), QualifiedName.parse("mine/"));
+            assertEquals(Optional.empty(), QualifiedName.parse("mine/a b"));
+            assertEquals(Optional.empty(), QualifiedName.parse("team:budget"));
+            assertTrue(QualifiedName.isQualified("mine/a b"));
+            assertFalse(QualifiedName.isQualified("report"));
+        }
+
+        @Test
+        @DisplayName("a slug is folded from the title, capped, and never empty")
+        void slugs() {
+            assertEquals("annual-report-2025", QualifiedName.slugOf("  Annual Report: 2025!  "));
+            assertEquals("resume-final", QualifiedName.slugOf("Résumé (final)"));
+            assertEquals(QualifiedName.FALLBACK_SLUG, QualifiedName.slugOf("年度報告"));
+            assertEquals(QualifiedName.FALLBACK_SLUG, QualifiedName.slugOf("---"));
+            assertEquals(LibraryMeta.MAX_SLUG_CHARS, QualifiedName.slugOf("a".repeat(500)).length());
+            assertFalse(QualifiedName.slugOf("a".repeat(79) + " b").endsWith("-"));
+        }
+
+        @Test
+        @DisplayName("titles lose control and format characters and are capped")
+        void titles() {
+            assertEquals("Q3 report", DocumentLibraryService.sanitizeTitle("Q3\n\treport" + RIGHT_TO_LEFT_OVERRIDE + NUL));
+            assertEquals(LibraryMeta.MAX_TITLE_CHARS, DocumentLibraryService.sanitizeTitle("x".repeat(1000)).length());
+            assertEquals("", DocumentLibraryService.sanitizeTitle(ZERO_WIDTH_SPACE + " \n"));
+        }
+    }
+
+    @Nested
+    @DisplayName("scopes")
+    class Scopes {
+
+        private EffectiveDocumentsConfig.Library library(List<String> scopes) {
+            return new EffectiveDocumentsConfig.Library(true, EffectiveDocumentsConfig.Promote.TOOL, scopes, List.of(), true, 5, null);
+        }
+
+        @Test
+        @DisplayName("offered = the agent's scopes ∩ the deployment's, without team")
+        void offered() {
+            assertEquals(Set.of(Scope.SELF, Scope.GLOBAL),
+                    DocumentLibraryService.offeredScopes(library(List.of("self", "global", "team")), List.of("self", "global", "team")));
+            assertEquals(Set.of(Scope.SELF), DocumentLibraryService.offeredScopes(library(List.of("self", "global")), List.of("self")));
+            assertEquals(Set.of(), DocumentLibraryService.offeredScopes(library(List.of("global")), List.of("self", "team")));
+        }
+    }
+
+    @Nested
+    @DisplayName("save")
+    class Save {
+
+        @Test
+        @DisplayName("moves the file into the user's library under a slug from the file name, for this agent, and counts it")
+        void savesSelf() throws Exception {
+            LibraryEntry saved = service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf");
+
+            assertEquals("annual-report", saved.slug());
+            assertEquals("annual-report.pdf", saved.title());
+            assertEquals(alice.ownerKey(), saved.ownerKey());
+            assertEquals(AGENT, saved.agentScope());
+            assertNull(saved.retentionDays());
+            assertTrue(store.isGranted(REPORT, CONV), "the saving conversation keeps a grant");
+            assertEquals(1.0, meters.find(DocumentLibraryService.METER_DOCUMENTS).tag("scope", "self").counter().count());
+        }
+
+        @Test
+        @DisplayName("global scope has no agent; a given title is kept and slugged, collisions get a suffix")
+        void savesGlobalWithTitle() throws Exception {
+            LibraryEntry first = service.save(caller(AGENT, CONV), REPORT, Set.of(), Scope.GLOBAL, "Board pack", "annual-report.pdf");
+            LibraryEntry second = service.save(caller(AGENT, CONV), MINUTES, Set.of(), Scope.GLOBAL, "Board  pack", "minutes.txt");
+
+            assertNull(first.agentScope());
+            assertEquals("Board pack", first.title());
+            assertEquals("board-pack", first.slug());
+            assertEquals("board-pack-2", second.slug());
+        }
+
+        @Test
+        @DisplayName("a withheld root is refused before the store is asked (I3b)")
+        void withheld() throws Exception {
+            var e = assertThrows(LibraryRefusal.class,
+                    () -> service.save(caller(AGENT, CONV), REPORT, Set.of(REPORT), null, null, "annual-report.pdf"));
+            assertEquals(Reason.WITHHELD, e.reason());
+            verify(store, never()).promote(any(), any(), any(), any());
+            assertEquals(1.0, refused(Reason.WITHHELD));
+        }
+
+        @Test
+        @DisplayName("the withheld set is required")
+        void withheldRequired() {
+            assertThrows(IllegalArgumentException.class, () -> service.save(caller(AGENT, CONV), REPORT, null, null, null, "x"));
+        }
+
+        @Test
+        @DisplayName("another conversation's file, or one already in the library, is not the caller's to save")
+        void notOwned() throws Exception {
+            var e = assertThrows(LibraryRefusal.class, () -> service.save(caller(AGENT, CONV_2), REPORT, Set.of(), null, null, "x.pdf"));
+            assertEquals(Reason.NOT_OWNED, e.reason());
+            service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf");
+            var again = assertThrows(LibraryRefusal.class, () -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "x"));
+            assertEquals(Reason.NOT_OWNED, again.reason());
+        }
+
+        @Test
+        @DisplayName("a full library refuses with the store's numbers")
+        void full() {
+            store.libraryMaxDocuments(1);
+            assertDoesNotThrow(() -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
+            var e = assertThrows(LibraryRefusal.class, () -> service.save(caller(AGENT, CONV), MINUTES, Set.of(), null, null, "m"));
+            assertEquals(Reason.LIBRARY_FULL, e.reason());
+            assertEquals("The library is full: 1 of 1 documents. Remove a document first.", e.getMessage());
+        }
+
+        @Test
+        @DisplayName("a store failure is a neutral refusal, never an exception")
+        void storeFailure() throws Exception {
+            IAttachmentStore failing = mock(IAttachmentStore.class);
+            when(failing.promote(anyString(), anyString(), any(), any())).thenThrow(new AttachmentStoreException("db down"));
+            var e = assertThrows(LibraryRefusal.class, () -> new DocumentLibraryService(failing, meters).save(caller(AGENT, CONV), REPORT,
+                    Set.of(), null, null, "a.pdf"));
+            assertEquals(Reason.UNAVAILABLE, e.reason());
+            assertFalse(e.getMessage().contains("db down"));
+        }
+    }
+
+    @Nested
+    @DisplayName("names resolve within what this agent sees")
+    class Resolve {
+
+        @BeforeEach
+        void saveTwo() throws Exception {
+            service.save(caller(AGENT, CONV), REPORT, Set.of(), Scope.GLOBAL, "Annual report", "annual-report.pdf");
+            service.save(caller(AGENT, CONV), MINUTES, Set.of(), Scope.SELF, "Minutes", "minutes.txt");
+        }
+
+        @Test
+        @DisplayName("by qualified name, slug, title or file name")
+        void forms() throws Exception {
+            for (String name : List.of("mine/annual-report", "annual-report", "ANNUAL REPORT", "annual-report.pdf")) {
+                assertEquals(REPORT, service.resolve(caller(AGENT, CONV), name).storageRef(), name);
+            }
+        }
+
+        @Test
+        @DisplayName("another agent sees global documents, not this agent's own")
+        void otherAgent() throws Exception {
+            assertEquals(REPORT, service.resolve(caller(OTHER_AGENT, CONV_2), "mine/annual-report").storageRef());
+            var e = assertThrows(LibraryRefusal.class, () -> service.resolve(caller(OTHER_AGENT, CONV_2), "mine/minutes"));
+            assertEquals(Reason.NOT_FOUND, e.reason());
+            assertEquals(List.of(REPORT),
+                    service.list(caller(OTHER_AGENT, CONV_2), null, null, 50).entries().stream().map(LibraryEntry::storageRef).toList());
+            verify(store, never()).listByOwner(anyString(), isNull(), anyBoolean(), anyInt(), anyInt());
+        }
+
+        @Test
+        @DisplayName("an unqualified name that matches two documents is refused with both qualified names")
+        void ambiguous() throws Exception {
+            store.put("6560a1b2c3d4e5f6a7b8c9d4", "Annual report", "application/pdf", 10, CONV);
+            service.save(caller(AGENT, CONV), "6560a1b2c3d4e5f6a7b8c9d4", Set.of(), Scope.GLOBAL, "Annual report", "x");
+
+            var e = assertThrows(LibraryRefusal.class, () -> service.resolve(caller(AGENT, CONV), "annual report"));
+            assertEquals(Reason.AMBIGUOUS, e.reason());
+            assertEquals(Set.of("mine/annual-report", "mine/annual-report-2"), Set.copyOf(e.candidates()));
+            assertEquals(REPORT, service.resolve(caller(AGENT, CONV), "mine/annual-report").storageRef());
+        }
+
+        @Test
+        @DisplayName("team names are not available yet; unknown and malformed names are not found")
+        void notFound() {
+            for (String name : List.of("team:finance/annual-report", "mine/nothing", "nothing", "mine/a b", "  ")) {
+                var e = assertThrows(LibraryRefusal.class, () -> service.resolve(caller(AGENT, CONV), name), name);
+                assertEquals(Reason.NOT_FOUND, e.reason(), name);
+            }
+        }
+
+        @Test
+        @DisplayName("a soft-removed document is not found, by any name")
+        void removed() throws Exception {
+            service.remove(caller(AGENT, CONV), "mine/annual-report");
+            assertThrows(LibraryRefusal.class, () -> service.resolve(caller(AGENT, CONV), "mine/annual-report"));
+            assertThrows(LibraryRefusal.class, () -> service.remove(caller(AGENT, CONV), "mine/annual-report"));
+        }
+
+        @Test
+        @DisplayName("a listing filters by query and scope")
+        void listing() throws Exception {
+            assertEquals(2, service.list(caller(AGENT, CONV), null, null, 50).matched());
+            assertEquals(List.of(MINUTES), service.list(caller(AGENT, CONV), "MINU", null, 50).entries().stream()
+                    .map(LibraryEntry::storageRef).toList());
+            assertEquals(List.of(REPORT), service.list(caller(AGENT, CONV), null, Scope.GLOBAL, 50).entries().stream()
+                    .map(LibraryEntry::storageRef).toList());
+            var capped = service.list(caller(AGENT, CONV), null, null, 1);
+            assertEquals(1, capped.entries().size());
+            assertEquals(2, capped.matched());
+        }
+    }
+
+    @Nested
+    @DisplayName("open and remove")
+    class OpenRemove {
+
+        @BeforeEach
+        void saveOne() throws Exception {
+            service.save(caller(AGENT, CONV), REPORT, Set.of(), Scope.GLOBAL, null, "annual-report.pdf");
+        }
+
+        @Test
+        @DisplayName("open grants the acting conversation and records the access")
+        void open() throws Exception {
+            LibraryEntry entry = service.open(caller(AGENT, CONV_2), "mine/annual-report", Set.of());
+            assertEquals(REPORT, entry.storageRef());
+            assertTrue(store.isGranted(REPORT, CONV_2));
+            verify(store).touchAccess(REPORT);
+        }
+
+        @Test
+        @DisplayName("open refuses a root withheld in the acting conversation, without granting")
+        void openWithheld() throws Exception {
+            var e = assertThrows(LibraryRefusal.class, () -> service.open(caller(AGENT, CONV_2), "mine/annual-report", Set.of(REPORT)));
+            assertEquals(Reason.WITHHELD, e.reason());
+            assertFalse(store.isGranted(REPORT, CONV_2));
+            verify(store, never()).grantAccess(anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("remove is soft: hidden, restorable, never deleted")
+        void removeIsSoft() throws Exception {
+            service.remove(caller(AGENT, CONV), "mine/annual-report");
+            LibraryEntry hidden = store.libraryEntries().get(REPORT);
+            assertTrue(hidden.removed());
+            verify(store, never()).deleteLibraryDocument(any(), any());
+            verify(store, never()).deleteByOwner(any());
+            assertTrue(store.restore(alice.ownerKey(), REPORT));
+        }
+    }
+}

@@ -42,6 +42,7 @@
 - [Semantic Parser](semantic-parser.md)
 - [Passing Context Information](passing-context-information.md)
 - [Multimodal Attachments](attachments-guide.md)
+- [Document Handover — Chapters of a PDF](document-handover.md)
 
 ## Conversations & Orchestration
 
@@ -80,6 +81,7 @@
 - [Webhook Triggers (CloudEvents)](webhook-triggers.md)
 - [Email Integration](email-integration.md)
   - [Email Providers](email-providers.md)
+- [Discord](discord.md)
 - [Microsoft 365 Setup (Entra ID)](microsoft-365.md)
 - [Microsoft Teams Integration](teams-integration.md)
 - [OpenAI-Compatible API (Open WebUI)](open-webui-integration.md)

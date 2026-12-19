@@ -200,7 +200,10 @@ public class HealthReportService {
         return preset(daily(agentId, today().minusDays(29), today()));
     }
 
-    /** The effective profiles of many agents — for the portfolio. */
+    /**
+     * The effective profiles of many agents — for the portfolio; {@code null} when
+     * the stored profiles cannot be read.
+     */
     Map<String, EffectiveHealthProfile> profiles(List<String> agentIds, Map<String, List<HealthTurnAggregate>> rowsByAgent) {
         Map<String, EffectiveHealthProfile> out = new LinkedHashMap<>();
         Map<String, HealthProfile> stored = Map.of();
@@ -208,7 +211,10 @@ public class HealthReportService {
             try {
                 stored = profiles.storedAll(agentIds);
             } catch (RuntimeException e) {
+                // The caller judges every agent under its preset then, and knows the
+                // judgement is not the stored profile's (HEALTH alerts skip it).
                 LOGGER.debugf("Could not read the health profiles of the portfolio; using presets: %s", e.getMessage());
+                return null;
             }
         }
         for (String agentId : agentIds) {
@@ -231,6 +237,25 @@ public class HealthReportService {
         this.settings = settings;
         this.clock = clock;
         this.cache = new HealthQueryCache(settings.cacheTtl(), clock);
+    }
+
+    /** {@code eddi.health.cache-ttl}, for the portfolio's own cache. */
+    Duration cacheTtl() {
+        return settings.cacheTtl();
+    }
+
+    /** The clock the views and their caches go by. */
+    Clock clock() {
+        return clock;
+    }
+
+    /**
+     * {@link HealthProfiles#generation}, or 0 without profiles: what the portfolio
+     * cache keys on, so a profile saved on this node is not judged by a stale
+     * entry.
+     */
+    long profilesGeneration() {
+        return profiles == null ? 0 : profiles.generation();
     }
 
     /** Today, UTC. */
@@ -448,12 +473,15 @@ public class HealthReportService {
         return counts == null ? null : OutcomeStats.of(counts, settings.minOutcomeCoverage()).withPending(outcomesPendingHint(window));
     }
 
+    static final String OUTCOMES_PROGRESS_UNREADABLE = "Outcome evaluation progress could not be read";
+
     /**
      * The hint the outcome-based measures carry while the outcome evaluation has
      * not reached the window's end — after an upgrade it backfills the turn-row
      * retention a batch per pass — or {@code null} when it has (within an hour and
      * two rollup intervals, which a held-back failure or a pass in progress can
-     * take).
+     * take). When the watermark cannot be read, the hint says so rather than
+     * reporting the evaluation as caught up.
      */
     public String outcomesPendingHint(Window window) {
         if (outcomeStore == null) {
@@ -463,7 +491,8 @@ public class HealthReportService {
         try {
             watermark = cache.get(List.of("outcomeWatermark"), () -> outcomeStore.watermark().orElse(Instant.EPOCH));
         } catch (RuntimeException e) {
-            return null;
+            // An unreadable watermark is not "caught up": the outcome measures say so.
+            return OUTCOMES_PROGRESS_UNREADABLE;
         }
         Instant now = clock.instant();
         Instant end = window.to().plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
@@ -583,7 +612,8 @@ public class HealthReportService {
         try {
             // Paged until an eligible run: the newest runs may all belong to another
             // version, or have errored, so filtering one page would miss an older match.
-            for (int index = 0; index < TEST_RUNS_MAX; index += TEST_RUNS_SCANNED) {
+            // index is a page number: the store multiplies it by the page size
+            for (int index = 0; (long) index * TEST_RUNS_SCANNED < TEST_RUNS_MAX; index++) {
                 List<AgentTestRun> page = testRunStore.listByAgent(agentId, index, TEST_RUNS_SCANNED);
                 for (AgentTestRun run : page) {
                     if (deployed != null && !deployed.equals(run.agentVersion())) {
@@ -1021,7 +1051,7 @@ public class HealthReportService {
      * could not be read; then the effectiveness measures say so.
      */
     Map<String, List<HealthOutcomeCount>> outcomeCountsByAgent(List<String> agentIds, Window window) {
-        if (outcomeStore == null || window.from().isBefore(oldestTurnDay())) {
+        if (!outcomesCountable(window)) {
             return null;
         }
         Map<String, List<HealthOutcomeCount>> counts = new LinkedHashMap<>();
@@ -1049,6 +1079,15 @@ public class HealthReportService {
             }
         }
         return counts;
+    }
+
+    /**
+     * Whether {@link #outcomeCountsByAgent} counts the window at all: there is an
+     * outcome store and the window lies inside the turn-row retention. A
+     * {@code null} from it for such a window is a store that could not answer.
+     */
+    boolean outcomesCountable(Window window) {
+        return outcomeStore != null && !window.from().isBefore(oldestTurnDay());
     }
 
     /** {@code eddi.health.min-outcome-coverage}. */

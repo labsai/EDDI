@@ -22,6 +22,7 @@ const CHANNEL_PLATFORM_KEYS: Record<string, readonly string[]> = {
     "eventTypePath",
   ],
   teams: ["appId", "tenantId", "connection", "allowedTenantIds", "conversationId", "hitlApprovalConversationId", "hitlApproverAadObjectIds"],
+  discord: ["applicationId", "publicKey", "connection", "allowedGuildIds", "channelId", "commandName", "hitlApproverUserIds", "mode"],
 };
 
 /** The keys an email integration reads (the backend refuses any other). */

@@ -3,7 +3,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { ResourceDetailPage } from "@/pages/resource-detail";
-import { renderPage } from "@eddi/app-kit/test/test-utils";
+import { createTestQueryClient, renderPage } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 
 const toastError = vi.fn();
@@ -139,19 +139,56 @@ describe("ResourceDetailPage — the version the link names", () => {
     expect(screen.queryByTestId("old-version-notice")).not.toBeInTheDocument();
   });
 
-  it("does not offer to switch while the editor holds unsaved edits", async () => {
-    // Switching reloads the editor on the newest version but the draft survives,
-    // so an edit made on the old version would be saved onto the latest one.
+  // The store accepts a write against the current version only: a save of an
+  // older one is a 409 ("Resource already modified") whatever was changed, and
+  // the draft could then only be thrown away. An older version is read-only.
+  it("shows an older version to read: no save, no delete, no rename, and says how to edit", async () => {
+    let writes = 0;
+    server.use(
+      http.put("*/llmstore/llms/:id", () => {
+        writes++;
+        return new HttpResponse("Resource already modified. Local update is necessary.", { status: 409 });
+      }),
+    );
     renderPage("/manage/resources/llm/res1?version=2", <ResourceDetailPage />, ROUTE);
-    const user = userEvent.setup();
-    await waitFor(() => expect(screen.getByTestId("model-type-select")).toBeInTheDocument());
-    expect(screen.getByTestId("switch-to-latest")).toBeEnabled();
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("2"));
+    await screen.findByTestId("config-editor-layout");
 
-    await user.selectOptions(screen.getByTestId("model-type-select"), "azure-openai");
+    expect(screen.getByTestId("old-version-notice")).toHaveTextContent(/switch to the latest to edit/i);
+    expect(screen.queryByTestId("save-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("delete-resource-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("resource-title-edit")).not.toBeInTheDocument();
+    expect(screen.getByTestId("switch-to-latest")).toBeEnabled();
+    expect(writes).toBe(0);
+  });
+
+  it("is editable again once switched to the latest", async () => {
+    renderPage("/manage/resources/llm/res1?version=2", <ResourceDetailPage />, ROUTE);
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("2"));
+    await userEvent.setup().click(screen.getByTestId("switch-to-latest"));
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("3"));
+    expect(await screen.findByTestId("save-btn")).toBeInTheDocument();
+  });
+
+  // The version list refetches (on focus, after 30 s). A newer version saved
+  // meanwhile must not turn the page read-only under unsaved edits: that took
+  // Save, Discard and the leave warning away, with Switch to latest disabled.
+  it("keeps Save and Discard when a newer version appears under unsaved edits", async () => {
+    let current = 3;
+    server.use(http.get("*/llmstore/llms/:id/currentversion", () => HttpResponse.json(current)));
+    const client = createTestQueryClient();
+    renderPage("/manage/resources/llm/res1", <ResourceDetailPage />, ROUTE, client);
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("3"));
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByTestId("model-type-select"), "azure-openai");
     await waitFor(() => expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument());
 
+    current = 4;
+    await client.invalidateQueries();
+    await waitFor(() => expect(screen.getByTestId("old-version-notice")).toHaveTextContent(/discard them/i));
+    expect(screen.getByTestId("save-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("discard-btn")).toBeInTheDocument();
     expect(screen.getByTestId("switch-to-latest")).toBeDisabled();
-    expect(screen.getByTestId("version-picker")).toHaveValue("2");
   });
 
   it("opens the latest when the link names none", async () => {

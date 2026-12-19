@@ -83,9 +83,9 @@ public class AlertEventStore implements IAlertEventStore {
     private final MongoCollection<Document> windows;
     /**
      * The events read from the primary with majority read concern — for the erasure
-     * guarantee's verification counts and read-backs. The client reads
-     * {@code nearest()}, and a lagging secondary would report 0 rows left while a
-     * row is still there.
+     * guarantee's verification counts and read-backs. Named explicitly whatever the
+     * client default: a lagging secondary would report 0 rows left while a row is
+     * still there.
      */
     private final MongoCollection<Document> verified;
 

@@ -41,6 +41,7 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -122,7 +123,7 @@ class AgentTestRunnerHitlSafetyTest {
         var resolver = mock(SecretResolver.class);
         var checker = mock(VaultGrantChecker.class);
         when(checker.metadataOf(any())).thenReturn(new SecretMetadata("default", "crm-key", null, null, null, null, null, List.of("*")));
-        when(resolver.resolveValue("${vault:crm-key}")).thenReturn(TOKEN);
+        when(resolver.resolveValue(eq("${vault:crm-key}"), any())).thenReturn(TOKEN);
         var leak = new Turn("leak", null, new Expectation(null, null, null, "something else", null, null, null, null, null, null), null,
                 Map.of("echo", new Capture("post_mail", "$.body.echo")));
         var gated = new Turn("leak-gated", null, null, new Approval("REJECTED", null, null), null);
@@ -417,7 +418,7 @@ class AgentTestRunnerHitlSafetyTest {
         var resolver = mock(SecretResolver.class);
         var checker = mock(VaultGrantChecker.class);
         when(checker.metadataOf(any())).thenReturn(new SecretMetadata("default", "crm-key", null, null, null, null, null, List.of("*")));
-        when(resolver.resolveValue("${vault:crm-key}")).thenReturn(secret);
+        when(resolver.resolveValue(eq("${vault:crm-key}"), any())).thenReturn(secret);
         var leak = new Turn("leak", null, new Expectation(null, null, null, "something else", null, null, null, null, null, null), null,
                 Map.of("echo", new Capture("post_mail", "$.body.echo")));
         var testCase = new TestCase("c", null, null, null, List.of(leak), null, Map.of("ref", "${vault:crm-key}"));

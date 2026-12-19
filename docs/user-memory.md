@@ -213,7 +213,7 @@ A `self` or `group` write never touches the shared `global` entry with the same 
 
 ### Group Memory
 
-When agents participate in a [Group Conversation](group-conversations.md), the `groupId` is automatically injected into the conversation context. Memories stored with `group` visibility are visible to all agents in that group — whether written by `rememberFact` or by a `longTerm` property with `"visibility": "group"`, both of which stamp the conversation's group id on the entry. A `group` property in a conversation that belongs to no group is stored as `self`: without a group id no reader could ever match it, and `self` keeps it reachable without widening it.
+When agents participate in a [Group Conversation](group-conversations.md), the `groupId` is automatically injected into the conversation context. Memories stored with `group` visibility are visible to all agents in that group — whether written by `rememberFact` or by a `longTerm` property with `"visibility": "group"`, both of which stamp the conversation's group id on the entry. A `group` property in a conversation that belongs to no group is stored as `self`: without a group id no reader could ever match it, and `self` keeps it reachable without widening it. `rememberFact` follows the same rule, whether `group` came from the model or from `defaultVisibility`; the tool's answer names the scope that was stored. `group` must still be allowed for the tool (`allowedVisibilities`, or as the default), and `self` need not be.
 
 The group is taken only from that injected context value. A client cannot supply
 `groupId` in its own request context (see [Reserved Context Keys](passing-context-information.md#reserved-context-keys)),
@@ -230,6 +230,8 @@ client forged before reserved keys were filtered does not keep working.
 ## REST API
 
 Base path: `/usermemorystore/memories`. Roles: `eddi-admin` or `eddi-user`; with authorization on, a non-admin may only address their own `userId` (`403` otherwise).
+
+**Your own memories, without an id.** `GET` and `DELETE /usermemorystore/self/memories` list and forget the *caller's* memories; the user is the authenticated principal, never a parameter, so they cannot reach anyone else's. They exist for a principal that cannot be put in a URL path: since Quarkus 4.0.2.1 a path holding a backslash (an AD-style `DOMAIN\user`), a NUL or a dot segment gets `400` before EDDI sees it, with no switch to turn that off. Workforce's "What I remember about you" uses them for such a principal and the `{userId}` routes otherwise. An administrator who needs another user's memories under such an id has the MCP `list_user_memories` tool and the GDPR export (`POST /admin/gdpr-subject/export`).
 
 | Method | Path | Description |
 |---|---|---|
@@ -249,7 +251,8 @@ REST `PUT` and MCP `upsert_user_memory` share one rule set (`UserMemoryWriteRule
 
 - `userId`, `key` and `visibility` are required; keys are at most 255 characters and values at most 64 KiB of JSON;
 - `self` and `group` entries need a `sourceAgentId` (MCP: `agentId`), and `group` entries need `groupIds` — an entry without them could never be read by anyone;
-- `category` must be one of `preference`, `fact`, `context`, `legacy`, `property`; an absent category is stored as `fact`.
+- `category` must be one of `preference`, `fact`, `context`, `legacy`, `property`; an absent category is stored as `fact`;
+- keys starting with `doc:` belong to the [document library](#document-library-cards) and are refused, for writes and for deletes, as is the category `document`.
 
 ### Example: Upsert a memory
 
@@ -313,6 +316,25 @@ A signed-in person reviews and deletes their own memory in Workforce, at `/workf
 - **Search** is done in the browser over what the page shows (the key, the value, the agent and team names, the category), not with `GET /{userId}/search`, which matches keys and string values only, newest 200.
 - **Values are shown as text.** A stored value is rendered as a plain text child, never as markdown or HTML, and JSON values as compact JSON.
 - With sign-in off there is no principal, so the page explains that there is no personal memory instead of requesting one.
+
+## Document library cards
+
+A document saved to the user's [personal document library](document-handover.md#memory-cards) gets one memory entry of its own, a **card**, so that agents know at the start of a conversation which documents the user keeps:
+
+```json
+{
+  "key": "doc:3f9a1c0b7e2d4a65",
+  "value": { "name": "mine/annual-report", "title": "Annual report 2025", "pages": 84, "savedAt": "2026-12-01T10:00:00Z" },
+  "category": "document",
+  "visibility": "global"
+}
+```
+
+- **Written by the library only.** The key is `doc:` and 16 hex characters of a hash of the document's owner and storage reference — never the reference itself, which is a capability. The value is metadata only, at most 1,000 characters; the title is the one the document was saved under, never text from inside the PDF. `document` is not among the categories a writer may use: `rememberFact`, `forgetFact`, REST, MCP and the flat properties API refuse `doc:` keys and the category, a property setter's `longTerm` property named `doc:…` is not persisted, `evict_oldest` never evicts a card, and Dream consolidation skips cards (no stale prune, no merge, no consolidated entry under a `doc:` key).
+- **Visibility** follows the document: `self` (owned by the agent it was saved for) or `global`. `group` is not used.
+- **Recall is separate.** The stores leave category `document` out of every recall (`getVisibleEntries`, `recallMemories`, the visible-memories REST and MCP calls), so cards never take the place of a memory in `maxRecallEntries`. At the start of a conversation of a verified user, an agent with `documents.library.memoryCard` on loads up to `documents.library.maxCardsRecalled` (5) of the cards it may see into the conversation property `{properties.document_library}` — see [Document Handover → Memory cards](document-handover.md#memory-cards). The full list (`GET /usermemorystore/memories/{userId}`, MCP `list_user_memories`) still shows cards.
+- **Lifecycle:** saving writes the card, opening rewrites it, removing the document hides it, restoring brings it back, deleting the document for good deletes it. A GDPR erasure of the user deletes the cards with the other memories; the documents themselves are erased by the library. "Delete all memories" (REST and MCP) and `DELETE` on the flat properties leave cards alone. The memory retention sweep does not: a card older than the retention is deleted like any memory, and the next open of the document writes it again.
+- **Origin:** a card saved or opened from a [mail-started conversation](email-integration.md#a-mail-cannot-change-its-own-rules) carries its taint like any memory, an untainted open does not clear it, and an untainted conversation does not recall it.
 
 ## Dream Consolidation
 
@@ -522,9 +544,17 @@ Each memory entry contains:
   "accessCount": 12,
   "createdAt": "2026-01-15T10:30:00Z",
   "updatedAt": "2026-03-29T14:22:00Z",
-  "lastWriterAgentId": "agent-789"
+  "lastWriterAgentId": "agent-789",
+  "origin": null
 }
 ```
+
+`origin` is the origin taint of the write that produced the value: `"email"` when a conversation or group discussion a mail started wrote it (see [A mail cannot change its own rules](email-integration.md#a-mail-cannot-change-its-own-rules)), `null` otherwise. Every value write sets it to the writer's taint — a `longTerm` property a mail-started conversation persists, its `rememberFact`, an undo or redo in it, a RETRO lesson of a mail-started discussion, a REST or MCP write made by a request that carries the taint header. A conversation no mail started is **not shown** a tainted entry: neither loaded as a property nor returned by `recallMemories`, `searchMemory` or `forgetFact`, and a team's tainted lessons are not quoted into another team's RETRO. The store leaves them out in the query, before `maxRecallEntries`. A tainted conversation reads everything. Consequences to know:
+
+- A tainted write to an existing key hides that key from untainted conversations until something untainted writes it again: an untainted conversation's write of the key, or an administrator's (an MCP write, or a REST write whose body has no `origin`), replaces the value and clears the taint. The REST body does not decide the origin otherwise: an administrator's `PUT` that echoes `"origin": "email"` keeps it, and anyone else's REST write — `PUT …/memories` or a flat property merge — keeps the taint of the entry it replaces, so an ordinary user can neither set nor clear it by writing over the value. Deleting the entry and writing it anew stores it untainted. An `origin` longer than 32 characters is refused (`400`).
+- Dream holds tainted entries back from consolidation and from contradiction resolution (a summary built with one would be tainted, and so hide every untainted fact it merged), and a team's lesson consolidation leaves tainted lessons out of its run. Should a derived value still be built from a tainted entry, it is tainted; a tainted entry never supersedes an untainted one.
+- Entries stored before the field existed are untainted: MongoDB documents lack the field, and PostgreSQL adds the `origin` column on startup with no value. Any value the field holds counts as tainted, one this version does not know included.
+- The admin views — `GET /usermemorystore/memories/{userId}` and its search, key and category reads, the GDPR export — show every entry with its `origin`; the team lessons endpoints list every lesson, tainted ones included. `GET …/visible` and the MCP `get_visible_memories` answer what an untainted conversation is shown.
 
 `sourceAgentId` is the agent that created the entry, and a `global` entry keeps it when another agent writes the key. `lastWriterAgentId` is the agent whose write produced the value the entry holds now (here another agent overwrote `agent-456`'s fact), `null` when the user or an admin wrote it. An undo or redo records the conversation's agent, whose value it puts back, and a Dream merge the writer described under `crossAgentMaintenance`. A REST `PUT` stores the `lastWriterAgentId` its body names, and `sourceAgentId` when the body names none. An entry stored before the field existed reads back with its owner as writer. An agent that requires peer verification goes by this field (see [Visibility scopes](#visibility-scopes)).
 

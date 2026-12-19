@@ -107,8 +107,10 @@ public class HealthSettings {
      * every pass ({@code eddi.health.outcome-feed-overlap}, 15 min): a turn row is
      * ordered by its capture time, set on the turn's node before it waits on that
      * node's queue, so it can reach the store after the watermark passed it. A row
-     * later than this is judged with its conversation's next change or when its
-     * session is due. Zero re-reads nothing.
+     * later than this carries the turn store's late-write stamp and is fed by the
+     * time it was written instead
+     * ({@link IHealthTurnStore#conversationsUpdatedBetween}). Zero re-reads
+     * nothing.
      */
     public Duration outcomeFeedOverlap() {
         return outcomeFeedOverlap;

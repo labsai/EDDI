@@ -9,15 +9,19 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.utils.LogSanitizer;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Extracts {@link Attachment} objects from the conversation context map.
@@ -345,6 +349,7 @@ public final class AttachmentContextExtractor {
                         att.setFileName(meta.filename());
                     }
                     att.setSizeBytes(meta.sizeBytes());
+                    recordLineage(att, store, conversationId);
                     if (hasPart(att)) {
                         String refusal = resolvePart(att, conversationId, partResolver);
                         if (refusal != null) {
@@ -372,6 +377,65 @@ public final class AttachmentContextExtractor {
                     + " attachment(s) reached.");
         }
         return new ExtractionResult(out, errors);
+    }
+
+    /**
+     * Records what the store says the blob is
+     * ({@link AttachmentSelector#META_STORE_ROOT},
+     * {@link AttachmentSelector#META_STORE_VIEW}) on the attachment the step keeps.
+     * A turn refused later then withholds by the root verified here, without asking
+     * the store again and whether or not the blob still exists by then.
+     * <p>
+     * A store that names no root records nothing, and the rule asks it again when
+     * it needs to. So does a store that fails here: the attachment is kept without
+     * a record. Dropping it would also drop it from the step, and a refused turn
+     * withholds only what its step holds; the file would then stay in the store,
+     * readable on a later turn, with nothing left to withhold it by. A blob that is
+     * gone or not this conversation's by now is still refused.
+     */
+    private static void recordLineage(Attachment att, IAttachmentStore store, String conversationId)
+            throws IAttachmentStore.AttachmentStoreException {
+        Map<String, String> metadata = att.getMetadata();
+        if (metadata != null) {
+            metadata.remove(AttachmentSelector.META_STORE_ROOT);
+            metadata.remove(AttachmentSelector.META_STORE_VIEW);
+        }
+        String root;
+        Optional<?> derivation;
+        try {
+            root = store.rootOf(att.getStorageRef(), conversationId);
+            if (root == null || root.isBlank()) {
+                return;
+            }
+            derivation = store.getDerivation(att.getStorageRef(), conversationId);
+        } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+            throw e;
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not record the lineage of a stored attachment of conversation '%s' (%s); it is kept without one",
+                    LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+            return;
+        }
+        if (metadata == null) {
+            metadata = new LinkedHashMap<>();
+            att.setMetadata(metadata);
+        }
+        metadata.put(AttachmentSelector.META_STORE_ROOT, root);
+        if (derivation != null && derivation.isPresent()) {
+            metadata.put(AttachmentSelector.META_STORE_VIEW, "true");
+        }
+    }
+
+    /**
+     * The lineage intake recorded on an attachment, or {@code null} when it
+     * recorded none (a step written before it did, or a store that named no root).
+     */
+    public static StoredIdentity recordedIdentity(Attachment attachment) {
+        Map<String, String> metadata = attachment != null ? attachment.getMetadata() : null;
+        String root = metadata != null ? metadata.get(AttachmentSelector.META_STORE_ROOT) : null;
+        if (root == null || root.isBlank()) {
+            return null;
+        }
+        return new StoredIdentity(root, "true".equals(metadata.get(AttachmentSelector.META_STORE_VIEW)));
     }
 
     /**
@@ -474,11 +538,25 @@ public final class AttachmentContextExtractor {
     }
 
     /**
-     * The storage references of the files of earlier turns an input guardrail
-     * refused ({@link ConversationLogGenerator#isInputWithheld}) — what the
-     * {@code readAttachment} tool must not serve, although the attachment store
-     * still holds them for the conversation. A file that was also attached on a
-     * turn that was not refused stays readable.
+     * The storage references the forwarder and the tools of this turn must not
+     * send, serve or share, although the attachment store still holds them for the
+     * conversation: the files of earlier turns an input guardrail withheld
+     * ({@link ConversationLogGenerator#isInputWithheld}), and the files of the
+     * current step when its input was withheld within the turn
+     * ({@link ConversationLogGenerator#isInputWithheldWithinTurn}) — a later LLM
+     * task of the same step can still run tools after an earlier one refused the
+     * input. A current step whose input was only rewritten withholds nothing: the
+     * model was given its files this turn.
+     * <p>
+     * The turns are read oldest first, and the first turn a file appears on
+     * decides: a file the model was given on an accepted turn stays readable when
+     * it is attached again on a refused one, and a file withheld on its first turn
+     * stays withheld however it is named again later — as the whole file, as a part
+     * or as a page range. The current step never releases a file; it can only add
+     * its own.
+     * <p>
+     * One rule for forwarding a part, for reading ({@code readAttachment}) and for
+     * sharing with a delegate, so they can never disagree about a file.
      * <p>
      * Decided on roots: a recorded view of a file
      * ({@link AttachmentSelector#META_ROOT}) counts for its root, so a child of a
@@ -486,56 +564,235 @@ public final class AttachmentContextExtractor {
      * reference where it differs.
      */
     public static Set<String> withheldStorageRefs(IConversationMemory memory) {
-        return withheldStorageRefs(memory, false);
+        return withheldStorageRefs(memory, ref -> null, Set.of(), new boolean[1]);
     }
 
     /**
-     * {@link #withheldStorageRefs(IConversationMemory)}, plus the files of the
-     * current step when an input guardrail refused it — for a tool that can run
-     * later in the same turn than the refusal, such as sharing a file with a
-     * delegate. A file accepted on an earlier turn stays shareable.
+     * What the attachment store says a stored reference is: the root of its
+     * lineage, in the store's own spelling, and whether the reference is a view of
+     * that root (a slice, a split part) rather than the root itself.
      */
-    public static Set<String> withheldStorageRefsIncludingCurrentStep(IConversationMemory memory) {
-        return withheldStorageRefs(memory, true);
+    public record StoredIdentity(String root, boolean view) {
     }
 
-    private static Set<String> withheldStorageRefs(IConversationMemory memory, boolean includeCurrentStep) {
+    /**
+     * {@link #withheldStorageRefs(IConversationMemory)}, with every recorded
+     * reference also resolved through the store. What a step records is what the
+     * client sent: a derived blob named by its bare reference carries no
+     * {@link AttachmentSelector#META_ROOT}, and one blob can be spelled in more
+     * than one way. Resolved, a refused view withholds its root and so its
+     * siblings, and a refused spelling withholds the others. The store is asked
+     * only when a turn of the conversation was refused at all, once per reference.
+     * A reference it cannot resolve counts as recorded.
+     * <p>
+     * An attachment that carries the lineage intake wrote on it
+     * ({@link #recordedIdentity}) is not looked up at all. That is every stored
+     * attachment taken in since intake writes it, so the lookups are for older
+     * steps only.
+     */
+    public static Set<String> withheldStorageRefs(IConversationMemory memory, IAttachmentStore store) {
+        return withheldFiles(memory, store).refs();
+    }
+
+    /**
+     * The withheld references of a conversation, and whether the store failed to
+     * resolve a reference a refused turn recorded. A failed lookup for a reference
+     * only accepted turns recorded does not count: it can only withhold more.
+     * <p>
+     * Unresolved, the set may hold a refused view under its own reference only,
+     * without its root. A file that is not in the set is then not known to be clear
+     * of it: its root or a sibling view may be what was refused. A caller that
+     * sends files on a miss must not send on one made against an unresolved set.
+     */
+    public record WithheldFiles(Set<String> refs, boolean unresolved) {
+    }
+
+    /**
+     * {@link #withheldStorageRefs(IConversationMemory, IAttachmentStore)}, with
+     * whether every recorded reference could be resolved.
+     */
+    public static WithheldFiles withheldFiles(IConversationMemory memory, IAttachmentStore store) {
         if (memory == null) {
-            return Set.of();
+            return new WithheldFiles(Set.of(), false);
         }
-        List<IConversationMemory.IConversationStep> steps = new ArrayList<>();
+        if (store == null || !anyInputWithheld(memory)) {
+            return new WithheldFiles(withheldStorageRefs(memory), false);
+        }
+        String conversationId = memory.getConversationId();
+        Map<String, Optional<StoredIdentity>> known = new HashMap<>();
+        // Kept per reference: a lookup is asked once and cached, and only a refused
+        // occurrence of a reference it failed for makes the set unresolved.
+        Set<String> failed = new HashSet<>();
+        boolean[] unresolved = {false};
+        Set<String> refs = withheldStorageRefs(memory,
+                ref -> known.computeIfAbsent(ref, r -> lookUp(store, r, conversationId, failed)).orElse(null), failed, unresolved);
+        return new WithheldFiles(refs, unresolved[0]);
+    }
+
+    private static boolean anyInputWithheld(IConversationMemory memory) {
         IConversationMemory.IConversationStepStack previousSteps = memory.getPreviousSteps();
         if (previousSteps != null) {
             for (int i = 0; i < previousSteps.size(); i++) {
-                steps.add(previousSteps.get(i));
-            }
-        }
-        if (includeCurrentStep && memory.getCurrentStep() != null) {
-            steps.add(memory.getCurrentStep());
-        }
-        Set<String> withheld = new HashSet<>();
-        Set<String> accepted = new HashSet<>();
-        for (IConversationMemory.IConversationStep step : steps) {
-            IData<List<?>> data = step.getData(MemoryKeys.ATTACHMENTS);
-            if (data == null || data.getResult() == null) {
-                continue;
-            }
-            Set<String> target = ConversationLogGenerator.isInputWithheld(step) ? withheld : accepted;
-            for (Object value : data.getResult()) {
-                Attachment attachment = asAttachment(value);
-                if (attachment != null && attachment.getStorageRef() != null) {
-                    target.add(attachment.getStorageRef());
-                    // A recorded view only ever withholds its root, never releases it: the
-                    // root itself must be attached on an accepted turn for that.
-                    String root = rootRefOf(attachment);
-                    if (root != null && target == withheld) {
-                        target.add(root);
-                    }
+                if (ConversationLogGenerator.isInputWithheld(previousSteps.get(i))) {
+                    return true;
                 }
             }
         }
-        withheld.removeAll(accepted);
+        return ConversationLogGenerator.isInputWithheldWithinTurn(memory.getCurrentStep());
+    }
+
+    private static Optional<StoredIdentity> lookUp(IAttachmentStore store, String ref, String conversationId, Set<String> failed) {
+        // Asked a second time when the store did not answer: a reference left as
+        // recorded withholds less than it should, if it is a view of a file.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                String root = store.rootOf(ref, conversationId);
+                if (root == null || root.isBlank()) {
+                    return Optional.empty();
+                }
+                Optional<?> derivation = store.getDerivation(ref, conversationId);
+                return Optional.of(new StoredIdentity(root, derivation != null && derivation.isPresent()));
+            } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+                // Gone, or not readable by this conversation: nothing to resolve, and
+                // nothing of it left to send.
+                return Optional.empty();
+            } catch (Exception e) {
+                if (attempt == 1) {
+                    LOGGER.warnf("Could not resolve a withheld-history attachment of conversation '%s' through the store (%s); "
+                            + "it counts as recorded", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+                }
+            }
+        }
+        failed.add(ref);
+        return Optional.empty();
+    }
+
+    private static Set<String> withheldStorageRefs(IConversationMemory memory, Function<String, StoredIdentity> store, Set<String> failed,
+                                                   boolean[] unresolved) {
+        if (memory == null) {
+            return Set.of();
+        }
+        Set<String> withheld = new HashSet<>();
+        Set<String> accepted = new HashSet<>();
+        IConversationMemory.IConversationStepStack previousSteps = memory.getPreviousSteps();
+        if (previousSteps != null) {
+            // Index 0 is the most recent step: from the last index down is oldest first.
+            for (int i = previousSteps.size() - 1; i >= 0; i--) {
+                IConversationMemory.IConversationStep step = previousSteps.get(i);
+                if (ConversationLogGenerator.isInputWithheld(step)) {
+                    withhold(step, withheld, accepted, store, failed, unresolved);
+                } else {
+                    accept(step, withheld, accepted, store);
+                }
+            }
+        }
+        IConversationMemory.IConversationStep current = memory.getCurrentStep();
+        if (ConversationLogGenerator.isInputWithheldWithinTurn(current)) {
+            withhold(current, withheld, accepted, store, failed, unresolved);
+        }
         return withheld;
+    }
+
+    /**
+     * {@link #withheldStorageRefs(IConversationMemory)}, which covers the current
+     * step itself.
+     *
+     * @deprecated use {@link #withheldStorageRefs(IConversationMemory)}
+     */
+    @Deprecated
+    public static Set<String> withheldStorageRefsIncludingCurrentStep(IConversationMemory memory) {
+        return withheldStorageRefs(memory);
+    }
+
+    /**
+     * The names a recorded attachment goes by: its own reference as recorded and as
+     * the store spells it, and the roots it is a view of — the recorded one, which
+     * the client supplied, and the store's.
+     */
+    private record Names(Set<String> own, Set<String> roots) {
+
+        static Names of(Attachment attachment, Function<String, StoredIdentity> store) {
+            String ref = attachment.getStorageRef();
+            Set<String> own = new HashSet<>();
+            Set<String> roots = new HashSet<>();
+            own.add(ref);
+            String recordedRoot = rootRefOf(attachment);
+            if (recordedRoot != null) {
+                roots.add(recordedRoot);
+            }
+            // What intake recorded stands; the store is asked only for a step that
+            // carries no record.
+            StoredIdentity stored = recordedIdentity(attachment);
+            if (stored == null) {
+                stored = store.apply(ref);
+            }
+            if (stored != null && stored.root() != null) {
+                if (stored.view()) {
+                    roots.add(stored.root());
+                } else {
+                    // The root itself, under the store's spelling of it.
+                    own.add(stored.root());
+                }
+            }
+            roots.removeAll(own);
+            return new Names(own, roots);
+        }
+    }
+
+    /** The files of a refused step, unless an earlier turn accepted them. */
+    private static void withhold(IConversationMemory.IConversationStep step, Set<String> withheld, Set<String> accepted,
+                                 Function<String, StoredIdentity> store, Set<String> failed, boolean[] unresolved) {
+        for (Attachment attachment : storedAttachmentsOf(step)) {
+            Names names = Names.of(attachment, store);
+            if (recordedIdentity(attachment) == null && failed.contains(attachment.getStorageRef())) {
+                // Refused, and the store could not say what it is a view of: its
+                // root is unknown, whether or not its own reference ends up withheld.
+                unresolved[0] = true;
+            }
+            if (Collections.disjoint(accepted, names.own())) {
+                withheld.addAll(names.own());
+            }
+            for (String root : names.roots()) {
+                if (!accepted.contains(root)) {
+                    withheld.add(root);
+                }
+            }
+        }
+    }
+
+    /**
+     * The files of an accepted step, unless an earlier turn withheld them or their
+     * root. A view accepts itself only, never its root: the root itself must have
+     * been attached on an accepted turn for that.
+     */
+    private static void accept(IConversationMemory.IConversationStep step, Set<String> withheld, Set<String> accepted,
+                               Function<String, StoredIdentity> store) {
+        for (Attachment attachment : storedAttachmentsOf(step)) {
+            if (isRecordedDerived(attachment)) {
+                // A part a tool recorded is not an attachment of the step: it never
+                // releases a root an input guardrail withheld.
+                continue;
+            }
+            Names names = Names.of(attachment, store);
+            if (Collections.disjoint(withheld, names.own()) && Collections.disjoint(withheld, names.roots())) {
+                accepted.addAll(names.own());
+            }
+        }
+    }
+
+    private static List<Attachment> storedAttachmentsOf(IConversationMemory.IConversationStep step) {
+        IData<List<?>> data = step.getData(MemoryKeys.ATTACHMENTS);
+        if (data == null || data.getResult() == null) {
+            return List.of();
+        }
+        List<Attachment> stored = new ArrayList<>();
+        for (Object value : data.getResult()) {
+            Attachment attachment = asAttachment(value);
+            if (attachment != null && attachment.getStorageRef() != null) {
+                stored.add(attachment);
+            }
+        }
+        return stored;
     }
 
     /**
@@ -669,13 +926,25 @@ public final class AttachmentContextExtractor {
             }
             for (Object value : data.getResult()) {
                 Attachment attachment = asAttachment(value);
-                if (attachment != null && attachment.getStorageRef() != null && attachment.getMetadata() != null
-                        && "true".equals(attachment.getMetadata().get(AttachmentSelector.META_DERIVED))) {
+                if (attachment != null && attachment.getStorageRef() != null && isRecordedDerived(attachment)) {
                     unique.putIfAbsent(identity(attachment), attachment);
                 }
             }
         }
         return List.copyOf(unique.values());
+    }
+
+    /**
+     * Whether an {@link MemoryKeys#ATTACHMENTS} entry is a selector a tool recorded
+     * ({@link AttachmentSelector#META_DERIVED}) — a part the agent read, a view it
+     * extracted — rather than a file that arrived with the turn's input. Such an
+     * entry makes the part nameable later (the listing, a share); it is not new
+     * input of the step it was recorded on, so it is never forwarded or matched as
+     * one there.
+     */
+    public static boolean isRecordedDerived(Attachment attachment) {
+        return attachment != null && attachment.getMetadata() != null
+                && "true".equals(attachment.getMetadata().get(AttachmentSelector.META_DERIVED));
     }
 
     /** Non-blank string field from a map of unknown key/value types. */

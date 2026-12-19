@@ -4,8 +4,12 @@
  */
 package ai.labs.eddi.modules.rag;
 
+import ai.labs.eddi.secrets.SecretAccess;
+
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
@@ -17,6 +21,7 @@ import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.llm.impl.ThrottledEmbeddingModel;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -31,9 +36,11 @@ import org.mockito.Mock;
 
 import java.sql.BatchUpdateException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -82,8 +89,8 @@ class RagIngestionServiceTest {
 
     @Test
     void ingest_shouldReturnIngestionId() {
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
-        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any())).thenReturn(embeddingStore);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(embeddingStore);
         when(embeddingModel.embed(any(TextSegment.class)))
                 .thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
         when(embeddingModel.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
@@ -108,8 +115,8 @@ class RagIngestionServiceTest {
      */
     @Test
     void ingest_asksForADocumentModel() {
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
-        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any())).thenReturn(embeddingStore);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(embeddingStore);
         when(embeddingModel.embed(any(TextSegment.class)))
                 .thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
         when(embeddingModel.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
@@ -119,15 +126,33 @@ class RagIngestionServiceTest {
         // ingest() hands the work to a virtual thread, so the factory call has not
         // necessarily happened yet when ingest() returns.
         var role = ArgumentCaptor.forClass(EmbeddingInputType.class);
-        verify(embeddingModelFactory, timeout(5000).atLeastOnce()).getOrCreate(any(), role.capture());
+        verify(embeddingModelFactory, timeout(5000).atLeastOnce()).getOrCreate(any(), role.capture(), any());
         assertEquals(EmbeddingInputType.DOCUMENT, role.getValue(),
                 "text being stored must be embedded as a DOCUMENT");
     }
 
     @Test
+    void ingest_runsTheVirtualThreadUnderTheOrgOfTheRequestThatStartedIt() throws Exception {
+        CompletableFuture<Optional<OrgId>> seenByTheStoreFactory = new CompletableFuture<>();
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenAnswer(invocation -> {
+            seenByTheStoreFactory.complete(OrgContext.current());
+            return embeddingStore;
+        });
+        when(embeddingModel.embed(any(TextSegment.class))).thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
+        when(embeddingModel.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[]{0.1f})));
+        OrgId org = OrgId.DEFAULT;
+
+        OrgContext.runAs(org, () -> service.ingest("test-kb", "Hello world document content.", "test-doc.txt", createConfig()));
+
+        assertEquals(Optional.of(org), seenByTheStoreFactory.get(5, TimeUnit.SECONDS),
+                "the thread the ingestion runs on is not the request's: the org must travel with the work");
+    }
+
+    @Test
     void getStatus_shouldReturnPendingInitially() {
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
-        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any())).thenReturn(embeddingStore);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(embeddingStore);
 
         var config = createConfig();
         String ingestionId = service.ingest("test-kb", "Content", "doc.txt", config);
@@ -233,12 +258,12 @@ class RagIngestionServiceTest {
     private String[] ingestAfterRotation(String provider, String apiKey, String heldSecret, String echoed) throws Exception {
         Map<String, String> vault = new HashMap<>(Map.of("${vault:kb-key}", heldSecret));
         SecretResolver secretResolver = mock(SecretResolver.class);
-        when(secretResolver.resolveSecrets(any())).thenAnswer(inv -> {
+        when(secretResolver.resolveSecrets(any(), any())).thenAnswer(inv -> {
             Map<String, String> resolved = new HashMap<>(inv.getArgument(0));
             resolved.replaceAll((k, v) -> vault.getOrDefault(v, v));
             return resolved;
         });
-        when(secretResolver.resolveValue(anyString())).thenAnswer(inv -> vault.getOrDefault(inv.getArgument(0), inv.getArgument(0)));
+        when(secretResolver.resolveValue(anyString(), any())).thenAnswer(inv -> vault.getOrDefault(inv.getArgument(0), inv.getArgument(0)));
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
         var credentials = new ResolvedCredentials();
@@ -247,9 +272,12 @@ class RagIngestionServiceTest {
         var config = createConfig();
         config.setEmbeddingProvider(provider);
         config.setEmbeddingParameters(Map.of("apiKey", apiKey));
-        EmbeddingModel built = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+        EmbeddingModel built = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
         if ("gemini".equals(provider)) {
-            assertEquals("InputTypedEmbeddingModel", built.getClass().getSimpleName(), "Gemini comes back wrapped");
+            // A document-role ingestion model comes back inside the throttle decorator
+            // (outermost), around the role decorator; the credentials are recorded
+            // against that outermost object, which the heldBy assertion below checks.
+            assertEquals("ThrottledEmbeddingModel", built.getClass().getSimpleName(), "Gemini comes back wrapped");
         }
         assertEquals(Set.of(heldSecret), credentials.heldBy(built), "the factory captures the secret itself, not the whole value");
 
@@ -258,8 +286,8 @@ class RagIngestionServiceTest {
         EmbeddingModel inFlight = mock(EmbeddingModel.class);
         credentials.record(inFlight, credentials.heldBy(built));
         when(inFlight.embedAll(anyList())).thenThrow(new IllegalStateException("401: key " + echoed + " was revoked"));
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(inFlight);
-        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any())).thenReturn(embeddingStore);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(inFlight);
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(embeddingStore);
         var redactor = new KnowledgeBaseFailureRedactor(secretResolver, variables);
         redactor.resolvedCredentials = credentials;
         service.failureRedactor = redactor;
@@ -364,11 +392,11 @@ class RagIngestionServiceTest {
     void failureWithANullMessage_andAShortPasswordInItsCause_storesTheGenericStatus() {
         String shortPassword = "v".repeat(5);
         SecretResolver secretResolver = mock(SecretResolver.class);
-        when(secretResolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(secretResolver.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
         service.failureRedactor = new KnowledgeBaseFailureRedactor(secretResolver, variables);
-        when(embeddingModelFactory.getOrCreate(any(), any()))
+        when(embeddingModelFactory.getOrCreate(any(), any(), any()))
                 .thenThrow(new RuntimeException((String) null, new IllegalStateException("password authentication failed: " + shortPassword)));
         var config = createConfig();
         config.setStoreType("pgvector");
@@ -543,7 +571,7 @@ class RagIngestionServiceTest {
 
         awaitCompleted(ALPHA_ID, service.ingest(ALPHA_ID, "text", "doc", config, false));
 
-        verify(embeddingStoreFactory).getOrCreateForIngestion(eq(ALPHA_ID), same(config));
+        verify(embeddingStoreFactory).getOrCreateForIngestion(eq(ALPHA_ID), same(config), any());
     }
 
     // --- delete ---
@@ -558,7 +586,7 @@ class RagIngestionServiceTest {
     void delete_removesOnlyTheNamedDocumentOfThisKnowledgeBase() {
         var shared = new InMemoryEmbeddingStore<TextSegment>();
         wireRealStore(shared);
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(shared);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(shared);
         var alpha = createConfig();
         alpha.setStoreNamespace("id");
         var beta = createConfig();
@@ -579,13 +607,13 @@ class RagIngestionServiceTest {
         assertEquals(RagIngestionService.DeleteOutcome.DELETED, service.delete(ALPHA_ID, "policy.txt", alpha));
 
         assertEquals(List.of("BETA policy text.", "Crawled policy page.", "Shipping takes 5 days."), storedTexts(shared));
-        verify(embeddingStoreFactory).getOrCreate(eq(ALPHA_ID), same(alpha));
-        verify(embeddingStoreFactory, never()).getOrCreateForIngestion(eq(ALPHA_ID), any());
+        verify(embeddingStoreFactory).getOrCreate(eq(ALPHA_ID), same(alpha), any());
+        verify(embeddingStoreFactory, never()).getOrCreateForIngestion(eq(ALPHA_ID), any(), any());
     }
 
     @Test
     void delete_ofANameNothingWasIngestedUnder_isNotAnError() {
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(new InMemoryEmbeddingStore<>());
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(new InMemoryEmbeddingStore<>());
 
         assertEquals(RagIngestionService.DeleteOutcome.DELETED, service.delete("test-kb", "nothing.txt", createConfig()));
     }
@@ -593,12 +621,12 @@ class RagIngestionServiceTest {
     @Test
     void delete_withoutAName_isRefused() {
         assertThrows(IllegalArgumentException.class, () -> service.delete("test-kb", " ", createConfig()));
-        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any());
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
     }
 
     @Test
     void delete_onAStoreThatCannotDeleteByMetadata_saysSo() {
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(embeddingStore);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(embeddingStore);
         doThrow(new UnsupportedOperationException("not supported")).when(embeddingStore).removeAll(any(Filter.class));
 
         assertEquals(RagIngestionService.DeleteOutcome.UNSUPPORTED, service.delete("test-kb", "policy.txt", createConfig()));
@@ -606,7 +634,7 @@ class RagIngestionServiceTest {
 
     @Test
     void delete_whoseStoreFails_throwsAndReleasesTheLock() {
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(embeddingStore);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(embeddingStore);
         doThrow(new RuntimeException("connection reset")).when(embeddingStore).removeAll(any(Filter.class));
         var config = createConfig();
 
@@ -639,7 +667,7 @@ class RagIngestionServiceTest {
             }
         };
         wireRealStore(store);
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(store);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(store);
         var config = createConfig();
 
         String replacing = service.ingest("test-kb", "Refunds within 47 days.", "policy.txt", config, true);
@@ -733,7 +761,7 @@ class RagIngestionServiceTest {
         // base.
         wireRealStore(embeddingStore);
         when(embeddingModel.embedAll(anyList())).thenThrow(new IllegalStateException("model not found"));
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(embeddingModel);
         VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
         service.vectorSpaceGuard = guard;
 
@@ -779,6 +807,38 @@ class RagIngestionServiceTest {
         assertFalse(status.contains("INSERT") || status.contains("Batch entry"), status);
     }
 
+    /**
+     * The factory records a model's binding against the instance it built; the
+     * deadline-bound copy the ingestion embeds with has none. The grant check must
+     * therefore use the built model's binding, or a real factory model is refused.
+     */
+    @Test
+    void replace_checksTheGrantAgainstTheBindingOfTheBuiltModelNotTheDeadlineCopy() {
+        EmbeddingModel delegate = new EmbeddingModel() {
+            @Override
+            public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
+                return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{1f, 0f})).toList());
+            }
+        };
+        EmbeddingModel built = ThrottledEmbeddingModel.of(delegate, "gemini", 0, false, null, d -> {
+        }, Instant::now);
+        Map<String, String> binding = Map.of("apiKey", "${vault:kb-key}");
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(built);
+        when(embeddingModelFactory.bindingOf(any())).thenAnswer(inv -> inv.getArgument(0) == built ? binding : null);
+        doAnswer(inv -> {
+            if (inv.getArgument(1) == null) {
+                throw new SecretResolver.SecretNotGrantedException("no binding recorded");
+            }
+            return null;
+        }).when(embeddingModelFactory).requireGranted(any(), any(), any());
+        var store = new InMemoryEmbeddingStore<TextSegment>();
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(store);
+
+        awaitCompleted(service.ingest("test-kb", "Refunds within 47 days.", "policy.txt", createConfig(), true));
+
+        assertEquals(List.of("Refunds within 47 days."), storedTexts(store));
+    }
+
     private void wireRealStore(EmbeddingStore<TextSegment> store) {
         EmbeddingModel fixed = new EmbeddingModel() {
             @Override
@@ -786,8 +846,8 @@ class RagIngestionServiceTest {
                 return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{1f, 0f})).toList());
             }
         };
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(fixed);
-        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any())).thenReturn(store);
+        when(embeddingModelFactory.getOrCreate(any(), any(), any())).thenReturn(fixed);
+        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(store);
     }
 
     private void awaitCompleted(String ingestionId) {

@@ -284,7 +284,7 @@ class HealthReportServiceTest {
             newer.add(run(9, AgentTestRun.Status.PASSED, recent));
         }
         when(testRuns.listByAgent("agent", 0, HealthReportService.TEST_RUNS_SCANNED)).thenReturn(newer);
-        when(testRuns.listByAgent("agent", HealthReportService.TEST_RUNS_SCANNED, HealthReportService.TEST_RUNS_SCANNED))
+        when(testRuns.listByAgent("agent", 1, HealthReportService.TEST_RUNS_SCANNED))
                 .thenReturn(List.of(run(8, AgentTestRun.Status.FAILED, recent - 1000)));
 
         Check check = service.goldenSuite("agent");
@@ -306,7 +306,7 @@ class HealthReportServiceTest {
             shortPage.add(run(9, AgentTestRun.Status.PASSED, recent));
         }
         when(testRuns.listByAgent("agent", 0, HealthReportService.TEST_RUNS_SCANNED)).thenReturn(shortPage);
-        when(testRuns.listByAgent("agent", HealthReportService.TEST_RUNS_SCANNED, HealthReportService.TEST_RUNS_SCANNED))
+        when(testRuns.listByAgent("agent", 1, HealthReportService.TEST_RUNS_SCANNED))
                 .thenReturn(List.of(run(8, AgentTestRun.Status.PASSED, recent - 1000)));
 
         assertEquals("PASS", service.goldenSuite("agent").state());
@@ -552,6 +552,16 @@ class HealthReportServiceTest {
         HealthReportService fresh = new HealthReportService(turns, daily, dirty, markers, ratings, testRuns, deployments, HealthSettings.defaults(),
                 Clock.fixed(NOW, ZoneOffset.UTC)).withOutcomes(never);
         assertEquals("Outcomes are still being evaluated", fresh.outcomesPendingHint(new HealthPeriods.Window(TODAY.minusDays(6), TODAY)));
+    }
+
+    @Test
+    @DisplayName("outcomesPendingHint: an unreadable watermark is reported as unknown, not as caught up")
+    void outcomesWatermarkUnreadable() {
+        IHealthOutcomeStore broken = mock(IHealthOutcomeStore.class);
+        when(broken.watermark()).thenThrow(new IllegalStateException("store down"));
+        service.withOutcomes(broken);
+        assertEquals(HealthReportService.OUTCOMES_PROGRESS_UNREADABLE,
+                service.outcomesPendingHint(new HealthPeriods.Window(TODAY.minusDays(6), TODAY)));
     }
 
     @Test

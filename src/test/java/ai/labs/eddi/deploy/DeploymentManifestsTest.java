@@ -10,12 +10,16 @@ import com.fasterxml.jackson.databind.MappingIterator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import io.smallrye.config.PropertiesConfigSource;
+import io.smallrye.config.SmallRyeConfig;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -28,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
@@ -2979,8 +2984,10 @@ class DeploymentManifestsTest {
         @DisplayName("a config or secret change rolls the EDDI pod")
         void configurationChangesRollThePod() throws IOException {
             String deployment = stripGoComments(read(HELM_TEMPLATES.resolve("deployment.yaml")));
-            for (String source : List.of("configmap.yaml", "secret.yaml")) {
-                String annotation = "checksum/" + (source.startsWith("config") ? "config" : "secret");
+            Map<String, String> annotations = Map.of("configmap.yaml", "checksum/config", "secret.yaml",
+                    "checksum/secret", "postgres.yaml", "checksum/postgres-secret");
+            for (String source : List.of("configmap.yaml", "secret.yaml", "postgres.yaml")) {
+                String annotation = annotations.get(source);
                 String expected = annotation + ": {{ include (print $.Template.BasePath \"/" + source
                         + "\") . | sha256sum }}";
                 assertTrue(deployment.contains(expected),
@@ -2998,9 +3005,9 @@ class DeploymentManifestsTest {
             // that block is the natural-looking tidy-up: it renders identically for
             // anyone who sets podAnnotations and silently drops both checksums for
             // everyone who does not — which is the default.
-            int annotations = deployment.indexOf("annotations:");
+            int annotationsAt = deployment.indexOf("annotations:");
             int guard = deployment.indexOf("{{- with .Values.eddi.podAnnotations }}");
-            assertTrue(annotations >= 0 && (guard < 0 || annotations < guard),
+            assertTrue(annotationsAt >= 0 && (guard < 0 || annotationsAt < guard),
                     HELM_TEMPLATES.resolve("deployment.yaml") + " renders `annotations:` only inside "
                             + "`{{- with .Values.eddi.podAnnotations }}`, so the checksums above disappear on "
                             + "every install that does not set podAnnotations — the default — and the upgrade "
@@ -3242,6 +3249,186 @@ class DeploymentManifestsTest {
         }
 
         /**
+         * {@code postgres-secrets.properties} is a Java properties file that SmallRye
+         * Config then expands: a backslash is an escape and <code>${…}</code> an
+         * expression. The chart wrote the in-chart PostgreSQL credentials into it raw
+         * while the postgres container got the same value as it was, so a password
+         * holding either reached EDDI changed and every connection failed. The helper
+         * that escapes for this file already existed; ci.yml's manifest-lint job
+         * renders the result.
+         */
+        @Test
+        @DisplayName("the in-chart PostgreSQL credentials are escaped for the properties file EDDI loads")
+        void inChartPostgresCredentialsAreEscapedForTheirPropertiesFile() throws IOException {
+            String postgres = read(HELM_TEMPLATES.resolve("postgres.yaml"));
+            assertTrue(postgres.contains("quarkus.datasource.username={{ include \"eddi.propertyValue\" .Values.postgres.username }}")
+                    && postgres.contains("quarkus.datasource.password={{ include \"eddi.propertyValue\" $pgPassword }}"),
+                    "postgres.yaml must write quarkus.datasource.username/password through eddi.propertyValue: raw, a"
+                            + " backslash or ${ in postgres.password reaches EDDI changed and PostgreSQL refuses the login");
+            assertTrue(postgres.contains("POSTGRES_PASSWORD: {{ $pgPassword | quote }}"),
+                    "the postgres container must keep getting the raw password: it reads an environment variable, not a"
+                            + " properties file");
+            assertTrue(read(HELM_TEMPLATES.resolve("_helpers.tpl")).contains("{{- define \"eddi.propertyValue\" -}}"),
+                    "_helpers.tpl no longer defines eddi.propertyValue");
+            String secret = read(HELM_TEMPLATES.resolve("secret.yaml"));
+            assertTrue(secret.contains("eddi.nats.username={{ include \"eddi.propertyValue\" .Values.nats.auth.username }}")
+                    && secret.contains("eddi.nats.password={{ include \"eddi.propertyValue\" (required \"nats.auth.password"),
+                    "secret.yaml must write the in-chart NATS credentials through eddi.propertyValue: nats.conf gets them raw,"
+                            + " so an unescaped special character makes EDDI and the NATS server disagree");
+        }
+
+        /**
+         * The escaping is only right if what EDDI finally reads equals the raw value,
+         * and that is decided by two readers the chart does not control:
+         * {@code Properties.load} (backslash escapes, line ends, leading blanks) and
+         * SmallRye Config's expression expansion. SmallRye Config 4 (Quarkus 4) expands
+         * only a value holding {@code ${}, and parses it with a backslash escaping the
+         * next character; any other value it takes as it is. SmallRye Config 3 expanded
+         * every value and collapsed {@code $$}, so the helper written for it left a
+         * backslash in front of every dollar under 4, and the {@code $${} spelling
+         * before that no longer escapes anything. This test takes the helper's {@code
+         * if contains "${"} chain and its {@code replace} chain out of {@code
+         * _helpers.tpl}, applies them, and runs the result through both readers at the
+         * version EDDI ships with.
+         */
+        @Test
+        @DisplayName("eddi.propertyValue round-trips through Properties.load and SmallRye Config")
+        void propertyValueRoundTripsThroughThePropertiesLoaderAndConfigExpansion() throws IOException {
+            String helpers = read(HELM_TEMPLATES.resolve("_helpers.tpl")).replace("\r\n", "\n");
+            int define = helpers.indexOf("{{- define \"eddi.propertyValue\" -}}");
+            assertTrue(define >= 0, "_helpers.tpl no longer defines eddi.propertyValue");
+            String body = helpers.substring(define, helpers.indexOf("{{- end }}", define));
+            assertTrue(body.contains("{{- $s := . | toString -}}"), "eddi.propertyValue no longer starts from the raw value in $s");
+            String expansionChain = body.lines().filter(l -> l.startsWith("{{- if contains \"${\" $s }}{{ $s = $s |"))
+                    .findFirst().orElseThrow(() -> new AssertionError("eddi.propertyValue no longer escapes for SmallRye Config"
+                            + " exactly when the value holds ${: SmallRye Config 4 takes any other value as it is"));
+            String chain = body.lines().filter(l -> l.contains("$v := $s |")).findFirst()
+                    .orElseThrow(() -> new AssertionError("eddi.propertyValue no longer builds $v with a replace chain"));
+            assertTrue(body.contains("{{- if or (hasPrefix \" \" $v) (hasPrefix \"\\t\" $v) }}{{ \"\\\\\" }}{{ end -}}"),
+                    "eddi.propertyValue no longer guards a leading blank, which Properties.load drops");
+            List<String[]> expansionReplacements = goReplacements(expansionChain);
+            List<String[]> replacements = goReplacements(chain);
+            assertFalse(expansionReplacements.isEmpty() || replacements.isEmpty(),
+                    "found no `replace` in one of eddi.propertyValue's chains: " + expansionChain + " / " + chain);
+
+            List<String> values = new ArrayList<>(List.of("plain-0123", "ab\\cd", "ab${x}cd", "ab$$cd", "ab$cd", "ab\\$cd",
+                    "ab\\${x}", "ends$", "$$${y}", "a\\\\$b", "\\", "$", "${", "${}", "line\nbreak", "cr\rhere", " leading",
+                    "\tleading", "a=b:c#d!e", "a{b}c", "openssl/base64+=="));
+            Random random = new Random(20261202);
+            String alphabet = "ab$\\{}:= #!";
+            for (int i = 0; i < 2000; i++) {
+                StringBuilder value = new StringBuilder();
+                for (int j = 0, n = 1 + random.nextInt(10); j < n; j++) {
+                    value.append(alphabet.charAt(random.nextInt(alphabet.length())));
+                }
+                values.add(value.toString());
+            }
+            List<String> changed = new ArrayList<>();
+            for (String raw : values) {
+                String escaped = raw;
+                if (raw.contains("${")) {
+                    for (String[] r : expansionReplacements) {
+                        escaped = escaped.replace(r[0], r[1]);
+                    }
+                }
+                for (String[] r : replacements) {
+                    escaped = escaped.replace(r[0], r[1]);
+                }
+                if (escaped.startsWith(" ") || escaped.startsWith("\t")) {
+                    escaped = "\\" + escaped;
+                }
+                Properties file = new Properties();
+                file.load(new StringReader("quarkus.datasource.password=" + escaped + "\n"));
+                SmallRyeConfig config = new SmallRyeConfigBuilder().addDefaultInterceptors()
+                        .withSources(new PropertiesConfigSource(Map.of("quarkus.datasource.password",
+                                file.getProperty("quarkus.datasource.password")), "postgres-secrets.properties", 100))
+                        .build();
+                String read = config.getConfigValue("quarkus.datasource.password").getValue();
+                if (!raw.equals(read)) {
+                    changed.add("[" + raw + "] -> [" + read + "] (written [" + escaped + "])");
+                }
+            }
+            assertTrue(changed.isEmpty(), "eddi.propertyValue does not round-trip these values; EDDI would read a different"
+                    + " credential than PostgreSQL or NATS has:\n" + String.join("\n", changed.subList(0, Math.min(10, changed.size()))));
+        }
+
+        /**
+         * The {@code replace "from" "to"} steps of a template line, in order, as Java
+         * strings.
+         */
+        private static List<String[]> goReplacements(String line) {
+            List<String[]> replacements = new ArrayList<>();
+            Matcher replace = Pattern.compile("replace \"((?:[^\"\\\\]|\\\\.)*)\" \"((?:[^\"\\\\]|\\\\.)*)\"").matcher(line);
+            while (replace.find()) {
+                replacements.add(new String[]{goString(replace.group(1)), goString(replace.group(2))});
+            }
+            return replacements;
+        }
+
+        /**
+         * A Go interpreted string literal's content, for the escapes the chart's
+         * helpers use.
+         */
+        private static String goString(String literal) {
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < literal.length(); i++) {
+                char c = literal.charAt(i);
+                if (c != '\\') {
+                    out.append(c);
+                    continue;
+                }
+                char next = literal.charAt(++i);
+                switch (next) {
+                    case 'n' -> out.append('\n');
+                    case 'r' -> out.append('\r');
+                    case 't' -> out.append('\t');
+                    case '\\', '"' -> out.append(next);
+                    default -> throw new AssertionError("unhandled escape \\" + next + " in a Go string literal: " + literal);
+                }
+            }
+            return out.toString();
+        }
+
+        /**
+         * {@code nats.metrics.enabled} adds an exporter sidecar on 7777, a Service port
+         * and a ServiceMonitor for it, and the {@code eddi-cluster-nats} alerts read
+         * only those series. The NATS NetworkPolicy admitted 4222, 6222 and 8222, so
+         * with {@code networkPolicy.enabled} every scrape was dropped, from any
+         * namespace, and the alerts were evaluated over nothing. The rule has to sit in
+         * the NATS policy, under the same switch as the sidecar, and admit the
+         * namespaces {@code docs/kubernetes.md} tells operators to list for Prometheus.
+         * ci.yml's manifest-lint job renders the same combination with a real
+         * {@code helm template}.
+         */
+        @Test
+        @DisplayName("the NATS NetworkPolicy admits Prometheus to the metrics exporter")
+        void natsNetworkPolicyAdmitsTheMetricsExporter() throws IOException {
+            String policy = read(HELM_TEMPLATES.resolve("networkpolicy.yaml")).replace("\r\n", "\n");
+            // The policy's own metadata.name, at two spaces: the EDDI policy's egress rule
+            // and the pod selectors spell the same name further in.
+            int start = policy.indexOf("\n  name: {{ include \"eddi.fullname\" . }}-nats\n");
+            int end = policy.indexOf("{{- if .Values.keycloak.enabled }}", start);
+            assertTrue(start >= 0 && end > start, "networkpolicy.yaml no longer has a NATS policy followed by the Keycloak one");
+            String nats = policy.substring(start, end);
+
+            String sidecarSwitch = "{{- if (.Values.nats.metrics | default dict).enabled }}";
+            String statefulSet = read(HELM_TEMPLATES.resolve("nats.yaml"));
+            assertTrue(statefulSet.contains(sidecarSwitch) && statefulSet.contains("- containerPort: 7777"),
+                    "nats.yaml no longer adds the exporter sidecar on 7777 under `" + sidecarSwitch + "`; this test reads the wrong switch or port");
+            int rule = nats.indexOf(sidecarSwitch);
+            assertTrue(rule >= 0, "the NATS NetworkPolicy must open the exporter port under the switch that adds the sidecar");
+            String metricsRule = nats.substring(rule);
+            assertTrue(metricsRule.contains("port: 7777"),
+                    "the NATS NetworkPolicy does not admit port 7777, so every scrape of the exporter is dropped");
+            assertTrue(metricsRule.contains("kubernetes.io/metadata.name: {{ .Release.Namespace }}")
+                    && metricsRule.contains("{{- range .Values.networkPolicy.allowedIngressNamespaces }}"),
+                    "port 7777 must admit the release namespace and networkPolicy.allowedIngressNamespaces, where"
+                            + " docs/kubernetes.md tells operators to list the Prometheus namespace");
+            assertFalse(nats.substring(0, rule).contains("7777"),
+                    "port 7777 must only be open while nats.metrics.enabled adds the sidecar that listens on it");
+        }
+
+        /**
          * {@code eddi.updateStrategy} is a plain string in this chart and the
          * Deployment's own strategy object in the chart's other branch; a values file
          * written for either must render a valid strategy, never
@@ -3384,10 +3571,43 @@ class DeploymentManifestsTest {
         }
 
         /**
+         * {@code eddi.jvm.extraJdkJavaOptions} sets {@code JDK_JAVA_OPTIONS} on the
+         * pod, which replaces the image's value instead of appending to it. The
+         * template therefore restates the image's flags (the Jlama Vector API module,
+         * exit on OOM, the Java4Shell mitigation) before the operator's options. If the
+         * Dockerfile's line changes and the chart's copy does not, every deployment
+         * that sets the value silently loses or keeps the wrong flags.
+         */
+        @Test
+        @DisplayName("the chart's JDK_JAVA_OPTIONS restates the image's flags exactly, and only when the value is set")
+        void extraJdkJavaOptionsRestatesImageFlags() throws IOException {
+            String dockerfileLine = read(Path.of("src", "main", "docker", "Dockerfile")).lines()
+                    .filter(line -> line.startsWith("ENV JDK_JAVA_OPTIONS="))
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("no active ENV JDK_JAVA_OPTIONS= line in the Dockerfile"));
+            Matcher image = Pattern.compile("^ENV JDK_JAVA_OPTIONS=\"([^\"]+)\"$").matcher(dockerfileLine);
+            assertTrue(image.matches(), "unexpected ENV JDK_JAVA_OPTIONS form: " + dockerfileLine);
+
+            String deployment = read(HELM_TEMPLATES.resolve("deployment.yaml"));
+            Matcher chart = Pattern.compile("- name: JDK_JAVA_OPTIONS\\s+value: \\{\\{ printf \"(.+?) %s\" \\. \\| quote }}").matcher(deployment);
+            assertTrue(chart.find(), "deployment.yaml must set JDK_JAVA_OPTIONS as printf \"<image flags> %s\" of eddi.jvm.extraJdkJavaOptions");
+            assertEquals(image.group(1), chart.group(1),
+                    "deployment.yaml restates the image's JDK_JAVA_OPTIONS for eddi.jvm.extraJdkJavaOptions; keep it equal to the Dockerfile");
+
+            int guard = deployment.indexOf("{{- with (dig \"jvm\" \"extraJdkJavaOptions\" \"\" .Values.eddi) }}");
+            assertTrue(guard >= 0 && guard < chart.start(),
+                    "JDK_JAVA_OPTIONS must render only when eddi.jvm.extraJdkJavaOptions is set, so the default install keeps the image's value");
+
+            JsonNode values = YAML.readTree(HELM.resolve("values.yaml").toFile());
+            assertEquals("", values.path("eddi").path("jvm").path("extraJdkJavaOptions").asText("missing"),
+                    "eddi.jvm.extraJdkJavaOptions must default to empty: unset leaves the image's JDK_JAVA_OPTIONS alone");
+        }
+
+        /**
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "2.15.0";
+        private static final String EXPECTED_CHART_VERSION = "3.1.0";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and
@@ -3427,9 +3647,10 @@ class DeploymentManifestsTest {
                             + "different chart contents under one version leaves caches unable to tell them "
                             + "apart — and the last time nothing enforced it, the version sat still across three "
                             + "releases. If you changed anything under helm/, bump Chart.yaml AND this constant "
-                            + "together: major for a values file that no longer renders (this release dropped "
+                            + "together: major for a values file that no longer renders (2.0.0 dropped "
                             + "manager.*, monitoring.* and namespace, and made eddi.oidc.publicUrl a "
-                            + "render-time requirement), minor or patch otherwise");
+                            + "render-time requirement; 3.0.0 refuses an OIDC Ingress without TLS and turns "
+                            + "SSRF protection on), minor or patch otherwise");
 
             JsonNode values = YAML.readTree(HELM.resolve("values.yaml").toFile());
             for (String removed : List.of("manager", "monitoring", "namespace")) {
@@ -3437,6 +3658,43 @@ class DeploymentManifestsTest {
                         "values.yaml still offers `" + removed + "`, which the major version bump is justified "
                                 + "by removing. Either it is gone and the bump stands, or it is back and the "
                                 + "version is telling operators about a break that did not happen");
+            }
+        }
+
+        /**
+         * 3.0.0 is a major bump because an unchanged values file with
+         * {@code eddi.oidc.enabled} or {@code ingress.enabled} either stops rendering
+         * (an Ingress without {@code ingress.tls}) or starts refusing agent calls to
+         * private addresses ({@code eddi.security.ssrfProtection} on by default). A
+         * major version tells an operator that something breaks, not what: the upgrade
+         * note has to name the switches, in Chart.yaml and in the upgrade guide, and
+         * the switches have to exist in values.yaml, or the note points at nothing.
+         */
+        @Test
+        @DisplayName("the major chart version's upgrade note names what can break and the values that fix it")
+        void majorChartVersionNamesWhatCanBreak() throws IOException {
+            String major = EXPECTED_CHART_VERSION.substring(0, EXPECTED_CHART_VERSION.indexOf('.'));
+            Matcher chartNote = Pattern.compile("(?s)# " + major + "\\.0\\.0, not .*?(?=\\r?\\nversion:)")
+                    .matcher(read(HELM.resolve("Chart.yaml")));
+            assertTrue(chartNote.find(), "helm/eddi/Chart.yaml must explain why the chart is at major " + major
+                    + " in a comment starting `# " + major + ".0.0, not ...`, as it does for 2.0.0");
+
+            Matcher guideNote = Pattern.compile("(?s)### Helm chart " + Pattern.quote(major + ".0.0") + "\\b.*?(?=\\r?\\n#{1,3} |\\z)")
+                    .matcher(read(Path.of("docs", "upgrading-from-6.5.md")));
+            assertTrue(guideNote.find(), "docs/upgrading-from-6.5.md needs a `### Helm chart " + major
+                    + ".0.0` section that tells an operator what the major bump breaks");
+
+            JsonNode values = YAML.readTree(HELM.resolve("values.yaml").toFile());
+            for (String key : List.of("ingress.allowPlainHttp", "eddi.security.ssrfProtection.enabled",
+                    "eddi.security.ssrfProtection.allowedHosts")) {
+                assertTrue(chartNote.group().contains(key), "Chart.yaml's " + major + ".0.0 note does not name " + key);
+                assertTrue(guideNote.group().contains(key), "the upgrade guide's chart " + major + ".0.0 note does not name " + key);
+                JsonNode node = values;
+                for (String part : key.split("\\.")) {
+                    node = node.path(part);
+                }
+                assertFalse(node.isMissingNode(), "the upgrade note tells operators to set " + key
+                        + ", which values.yaml does not offer");
             }
         }
     }
@@ -5040,6 +5298,183 @@ class DeploymentManifestsTest {
             }
             return new BannerRun(process.exitValue(), output,
                     Files.exists(argv) ? Files.readString(argv, StandardCharsets.UTF_8) : "");
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Installer: the vault key survives a re-run
+    // ─────────────────────────────────────────────────────────────
+
+    /**
+     * Docker Compose turns the {@code EDDI_VAULT_MASTER_KEY=} line of {@code .env}
+     * into the key EDDI receives, by its own quoting rules. Both installers read
+     * that line back on a re-run by stripping the outer quotes and then escaped the
+     * result again, so a passphrase containing a double quote gained one backslash
+     * per re-run: after the first, Compose refused the file; after the second, it
+     * resolved a different key and nothing in the vault could be decrypted.
+     * Measured with Docker Compose itself.
+     * <p>
+     * A re-run now writes the stored text back unchanged, which keeps the resolved
+     * key the same whatever Compose's rules are. These tests run install.sh's own
+     * functions over several re-runs; install.ps1 has no interpreter on the CI
+     * runner's test path, so its half is pinned as text.
+     */
+    @Nested
+    @DisplayName("Installer: the vault key line survives a re-run unchanged")
+    class InstallerVaultKeyRoundTrip {
+
+        private static final Path INSTALL_SH = Path.of("install.sh");
+        private static final Path INSTALL_PS1 = Path.of("install.ps1");
+        private static final String LINE = "EDDI_VAULT_MASTER_KEY=";
+
+        @Test
+        @DisplayName("install.sh writes the same line on every re-run, whatever the passphrase holds")
+        void bashKeepsTheLineAcrossReRuns() throws IOException, InterruptedException {
+            Map<String, String> firstWrite = new LinkedHashMap<>();
+            firstWrite.put("Correct\"Horse-Battery-Staple", "\"Correct\\\"Horse-Battery-Staple\"");
+            firstWrite.put("ends-with-a-quote-123\"", "\"ends-with-a-quote-123\\\"\"");
+            firstWrite.put("back\\slash$HOME-and-more", "\"back\\slash$HOME-and-more\"");
+            firstWrite.put("plainplainplainplain+/=", "\"plainplainplainplain+/=\"");
+            for (Map.Entry<String, String> entry : firstWrite.entrySet()) {
+                List<String> lines = runReRuns(entry.getKey(), null, false);
+                assertEquals(LINE + entry.getValue(), lines.get(0),
+                        INSTALL_SH + ": a new key must be written the way every earlier installer wrote it (double quotes,"
+                                + " each double quote escaped), or passing the same --vault-key again resolves another key");
+                assertEquals(List.of(lines.get(0), lines.get(0), lines.get(0), lines.get(0)), lines,
+                        INSTALL_SH + ": a re-run changed the vault key line of " + entry.getKey()
+                                + ", so Compose hands EDDI a different master key");
+            }
+        }
+
+        @Test
+        @DisplayName("install.sh carries a stored line forward in whatever form it finds it")
+        void bashCarriesAStoredLineVerbatim() throws IOException, InterruptedException {
+            for (String stored : List.of(
+                    "'single-quoted $literal \\\" kept as it is'",
+                    "unquoted-value-0123456789",
+                    "\"re-escaped-by-an-earlier-run\\\\\"-must-not-get-worse\"",
+                    "\"trailing blanks stay too\"  ")) {
+                List<String> lines = runReRuns(null, LINE + stored, false);
+                assertEquals(List.of(LINE + stored, LINE + stored, LINE + stored, LINE + stored), lines,
+                        INSTALL_SH + ": a stored vault key line must be written back unchanged");
+            }
+            // An .env written on Windows ends its lines with CRLF, which Compose reads as
+            // LF: the CR is not part of the value and must not end up inside the quotes.
+            List<String> crlf = runReRuns(null, LINE + "\"written-by-install-ps1-0123\"", true);
+            assertEquals(LINE + "\"written-by-install-ps1-0123\"", crlf.get(1),
+                    INSTALL_SH + ": the CR of a CRLF line ending was kept as part of the stored value");
+            assertEquals(crlf.get(1), crlf.get(3), INSTALL_SH + ": a re-run changed the vault key line");
+        }
+
+        @Test
+        @DisplayName("install.sh treats an empty stored key as no key")
+        void bashReadsAnEmptyStoredKeyAsAbsent() throws IOException, InterruptedException {
+            for (String empty : List.of("", "\"\"", "''")) {
+                assertEquals("[]", runHarness("printf '%s\\n' \"$STORED_LINE\" > .env\n"
+                        + "printf '[%s]\\n' \"$(stored_vault_key_value \"$PWD/.env\")\"\n", null, LINE + empty).strip(),
+                        INSTALL_SH + ": `" + LINE + empty + "` must read as no stored key, so the wizard generates one");
+            }
+            assertEquals("[]", runHarness("printf '[%s]\\n' \"$(stored_vault_key_value \"$PWD/absent.env\")\"\n", null, null).strip(),
+                    INSTALL_SH + ": a missing .env must read as no stored key");
+        }
+
+        @Test
+        @DisplayName("both installers write .env from the carried-over line, not from a decoded key")
+        void bothInstallersWriteTheCarriedOverLine() throws IOException {
+            String sh = read(INSTALL_SH);
+            String wizard = InstallerGrafanaCredential.functionBody(sh, "wizard_security() {");
+            assertTrue(wizard.contains("EDDI_VAULT_KEY_STORED=$(stored_vault_key_value \"$env_file\")"),
+                    INSTALL_SH + ": wizard_security must take a previous install's key from stored_vault_key_value");
+            assertTrue(sh.contains("  vault_key_value=$(vault_key_env_value)\n") && sh.contains("\nEDDI_VAULT_MASTER_KEY=${vault_key_value}\n"),
+                    INSTALL_SH + ": the .env heredoc must write what vault_key_env_value returns, with no quoting of its own");
+            assertFalse(sh.contains("escaped_key"),
+                    INSTALL_SH + ": the vault key is escaped again outside vault_key_env_value, which is what changed it on re-runs");
+
+            String ps1 = read(INSTALL_PS1).replace("\r\n", "\n");
+            String step = InstallerGrafanaCredential.functionBody(ps1, "function Step-Security {");
+            assertTrue(step.contains("$script:StoredVaultKeyValue = Get-StoredVaultKeyValue (Join-Path -Path $EddiDir -ChildPath \".env\")"),
+                    INSTALL_PS1 + ": Step-Security must take a previous install's key from Get-StoredVaultKeyValue");
+            assertFalse(step.contains(".Trim('\"')"),
+                    INSTALL_PS1 + ": Step-Security trims quotes off the stored key again; Trim also eats a quote that ends the passphrase");
+            String stored = InstallerGrafanaCredential.functionBody(ps1, "function Get-StoredVaultKeyValue([string]$EnvFile) {");
+            assertTrue(stored.contains("if ($line -match '^EDDI_VAULT_MASTER_KEY=(.*)$') { $stored = $Matches[1] }")
+                    && !stored.contains("-replace") && !stored.contains("Trim"),
+                    INSTALL_PS1 + ": Get-StoredVaultKeyValue must return the text after the = sign unchanged");
+            String value = InstallerGrafanaCredential.functionBody(ps1, "function Get-VaultKeyEnvValue {");
+            assertTrue(value.contains("if ($script:StoredVaultKeyValue) { return $script:StoredVaultKeyValue }")
+                    && value.contains("return '\"' + ($script:EddiVaultMasterKey -replace '\"', '\\\"') + '\"'"),
+                    INSTALL_PS1 + ": Get-VaultKeyEnvValue must return the stored text first, and quote only a new key");
+            assertTrue(ps1.contains("    $vaultKeyValue = Get-VaultKeyEnvValue\n") && ps1.contains("\nEDDI_VAULT_MASTER_KEY=$vaultKeyValue\n"),
+                    INSTALL_PS1 + ": the .env here-string must write what Get-VaultKeyEnvValue returns, with no quoting of its own");
+            assertFalse(ps1.contains("$escapedKey"),
+                    INSTALL_PS1 + ": the vault key is escaped again outside Get-VaultKeyEnvValue, which is what changed it on re-runs");
+        }
+
+        /**
+         * The vault key line after an install and after each of three re-runs.
+         *
+         * @param key
+         *            the passphrase of a first install, or {@code null} to start from
+         *            {@code storedLine}
+         * @param storedLine
+         *            the line an earlier install left in .env
+         * @param crlf
+         *            end that stored line with CRLF
+         */
+        private List<String> runReRuns(String key, String storedLine, boolean crlf) throws IOException, InterruptedException {
+            String script = "write() { printf 'EDDI_VAULT_MASTER_KEY=%s\\nEDDI_PORT=7070\\n' \"$(vault_key_env_value)\" > .env; }\n"
+                    + "if [[ -n \"${STORED_LINE:-}\" ]]; then\n"
+                    + "  printf '%s" + (crlf ? "\\r" : "") + "\\nEDDI_PORT=7070\\n' \"$STORED_LINE\" > .env\n"
+                    + "else\n"
+                    + "  EDDI_VAULT_KEY_STORED=''\n  EDDI_VAULT_MASTER_KEY=\"$VAULT_KEY\"\n  write\n"
+                    + "fi\n"
+                    + "sed -n 1p .env | tr -d '\\r'\n"
+                    + "for run in 1 2 3; do\n"
+                    + "  EDDI_VAULT_MASTER_KEY=''\n"
+                    + "  EDDI_VAULT_KEY_STORED=$(stored_vault_key_value \"$PWD/.env\")\n"
+                    + "  write\n"
+                    + "  sed -n 1p .env\n"
+                    + "done\n";
+            String output = runHarness(script, key, storedLine);
+            List<String> lines = output.lines().toList();
+            assertEquals(4, lines.size(), INSTALL_SH + ": expected the vault key line of an install and three re-runs, got:\n" + output);
+            return lines;
+        }
+
+        private String runHarness(String script, String key, String storedLine) throws IOException, InterruptedException {
+            Path bash = locateBash();
+            assumeTrue(bash != null, "no non-WSL bash available to run " + INSTALL_SH + "; CI's ubuntu-latest runner has one");
+            String installer = read(INSTALL_SH);
+            Path directory = Files.createDirectories(Path.of("target", "vault-key-round-trip"));
+            Files.deleteIfExists(directory.resolve(".env"));
+            Path harness = directory.resolve("harness.sh");
+            Files.writeString(harness, "set -euo pipefail\n"
+                    + InstallerGrafanaCredential.functionBody(installer, "stored_vault_key_value() {") + "\n"
+                    + InstallerGrafanaCredential.functionBody(installer, "vault_key_env_value() {") + "\n"
+                    + "EDDI_VAULT_KEY_STORED=''\nEDDI_VAULT_MASTER_KEY=''\n"
+                    + script, StandardCharsets.UTF_8);
+
+            ProcessBuilder builder = new ProcessBuilder(bash.toString(), "-c", "cd \"" + slashed(directory) + "\" && bash harness.sh");
+            builder.redirectErrorStream(true);
+            builder.environment().remove("STORED_LINE");
+            builder.environment().remove("VAULT_KEY");
+            if (key != null) {
+                builder.environment().put("VAULT_KEY", key);
+            }
+            if (storedLine != null) {
+                builder.environment().put("STORED_LINE", storedLine);
+            }
+            Process process = builder.start();
+            String output;
+            try (var stream = process.getInputStream()) {
+                output = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+            }
+            if (!process.waitFor(2, TimeUnit.MINUTES)) {
+                process.destroyForcibly();
+                throw new AssertionError("the install.sh vault key harness did not finish; it printed:\n" + output);
+            }
+            assertEquals(0, process.exitValue(), INSTALL_SH + ": the vault key harness failed:\n" + output);
+            return output;
         }
     }
 

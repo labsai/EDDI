@@ -462,7 +462,6 @@
     "onCapEvict": "Evict Oldest",
     "onCapReject": "Reject",
     "recallMostRecent": "Most Recent",
-    "recallMostRelevant": "Most Relevant",
     "channels": "Channel Connectors",
     "channelsDesc": "Connect this agent to Slack channels. Each channel connector is independently configured with its own credentials, supporting multi-workspace setups.",
     "noChannels": "No channels configured",
@@ -613,7 +612,13 @@
       "tagPlaceholder": "e.g. Wrong answer",
       "disclosure": "The chat tells people that their rating and comment go to the team running this assistant. Comments are shown to everyone who can edit the agent; only administrators see who rated.",
       "invalid": "Fix the highlighted fields in Ratings before saving."
-    }
+    },
+    "recallMostAccessed": "Most Accessed",
+    "visibilityGroup": "group",
+    "storedValueUnknown": "{{value}} (not a known value)",
+    "recallOrderUnknownHint": "The stored recall order is not one {{productName}} knows, so it recalls the most recent entries. Pick one of the two orders.",
+    "hitlTimeoutFixBeforeSave": "Enter the approval timeout as an ISO-8601 duration (for example PT15M), or choose a policy without a timeout, before saving.",
+    "toolApprovalsFixBeforeSave": "Fix the tool approval field marked in red (for example the timeout, as an ISO-8601 duration such as PT15M) before saving."
   },
   "wizard": {
     "title": "Agent Wizard"
@@ -811,7 +816,8 @@
     "createdDeleteFailed_one": "{{count}} config created during this edit could not be deleted",
     "createdDeleteFailed_other": "{{count}} configs created during this edit could not be deleted",
     "discardDeleteCreated_one": "Also delete the {{count}} config created during this edit",
-    "discardDeleteCreated_other": "Also delete the {{count}} configs created during this edit"
+    "discardDeleteCreated_other": "Also delete the {{count}} configs created during this edit",
+    "searchExisting": "Search existing configs by name or id"
   },
   "conversations": {
     "confirmDeleteSoft": "By default this is a soft delete — the conversation is hidden from listings but its stored data is kept on the server.",
@@ -991,7 +997,10 @@
     },
     "descriptionPlaceholder": "Describe this {{type}} configuration...",
     "viewingOldVersion": "You are viewing version {{current}}. The latest is version {{latest}}.",
-    "switchToLatest": "Switch to latest"
+    "switchToLatest": "Switch to latest",
+    "mcpServerUrlHint": "The MCP server's address, starting with http:// or https://. An MCP configuration cannot be created without it.",
+    "oldVersionReadOnly": "An older version cannot be changed: switch to the latest to edit.",
+    "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest."
   },
   "editor": {
     "compare": "Compare",
@@ -1740,7 +1749,67 @@
     "temperatureBlocksSave": "The temperature must be a number, 0 or more — fix it before saving.",
     "grPatternBlocksSave": "A regex-filter guardrail has an invalid pattern (line {{line}}) — fix it before saving.",
     "grPatternInvalid": "Line {{line}} is not a valid regular expression: {{detail}}",
-    "grPatternUnchecked": "Line {{lines}} uses syntax this page cannot check. The server does not check patterns when it saves or deploys: a line it cannot compile is ignored at run time."
+    "grPatternUnchecked": "Line {{lines}} uses syntax this page cannot check. The server does not check patterns when the configuration is saved, but it refuses to deploy an agent with a line it cannot compile.",
+    "documents": {
+      "title": "Documents (PDF)",
+      "desc": "How this agent works with PDF files: cut them into chapters (units) it reads one at a time, and hand files or units to the agents it delegates to. Every field is optional — an empty one takes the deployment's default.",
+      "handling": "Handling",
+      "handlingDefault": "Deployment default (Off unless set)",
+      "handlingOff": "Off",
+      "handlingOnDemand": "On demand",
+      "handlingHint": "On demand gives the agent describeDocument and readDocumentUnit while the conversation holds a PDF.",
+      "delegation": "May hand files to delegates",
+      "delegationDefault": "Deployment default (No unless set)",
+      "allowed": "Allowed",
+      "notAllowed": "Not allowed",
+      "delegationHint": "Lets converse_with_agent pass files, and units of them, to the agent it talks to.",
+      "advanced": "Advanced",
+      "unitsGroup": "Units",
+      "splitStrategy": "Split strategy",
+      "strategyDefault": "Deployment default (Auto unless set)",
+      "strategyAuto": "Auto",
+      "strategyOutline": "Outline",
+      "strategyHeadings": "Headings",
+      "strategyPages": "Pages",
+      "strategyHint": "Auto follows the PDF's outline if it has a usable one, else headings found by font size, else windows of pages.",
+      "pagesPerUnit": "Pages per unit",
+      "maxUnitTokens": "Max tokens per unit",
+      "minUnitTokens": "Min tokens per unit",
+      "maxUnits": "Max units per file",
+      "sharingGroup": "Sharing",
+      "maxFilesPerShare": "Max files per share",
+      "maxSharesPerTurn": "Max shared files per turn",
+      "maxDepth": "Max hops a file may travel",
+      "boundHint": "A sharing number above the deployment's bound is refused when you save; the refusal names the bound.",
+      "defaultN": "(default {{n}})",
+      "storedValue": "{{value}} (stored; not offered in this version)",
+      "negativeBlocksSave": "A Documents number must not be negative — fix it before saving.",
+      "handlingAutoExpand": "Auto expand",
+      "handlingAutoExpandHint": "Auto expand adds: a whole PDF the model cannot take as a PDF is sent as its first units, its text in reading order (with figures when images are on), instead of its flat text.",
+      "unitForm": "Form",
+      "unitFormDefault": "Deployment default (Auto unless set)",
+      "unitFormAuto": "Auto",
+      "unitFormBlocks": "Blocks",
+      "unitFormHint": "Auto sends a part of a PDF as a PDF of its pages to a model that reads PDFs, else as its text (with figures when images are on). Blocks always sends the text in reading order, with figures when images are on, the same on every provider.",
+      "imagesGroup": "Images",
+      "imagesMode": "Images from the PDF",
+      "imagesModeDefault": "Deployment default (none unless set)",
+      "imagesModeEmbedded": "Embedded images",
+      "imagesModeHint": "Embedded images takes the pictures the PDF contains, each at its place in the text; with Handling on, the agent also gets extractDocumentImages. Without it no image is taken.",
+      "maxImagesPerUnit": "Max images per unit",
+      "maxEdgePx": "Longest image edge (px)",
+      "minEdgePx": "Skip images smaller than (px)",
+      "renderDpi": "Render resolution (DPI)",
+      "pageRender": "Render pages as images",
+      "pageRenderScanned": "Scanned pages",
+      "pageRenderVector": "Scanned pages and vector figures",
+      "renderNever": "Never",
+      "renderAlways": "Always",
+      "renderDefault": "Deployment default (Never unless set)",
+      "tablesImage": "Tables as images",
+      "tablesImageLowConfidence": "When the table text is unreliable",
+      "imagesHint": "Images extracted with extractDocumentImages become files of the conversation. The agent does not see them in the same turn — only on a later turn, or a delegate it hands them to."
+    }
   },
   "outputEditor": {
     "labelPlaceholder": "Link label...",
@@ -2168,8 +2237,8 @@
     "grantEmptyError": "Add at least one agent, or choose “All agents”. An empty list is not allowed.",
     "grantCheckingImpact": "Checking deployed agents…",
     "grantLosingAccessTitle": "Deployed agents that use this secret and would lose access ({{count}})",
-    "grantLosingAccessBody": "They keep running for now — the grant is checked when an agent is deployed, not when a secret is used — but their next deployment will be refused.",
-    "grantAcknowledge": "I understand these agents will not deploy again until they are added back or their configuration stops using this secret.",
+    "grantLosingAccessBody": "In enforce mode (the default) they lose access — on this server at once, on other cluster nodes as the change reaches them — because the grant is checked whenever a secret is used, not only when an agent is deployed: their next turn that needs it fails, and so does their next deployment. In warn mode this is only logged.",
+    "grantAcknowledge": "I understand that, with grant enforcement in enforce mode, these agents will not deploy again until they are added back or their configuration stops using this secret.",
     "grantSaved": "Access updated for “{{key}}”",
     "grantImpactFailed": "Could not check which deployed agents use this secret, so any of them may lose access.",
     "grantAcknowledgeUnchecked": "Save anyway without knowing which deployed agents this affects.",
@@ -2177,7 +2246,14 @@
     "keyExists": "A secret named \"{{key}}\" already exists. Adding it again would replace its value — use Rotate to change the value and keep who may use it.",
     "keyExistsRotate": "Rotate this secret instead",
     "rotateKeepsGrantAll": "Every agent keeps access, as now.",
-    "rotateKeepsGrant": "Access stays limited to: {{agents}}"
+    "rotateKeepsGrant": "Access stays limited to: {{agents}}",
+    "grantConflict": "Someone changed who may use this key since you opened it, so nothing was saved. It is now granted to: {{agents}}.",
+    "grantConflictHostsSaved": "Someone changed who may use this key since you opened it. The host list was saved, but the grant was not. It is now granted to: {{agents}}.",
+    "grantConflictAllAgents": "every agent",
+    "grantConflictReload": "Start again from the current grant",
+    "grantHostsConflict": "Someone changed where this key may be sent since you opened it, so nothing was saved. It may now be sent to: {{hosts}}.",
+    "grantHostsConflictAny": "any host",
+    "grantHostsConflictReload": "Start again from the current hosts"
   },
   "variables": {
     "deleteKey": "Delete {{key}}",
@@ -2458,7 +2534,8 @@
     "oneTimeHelpZone": "Fires once at this moment, then completes. Read as {{zone}} time (the Time Zone below).",
     "openKnowledgeBase": "Open the knowledge base",
     "serverOwnedHint": "Run by {{productName}} itself (alert retries, digests and retention). It cannot be changed, disabled or deleted.",
-    "typeFollowUp": "Agent check-back"
+    "typeFollowUp": "Agent check-back",
+    "maxCostMustBePositive": "Enter an amount above $0, or tick Unlimited. A cap of $0 is read as no cap at all."
   },
   "promptPreview": {
     "preview": "Preview",
@@ -2633,6 +2710,41 @@
       "typeUpload": "Files",
       "typeWebHint": "Crawl a website",
       "typeUploadHint": "Read files you upload here",
+      "typeGoogleDrive": "Google Drive",
+      "typeGoogleDriveHint": "Read a Google Shared Drive with a service account",
+      "driveConnection": "Connection",
+      "driveConnectionHint": "A SERVICE-bound connection holding the service account's key (OAUTH2_JWT_BEARER)",
+      "driveId": "Shared Drive ID",
+      "driveIdHint": "From the drive's URL: drive.google.com/drive/folders/<id>",
+      "driveMaxFilesHint": "Files one run reads at most",
+      "driveIncludeSubfolders": "Include subfolders",
+      "driveScope": {
+        "folders": "Folders to read",
+        "wholeDrive": "The whole drive",
+        "remove": "Remove {{folder}}",
+        "excluded": "Folders to leave out",
+        "noneExcluded": "None",
+        "pathLabel": "Folder path",
+        "include": "Include",
+        "exclude": "Exclude",
+        "browse": "Browse the drive",
+        "hint": "A path is read from the drive's root, one folder name per level. A left-out folder's whole subtree is skipped, even inside a folder to read. Renaming a folder in Drive later does not change what is read.",
+        "saveToBrowse": "Save the source to browse its drive: the folder list is read with the saved connection.",
+        "pickerTitle": "Choose folders",
+        "loading": "Loading folders…",
+        "loadFailed": "Could not list the folders: {{error}}",
+        "noSubfolders": "No subfolders",
+        "more": "Show more folders",
+        "expand": "Show the subfolders of {{folder}}",
+        "included": "Read",
+        "isExcluded": "Left out"
+      },
+      "driveFormats": "Formats",
+      "driveFormatsHint": "Comma separated. Empty reads all of: {{formats}}",
+      "driveExcludeHint": "File-name globs to skip, comma separated and case-insensitive — for example *DRAFT*",
+      "driveAudienceWarning": "Every conversation of an agent that uses this knowledge base can retrieve what this source indexes, whatever each file's sharing says. Scope it to folders meant for that audience.",
+      "switchTypeDriveTitle": "Turn this into a Google Drive source?",
+      "switchTypeDriveConfirm": "Switch to Google Drive",
       "cronHintUpload": "Leave empty — uploaded files are read when you run the source",
       "maxFiles": "Max files",
       "maxFilesHint": "How many files this source may hold",
@@ -2713,6 +2825,17 @@
       "chunks": "Chunks stored",
       "triggerScheduled": "Scheduled",
       "triggerManual": "Manual",
+      "triggerContinuation": "Continued",
+      "workTitle": "Work queue",
+      "workQueued": "{{n}} queued",
+      "workDeferred": "{{n}} waiting",
+      "workInFlight": "{{n}} in progress",
+      "workDone": "{{n}} done",
+      "workFailed": "{{n}} failed",
+      "workNextAttempt": "next attempt {{time}}",
+      "workHint": "Documents the last listing found, embedded in the background. A rate limit only makes a document wait. An error counts an attempt; after 5 the document stays failed until it changes or is retried.",
+      "workRetryFailed": "Retry failed",
+      "workRetryFailedError": "Could not queue the failed documents again.",
       "failedCount": "{{failed}} failed",
       "stopCompleted": "Covered the whole source",
       "stopPageLimit": "Stopped at the page limit — nothing was treated as deleted",
@@ -2720,6 +2843,10 @@
       "stopByteLimit": "Stopped at the size limit — nothing was treated as deleted",
       "stopTimeLimit": "Stopped at its time budget — nothing was treated as deleted",
       "stopCancelled": "Stopped early — cancelled, superseded, or its chunk budget was reached",
+      "throttled": "Waiting (rate limit)",
+      "throttledCount": "{{waiting}} waiting",
+      "stopThrottled": "Paused by the provider's quota. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
+      "stopThrottledUntil": "Paused by the provider's rate limit — it takes requests again from {{time}}. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s"
@@ -3837,6 +3964,7 @@
       "incidentTitle": "A platform incident touched several agents",
       "incidentBody": "These failures come from the model providers or the platform, not from the agents' configuration, so they are not counted against the agents.",
       "empty": "No agents match.",
+      "agentsTruncated": "There are more agents than one overview covers: agents past the limit are not listed and not counted in incidents.",
       "sortAttention": "Needs me first",
       "sortName": "Name",
       "sortTraffic": "Traffic",
@@ -3856,7 +3984,7 @@
       "abandonmentRate": "Abandonment",
       "deflectionRate": "Deflection",
       "outcomeCoverage": "Outcome coverage",
-      "ratingScore": "Rating",
+      "ratingScore": "Rating (lower confidence bound)",
       "ratingResponseRate": "Rating response rate",
       "replyThumbsUp": "Replies rated helpful",
       "guardrailTripRate": "Guardrail trips",
@@ -5108,7 +5236,8 @@
       "done": "Ownership transferred",
       "warning": "This replaces the current owner ({{owner}}). They lose control of this resource.",
       "cascade_one": "Owner changed on {{count}} resource",
-      "cascade_other": "Owner changed on {{count}} resources"
+      "cascade_other": "Owner changed on {{count}} resources",
+      "reach": "Everything listed here changes owner too, whoever owns it now. Its current owner loses control of it."
     },
     "notifications": {
       "granted": "Access granted to {{name}}",
@@ -6567,6 +6696,37 @@
     "rejected": "Change rejected; nothing was applied",
     "approveBlockedDirty": "Save your quota edits first, or reload the page to discard them: saving them after an approval would overwrite the approved quota."
   },
+  "discordChannel": {
+    "setupTitle": "Discord setup",
+    "applicationId": "Application ID",
+    "applicationIdHint": "Required. Developer Portal → General Information → Application ID.",
+    "publicKey": "Public key",
+    "publicKeyHint": "Required. Developer Portal → General Information → Public Key (64 hex characters). It is public; {{productName}} verifies every request with it.",
+    "connection": "Connection",
+    "connectionHint": "Required. A SERVICE static connection sending 'Authorization: Bot ${vault:…}' with the bot token, allowed to reach https://discord.com. On save, {{productName}} asks Discord which application the token belongs to.",
+    "allowedGuildIds": "Allowed server IDs",
+    "allowedGuildIdsHint": "Required, comma-separated. Commands from any other server are refused.",
+    "channelId": "Text channel ID",
+    "channelIdHint": "Required. The text channel this integration answers in; it answers in threads it starts there.",
+    "commandName": "Slash command",
+    "commandNameHint": "Optional, lower-case, 1–32 characters. Default: eddi.",
+    "hitlApproverUserIds": "Approver user IDs",
+    "hitlApproverUserIdsHint": "Optional, comma-separated Discord user IDs. Only these Discord users can approve or reject a paused turn from the approval card; leave empty for cards without buttons.",
+    "hitlApproverUserIdsInvalid": "Every entry must be a Discord user ID: 17–20 digits, separated by commas.",
+    "interactionsUrl": "Interactions Endpoint URL",
+    "interactionsUrlHint": "Paste it into the Developer Portal → General Information → Interactions Endpoint URL. One URL per application; Discord checks it with a signed PING. If {{productName}} runs under a path prefix (quarkus.http.root-path, e.g. /eddi) without a proxy that strips it, add the prefix right after the host.",
+    "eventsUrl": "Webhook Events URL (optional)",
+    "eventsUrlHint": "Developer Portal → Webhooks. Subscribe to Application Authorized to be warned when the bot is added to a server outside the allowed list. Required when automatic erasure is on (eddi.discord.erase-on-deauthorize): then also subscribe to Application Deauthorized. If {{productName}} runs under a path prefix (quarkus.http.root-path, e.g. /eddi) without a proxy that strips it, add the prefix right after the host.",
+    "install": "Install the bot",
+    "installLink": "Open the install link",
+    "installHint": "Installs the app in a server with the bot and applications.commands scopes and the thread permissions it needs. Turn off User Install in the Developer Portal: user-installed commands are refused.",
+    "registerHint": "Register the slash command in every allowed server after saving, and again when the command name or the server list changes.",
+    "registerStale": "This page shows version {{version}}; registration would use the current version {{current}}. Open the current version to register.",
+    "openCurrent": "Open version {{current}}",
+    "register": "Register slash command",
+    "registered": "Slash command registered",
+    "registerPartial": "Registration failed in {{failed}} of {{total}} servers"
+  },
   "emailLog": {
     "title": "Mail log",
     "description": "Every mail this integration received or sent within the log's retention (30 days unless the deployment changed it), and why a mail was not acted on. The mail log does not store subjects or bodies.",
@@ -6653,5 +6813,61 @@
     "maxPerDomain": "Per sender domain and day at most",
     "reviewers": "Reviewers",
     "reviewersHint": "Besides this integration's editors: role:eddi-approver, role:eddi-editor or role:eddi-admin, or user ids of people who hold one of those roles. Empty: eddi-approver. Run and allow always needs edit access."
+  },
+  "ownerReport": {
+    "title": "Agent health report",
+    "loading": "Loading the report…",
+    "noToken": {
+      "title": "This link is incomplete",
+      "text": "Open the whole link you were sent: it ends in a long code after a # sign."
+    },
+    "notFound": {
+      "title": "This report is not available",
+      "text": "The link has expired or was revoked. Ask the person who sent it for a new one."
+    },
+    "busy": {
+      "title": "The report is busy",
+      "text": "Too many requests right now. Try again in a minute."
+    },
+    "error": {
+      "title": "The report could not be loaded",
+      "text": "Something went wrong on the server. Try again later."
+    },
+    "retry": "Try again",
+    "period": "{{from}} – {{to}}",
+    "dataThrough": "Data through {{date}}",
+    "reasons": "Why this status",
+    "checks": "Checks",
+    "expires": "This link works until {{date}}.",
+    "column": {
+      "measure": "Measure",
+      "value": "Value",
+      "band": "Rating"
+    },
+    "status": {
+      "healthy": "Healthy",
+      "watch": "Watch",
+      "needsAttention": "Needs attention",
+      "notEnoughData": "Not enough data"
+    },
+    "band": {
+      "green": "Good",
+      "amber": "Watch",
+      "red": "Poor",
+      "grey": "Not enough data"
+    },
+    "section": {
+      "reliability": "Reliability",
+      "effectiveness": "Effectiveness",
+      "quality": "Quality",
+      "efficiency": "Efficiency",
+      "adoption": "Adoption",
+      "business": "Business"
+    },
+    "check": {
+      "pass": "Passed",
+      "fail": "Failed",
+      "unknown": "Not run yet"
+    }
   }
 }

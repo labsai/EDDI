@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.channels;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelKeyProof;
 import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.connections.ConnectionException;
@@ -12,6 +13,7 @@ import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.ResolvedCredential;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -20,10 +22,19 @@ import jakarta.ws.rs.ForbiddenException;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -70,9 +81,48 @@ public class ChannelConnectionCredentials {
     private final IConnectionStore connectionStore;
     private final ResourceAccessGuard accessGuard;
 
-    @Inject
+    /**
+     * The live ownership proofs ({@link ChannelApplicationProof}); {@code null}
+     * outside CDI.
+     */
+    private final Instance<ChannelApplicationProof> applicationProofs;
+
+    /** How long a passed application proof is trusted at intake. */
+    static final long PROVEN_TTL_MILLIS = 60L * 60 * 1000;
+    /**
+     * How long a failed one is remembered, so a refused binding is not re-proven
+     * per request.
+     */
+    static final long UNPROVEN_TTL_MILLIS = 30L * 1000;
+    /**
+     * How long a proof made in the background (a binding with no stored proof) is
+     * trusted.
+     */
+    static final long BACKGROUND_PROVEN_TTL_MILLIS = 24L * 60 * 60 * 1000;
+    static final int MAX_BACKGROUND_PROOFS = 8;
+    private static final int PROOF_CACHE_MAX = 1000;
+
+    private final Set<String> inFlightProofs = ConcurrentHashMap.newKeySet();
+
+    private record ProofOutcome(boolean proven, long expiresAtMillis) {
+    }
+
+    /**
+     * Outcome of the application proof per binding (connection, application, key,
+     * channel and servers): filled by a passed save and by
+     * {@link #applicationProven}.
+     */
+    private final Map<String, ProofOutcome> proofOutcomes = new ConcurrentHashMap<>();
+
     public ChannelConnectionCredentials(Instance<ConnectionResolver> connectionResolver, ChannelTypeRegistry channelTypes,
             IConnectionStore connectionStore, ResourceAccessGuard accessGuard) {
+        this(connectionResolver, channelTypes, connectionStore, accessGuard, null);
+    }
+
+    @Inject
+    public ChannelConnectionCredentials(Instance<ConnectionResolver> connectionResolver, ChannelTypeRegistry channelTypes,
+            IConnectionStore connectionStore, ResourceAccessGuard accessGuard, Instance<ChannelApplicationProof> applicationProofs) {
+        this.applicationProofs = applicationProofs;
         this.connectionResolver = connectionResolver;
         this.channelTypes = channelTypes != null ? channelTypes : ChannelTypeRegistry.builtIns();
         this.connectionStore = connectionStore;
@@ -186,7 +236,171 @@ public class ChannelConnectionCredentials {
                 return reject(descriptor, "identity_not_proven", "platformConfig.connection: " + e.getMessage());
             }
         }
-        return List.of();
+        List<String> proofErrors = proveApplication(descriptor, platformConfig, resolver, reference);
+        if (proofErrors.isEmpty()) {
+            rememberProof(descriptor, platformConfig, true, PROVEN_TTL_MILLIS);
+        }
+        return proofErrors;
+    }
+
+    /**
+     * Whether the binding's application proof holds, for an inbound adapter about
+     * to trust the binding's public key. <b>Never calls the remote API on the
+     * caller's thread</b>: the request it serves has seconds to answer.
+     * <ol>
+     * <li>A proof this process made (a passed save, or an earlier background proof)
+     * is trusted for {@link #PROVEN_TTL_MILLIS}.</li>
+     * <li>The proof a save stored on the integration ({@link ChannelKeyProof}) is
+     * trusted for as long as it digests the binding's current configuration, so a
+     * saved binding is accepted after a restart without any call.</li>
+     * <li>Otherwise (a restore, a migration, a direct store write) the answer is
+     * {@code false} now and a background proof is started: deduplicated per
+     * binding, at most {@link #MAX_BACKGROUND_PROOFS} at once, and a failure is
+     * remembered for {@link #UNPROVEN_TTL_MILLIS}. When it passes, the next call
+     * answers {@code true}.</li>
+     * </ol>
+     * Fails closed. A type with no registered proof answers {@code true}.
+     */
+    public boolean applicationProven(ChannelTypeDescriptor descriptor, ChannelIntegrationConfiguration integration) {
+        if (descriptor == null || integration == null) {
+            return false;
+        }
+        Map<String, String> platformConfig = integration.getPlatformConfig();
+        if (!hasProof(descriptor)) {
+            return true;
+        }
+        String cacheKey = proofKey(descriptor, platformConfig);
+        ProofOutcome cached = proofOutcomes.get(cacheKey);
+        long now = System.currentTimeMillis();
+        if (cached != null && cached.expiresAtMillis() > now) {
+            return cached.proven();
+        }
+        ChannelKeyProof stored = integration.getKeyProof();
+        if (stored != null && stored.getBinding() != null && stored.getBinding().equals(bindingDigest(cacheKey))) {
+            return true;
+        }
+        startBackgroundProof(descriptor, integration, cacheKey);
+        return false;
+    }
+
+    /**
+     * The record to store on an integration whose save just passed its application
+     * proof, or empty when this save proved nothing (the type has no proof).
+     */
+    public Optional<ChannelKeyProof> proofOfSave(ChannelTypeDescriptor descriptor, Map<String, String> platformConfig) {
+        ProofOutcome outcome = proofOutcomes.get(proofKey(descriptor, platformConfig));
+        if (outcome == null || !outcome.proven() || outcome.expiresAtMillis() <= System.currentTimeMillis()) {
+            return Optional.empty();
+        }
+        return Optional.of(new ChannelKeyProof(bindingDigest(proofKey(descriptor, platformConfig)), Instant.now()));
+    }
+
+    private void startBackgroundProof(ChannelTypeDescriptor descriptor, ChannelIntegrationConfiguration integration, String cacheKey) {
+        Map<String, String> platformConfig = integration.getPlatformConfig();
+        String reference = connectionReference(platformConfig);
+        if (reference == null || connectionResolver == null || !connectionResolver.isResolvable()) {
+            rememberProof(descriptor, platformConfig, false, UNPROVEN_TTL_MILLIS);
+            return;
+        }
+        if (inFlightProofs.size() >= MAX_BACKGROUND_PROOFS || !inFlightProofs.add(cacheKey)) {
+            return;
+        }
+        String name = integration.getName();
+        try {
+            Thread.startVirtualThread(OrgPropagation.wrap(() -> {
+                boolean proven = false;
+                try {
+                    proven = proveApplication(descriptor, platformConfig, connectionResolver.get(), reference).isEmpty();
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("The %s application proof for '%s' could not run: %s", descriptor.id(), sanitize(name), e.getMessage());
+                } finally {
+                    rememberProof(descriptor, platformConfig, proven, proven ? BACKGROUND_PROVEN_TTL_MILLIS : UNPROVEN_TTL_MILLIS);
+                    inFlightProofs.remove(cacheKey);
+                }
+            }));
+        } catch (RuntimeException e) {
+            inFlightProofs.remove(cacheKey);
+            throw e;
+        }
+    }
+
+    private boolean hasProof(ChannelTypeDescriptor descriptor) {
+        if (applicationProofs == null) {
+            return false;
+        }
+        for (ChannelApplicationProof proof : applicationProofs) {
+            if (descriptor.id().equals(proof.channelType())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void rememberProof(ChannelTypeDescriptor descriptor, Map<String, String> platformConfig, boolean proven, long ttlMillis) {
+        if (proofOutcomes.size() >= PROOF_CACHE_MAX) {
+            proofOutcomes.clear();
+        }
+        proofOutcomes.put(proofKey(descriptor, platformConfig), new ProofOutcome(proven, System.currentTimeMillis() + ttlMillis));
+    }
+
+    private static String proofKey(ChannelTypeDescriptor descriptor, Map<String, String> platformConfig) {
+        return descriptor.id() + "|" + new TreeMap<>(platformConfig == null ? Map.of() : platformConfig);
+    }
+
+    private static String bindingDigest(String proofKey) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proofKey.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * The errors of every {@link ChannelApplicationProof} registered for the type,
+     * each given the connection's credential per target. A proof that throws is a
+     * refusal, not a pass.
+     */
+    private List<String> proveApplication(ChannelTypeDescriptor descriptor, Map<String, String> platformConfig, ConnectionResolver resolver,
+                                          String reference) {
+        if (applicationProofs == null) {
+            return List.of();
+        }
+        List<String> errors = new ArrayList<>();
+        for (ChannelApplicationProof proof : applicationProofs) {
+            if (!descriptor.id().equals(proof.channelType())) {
+                continue;
+            }
+            try {
+                errors.addAll(proof.prove(platformConfig,
+                        target -> resolver.resolveService(reference, target, descriptor.acceptedConnectionAuthTypes())));
+            } catch (ConnectionException e) {
+                errors.add("platformConfig.connection: " + e.getMessage());
+            } catch (RuntimeException e) {
+                LOGGER.warnf("The %s application proof failed: %s", descriptor.id(), e.getMessage());
+                errors.add("The " + descriptor.id() + " application could not be verified right now. Please retry.");
+            }
+        }
+        if (!errors.isEmpty()) {
+            channelTypes.recordRejected(descriptor.id(), "application_not_proven");
+        }
+        return errors;
+    }
+
+    /**
+     * The USE check alone, for a type that names a connection in
+     * {@code platformConfig.connection} without being connection-backed: email,
+     * whose IMAP/SMTP login is that connection's. Naming a connection is using it,
+     * so a save may only name one the caller may use (o30-1). Empty when the caller
+     * may, or when nothing parseable is named (the type's own validation reports
+     * that); otherwise the uniform refusal.
+     */
+    public List<String> requireUsableConnection(Map<String, String> platformConfig) {
+        Optional<ConnectionReference> parsed = connectionOf(platformConfig);
+        if (parsed.isEmpty()) {
+            return List.of();
+        }
+        UseCheck usable = requireMayUse(parsed.get());
+        return usable.refusal() == null ? List.of() : List.of(usable.refusal());
     }
 
     /**

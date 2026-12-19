@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.MemorySearchTerms;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
@@ -67,6 +68,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 assessment VARCHAR(20) NOT NULL DEFAULT 'ACCEPTED',
                 superseded_by VARCHAR(64),
                 source_entry_ids JSONB DEFAULT '[]'::jsonb,
+                origin VARCHAR(32),
                 access_count INTEGER DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -83,6 +85,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             ALTER TABLE usermemories ADD COLUMN IF NOT EXISTS assessment VARCHAR(20) NOT NULL DEFAULT 'ACCEPTED';
             ALTER TABLE usermemories ADD COLUMN IF NOT EXISTS superseded_by VARCHAR(64);
             ALTER TABLE usermemories ADD COLUMN IF NOT EXISTS source_entry_ids JSONB DEFAULT '[]'::jsonb;
+            ALTER TABLE usermemories ADD COLUMN IF NOT EXISTS origin VARCHAR(32);
             """;
 
     /**
@@ -140,6 +143,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 OR (visibility = 'global')
             """;
 
+    /** Appended to a recall's visibility query: memory cards are loaded apart. */
+    static final String NOT_A_DOCUMENT_CARD = " AND category <> '" + UserMemoryWriteRules.DOCUMENT_CATEGORY + "'";
+
     private static final String ORDER_BY_ACCESS_COUNT = " ORDER BY access_count DESC";
     private static final String ORDER_BY_RECENCY = " ORDER BY updated_at DESC";
 
@@ -155,15 +161,15 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
      */
     private static final String UPSERT_GLOBAL_IF_OWNED = """
             INSERT INTO usermemories (user_id, key, value, category, visibility, source_agent_id,
-                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id)
-            VALUES (?, ?, ?::jsonb, ?, 'global', ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?)
+                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin)
+            VALUES (?, ?, ?::jsonb, ?, 'global', ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?)
             ON CONFLICT (user_id, key) WHERE visibility = 'global'
             DO UPDATE SET value = EXCLUDED.value, category = EXCLUDED.category,
                 group_ids = EXCLUDED.group_ids,
                 source_conversation_id = EXCLUDED.source_conversation_id,
                 conflicted = EXCLUDED.conflicted, assessment = EXCLUDED.assessment,
                 superseded_by = EXCLUDED.superseded_by, source_entry_ids = EXCLUDED.source_entry_ids,
-                last_writer_agent_id = EXCLUDED.last_writer_agent_id,
+                last_writer_agent_id = EXCLUDED.last_writer_agent_id, origin = EXCLUDED.origin,
                 updated_at = CURRENT_TIMESTAMP
             WHERE usermemories.source_agent_id = EXCLUDED.source_agent_id
             RETURNING id
@@ -230,6 +236,11 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
 
     @Override
     public void mergeProperties(String userId, Properties properties) throws IResourceStore.ResourceStoreException {
+        mergeProperties(userId, properties, null);
+    }
+
+    @Override
+    public void mergeProperties(String userId, Properties properties, String origin) throws IResourceStore.ResourceStoreException {
         if (properties == null || properties.isEmpty())
             return;
         // Refused before the batch is built, so a rejected call writes nothing.
@@ -238,11 +249,12 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
 
         // Upsert each key-value pair as a global entry
         String sql = """
-                INSERT INTO usermemories (user_id, key, value, category, visibility, last_writer_agent_id)
-                VALUES (?, ?, ?::jsonb, 'property', 'global', '')
+                INSERT INTO usermemories (user_id, key, value, category, visibility, last_writer_agent_id, origin)
+                VALUES (?, ?, ?::jsonb, 'property', 'global', '', ?)
                 ON CONFLICT (user_id, key) WHERE visibility = 'global'
                 DO UPDATE SET value = EXCLUDED.value, assessment = 'ACCEPTED', superseded_by = NULL,
-                    source_entry_ids = '[]'::jsonb, conflicted = FALSE, last_writer_agent_id = '', updated_at = CURRENT_TIMESTAMP
+                    source_entry_ids = '[]'::jsonb, conflicted = FALSE, last_writer_agent_id = '', origin = EXCLUDED.origin,
+                    updated_at = CURRENT_TIMESTAMP
                 """;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             for (Map.Entry<String, Object> entry : properties.entrySet()) {
@@ -252,6 +264,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 ps.setString(1, userId);
                 ps.setString(2, key);
                 ps.setString(3, PostgresText.json(MAPPER.writeValueAsString(entry.getValue())));
+                ps.setString(4, origin == null || origin.isBlank() ? null : origin);
                 ps.addBatch();
             }
             ps.executeBatch();
@@ -264,8 +277,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     public void deleteProperties(String userId) throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // GDPR bookkeeping keys are kept: only the admin unrestrict path and the
-        // erasure cascade may remove them.
-        String sql = "DELETE FROM usermemories WHERE user_id = ? AND visibility = 'global' AND " + NOT_RESERVED_KEY;
+        // erasure cascade may remove them. So are a document library's memory cards,
+        // which go with their documents.
+        String sql = "DELETE FROM usermemories WHERE user_id = ? AND visibility = 'global' AND " + NOT_RESERVED_KEY + NOT_A_DOCUMENT_CARD;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, userId);
             ps.executeUpdate();
@@ -292,8 +306,8 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
 
     private static final String INSERT_IF_ABSENT_GLOBAL = """
             INSERT INTO usermemories (user_id, key, value, category, visibility, source_agent_id,
-                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id)
-            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?)
+                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin)
+            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?)
             ON CONFLICT (user_id, key) WHERE visibility = 'global'
             DO NOTHING
             RETURNING id
@@ -301,8 +315,8 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
 
     private static final String INSERT_IF_ABSENT_SCOPED = """
             INSERT INTO usermemories (user_id, key, value, category, visibility, source_agent_id,
-                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id)
-            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?)
+                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin)
+            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?)
             ON CONFLICT (user_id, key, source_agent_id) WHERE visibility != 'global'
             DO NOTHING
             RETURNING id
@@ -333,6 +347,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             ps.setString(11, entry.supersededBy());
             ps.setString(12, PostgresText.json(MAPPER.writeValueAsString(entry.sourceEntryIds())));
             ps.setString(13, writerOf(entry));
+            ps.setString(14, entry.origin());
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getString("id") : null;
             }
@@ -361,6 +376,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             // The writer the entry names, as MongoUserMemoryStore records it: not always
             // the owner.
             ps.setString(12, writerOf(entry));
+            ps.setString(13, entry.origin());
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
             }
@@ -409,8 +425,8 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             // source_agent_id is part of the identity and updating it is correct.
             upsertSql = """
                     INSERT INTO usermemories (user_id, key, value, category, visibility, source_agent_id,
-                        group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id)
-                    VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?)
+                        group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin)
+                    VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?)
                     ON CONFLICT (user_id, key) WHERE visibility = 'global'
                     DO UPDATE SET value = EXCLUDED.value, category = EXCLUDED.category,
                         group_ids = EXCLUDED.group_ids,
@@ -418,14 +434,16 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                         conflicted = EXCLUDED.conflicted, assessment = EXCLUDED.assessment,
                         superseded_by = EXCLUDED.superseded_by, source_entry_ids = EXCLUDED.source_entry_ids,
                         last_writer_agent_id = EXCLUDED.last_writer_agent_id,
+                        origin = CASE WHEN EXCLUDED.category = 'document'
+                            THEN COALESCE(EXCLUDED.origin, usermemories.origin) ELSE EXCLUDED.origin END,
                         updated_at = CURRENT_TIMESTAMP
                     RETURNING id
                     """;
         } else {
             upsertSql = """
                     INSERT INTO usermemories (user_id, key, value, category, visibility, source_agent_id,
-                        group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id)
-                    VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?)
+                        group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin)
+                    VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?)
                     ON CONFLICT (user_id, key, source_agent_id) WHERE visibility != 'global'
                     DO UPDATE SET value = EXCLUDED.value, category = EXCLUDED.category,
                         visibility = EXCLUDED.visibility, group_ids = EXCLUDED.group_ids,
@@ -433,6 +451,8 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                         conflicted = EXCLUDED.conflicted, assessment = EXCLUDED.assessment,
                         superseded_by = EXCLUDED.superseded_by, source_entry_ids = EXCLUDED.source_entry_ids,
                         last_writer_agent_id = EXCLUDED.last_writer_agent_id,
+                        origin = CASE WHEN EXCLUDED.category = 'document'
+                            THEN COALESCE(EXCLUDED.origin, usermemories.origin) ELSE EXCLUDED.origin END,
                         updated_at = CURRENT_TIMESTAMP
                     RETURNING id
                     """;
@@ -452,6 +472,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             ps.setString(11, entry.supersededBy());
             ps.setString(12, PostgresText.json(MAPPER.writeValueAsString(entry.sourceEntryIds())));
             ps.setString(13, writerOf(entry));
+            ps.setString(14, entry.origin());
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return rs.getString("id");
@@ -500,7 +521,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
         ensureSchema();
         String sql = "UPDATE usermemories SET value = ?::jsonb, category = ?, visibility = ?, group_ids = ?::jsonb,"
                 + " source_conversation_id = ?, conflicted = ?, assessment = ?, superseded_by = ?, source_entry_ids = ?::jsonb,"
-                + " last_writer_agent_id = ?, updated_at = CURRENT_TIMESTAMP"
+                + " last_writer_agent_id = ?, origin = ?, updated_at = CURRENT_TIMESTAMP"
                 + " WHERE id = ? AND updated_at IS NOT DISTINCT FROM ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, PostgresText.json(MAPPER.writeValueAsString(entry.value())));
@@ -513,8 +534,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             ps.setString(8, entry.supersededBy());
             ps.setString(9, PostgresText.json(MAPPER.writeValueAsString(entry.sourceEntryIds())));
             ps.setString(10, writerOf(entry));
-            ps.setString(11, entryId);
-            ps.setTimestamp(12, expectedUpdatedAt != null ? Timestamp.from(expectedUpdatedAt) : null);
+            ps.setString(11, entry.origin());
+            ps.setString(12, entryId);
+            ps.setTimestamp(13, expectedUpdatedAt != null ? Timestamp.from(expectedUpdatedAt) : null);
             return ps.executeUpdate() == 1;
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to conditionally replace memory entry", e);
@@ -569,21 +591,49 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     @Override
     public List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, false);
+    }
+
+    @Override
+    public List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
+                                                   boolean includeTainted)
+            throws IResourceStore.ResourceStoreException {
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, includeTainted);
     }
 
     @Override
     public List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
                                                                      int maxEntries)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, false);
+    }
+
+    @Override
+    public List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
+                                                                     int maxEntries, boolean includeTainted)
+            throws IResourceStore.ResourceStoreException {
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, includeTainted);
+    }
+
+    /**
+     * {@code visibilityQuery} restricted to untainted rows unless
+     * {@code includeTainted} — in the query, so the {@code LIMIT} counts only rows
+     * the reader is shown. A row stored before the column existed is NULL there,
+     * untainted. Binds nothing.
+     */
+    static String withOriginClause(String visibilityQuery, boolean includeTainted) {
+        return includeTainted ? visibilityQuery : visibilityQuery + " AND origin IS NULL";
     }
 
     private List<UserMemoryEntry> visibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
-                                                 boolean verifyingReader)
+                                                 boolean verifyingReader, boolean includeTainted)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
-        String visibilityQuery = buildVisibilityQuery(groupIds, verifyingReader);
+        // A document library's memory cards are not recalled as memories: they would
+        // take places in the recall window, and Conversation loads them on their own,
+        // capped, through getEntriesByCategory (WP-5a.3). Same rule as the MongoDB
+        // store. The origin clause still applies on top.
+        String visibilityQuery = withOriginClause(buildVisibilityQuery(groupIds, verifyingReader) + NOT_A_DOCUMENT_CARD, includeTainted);
 
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             if (!RECALL_ORDER_MOST_ACCESSED.equals(recallOrder)) {
@@ -1007,7 +1057,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 owner, groupIds, rs.getString("source_conversation_id"), rs.getBoolean("conflicted"), rs.getInt("access_count"),
                 createdTs != null ? createdTs.toInstant() : null, updatedTs != null ? updatedTs.toInstant() : null,
                 UserMemoryEntry.Assessment.parse(rs.getString("assessment")), rs.getString("superseded_by"), sourceEntryIds,
-                lastWriterOf(rs.getString("last_writer_agent_id"), owner));
+                lastWriterOf(rs.getString("last_writer_agent_id"), owner), rs.getString("origin"));
     }
 
     /**

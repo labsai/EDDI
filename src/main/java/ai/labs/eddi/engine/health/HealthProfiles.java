@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -66,6 +67,11 @@ public class HealthProfiles {
     private final HealthSettings settings;
     private final Clock clock;
     private final Cache<String, Optional<HealthProfile>> cache;
+    /**
+     * Moves on every save, delete or invalidation on this node, so a cache of what
+     * was computed from the profiles (the portfolio) can tell it is stale.
+     */
+    private final AtomicLong generation = new AtomicLong();
 
     @Inject
     public HealthProfiles(IHealthProfileStore store, HealthChangeMarkers markers, Instance<HealthDirtyDays> dirtyDays, HealthSettings settings) {
@@ -158,6 +164,7 @@ public class HealthProfiles {
         // changed Apdex T could look unchanged and its recount would never be queued.
         HealthProfile before = store.write(toStore).orElse(null);
         cache.invalidate(agentId);
+        generation.incrementAndGet();
         changed(agentId, before, toStore);
         return view(agentId, autoPreset);
     }
@@ -166,6 +173,7 @@ public class HealthProfiles {
     public boolean delete(String agentId) {
         Optional<HealthProfile> deleted = store.delete(agentId);
         cache.invalidate(agentId);
+        generation.incrementAndGet();
         deleted.ifPresent(before -> changed(agentId, before, null));
         return deleted.isPresent();
     }
@@ -224,9 +232,20 @@ public class HealthProfiles {
     /** Clears the cached profile of an agent — for tests and erasure. */
     public void invalidate(String agentId) {
         cache.invalidate(agentId);
+        generation.incrementAndGet();
     }
 
     public void invalidateAll() {
         cache.invalidateAll();
+        generation.incrementAndGet();
+    }
+
+    /**
+     * How many times a profile changed on this node (save, delete, invalidation) —
+     * part of the portfolio cache's key, so a profile saved here shows in the next
+     * portfolio page at once. Another node sees it within the caches' TTL.
+     */
+    long generation() {
+        return generation.get();
     }
 }

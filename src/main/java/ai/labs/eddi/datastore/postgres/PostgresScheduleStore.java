@@ -6,7 +6,9 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.alerts.AlertSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.ScheduleOwnerScope;
@@ -274,11 +276,23 @@ public class PostgresScheduleStore implements IScheduleStore {
      * from, so the honest response is to make the residue visible and let an
      * operator decide (attribute them, or delete them wholesale).
      */
+    /**
+     * Schedules without an owner, less the deployment's own maintenance schedules
+     * ({@code alerts-maintenance}, {@code hitl-autonomy-maintenance}): they belong
+     * to no user by design, so counting them warned on every restart of every
+     * deployment about rows nobody has to attribute. Recognised by the metadata
+     * marker that only the server can set (a client schedule claiming it is
+     * refused).
+     */
+    static final String UNATTRIBUTABLE_SCHEDULES_QUERY = "SELECT COUNT(*) FROM eddi_schedules WHERE user_id IS NULL"
+            + " AND (metadata IS NULL OR (metadata->>'" + AlertSchedules.METADATA_TYPE_KEY + "' IS NULL AND metadata->>'"
+            + HitlAutonomySchedules.METADATA_TYPE_KEY + "' IS NULL))";
+
     private static void warnAboutUnattributableSchedules(Statement stmt) {
         // Purely diagnostic: schema initialisation must never fail because a count
         // could not be taken. (A real driver never returns a null ResultSet from
         // executeQuery, but this runs on the startup path, so it stays defensive.)
-        try (var rs = stmt.executeQuery("SELECT COUNT(*) FROM eddi_schedules WHERE user_id IS NULL")) {
+        try (var rs = stmt.executeQuery(UNATTRIBUTABLE_SCHEDULES_QUERY)) {
             if (rs != null && rs.next()) {
                 long legacy = rs.getLong(1);
                 if (legacy > 0) {
@@ -641,7 +655,7 @@ public class PostgresScheduleStore implements IScheduleStore {
     @Override
     public void setScheduleEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
-        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null, null)) {
+        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null, null, false)) {
             throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
         }
     }
@@ -649,7 +663,7 @@ public class PostgresScheduleStore implements IScheduleStore {
     @Override
     public boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException {
-        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming), turnOrigin);
+        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming), turnOrigin, true);
     }
 
     /**
@@ -665,17 +679,39 @@ public class PostgresScheduleStore implements IScheduleStore {
                         + " || jsonb_build_object('turnOrigin', ?::text)";
     }
 
+    /**
+     * @param releaseClaim
+     *            {@code true} for the operator's {@code /enable}: a CLAIMED row is
+     *            reset like any other (see
+     *            {@link IScheduleStore#enableIfTimingUnchanged}); {@code false} for
+     *            the deploy hook, which leaves a running fire's claim alone
+     */
     private boolean writeEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason, ScheduleTiming expectedTiming,
-                                 String turnOrigin)
+                                 String turnOrigin, boolean releaseClaim)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // Re-enabling always clears the failure state. Doing it only when a nextFire
         // was supplied left a one-shot schedule enabled but stuck in FAILED/
         // DEAD_LETTERED with a non-zero failCount, so it could never be claimed again.
+        //
+        // On the deploy hook's enable (releaseClaim false), a row a fire holds right
+        // now (CLAIMED) keeps its fire state: putting it back to PENDING makes it
+        // claimable while the fire is still running, and the second fire's new fire_id
+        // then shuts the first one out of its own markCompleted. The running fire
+        // settles the row when it ends; a claim whose holder died is taken over by the
+        // poller once its lease is up. The occurrence ids are part of that fire state:
+        // the running fire's retries still need them. Every SET expression reads the
+        // row as it was before the statement. The operator's /enable (releaseClaim
+        // true) releases a claim, so it resets every row.
+        String resetFireState = resetUnlessKept("fire_status", "?", releaseClaim) + ", " + resetUnlessKept("fail_count", "0", releaseClaim)
+                + ", " + resetUnlessKept("next_retry_at", "NULL", releaseClaim) + ", "
+                + resetUnlessKept("occurrence_run_id", "NULL", releaseClaim) + ", "
+                + resetUnlessKept("occurrence_conversation_id", "NULL", releaseClaim);
         String sql = enabled
                 ? (nextFire != null
-                        ? "UPDATE eddi_schedules SET enabled=?, next_fire=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?"
-                        : "UPDATE eddi_schedules SET enabled=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?")
+                        ? "UPDATE eddi_schedules SET enabled=?, " + resetUnlessKept("next_fire", "?", releaseClaim) + ", " + resetFireState
+                                + ", disabled_reason=NULL, updated_at=? WHERE id=?"
+                        : "UPDATE eddi_schedules SET enabled=?, " + resetFireState + ", disabled_reason=NULL, updated_at=? WHERE id=?")
                 : "UPDATE eddi_schedules SET enabled=?, disabled_reason=?, updated_at=? WHERE id=?";
         if (turnOrigin != null) {
             sql = sql.replace(" WHERE id=?", originClause(turnOrigin) + " WHERE id=?");
@@ -705,6 +741,16 @@ public class PostgresScheduleStore implements IScheduleStore {
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to set enabled for " + scheduleId, e);
         }
+    }
+
+    /**
+     * {@code column=value}, or, when a claim is kept, the same assignment for every
+     * row but a CLAIMED one, which keeps its stored value.
+     */
+    private static String resetUnlessKept(String column, String value, boolean releaseClaim) {
+        return releaseClaim
+                ? column + "=" + value
+                : column + "=CASE WHEN fire_status='" + FireStatus.CLAIMED.name() + "' THEN " + column + " ELSE " + value + " END";
     }
 
     @Override
@@ -1080,7 +1126,15 @@ public class PostgresScheduleStore implements IScheduleStore {
 
     @Override
     public List<ScheduleConfiguration> readSchedulesByAgentId(String agentId) throws IResourceStore.ResourceStoreException {
-        return readSchedulesByAgentId(agentId, 500, 0, false);
+        // Every row, not a page: see the interface.
+        ensureSchema();
+        String sql = "SELECT * FROM eddi_schedules WHERE agent_id = ? ORDER BY created_at DESC NULLS LAST, id DESC";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, agentId);
+            return readScheduleList(ps);
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to read schedules for agent " + agentId, e);
+        }
     }
 
     @Override

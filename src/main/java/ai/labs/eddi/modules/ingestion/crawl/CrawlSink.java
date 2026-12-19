@@ -26,6 +26,16 @@ public interface CrawlSink {
         return ConditionalHeaders.none();
     }
 
+    /**
+     * Whether an earlier run stored this document. The crawler asks when a page
+     * whose links it would follow cannot be read: if the page is known, pages
+     * reachable only through it may be known too, and a crawl that could not look
+     * for them must not report them missing.
+     */
+    default boolean isKnown(String documentId) {
+        return false;
+    }
+
     /** A page was fetched and parsed. */
     void onPage(CrawledPage page);
 

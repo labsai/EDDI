@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { AuthContext, GUEST_CONTEXT, type AuthContextValue } from "@eddi/app-kit/components/auth/auth-context";
 import { CommandPalette } from "@/components/shared/command-palette";
@@ -52,5 +54,42 @@ describe("CommandPalette recents are role-aware", () => {
     renderPalette(as(["eddi-admin"]));
     const recent = screen.getAllByRole("option").map((o) => o.getAttribute("data-value") ?? o.textContent ?? "");
     expect(recent.some((v) => v.includes("recent") && v.includes("/manage/audit"))).toBe(true);
+  });
+});
+
+describe("CommandPalette quick actions are role-aware", () => {
+  beforeEach(() => {
+    useCommandPalette.setState({ isOpen: true, recentPages: [] });
+  });
+
+  it("does not offer Create Agent or Open Chat to a viewer, which cannot open either", () => {
+    renderPalette(as(["eddi-viewer", "eddi-user"]));
+    expect(screen.queryByText("Create New Agent")).not.toBeInTheDocument();
+    expect(screen.queryByText("Open Chat")).not.toBeInTheDocument();
+    expect(screen.queryByText("Quick Actions")).not.toBeInTheDocument();
+  });
+
+  it("offers both to an editor", () => {
+    renderPalette(as(["eddi-editor"]));
+    expect(screen.getByText("Create New Agent")).toBeInTheDocument();
+    expect(screen.getByText("Open Chat")).toBeInTheDocument();
+  });
+
+  it("asks the agent store for descriptors only for a role that can open the Agents page", async () => {
+    const requests: string[] = [];
+    server.use(
+      http.get("*/agentstore/agents/descriptors", ({ request }) => {
+        requests.push(request.url);
+        return HttpResponse.json([]);
+      }),
+    );
+    const viewer = renderPalette(as(["eddi-viewer", "eddi-user"]));
+    // Give a query that should not run the time it would need to go out.
+    await new Promise((r) => setTimeout(r, 400));
+    expect(requests).toEqual([]);
+    viewer.unmount();
+
+    renderPalette(as(["eddi-editor"]));
+    await waitFor(() => expect(requests.length).toBeGreaterThan(0));
   });
 });
