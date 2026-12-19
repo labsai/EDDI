@@ -542,6 +542,12 @@ public class McpGroupTools {
             return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return errorJson("Access denied: you cannot start a conversation as another user");
+        } catch (IGroupConversationService.DiscussionRefusedException e) {
+            // REST's 409: the engine's own refusal text, with the discussion it stored as
+            // FAILED.
+            LOGGER.infof("discuss_with_group refused for group %s: %s", LogSanitizer.sanitize(groupId), LogSanitizer.sanitize(e.getMessage()));
+            return errorJson(e.callerMessage(), "CONFLICT",
+                    e.getGroupConversationId() == null ? null : Map.of("groupConversationId", e.getGroupConversationId()));
         } catch (IGroupConversationService.GroupAttachmentRejectedException e) {
             // The texts REST answers with: the scope, never the store's message.
             LOGGER.infof("discuss_with_group rejected (attachment %s quota) for group %s", e.getScope(), LogSanitizer.sanitize(groupId));
