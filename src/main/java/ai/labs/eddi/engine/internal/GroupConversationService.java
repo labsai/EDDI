@@ -2134,7 +2134,9 @@ public class GroupConversationService implements IGroupConversationService, User
             if (endedElsewhere != null) {
                 return endedElsewhere;
             }
-            if (e instanceof DiscussionRefusedException refused) {
+            // Only this discussion's own refusal: a nested child's propagates through the
+            // member turn, and must not name the child to this discussion's caller.
+            if (e instanceof DiscussionRefusedException refused && gc.getId() != null && gc.getId().equals(refused.getGroupConversationId())) {
                 // A deterministic refusal (the document split's cost estimate), not a crash:
                 // no stack trace, and its text — written for the caller, with both amounts
                 // — is what the stream says and what REST and MCP answer, with the id.
@@ -2158,7 +2160,7 @@ public class GroupConversationService implements IGroupConversationService, User
             // failure (agent unavailable/unreachable/timeout, quota, config) — never a
             // state/concurrency conflict. Re-throw as GroupExecutionException so it maps to
             // 5xx at REST, preserving a more specific subtype (e.g. GroupTimeoutException).
-            if (e instanceof GroupExecutionException) {
+            if (e instanceof GroupExecutionException && !(e instanceof DiscussionRefusedException)) {
                 throw e;
             }
             throw new GroupExecutionException(e.getMessage(), e);

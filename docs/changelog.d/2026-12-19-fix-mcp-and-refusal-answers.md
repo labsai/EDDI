@@ -24,13 +24,16 @@ Fixes from the pre-release live test (rt681), each replayed before and after on 
 - **A documentSplit cost refusal is a 409 with both amounts and the discussion id** (library F4). New
   `IGroupConversationService.DiscussionRefusedException` (a `GroupExecutionException`, so callers that do not
   know it behave as before), thrown by `DocumentSplitSource.refuseOverCeiling`. `GroupConversationService`
-  logs it at INFO, streams its text as `group_error`, and rethrows it; REST answers 409 text with `Location`,
+  logs it at INFO, streams its text as `group_error`, and rethrows it — only for its own refusal: a nested child's refusal reaching a parent is wrapped as before, so the parent never names the child; REST answers 409 text with `Location`,
   MCP `discuss_with_group` `errorCode: CONFLICT` with `details.groupConversationId`. Only the cost refusal is
-  typed: the other "Document split refused" texts name members and stay as they were.
+  typed: the other "Document split refused" texts name members and stay as they were. Scope: the start of a
+  discussion (`POST /groups/{id}/conversations`, its stream, `discuss_with_group`); a refusal on a later leg
+  (continue, approve) still maps as an execution failure. The Slack and Discord group listeners do not post
+  the error text.
   `docs/group-conversations.md`.
 - **A channel integration save reaches the router at once** (channels L2). `ChannelIntegrationStore` fires
   `ChannelIntegrationsChanged` after every create, update, delete and permanent delete — every writer goes
-  through it — and `ChannelTargetRouter` marks its maps stale under the same lock and generation counter as
+  through it, REST via `RestVersionInfo`, MCP via the REST store, the connector migration directly — and `ChannelTargetRouter` marks its maps stale under the same lock and generation counter as
   the vault-secret invalidation. Other cluster replicas still pick a change up within their 60 s refresh;
   `docs/slack-integration.md` says so.
 - **GDPR erasure pseudonymises the erased person on configuration descriptors** (security F5, decided by the
@@ -54,4 +57,6 @@ characters of its cost budget, and the explanation is on `docs/gdpr-compliance.m
 `TaskForceEngineDocumentSplitTest.alreadySpent_counts` (asserts the type), `ChannelTargetRouterRefreshTest`
 (new case), `ChannelIntegrationStoreChangeEventTest`, `ConfigurationOwnershipGdprParticipantTest`, and
 `ConfigurationOwnershipErasureParityTest` against real MongoDB and PostgreSQL containers (current, history,
-team-space and soft-deleted rows; a raw scan finds no row naming the person). Each fails with its fix reverted.
+team-space and soft-deleted rows; a raw scan finds no row naming the person). With every fix disabled at
+once (one mutant per fix, 11 together) each of these tests fails. The streaming branch in
+`GroupConversationService` is covered by the live replay only.
