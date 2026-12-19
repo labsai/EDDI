@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -266,9 +267,13 @@ class GraphClientTest {
             GraphClient single = client(0, Duration.ZERO, 1);
             CountDownLatch inside = new CountDownLatch(1);
             CountDownLatch release = new CountDownLatch(1);
+            AtomicInteger calls = new AtomicInteger();
+            // Only the first request waits; every later one answers at once.
             when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenAnswer(invocation -> {
-                inside.countDown();
-                release.await(5, TimeUnit.SECONDS);
+                if (calls.getAndIncrement() == 0) {
+                    inside.countDown();
+                    release.await(5, TimeUnit.SECONDS);
+                }
                 return ok("{}");
             });
             ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -277,10 +282,11 @@ class GraphClientTest {
                 assertTrue(inside.await(5, TimeUnit.SECONDS));
                 GraphException e = assertThrows(GraphException.class, () -> single.getJson(call(), "/me"));
                 assertEquals(GraphException.Kind.THROTTLED, e.kind());
-                // Another mailbox is not blocked by this one.
+                // Another mailbox is not blocked by this one, while the first still holds its
+                // permit: one global semaphore would refuse it here.
+                single.getJson(GraphCall.service("graph-mail", "OTHER@example.com", "test.op"), "/me");
                 release.countDown();
                 first.get(5, TimeUnit.SECONDS);
-                single.getJson(GraphCall.service("graph-mail", "OTHER@example.com", "test.op"), "/me");
                 // The permit came back.
                 single.getJson(call(), "/me");
             } finally {
@@ -376,6 +382,41 @@ class GraphClientTest {
 
         private OutboundResponse<Object> bytes(int status, byte[] body) {
             return new OutboundResponse<>(status, "", Map.of(), URI.create(CDN), List.of(), body, false);
+        }
+
+        @Test
+        void holdsThePermitUntilTheRedirectedDownloadEnds() throws Exception {
+            GraphClient single = client(0, Duration.ZERO, 1);
+            CountDownLatch downloading = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            AtomicInteger calls = new AtomicInteger();
+            when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenAnswer(invocation -> {
+                int n = calls.getAndIncrement();
+                if (n == 0) {
+                    return redirect(CDN);
+                }
+                if (n == 1) {
+                    downloading.countDown();
+                    release.await(5, TimeUnit.SECONDS);
+                    return bytes(200, new byte[]{1, 2, 3});
+                }
+                return ok("{}");
+            });
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<byte[]> first = executor.submit(() -> single.downloadContent(call(), "/drives/d1/items/i1/content", 1024));
+                assertTrue(downloading.await(5, TimeUnit.SECONDS));
+                // The redirected transfer is still running, so the drive's only permit is
+                // taken.
+                GraphException e = assertThrows(GraphException.class, () -> single.getJson(call(), "/me"));
+                assertEquals(GraphException.Kind.THROTTLED, e.kind());
+                release.countDown();
+                assertEquals(3, first.get(5, TimeUnit.SECONDS).length);
+                single.getJson(call(), "/me");
+            } finally {
+                release.countDown();
+                executor.shutdownNow();
+            }
         }
 
         @Test

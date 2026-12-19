@@ -223,6 +223,21 @@ public class GraphClient {
      *            the body cap, for both answers
      */
     public byte[] downloadContent(GraphCall call, String pathOrLink, long maxBytes) throws GraphException {
+        URI target = target(pathOrLink);
+        // One permit for the whole download, the redirected transfer included: released
+        // after the first request, a second download for the same drive would start
+        // while this one's bytes are still arriving, past the configured bound.
+        Semaphore semaphore = acquirePermit(call);
+        try {
+            return downloadContent(call, target, maxBytes);
+        } finally {
+            if (semaphore != null) {
+                semaphore.release();
+            }
+        }
+    }
+
+    private byte[] downloadContent(GraphCall call, URI target, long maxBytes) throws GraphException {
         GraphCall raw = hasHeader(call, "Accept") ? call : call.withHeader("Accept", "*/*");
         BodyMode<byte[]> mode = BodyMode.bytes(Math.max(1, maxBytes), BodyMode.OnOverflow.FAIL);
         OutboundResponse<byte[]> first;
@@ -230,7 +245,7 @@ public class GraphClient {
             // The download deadline from the first request on: from 2027-04-01 Graph
             // returns the bytes on this request itself instead of redirecting, and
             // already does for an app the tenant opted in early.
-            first = send(raw, "GET", pathOrLink, RequestBody.EMPTY, null, mode, true, downloadTimeout(maxBytes));
+            first = sendWithRetries(raw, "GET", target, RequestBody.EMPTY, null, mode, true, downloadTimeout(maxBytes));
         } catch (GraphException e) {
             if (e.kind() == GraphException.Kind.CURSOR_INVALID) {
                 // A 410 from /content is the file, not a delta token.
@@ -364,9 +379,48 @@ public class GraphClient {
         return link;
     }
 
+    /**
+     * One call under its concurrency-key permit. {@link #downloadContent} holds the
+     * permit itself, across its redirect, and calls {@link #sendWithRetries}.
+     */
     private <T> OutboundResponse<T> send(GraphCall call, String method, String pathOrLink, RequestBody body, String contentType, BodyMode<T> mode)
             throws GraphException {
-        return send(call, method, pathOrLink, body, contentType, mode, false, REQUEST_TIMEOUT);
+        URI target = target(pathOrLink);
+        Semaphore semaphore = acquirePermit(call);
+        try {
+            return sendWithRetries(call, method, target, body, contentType, mode, false, REQUEST_TIMEOUT);
+        } finally {
+            if (semaphore != null) {
+                semaphore.release();
+            }
+        }
+    }
+
+    /**
+     * Takes one of the call's concurrency-key permits, waiting at most
+     * {@code permitWait}.
+     *
+     * @return the semaphore to release, or null for a call without a key
+     */
+    private Semaphore acquirePermit(GraphCall call) throws GraphException {
+        if (call.concurrencyKey() == null) {
+            return null;
+        }
+        Semaphore semaphore = permits.computeIfAbsent(call.concurrencyKey().toLowerCase(Locale.ROOT), k -> new Semaphore(permitsPerKey, true));
+        boolean acquired;
+        try {
+            acquired = semaphore.tryAcquire(permitWait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new GraphException(GraphException.Kind.TRANSPORT, "Interrupted waiting to call Graph.", e);
+        }
+        if (!acquired) {
+            count(call, "throttled");
+            throttled(call);
+            throw new GraphException(GraphException.Kind.THROTTLED, -1, null, null,
+                    "Too many concurrent Graph calls for one mailbox or drive (" + call.operation() + "); try again later.", null);
+        }
+        return semaphore;
     }
 
     /**
@@ -376,37 +430,6 @@ public class GraphClient {
      * @param timeout
      *            the whole-exchange deadline of each attempt
      */
-    private <T> OutboundResponse<T> send(GraphCall call, String method, String pathOrLink, RequestBody body, String contentType, BodyMode<T> mode,
-                                         boolean redirectIsAnswer, Duration timeout)
-            throws GraphException {
-        URI target = target(pathOrLink);
-        Semaphore semaphore = call.concurrencyKey() == null
-                ? null
-                : permits.computeIfAbsent(call.concurrencyKey().toLowerCase(Locale.ROOT), k -> new Semaphore(permitsPerKey, true));
-        if (semaphore != null) {
-            boolean acquired;
-            try {
-                acquired = semaphore.tryAcquire(permitWait.toMillis(), TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new GraphException(GraphException.Kind.TRANSPORT, "Interrupted waiting to call Graph.", e);
-            }
-            if (!acquired) {
-                count(call, "throttled");
-                throttled(call);
-                throw new GraphException(GraphException.Kind.THROTTLED, -1, null, null,
-                        "Too many concurrent Graph calls for one mailbox or drive (" + call.operation() + "); try again later.", null);
-            }
-        }
-        try {
-            return sendWithRetries(call, method, target, body, contentType, mode, redirectIsAnswer, timeout);
-        } finally {
-            if (semaphore != null) {
-                semaphore.release();
-            }
-        }
-    }
-
     private <T> OutboundResponse<T> sendWithRetries(GraphCall call, String method, URI target, RequestBody body, String contentType, BodyMode<T> mode,
                                                     boolean redirectIsAnswer, Duration timeout)
             throws GraphException {

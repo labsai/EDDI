@@ -60,7 +60,7 @@ describe("RAG Google Drive source", () => {
     // A saved source that changes kind loses what it ingested on save, so the
     // switch asks first and nothing changes until it is confirmed.
     expect(screen.queryByTestId("ingestion-source-0-drive-connection")).not.toBeInTheDocument();
-    await user.click(await screen.findByRole("button", { name: "Switch to Google Drive" }));
+    await user.click(await screen.findByTestId("alert-dialog-confirm"));
 
     expect(await screen.findByTestId("ingestion-source-0-drive-connection")).toHaveValue("");
     expect(screen.getByTestId("ingestion-source-0-drive-include-subfolders")).toBeInTheDocument();

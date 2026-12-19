@@ -37,7 +37,7 @@ function renderRagPage(id = "res1") {
 
 async function openTheSource(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(screen.getByTestId("rag-editor")).toBeInTheDocument());
-  await user.click(screen.getByRole("button", { name: /ingestion sources/i }));
+  await user.click(screen.getByTestId("rag-sources-section-toggle"));
   await waitFor(() => expect(screen.getByTestId("ingestion-source-0")).toBeInTheDocument());
   await user.click(screen.getByTestId("ingestion-source-0-toggle"));
 }
@@ -116,7 +116,7 @@ describe("RAG SharePoint source", () => {
 
       await user.click(await screen.findByTestId("ingestion-source-0-reset-cursor"));
       expect(resets).toBe(0);
-      await user.click(await screen.findByRole("button", { name: "Reset" }));
+      await user.click(await screen.findByTestId("alert-dialog-confirm"));
 
       await waitFor(() => expect(resets).toBe(1));
       expect(await screen.findByTestId("ingestion-source-0-reset-cursor-done")).toBeInTheDocument();
@@ -144,10 +144,14 @@ describe("RAG SharePoint source", () => {
       await openTheSource(user);
 
       await user.click(await screen.findByTestId("ingestion-source-0-reset-cursor"));
-      await user.click(await screen.findByRole("button", { name: "Reset" }));
+      await user.click(await screen.findByTestId("alert-dialog-confirm"));
 
+      expect(await screen.findByTestId("ingestion-source-0-reset-cursor-dialog-error")).toBeInTheDocument();
+      expect(screen.getByTestId("alert-dialog-confirm")).toBeInTheDocument();
+      // Only once the dialog is closed does the refusal move to the source's status lines.
+      expect(screen.queryByTestId("ingestion-source-0-reset-cursor-error")).not.toBeInTheDocument();
+      await user.click(screen.getByTestId("alert-dialog-cancel"));
       expect(await screen.findByTestId("ingestion-source-0-reset-cursor-error")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Reset" })).toBeInTheDocument();
     });
   });
 
@@ -161,7 +165,7 @@ describe("RAG SharePoint source", () => {
 
     await user.click(screen.getByTestId("ingestion-source-0-type-sharepoint"));
     expect(screen.queryByTestId("ingestion-source-0-sharepoint-connection")).not.toBeInTheDocument();
-    await user.click(await screen.findByRole("button", { name: "Change type" }));
+    await user.click(await screen.findByTestId("alert-dialog-confirm"));
     await user.type(await screen.findByTestId("ingestion-source-0-sharepoint-connection"), "graph-app");
     await user.click(screen.getByTestId("save-btn"));
 
@@ -181,6 +185,6 @@ describe("RAG SharePoint source", () => {
     await user.click(screen.getByTestId("ingestion-source-0-type-sitemap"));
 
     expect(await screen.findByTestId("ingestion-source-0-sitemap-urls")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Change type" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("alert-dialog-confirm")).not.toBeInTheDocument();
   });
 });

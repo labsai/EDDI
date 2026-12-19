@@ -204,6 +204,10 @@ class Microsoft365FilesSourceConnectorTest {
             WorkItem first = context.accepted.getFirst();
             assertEquals("c1", first.versionToken(), "cTag: content changes only");
             assertEquals("/Policies/intro.txt", first.hints().get(Microsoft365FilesSourceConnector.HINT_PATH));
+            // The citation rides along, so a file renamed without a content change (same
+            // hash, not downloaded) still gets its new name and link.
+            assertEquals(new WorkItem.Citation("intro.txt", "https://contoso.sharepoint.com/HR/intro.txt"), first.citation());
+            assertTrue(connector.reportsCitationAtDiscovery());
             assertEquals(1, context.checkpoints.size());
             assertEquals(NEXT, JSON.readTree(context.checkpoints.getFirst()).path("link").asText());
             assertEquals(DELTA_LINK, JSON.readTree(result.nextCursor()).path("link").asText());

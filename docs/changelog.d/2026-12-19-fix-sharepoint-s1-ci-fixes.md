@@ -25,3 +25,36 @@ The first full CI run of the PR failed in two places, and one code-quality findi
 
 - The prefixes are documented as non-principals rather than renamed: the test exists to make every
   principal-shaped prefix a conscious choice, and these are validators and a lock key.
+
+## SharePoint source: first CodeRabbit round (2026-12-19)
+
+**Repo:** EDDI · **Branch:** `feat/sharepoint-s1` (PR labsai/EDDI#1716)
+
+**What changed**
+
+- `GraphClient.downloadContent` holds the concurrency-key permit for the whole download, including
+  the redirected transfer to the pre-authenticated URL. It used to release the permit after the first
+  request, so with one permit configured a second download for the same drive could start while the
+  first one's bytes were still arriving. Permit acquisition is now one helper (`acquirePermit`), and
+  the single `send` no longer carries an always-false redirect parameter.
+- `Microsoft365FilesSourceConnector` reports each file's citation (name and `webUrl`) at discovery
+  and declares `reportsCitationAtDiscovery()`. A file renamed without a content change keeps its
+  quickXorHash or cTag and is not downloaded, so before this its chunks kept the old title and link.
+- Manager: a failed cursor reset is shown inside the confirmation dialog, which stays open; the
+  status line behind it only appears once the dialog is closed. The reset messages no longer promise
+  that the next run removes deleted files. They say a deleted file goes only after a complete
+  single-pass listing and the configured number of misses. All 11 locales are updated.
+- `docs/configuration-reference.md`: the `User-Agent` example escapes its pipes, so the table row
+  keeps its three cells.
+- Tests: `GraphClientTest` keeps the first request blocked while it checks that another key goes
+  through, and has a new test for the permit across the redirect.
+  `Microsoft365FilesIngestionPipelineTest` has a rename test. The SharePoint and Drive page tests
+  use the dialog's test ids instead of English button names.
+- Operator: the revision note `2026-12-19-feat-sharepoint-s1` and its prompt-lineage fragment
+  replace the shared revision number this branch used to bump, following main's #1701.
+
+**Left open for a decision** (verified, not fixed here): a purge or a cursor reset on a
+`startFromLatest` source is treated as a fresh source and skips the existing library; a full
+resync that spans several runs never reconciles deletions; a throttled site or library lookup fails
+the run instead of stopping it as `THROTTLED`; and queued work rows from before a library change
+can still be fetched from the old drive.

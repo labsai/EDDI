@@ -2750,9 +2750,9 @@
       "startFromLatestHint": "La primera ejecución no ingiere nada de lo que ya está en la biblioteca, solo los cambios posteriores",
       "resetCursor": "Listar todo en la próxima ejecución",
       "resetCursorFailed": "No se pudo restablecer el cursor de cambios.",
-      "resetCursorDone": "La próxima ejecución lista toda la biblioteca y elimina lo que ya no está.",
+      "resetCursorDone": "La próxima ejecución vuelve a listar la biblioteca. Un archivo eliminado entretanto solo se quita cuando una ejecución ha listado toda la biblioteca de una vez y el archivo ha faltado durante el número de ejecuciones configurado.",
       "resetCursorTitle": "¿Listar toda la biblioteca en la próxima ejecución?",
-      "resetCursorDescription": "Las ejecuciones normalmente solo leen lo que cambió. Úselo si el flujo de cambios pudo omitir algo: la próxima ejecución vuelve a leer cada archivo, solo vuelve a incrustar lo que cambió y elimina lo que ya no está.",
+      "resetCursorDescription": "Las ejecuciones normalmente solo leen lo que cambió. Úselo si el flujo de cambios pudo omitir algo: la próxima ejecución vuelve a leer cada archivo y solo vuelve a incrustar lo que cambió. Un archivo eliminado solo se quita cuando una ejecución ha listado toda la biblioteca de una vez (una ejecución detenida por su límite de archivos no lo ha hecho) y el archivo ha faltado durante el número de ejecuciones configurado.",
       "resetCursorConfirm": "Restablecer"
     },
     "chunkStrategyLegacy": "{{value}} (se guarda como Recursivo)",

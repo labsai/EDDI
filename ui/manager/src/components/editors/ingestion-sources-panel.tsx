@@ -1122,7 +1122,7 @@ function SourceCard({
                 />
               )}
 
-              {resetCursorMutation.isError && (
+              {resetCursorMutation.isError && !confirmResetCursor && (
                 <StatusLine
                   tone="error"
                   text={withServerReason(
@@ -1138,7 +1138,7 @@ function SourceCard({
                   tone="info"
                   text={t(
                     "ragEditor.sources.resetCursorDone",
-                    "The next run lists the whole library and removes what is no longer there.",
+                    "The next run lists the library again. A file deleted meanwhile is removed only once a run has listed the whole library in one go and the file has been missing for the configured number of runs.",
                   )}
                   testId={`${testId}-reset-cursor-done`}
                 />
@@ -1287,7 +1287,7 @@ function SourceCard({
         title={t("ragEditor.sources.resetCursorTitle", "List the whole library on the next run?")}
         description={t(
           "ragEditor.sources.resetCursorDescription",
-          "Runs normally read only what changed. Use this when the change feed may have missed something: the next run reads every file again, re-embeds only what changed, and removes what is gone.",
+          "Runs normally read only what changed. Use this when the change feed may have missed something: the next run reads every file again and re-embeds only what changed. A deleted file is removed only once a run has listed the whole library in one go (a run stopped by its file limit has not) and the file has been missing for the configured number of runs.",
         )}
         confirmLabel={t("ragEditor.sources.resetCursorConfirm", "Reset")}
         cancelLabel={t("common.cancel", "Cancel")}
@@ -1298,10 +1298,22 @@ function SourceCard({
             await resetCursorMutation.mutateAsync(source.id as string);
             setConfirmResetCursor(false);
           } catch {
-            // Reported by the status line; the dialog stays open.
+            // Reported inside the dialog, which stays open: the page behind it is
+            // inert and hidden from assistive technology while it is.
           }
         }}
-      />
+      >
+        {resetCursorMutation.isError && (
+          <StatusLine
+            tone="error"
+            text={withServerReason(
+              t("ragEditor.sources.resetCursorFailed", "Could not reset the change cursor."),
+              resetCursorMutation.error,
+            )}
+            testId={`${testId}-reset-cursor-dialog-error`}
+          />
+        )}
+      </AlertDialog>
 
       <AlertDialog
         open={confirmPurge}

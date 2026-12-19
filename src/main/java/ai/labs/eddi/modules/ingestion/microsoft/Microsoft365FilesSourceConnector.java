@@ -126,6 +126,12 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         this.objectMapper = objectMapper;
     }
 
+    /** A file's name and link come from the delta listing. */
+    @Override
+    public boolean reportsCitationAtDiscovery() {
+        return true;
+    }
+
     @Override
     public String type() {
         return IngestionSource.TYPE_MICROSOFT_365_FILES;
@@ -309,7 +315,10 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         hints.put(HINT_PATH, parent == null ? name : parent + "/" + name);
         String version = versionOf(item);
         boolean unchanged = version != null && context.knownVersion(id).map(known -> version.equals(known.versionToken())).orElse(false);
-        context.accept(WorkItem.upsert(id, version, context.partition(), hints));
+        // With its citation: a renamed file keeps its quickXorHash and is not
+        // downloaded,
+        // and only the listing knows its new name and link.
+        context.accept(WorkItem.upsert(id, version, context.partition(), hints, new WorkItem.Citation(name, hints.get(HINT_WEB_URL))));
         return !unchanged;
     }
 

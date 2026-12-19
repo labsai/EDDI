@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,7 +78,7 @@ class Microsoft365FilesIngestionPipelineTest {
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[]{0.1f})));
         });
         graph = mock(GraphClient.class);
         when(graph.getJson(any(), eq("/drives/b!lib?$select=id"))).thenReturn(json("{'id':'b!lib'}"));
@@ -152,6 +153,25 @@ class Microsoft365FilesIngestionPipelineTest {
         assertFalse(tombstoned("i1"), "absent from a delta is not deleted");
         verify(graph, times(1)).downloadContent(any(), eq("/drives/b!lib/items/i1/content"), anyLong());
         assertTrue(stateStore.cursors(IngestionPipeline.stateKey(KB, source())).getFirst().cursor().contains("token=two"));
+    }
+
+    @Test
+    @DisplayName("a file renamed without a content change gets its new title and link, and is not downloaded again")
+    void renamedFileGetsItsNewCitation() throws Exception {
+        when(graph.getJson(any(), eq(START)))
+                .thenReturn(json("{'value':[" + file("i1", "leave.txt", "c1") + "],'@odata.deltaLink':'" + LINK_1 + "'}"));
+        run();
+        when(graph.getJson(any(), eq(LINK_1)))
+                .thenReturn(json("{'value':[" + file("i1", "leave-policy.txt", "c1") + "],'@odata.deltaLink':'" + LINK_2 + "'}"));
+
+        IngestionReport renamed = run();
+
+        assertEquals(IngestionReport.Outcome.COMPLETED, renamed.outcome(), renamed.message());
+        assertEquals(0, renamed.documentsIngested());
+        verify(graph, times(1)).downloadContent(any(), eq("/drives/b!lib/items/i1/content"), anyLong());
+        var metadata = embeddingStore.segmentsOf("i1").getFirst().metadata();
+        assertEquals("leave-policy.txt", metadata.getString(IngestionPipeline.METADATA_TITLE));
+        assertEquals("https://contoso.sharepoint.com/HR/leave-policy.txt", metadata.getString(IngestionPipeline.METADATA_URL));
     }
 
     @Test

@@ -2750,9 +2750,9 @@
       "startFromLatestHint": "A primeira execução não ingere nada que já esteja na biblioteca, só as mudanças seguintes",
       "resetCursor": "Listar tudo na próxima execução",
       "resetCursorFailed": "Não foi possível redefinir o cursor de alterações.",
-      "resetCursorDone": "A próxima execução lista a biblioteca inteira e remove o que não existe mais.",
+      "resetCursorDone": "A próxima execução lista a biblioteca novamente. Um arquivo excluído nesse meio-tempo só é removido depois que uma execução listar a biblioteca inteira de uma vez e o arquivo tiver faltado pelo número de execuções configurado.",
       "resetCursorTitle": "Listar a biblioteca inteira na próxima execução?",
-      "resetCursorDescription": "As execuções normalmente leem só o que mudou. Use isto se o feed de alterações pode ter perdido algo: a próxima execução relê cada arquivo, reincorpora só o que mudou e remove o que sumiu.",
+      "resetCursorDescription": "As execuções normalmente leem só o que mudou. Use isto se o feed de alterações pode ter perdido algo: a próxima execução relê cada arquivo e reincorpora só o que mudou. Um arquivo excluído só é removido depois que uma execução listar a biblioteca inteira de uma vez (uma execução interrompida pelo limite de arquivos não lista) e o arquivo tiver faltado pelo número de execuções configurado.",
       "resetCursorConfirm": "Redefinir"
     },
     "chunkStrategyLegacy": "{{value}} (salvo como Recursivo)",

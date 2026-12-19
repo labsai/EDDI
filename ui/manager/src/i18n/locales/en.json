@@ -2805,9 +2805,9 @@
       "startFromLatestHint": "The first run ingests nothing already in the library, only what changes afterwards",
       "resetCursor": "List in full next run",
       "resetCursorFailed": "Could not reset the change cursor.",
-      "resetCursorDone": "The next run lists the whole library and removes what is no longer there.",
+      "resetCursorDone": "The next run lists the library again. A file deleted meanwhile is removed only once a run has listed the whole library in one go and the file has been missing for the configured number of runs.",
       "resetCursorTitle": "List the whole library on the next run?",
-      "resetCursorDescription": "Runs normally read only what changed. Use this when the change feed may have missed something: the next run reads every file again, re-embeds only what changed, and removes what is gone.",
+      "resetCursorDescription": "Runs normally read only what changed. Use this when the change feed may have missed something: the next run reads every file again and re-embeds only what changed. A deleted file is removed only once a run has listed the whole library in one go (a run stopped by its file limit has not) and the file has been missing for the configured number of runs.",
       "resetCursorConfirm": "Reset"
     },
     "chunkStrategyLegacy": "{{value}} (saved as Recursive)",
