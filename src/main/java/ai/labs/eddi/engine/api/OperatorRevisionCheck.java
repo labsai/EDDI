@@ -16,6 +16,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.OptionalInt;
 
 /**
@@ -30,15 +31,19 @@ import java.util.OptionalInt;
  * shows the same notice on its own screens; this is the half an operator of the
  * <em>deployment</em> sees, in the log, without opening the UI.
  * <p>
- * Both halves read one number:
- * {@code ui/manager/src/lib/operator/operator-revision.json}, which the Maven
- * build also copies onto this classpath as {@value #REVISION_RESOURCE}. The
- * Manager stamps the revision it provisioned into the
- * {@value #OPERATOR_VARIABLE} global variable, which is compared here.
+ * Both halves compute one number: {@code baseRevision} from
+ * {@code ui/manager/src/lib/operator/operator-revision.json} plus the number of
+ * revision notes in {@code ui/manager/src/lib/operator/revisions/} (one file
+ * per operator change, so concurrent pull requests never edit the same line).
+ * The Maven build copies the JSON onto this classpath as
+ * {@value #REVISION_RESOURCE} and writes the note file names, one per line, to
+ * {@value #NOTES_RESOURCE}. The Manager stamps the revision it provisioned into
+ * the {@value #OPERATOR_VARIABLE} global variable, which is compared here.
  * <p>
  * Purely advisory and never fatal: the check runs off the startup thread, and a
- * missing file (a build that skipped the Manager), an unreadable variable or a
- * store that is not up yet each end in a DEBUG line, not a failed boot.
+ * missing file (a build that did not run Maven's resource steps), an unreadable
+ * variable or a store that is not up yet each end in a DEBUG line, not a failed
+ * boot.
  *
  * @since 6.5.0
  */
@@ -50,6 +55,9 @@ public class OperatorRevisionCheck {
     /** Where the Maven build puts the Manager's revision file (see pom.xml). */
     static final String REVISION_RESOURCE = "eddi-manager/operator-revision.json";
 
+    /** The revision notes Maven listed, one file name per line (see pom.xml). */
+    static final String NOTES_RESOURCE = "eddi-manager/operator-revision-notes.txt";
+
     /** The global variable the Manager keeps the operator's configuration in. */
     public static final String OPERATOR_VARIABLE = "platform.operator";
 
@@ -58,7 +66,10 @@ public class OperatorRevisionCheck {
      * tested.
      */
     enum Outcome {
-        /** This build carries no revision file — nothing to compare against. */
+        /**
+         * This build carries no revision file or no note list — nothing to compare
+         * against.
+         */
         NO_MANIFEST,
         /** No operator has been set up, or its configuration cannot be read. */
         NOT_CONFIGURED,
@@ -105,8 +116,8 @@ public class OperatorRevisionCheck {
     Outcome check() {
         OptionalInt shipped = shippedRevision();
         if (shipped.isEmpty()) {
-            LOGGER.debugf("[OPERATOR] %s is not on the classpath (a build without the Manager); skipping the revision check.",
-                    REVISION_RESOURCE);
+            LOGGER.debugf("[OPERATOR] %s or %s is not on the classpath; skipping the revision check.", REVISION_RESOURCE,
+                    NOTES_RESOURCE);
             return Outcome.NO_MANIFEST;
         }
 
@@ -135,21 +146,26 @@ public class OperatorRevisionCheck {
     }
 
     /**
-     * The revision the Manager in this build provisions, read from
-     * {@value #REVISION_RESOURCE}.
+     * The revision the Manager in this build provisions: {@code baseRevision} from
+     * {@value #REVISION_RESOURCE} plus one per note listed in
+     * {@value #NOTES_RESOURCE}.
      *
-     * @return the revision, or empty when the file is absent, unreadable or has no
-     *         integer {@code revision}
+     * @return the revision, or empty when either file is absent or unreadable, or
+     *         the JSON has no integer {@code baseRevision}
      */
     OptionalInt shippedRevision() {
-        try (InputStream in = openRevisionResource()) {
-            if (in == null) {
+        try (InputStream revision = openRevisionResource(); InputStream notes = openNotesResource()) {
+            if (revision == null || notes == null) {
                 return OptionalInt.empty();
             }
-            JsonNode revision = objectMapper.readTree(in).path("revision");
-            return revision.canConvertToInt() ? OptionalInt.of(revision.asInt()) : OptionalInt.empty();
+            JsonNode base = objectMapper.readTree(revision).path("baseRevision");
+            if (!base.canConvertToInt()) {
+                return OptionalInt.empty();
+            }
+            long noteCount = new String(notes.readAllBytes(), StandardCharsets.UTF_8).lines().filter(line -> !line.isBlank()).count();
+            return OptionalInt.of(base.asInt() + (int) noteCount);
         } catch (IOException e) {
-            LOGGER.debugf(e, "[OPERATOR] %s could not be read.", REVISION_RESOURCE);
+            LOGGER.debugf(e, "[OPERATOR] %s or %s could not be read.", REVISION_RESOURCE, NOTES_RESOURCE);
             return OptionalInt.empty();
         }
     }
@@ -157,6 +173,11 @@ public class OperatorRevisionCheck {
     /** Overridable so a test can supply the file without a Manager build. */
     InputStream openRevisionResource() {
         return Thread.currentThread().getContextClassLoader().getResourceAsStream(REVISION_RESOURCE);
+    }
+
+    /** Overridable so a test can supply the note list without a Maven build. */
+    InputStream openNotesResource() {
+        return Thread.currentThread().getContextClassLoader().getResourceAsStream(NOTES_RESOURCE);
     }
 
     /**
