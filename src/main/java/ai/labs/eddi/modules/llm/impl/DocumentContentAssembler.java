@@ -6,12 +6,14 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageNormalizer;
+import ai.labs.eddi.modules.ingestion.extract.document.AudioBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
 import ai.labs.eddi.modules.llm.impl.DocumentForwardPlanner.Capabilities;
+import dev.langchain4j.data.message.AudioContent;
 import dev.langchain4j.data.message.Content;
 import dev.langchain4j.data.message.ImageContent;
 import dev.langchain4j.data.message.TextContent;
@@ -120,7 +122,10 @@ public final class DocumentContentAssembler {
         private final long[] aggregateUsed;
         private int imagesRemaining;
         private final int maxImagesPerUnit;
+        private final int maxAudioPerUnit;
         private boolean bytesSpent;
+        private long audioTokenCap;
+        private int tokensPerAudioSecond;
 
         /**
          * @param maxForwardBytes
@@ -138,12 +143,40 @@ public final class DocumentContentAssembler {
          */
         public ForwardBudget(long maxForwardBytes, long maxAggregateBytes, long[] aggregateUsed, int maxImagesPerRequest,
                 int maxImagesPerUnit) {
+            this(maxForwardBytes, maxAggregateBytes, aggregateUsed, maxImagesPerRequest, maxImagesPerUnit, 0);
+        }
+
+        /**
+         * @param maxAudioPerUnit
+         *            the task's {@code audio.maxPerUnit} when it takes audio, else 0
+         */
+        public ForwardBudget(long maxForwardBytes, long maxAggregateBytes, long[] aggregateUsed, int maxImagesPerRequest,
+                int maxImagesPerUnit, int maxAudioPerUnit) {
+            this.maxAudioPerUnit = Math.max(0, maxAudioPerUnit);
             this.maxForwardBytes = maxForwardBytes;
             this.maxAggregateBytes = maxAggregateBytes;
             this.aggregateUsed = Objects.requireNonNull(aggregateUsed, "aggregateUsed");
             this.imagesRemaining = maxImagesPerRequest > 0 ? maxImagesPerRequest : Integer.MAX_VALUE;
             this.maxImagesPerUnit = Math.max(0, maxImagesPerUnit);
         }
+
+        /**
+         * Holds the audio of one part to a token cap: a clip is not sent when its
+         * estimate ({@code seconds x tokensPerAudioSecond}, a clip of unknown length
+         * counting as {@code unknownSeconds}), added to those already sent in the part,
+         * would pass {@code cap}. The cap is the task's {@code split.maxUnitTokens}.
+         * Not set, audio is held only by count and bytes.
+         *
+         * @return this budget
+         */
+        public ForwardBudget withAudioTokenCap(long cap, int perSecond, double unknownSeconds) {
+            this.audioTokenCap = Math.max(0, cap);
+            this.tokensPerAudioSecond = Math.max(0, perSecond);
+            this.unknownAudioSeconds = Math.max(0, unknownSeconds);
+            return this;
+        }
+
+        private double unknownAudioSeconds;
 
         /** What is left of the request's byte budget. */
         public long aggregateRemaining() {
@@ -159,6 +192,11 @@ public final class DocumentContentAssembler {
         public int maxImagesPerUnit() {
             return maxImagesPerUnit;
         }
+
+        /** The per-part audio cap: the task's {@code audio.maxPerUnit}. */
+        public int maxAudioPerUnit() {
+            return maxAudioPerUnit;
+        }
     }
 
     /**
@@ -167,17 +205,20 @@ public final class DocumentContentAssembler {
      * @param header
      *            what the header names
      * @param caps
-     *            what the model takes; only {@link Capabilities#vision()} matters
+     *            what the model takes; {@link Capabilities#vision()} and
+     *            {@link Capabilities#audio()} matter
      * @param budget
      *            the request's budget, charged for every image admitted
      * @param loader
-     *            loads a figure's stored image; never called without vision
+     *            loads a figure's stored image, or an audio block's stored file, by
+     *            id; never called for a modality the model does not take
      * @return the part's contents, never empty
      */
     public List<Content> assemble(List<Block> blocks, UnitHeader header, Capabilities caps, ForwardBudget budget, BlobLoader loader) {
         Objects.requireNonNull(header, "header");
         Objects.requireNonNull(budget, "budget");
         boolean vision = caps != null && caps.vision();
+        boolean hearing = caps != null && caps.audio();
         List<Block> ordered = blocks == null ? List.of() : blocks;
         Set<Integer> scanned = vision ? Set.of() : scannedPages(ordered);
         Set<Integer> scannedNoted = new HashSet<>();
@@ -187,7 +228,10 @@ public final class DocumentContentAssembler {
         StringBuilder lead = new StringBuilder(header.text());
         StringBuilder data = new StringBuilder();
         int unitImages = 0;
+        int unitAudio = 0;
+        long unitAudioTokens = 0;
         int omitted = 0;
+        int omittedAudio = 0;
         for (Block block : ordered) {
             if (block instanceof TextBlock text) {
                 if (text.text() != null && !text.text().isBlank()) {
@@ -205,8 +249,57 @@ public final class DocumentContentAssembler {
                 }
                 continue;
             }
+            if (block instanceof AudioBlock audio) {
+                String announced = audio(audio);
+                if (!hearing) {
+                    line(data, "[" + announced + ", not transcribed]");
+                    count("AUDIO_NAMED");
+                    continue;
+                }
+                String refusal = null;
+                LoadedImage loaded = null;
+                if (budget.bytesSpent) {
+                    omittedAudio++;
+                    refusal = "BUDGET";
+                } else if (budget.audioTokenCap > 0 && budget.tokensPerAudioSecond > 0
+                        && unitAudioTokens + audioTokens(audio, budget) > budget.audioTokenCap) {
+                    refusal = "its estimated " + audioTokens(audio, budget) + " tokens would take this part past the "
+                            + budget.audioTokenCap + " tokens one part may use (" + sizeOf(audio) + ")";
+                } else if (unitAudio >= budget.maxAudioPerUnit) {
+                    refusal = "this part's limit of " + budget.maxAudioPerUnit + (budget.maxAudioPerUnit == 1 ? " audio file" : " audio files")
+                            + " was reached";
+                } else {
+                    loaded = loader == null ? null : safeLoad(loader, audio.audioId());
+                    if (loaded == null || loaded.bytes() == null || loaded.bytes().length == 0) {
+                        refusal = "it could not be loaded";
+                        loaded = null;
+                    } else if (loaded.bytes().length > budget.maxForwardBytes) {
+                        refusal = "it is larger than the " + budget.maxForwardBytes + " bytes one file may take";
+                        loaded = null;
+                    } else if (loaded.bytes().length > budget.aggregateRemaining()) {
+                        budget.bytesSpent = true;
+                        omittedAudio++;
+                        refusal = "BUDGET";
+                        loaded = null;
+                    }
+                }
+                if (refusal != null) {
+                    line(data, "[" + announced + " — not sent: "
+                            + ("BUDGET".equals(refusal) ? "the attachment budget of this request was used up" : refusal) + "]");
+                    count("AUDIO_OMITTED");
+                    continue;
+                }
+                budget.aggregateUsed[0] += loaded.bytes().length;
+                unitAudio++;
+                unitAudioTokens += budget.tokensPerAudioSecond > 0 ? audioTokens(audio, budget) : 0;
+                line(data, "[" + announced + "]");
+                flush(contents, lead, data, source, null);
+                contents.add(AudioContent.from(Base64.getEncoder().encodeToString(loaded.bytes()), audio.mimeType()));
+                count("AUDIO");
+                continue;
+            }
             if (!(block instanceof ImageBlock image)) {
-                continue; // tables and audio arrive in later packages
+                continue; // tables arrive in a later package
             }
             if (!vision) {
                 if (scanned.contains(image.page())) {
@@ -262,10 +355,16 @@ public final class DocumentContentAssembler {
             contents.add(ImageContent.from(Base64.getEncoder().encodeToString(loaded.bytes()), mimeOf(loaded)));
             count("IMAGE");
         }
-        String note = omitted == 0
-                ? null
-                : "[" + omitted + (omitted == 1 ? " figure" : " figures") + " of this part " + (omitted == 1 ? "was" : "were")
-                        + " not shown: the attachment budget of this request (" + budget.maxAggregateBytes + " bytes) was used up.]";
+        String note = null;
+        if (omitted > 0 || omittedAudio > 0) {
+            String what = omitted == 0
+                    ? omittedAudio + (omittedAudio == 1 ? " audio file" : " audio files")
+                    : omitted + (omitted == 1 ? " figure" : " figures")
+                            + (omittedAudio == 0 ? "" : " and " + omittedAudio + (omittedAudio == 1 ? " audio file" : " audio files"));
+            note = "[" + what + " of this part " + (omitted + omittedAudio == 1 ? "was" : "were") + " not "
+                    + (omitted == 0 ? "sent" : "shown") + ": the attachment budget of this request (" + budget.maxAggregateBytes
+                    + " bytes) was used up.]";
+        }
         if (!lead.isEmpty() || !data.isEmpty() || note != null || contents.isEmpty()) {
             flush(contents, lead, data, source, note);
         }
@@ -329,6 +428,39 @@ public final class DocumentContentAssembler {
     static String figure(ImageBlock image) {
         String caption = caption(image.caption());
         return "Figure p." + image.page() + (caption == null ? "" : ": " + caption);
+    }
+
+    /**
+     * {@code Audio 'name', 2:14}: the name cleaned as a caption is, quote marks
+     * replaced so it cannot close its own quotes; the duration as minutes and
+     * seconds (hours first when it has any), left out when unknown.
+     */
+    static String audio(AudioBlock audio) {
+        String name = caption(audio.label());
+        String quoted = "'" + (name == null ? "attachment" : name.replace('\'', '’')) + "'";
+        return "Audio " + quoted + (audio.seconds() == null ? "" : ", " + duration(audio.seconds()));
+    }
+
+    /**
+     * What a clip is estimated to cost: its length, or the task's longest allowed
+     * when unknown.
+     */
+    static long audioTokens(AudioBlock audio, ForwardBudget budget) {
+        double seconds = audio.seconds() == null ? budget.unknownAudioSeconds : audio.seconds();
+        return Math.round(Math.max(0, seconds) * budget.tokensPerAudioSecond);
+    }
+
+    private static String sizeOf(AudioBlock audio) {
+        return audio.bytes() > 0 ? audio.bytes() + " bytes" : "size unknown";
+    }
+
+    /** {@code 0:05}, {@code 2:14}, {@code 1:02:03}: whole seconds, rounded. */
+    static String duration(double seconds) {
+        long total = Math.round(Math.max(0, seconds));
+        long hours = total / 3600;
+        long minutes = (total % 3600) / 60;
+        long secs = total % 60;
+        return hours > 0 ? "%d:%02d:%02d".formatted(hours, minutes, secs) : "%d:%02d".formatted(minutes, secs);
     }
 
     static String caption(String raw) {

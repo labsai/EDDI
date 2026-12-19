@@ -57,6 +57,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -348,6 +349,22 @@ class DiscordInteractionHandlerTest {
             var order = inOrder(api, hitl);
             order.verify(api).createMessage(eq(integration), eq(ORIGINAL), endsWith(DiscordInteractionHandler.AWAITING_NOTICE));
             order.verify(hitl).notifyApprovers(eq(integration), eq(ORIGINAL), anyString(), eq("agent-1"), eq(bookmark));
+        }
+
+        @Test
+        @DisplayName("a conversation that ends again on the fresh one gets its own notice, not the error text")
+        void aSecondEndIsNotAnError() throws Exception {
+            doAnswer(inv -> {
+                var snapshot = new SimpleConversationMemorySnapshot();
+                snapshot.setConversationState(ConversationState.ENDED);
+                inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onSkipped(snapshot);
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            when(threads.replaceEnded(anyString(), anyString(), anyString(), eq("conv-1"), any()))
+                    .thenReturn(new ChatThreadConversations.ThreadConversation("conv-2", true, null));
+            handler.handle(accepted(command("hello")));
+            verify(api).createMessage(integration, ORIGINAL, DiscordInteractionHandler.CONVERSATION_ENDED_TEXT);
+            verify(api, never()).createMessage(integration, ORIGINAL, DiscordInteractionHandler.ERROR_TEXT);
         }
 
         @Test
@@ -727,11 +744,18 @@ class DiscordInteractionHandlerTest {
         @Test
         @DisplayName("a route that belongs to another integration is not used")
         void foreignRoute() throws Exception {
+            // A complete integration of the same application, bound to another channel.
             var other = new ChannelIntegrationConfiguration();
             other.setName("other");
+            other.setChannelType("discord");
+            Map<String, String> pc = new HashMap<>(integration.getPlatformConfig());
+            pc.put("channelId", "999999999999999999");
+            other.setPlatformConfig(pc);
             when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString())).thenReturn(new ResolvedTarget(agentTarget, "x", other, null, null));
             handler.handle(accepted(command("hello")));
             verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            // Answered, not silently dropped by an exception on the way.
+            verify(api, atLeastOnce()).editOriginal(eq(integration), any(), anyString());
         }
     }
 
