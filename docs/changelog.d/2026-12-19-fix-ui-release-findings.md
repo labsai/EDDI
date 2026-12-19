@@ -92,3 +92,21 @@ Chat UI and one backend path.
   preselects "Your identity" there. Not changed: the `404`s for `/variablestore/variables/default/platform.operator`
   (no operator yet) and `/connections/mine` (account linking off) are logged by the browser itself for a
   failed request, so they stay until those reads are replaced by an endpoint that answers "none".
+
+**Verified live** on this branch's build (product image `labsai/eddi:rt681` with the build mounted), MongoDB
+and PostgreSQL, Keycloak on: as `user`, after a team discussion, Open Chat for a member agent started a
+new conversation (the request carried `excludeGroupMembers=true`) instead of resuming the member thread;
+the chat showed "Ava Mongo"/"Ava PG" in its accent, announced "Ava … said: hello there 5 > 3", listed
+the roster under the display names and showed Streaming off for a `streaming:false` agent. As admin,
+pasting a PEM into Add Secret switched to the text area and sent it with its line breaks (`201`). As
+`viewer`, 25 s on the Manager sent no pending-approvals request, offered no Workforce, and `/workforce`
+went to `/manage/coordinator`. `GET /` answered the redirect page, `POST /` and the stores `401`.
+With auth off, the Chat UI widget showed the display name, accent, tab title and starters; a starter
+was sent and the starters went away. A cancel after a failed turn left `EXECUTION_INTERRUPTED`.
+
+**Tests.** New or extended vitest cases for each UI fix (each failed with the fix reverted), and
+`ConversationStepRunnerEndedStateTest#cancelledTurnAfterAFailedTurnIsInterrupted`,
+`A2aEndpointPermissionsTest#rootIsTheRedirectPage` (both failed without the fix). Not addressed: the
+title search (`/conversationstore/conversations/search`) has no `excludeGroupMembers` filter, so a
+titled member conversation could still turn up in sidebar search; after a reload the failed turn's
+"Task … failed" reply is not shown (F12's side note).
