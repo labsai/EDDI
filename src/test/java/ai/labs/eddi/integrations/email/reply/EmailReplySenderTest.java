@@ -984,6 +984,26 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("an approval whose continuation pauses again on another tool: the resume mail names neither tool")
+        void resumeThatPausesAgainNamesNoTool() throws Exception {
+            ledger.put(inbound(State.DONE));
+            var batch = batch(new ToolApprovalsConfig(), "send_invoice");
+            String pending = Conversation.resolvePendingMessage(batch, null);
+            var mailStep = output(null, mail());
+            mailStep.put("output", List.of("The total is 5.", pending));
+            var snapshot = snapshot(ConversationState.AWAITING_HUMAN, EmailUserIdentity.perSender(INTEGRATION, SENDER), mailStep);
+            snapshot.setHitlPauseType("TOOL_CALL");
+            snapshot.setHitlPendingToolCalls(batch);
+            when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(snapshot);
+
+            assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());
+
+            String text = parse(transport.messages.get(0)).getContent().toString();
+            assertTrue(text.contains("The total is 5."), "what the agent wrote is kept: " + text);
+            assertFalse(text.contains("send_invoice"), text);
+        }
+
+        @Test
         @DisplayName("a long thread: the notice answers the latest mail, however many ledger rows came before it")
         void pauseNoticeInLongThread() throws Exception {
             for (int i = 0; i < 600; i++) {

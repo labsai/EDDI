@@ -14,7 +14,7 @@ Findings of the pre-release live test of the email channel (rt681, area `email`:
   email approval gate (`approvalPolicy: actions`, the Manager's preselection) puts every tool call of a mail turn on
   that path, every gated mail turn leaked the agent's tool names. The notice now drops the pending placeholder
   (default, a previous build's default, or a configured `pendingMessage`) and carries a tool pause's reason only when
-  the agent designer wrote it without `{toolNames}`. New `EmailPauseNotice`; `Conversation.resolvePendingMessage` /
+  the agent designer wrote it without `{toolNames}`. The resume notice gets the same treatment: an approval whose continuation pauses again on another tool call used to mail that new pause's pending message (and so the next tool's name) as "the continuation". New `EmailPauseNotice`; `Conversation.resolvePendingMessage` /
   `pendingPlaceholderCandidates` gained static forms over the batch so a stored conversation's placeholder is
   recognised exactly, not by pattern. Rule pauses and the email gate's own wait keep their reasons. Slack, Teams and
   the chat clients are unchanged: their notice goes to the conversation's own user, and their docs promise
@@ -39,7 +39,7 @@ Findings of the pre-release live test of the email channel (rt681, area `email`:
 - **L3** — the self-test's rate-limit slot rows (`kind SELF_TEST`, `sourceRef slot`) showed in the mail log as if they
   were mail. They are now bookkeeping like the signature markers (`IEmailMessageLedger.isBookkeeping`): left out of the
   listing (both stores, in the query, so pages stay full) and of the Message-ID lookup. `SELF_TEST` is documented as a
-  `kind` filter value.
+  `kind` filter value (email-integration.md and the REST operation description).
 - **L4** — the held-mail owner notice says "1 is waiting", not "1 are waiting".
 
 ### Design decisions

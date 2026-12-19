@@ -588,7 +588,8 @@ public class EmailReplySender {
      * answer ({@link #mayCarryAgentText}); a neutral notice answers nothing.
      */
     private static boolean answersWithAgentText(Located located, SimpleConversationMemorySnapshot snapshot) {
-        var outputs = snapshot.getConversationOutputs();
+        var outputs = EmailPauseNotice.withoutPendingPlaceholder(snapshot.getConversationOutputs(), snapshot.getHitlPauseType(),
+                snapshot.getHitlPendingToolCalls());
         int step = EmailReplyThread.mailStep(outputs, located.inbound().messageId());
         // A blank continuation is mailed as the neutral notice, which answers nothing.
         String continuation = continuationOf(located.settings(), located.inbound(), outputs, step);
@@ -1114,7 +1115,10 @@ public class EmailReplySender {
 
     private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict, String decisionKey) {
         LedgerEntry inbound = located.inbound();
-        var outputs = snapshot.getConversationOutputs();
+        // A continuation that paused again on another tool call ends in that pause's
+        // pending message, which names the tool: never mailed.
+        var outputs = EmailPauseNotice.withoutPendingPlaceholder(snapshot.getConversationOutputs(), snapshot.getHitlPauseType(),
+                snapshot.getHitlPendingToolCalls());
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
         if (step < 0) {
             return Optional.empty();
