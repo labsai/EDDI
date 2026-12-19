@@ -39,3 +39,13 @@ Chat UI and one backend path.
   catch-all is now `/*`. `GET`/`HEAD /` is that page and nothing else; any other method on `/` matches
   only the static-assets entry, whose methods exclude it, and is denied. Pre-existing (6.7.1 behaves the
   same).
+- **A dedicated `eddi-viewer` no longer polls approvals or lands in a Workforce it cannot load (F2).**
+  The shipped realm's `viewer` holds `eddi-viewer` alone. The Manager sidebar polled both
+  pending-approvals lists every ten seconds into `403`s, and its workspace switch offered Workforce,
+  whose `/catalog/*` reads refuse that role, so the page said "Couldn't load your workspace" and Retry
+  could never help. The pending-approvals hooks (`usePendingApprovals`, `useAllGroupPendingApprovals`,
+  Workforce's `useWorkforceApprovals`) now ask only for the roles both endpoints admit
+  (`approvals.decide`); a new `workforce.use` capability in `roles.ts` (`IRestCatalog`'s roles) hides
+  the switch to Workforce, and `WorkforceAccessGate` sends a person without it to the Manager screen
+  their role is for, as the welcome chooser already did. The comment that assumed every realm user also
+  holds `eddi-user` is corrected. Docs: [Workforce guide](../workforce-guide.md), for administrators.
