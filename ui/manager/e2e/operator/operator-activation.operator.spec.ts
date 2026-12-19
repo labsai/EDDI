@@ -1,7 +1,7 @@
 import { test, expect, type Request } from "@playwright/test";
 import { navigateTo, API_BASE } from "../fullstack/fullstack-helpers";
 import { endpointsForScope } from "@/lib/operator/tool-scopes";
-import { readFileSync } from "node:fs";
+import { readOperatorRevision } from "./operator-revision";
 
 /**
  * Operator activation E2E — the Platform Operator activated through the
@@ -44,15 +44,8 @@ import { readFileSync } from "node:fs";
  * EDDI — not this browser — reaches the stub at.
  */
 
-/**
- * The revision this Manager provisions. Read from the JSON rather than through
- * operator-revision.ts, whose imports pull in the browser API client.
- */
-const OPERATOR_REVISION = (
-  JSON.parse(readFileSync(new URL("../../src/lib/operator/operator-revision.json", import.meta.url), "utf8")) as {
-    revision: number;
-  }
-).revision;
+/** The revision this Manager provisions (base revision plus revision notes). */
+const OPERATOR_REVISION = readOperatorRevision();
 
 const LLM_BASE_URL = process.env.OPERATOR_E2E_LLM_BASE_URL ?? "http://llm-stub:8089/v1";
 const MODEL = "operator-e2e-stub";

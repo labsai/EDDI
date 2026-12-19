@@ -13,6 +13,7 @@ import ai.labs.eddi.modules.llm.pricing.PriceOverride;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
@@ -377,6 +378,9 @@ public class DreamService {
         // Engine keys (conversation:*) are not memories either: the store refuses them,
         // so a consolidation over one would fail, and they are never loaded (A6).
         entries = entries.stream().filter(entry -> !IUserMemoryStore.isRefusedWriteKey(entry.key())).toList();
+        // A document library's memory cards are the library's: metadata kept in step
+        // with the document, never pruned, merged or rewritten by a consolidation.
+        entries = entries.stream().filter(entry -> !isDocumentCard(entry)).toList();
         if (dreamConfig.isCrossAgentMaintenance()) {
             return entries;
         }
@@ -392,6 +396,13 @@ public class DreamService {
                     + "the user's memories across agents.", foreign, entries.size(), LogSanitizer.sanitize(agentId));
         }
         return owned;
+    }
+
+    /**
+     * A document library's memory card (WP-5a.3): its key or its category says so.
+     */
+    static boolean isDocumentCard(UserMemoryEntry entry) {
+        return UserMemoryWriteRules.isDocumentCardKey(entry.key()) || UserMemoryWriteRules.isDocumentCategory(entry.category());
     }
 
     /**
@@ -878,6 +889,15 @@ public class DreamService {
                 LOGGER.warnf("[DREAM] Consolidation of group '%s' for user='%s' repeated %d of %d originals verbatim and "
                         + "dropped the rest, which were not duplicates. Skipping the group.", LogSanitizer.sanitize(group.getKey()),
                         LogSanitizer.sanitize(userId), consolidated.size(), groupEntries.size());
+                continue;
+            }
+
+            // 5c. A consolidated key in the document library's namespace would create or
+            // overwrite a memory card, which only the library writes.
+            if (consolidated.stream().anyMatch(c -> UserMemoryWriteRules.isDocumentCardKey(c.key()))) {
+                LOGGER.warnf("[DREAM] Consolidation of group '%s' for user='%s' named a key starting with '%s', which belongs to the "
+                        + "document library. Skipping the group.", LogSanitizer.sanitize(group.getKey()), LogSanitizer.sanitize(userId),
+                        UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
                 continue;
             }
 

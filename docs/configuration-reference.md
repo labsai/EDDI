@@ -664,6 +664,7 @@ Limits of the **personal document library**, enforced by the attachment store. A
 | `eddi.documents.library.allowed-scopes` | `self,global,team` | The library scopes this deployment offers. An agent's `documents.library.scopes` are narrowed to them; an agent left with none gets no `saveToLibrary`. `team` is reserved for the team library, not available yet |
 | `eddi.documents.library.tools.max-changes-per-turn` | `3` | Most `saveToLibrary` and `removeFromLibrary` calls, together, in one turn of a conversation, across its LLM tasks. Not a positive number: the default |
 | `eddi.documents.library.tools.max-opens-per-turn` | `5` | Most `openLibraryDocument` calls in one turn of a conversation. Not a positive number: the default |
+| `eddi.documents.library.max-cards-recalled` | `5` | Bound on `documents.library.maxCardsRecalled`: most document memory cards loaded into `{properties.document_library}` when a conversation starts. A higher designer value is refused at save and clamped at deploy ([Document Handover → Memory cards](document-handover.md#memory-cards)) |
 
 ### Documents
 
@@ -710,9 +711,20 @@ Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-b
 | `eddi.documents.images.max-pixels` | `40000000` (40 MP) | Most pixels one embedded image may declare, and also each of its masks, the masked image PDFBox builds from them, and a CCITT image's decode buffer. A larger one is refused before PDFBox builds a raster or decode buffer for it. So is one whose decoding would take more than the document's decode budget has left. Not a positive number means the default |
 | `eddi.documents.images.max-per-document` | `300` | Most images stored from one PDF, across all its parts and all the agents that read it. Past it, a further image becomes a placeholder and an `attachments:errors` note. Also caps an agent's `documents.images.maxPerUnit`. Not a positive number means the default |
 
+#### Documents: page and region rendering
+
+Bounds on rendering pages, vector figures and ruled tables as images ([document-handover.md → Rendered pages, figures and tables](document-handover.md#rendered-pages-figures-and-tables), [security.md](security.md#pdf-page-rendering)). Rendering happens only for an agent with `documents.images.pageRender` or `documents.tables.image` other than `NEVER`. For each property, a value that is not a positive number means the default.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.render.max-pages-per-window` | `30` | Most renderings one read (one part) produces; past it, placeholders |
+| `eddi.documents.render.max-pages-per-document` | `300` | Most renderings stored for one PDF, across all its reads and agents |
+| `eddi.documents.render.max-dpi` | `200` | Highest `documents.images.renderDpi`: a higher value is refused at save and clamped at deploy |
+| `eddi.documents.render.deadline-seconds` | `30` | How long one read's renders may take, counted from when a render thread takes them (a read waits at most as long again for a thread). A page that takes longer than that on its own disables rendering for that document (and split); a read that runs out of time between pages keeps what it rendered, and the rest are placeholders until a later read. |
+
 #### Documents: background jobs
 
-Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). **Nothing requests a job yet** in this release. The limits are read at every sweep, so a change applies without a restart. They are capacities: a value below `1` reads as `1`.
+Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). **Nothing requests a job yet** in this release. The limits are read at every sweep, so a change applies without a restart, with one exception: `eddi.documents.processing.max-concurrent` sizes the runner's permits at startup, so *lowering* it applies at the next sweep (the sweeper claims no more than the value) but *raising* it above the value the instance started with needs a restart. They are capacities: a value below `1` reads as `1`.
 
 | Property | Default | Description |
 |---|---|---|
@@ -723,6 +735,16 @@ Background processing of large documents runs as **document jobs**, swept every 
 | `eddi.documents.processing.max-queued` | `50` | Jobs the deployment may have waiting. A further request is refused, naming this property |
 | `eddi.documents.processing.max-attempts` | `3` | How many times a job may be claimed. A running job whose heartbeat goes stale is put back in the queue until it has used them up, then ends `FAILED` |
 | `eddi.documents.processing.heartbeat-stale-seconds` | `300` | How old a running job's heartbeat may get before the sweeper puts it back in the queue (its node crashed or stalled). At least `30` |
+
+#### Documents: background job runner
+
+What one running job may do ([document-handover.md → Background jobs](document-handover.md#background-jobs-for-large-documents)). Read at every sweep and at the start of every run.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.processing.max-pages` | `5000` | Pages one document may have for background processing. A longer one is refused after its page count is read: the job ends `FAILED`, naming this property, before any window is read |
+| `eddi.documents.processing.max-pages-per-user-per-day` | `20000` | Pages the jobs of one user may read per day (UTC). A job that reaches it goes back to the queue, without using up an attempt, and continues the next day after the windows it stored. Counted per window, so the count can end one window above it. The daily counts are kept 7 days and erased with the user |
+| `eddi.documents.processing.max-job-minutes` | `120` | How long one run of a job may take. A longer run ends `FAILED`, naming this property; the windows it stored stay, and a new request continues after them. At least `1` |
 
 ---
 
@@ -825,6 +847,18 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.teams.max-body-bytes` | `262144` | Largest Bot Connector activity, in bytes, the Microsoft Teams messaging endpoint (`POST /integrations/teams/messages`) reads before answering 413. Applied before the token is checked, so it bounds what an unauthenticated caller can make EDDI buffer ([Teams](teams-integration.md#settings)) |
 | `eddi.teams.request-timeout-seconds` | `60` | How long a Teams message waits for the agent's answer before EDDI posts a "took longer than …" notice instead (one budget per message, shared with the replacement of a conversation that turned out to have ended); the agent may still finish the turn, but that answer is not posted, and a turn still queued at that moment does not run |
 | `eddi.teams.max-in-flight` | `200` | Most Teams activities a node processes at once, from acceptance until the handler is done (the answer or the timeout notice is posted). An agent turn that runs on after the timeout no longer holds a slot, so this does not cap agent turns; `eddi.conversation.max-in-flight-turns` is the node's turn ceiling. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed, unless in cluster mode the shared cache could not be reached to release its de-duplication key (see [teams-integration.md](teams-integration.md#how-a-message-is-handled)) |
+
+### Discord
+
+Full guide: [discord.md](discord.md).
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `eddi.discord.max-body-bytes` | `262144` | Largest body, in bytes, `POST /integrations/discord/interactions/{applicationId}` and `/events/{applicationId}` read before answering 413, applied before the Ed25519 signature is checked |
+| `eddi.discord.request-timeout-seconds` | `300` | How long one Discord turn may run before EDDI stops waiting and posts a timeout notice in the thread |
+| `eddi.discord.group-completion-timeout-seconds` | `900` | How long a Discord thread running a group discussion waits for it to complete, pause or fail before posting that it is still running; the discussion itself is not stopped |
+| `eddi.discord.max-concurrent-turns` | `32` | Discord commands waited on at once on a node; a further command gets a private "try again" answer instead of a background task. A turn that outlives `request-timeout-seconds` keeps running without a slot, so it bounds the waits, not the engine turns |
+| `eddi.discord.erase-on-deauthorize` | `false` | Erase the EDDI data of `discord:<userId>` when Discord sends `APPLICATION_DEAUTHORIZED` for that user, after Discord confirms the signing key. Off by default: the identity is shared by every Discord application of the deployment |
 
 ### Email
 

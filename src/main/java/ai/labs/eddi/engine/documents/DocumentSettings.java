@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents;
 import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
+import ai.labs.eddi.engine.documents.job.DocumentJobRunLimits;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
@@ -25,6 +26,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * The operator properties the documents feature reads at runtime.
@@ -136,7 +138,8 @@ public class DocumentSettings {
      * Pages one window of a large PDF holds
      * ({@code eddi.documents.structure.window-pages}, default 50): the document is
      * opened afresh per window, and a crash loses at most one. Values below 1 fall
-     * back to the default. Explicit settings return the default.
+     * back to the default. Explicit settings with non-null bounds return the
+     * default; null bounds read the deployment configuration.
      */
     public int windowPages() {
         if (bounds != null) {
@@ -167,7 +170,8 @@ public class DocumentSettings {
      * How long one whole read of a large PDF may take, all its windows and passes
      * together ({@code eddi.documents.structure.read-deadline-seconds}, default
      * 600). A turn's read; a background job sets a longer one of its own. Values
-     * below 1 fall back to the default. Explicit settings return the default.
+     * below 1 fall back to the default. Explicit settings with non-null bounds
+     * return the default; null bounds read the deployment configuration.
      */
     public Duration readDeadline() {
         if (bounds != null) {
@@ -328,7 +332,8 @@ public class DocumentSettings {
     /**
      * {@link LibraryIdentity#ALLOW_SELF_ASSERTED}: whether a self-asserted user id
      * may have a library. Anything but {@code true} reads as {@code false};
-     * explicit settings return the default.
+     * Explicit settings with non-null bounds return the default; null bounds read
+     * the deployment configuration.
      */
     public boolean libraryAllowSelfAsserted() {
         if (bounds != null) {
@@ -341,7 +346,8 @@ public class DocumentSettings {
     /**
      * {@link #LIBRARY_ALLOWED_SCOPES}, lower-cased; an unset or blank property is
      * the default (all scopes), unknown names are kept and simply match nothing.
-     * Explicit settings return the default.
+     * Explicit settings with non-null bounds return the default; null bounds read
+     * the deployment configuration.
      */
     public List<String> libraryAllowedScopes() {
         if (bounds != null) {
@@ -468,6 +474,61 @@ public class DocumentSettings {
                         .orElse(DocumentJobLimits.DEFAULT_HEARTBEAT_STALE_SECONDS)));
     }
 
+    // --- WP-4.3b: what one document job may do ---
+
+    /**
+     * One year: a larger {@code max-job-minutes} reads as this, never overflows a
+     * {@link Duration}.
+     */
+    private static final long MAX_JOB_MINUTES_CEILING = 365L * 24 * 60;
+
+    /**
+     * The limits on one running document job
+     * ({@code eddi.documents.processing.max-pages},
+     * {@code .max-pages-per-user-per-day}, {@code .max-job-minutes}). A CDI
+     * instance reads the deployment's configuration on every call; explicit
+     * settings ({@link #of}, {@link #none}) return the built-in defaults. A value
+     * below a limit's minimum reads as the minimum; a value that is not a number
+     * makes every limit fall back to its default, as for {@link #jobLimits()}.
+     */
+    public DocumentJobRunLimits jobRunLimits() {
+        if (bounds != null) {
+            return DocumentJobRunLimits.defaults();
+        }
+        try {
+            Config config = ConfigProvider.getConfig();
+            return new DocumentJobRunLimits(
+                    config.getOptionalValue(DocumentJobRunLimits.MAX_PAGES, Integer.class).orElse(DocumentJobRunLimits.DEFAULT_MAX_PAGES),
+                    config.getOptionalValue(DocumentJobRunLimits.MAX_PAGES_PER_USER_PER_DAY, Long.class)
+                            .orElse(DocumentJobRunLimits.DEFAULT_MAX_PAGES_PER_USER_PER_DAY),
+                    Duration.ofMinutes(Math.min(MAX_JOB_MINUTES_CEILING, config.getOptionalValue(DocumentJobRunLimits.MAX_JOB_MINUTES, Long.class)
+                            .orElse(DocumentJobRunLimits.DEFAULT_MAX_JOB_MINUTES))));
+        } catch (IllegalArgumentException notANumber) {
+            return DocumentJobRunLimits.defaults();
+        }
+    }
+
+    /** {@code eddi.attachments.max-size-bytes} unless set: 20 MB, as the stores. */
+    public static final long DEFAULT_ATTACHMENT_MAX_SIZE_BYTES = 20_971_520L;
+
+    /**
+     * {@code eddi.attachments.max-size-bytes} (WP-4.3b reads it): the largest blob
+     * the attachment stores hold in memory, and so the largest derived file they
+     * accept. A background job keeps each part it stores below it. Explicit
+     * settings return the default.
+     */
+    public long attachmentMaxSizeBytes() {
+        if (bounds != null) {
+            return DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue("eddi.attachments.max-size-bytes", Long.class).filter(bytes -> bytes > 0)
+                    .orElse(DEFAULT_ATTACHMENT_MAX_SIZE_BYTES);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+        }
+    }
+
     // --- WP-2b.3: ordered blocks, AUTO_EXPAND, extractDocumentImages ---
 
     /**
@@ -519,7 +580,8 @@ public class DocumentSettings {
     /**
      * {@link #ESTIMATE_TOKENS_PER_IMAGE}. A CDI instance reads the deployment's
      * configuration on every call; a negative value or one that is not a number
-     * falls back to the default. Explicit settings return the default.
+     * falls back to the default. Explicit settings with non-null bounds return the
+     * default; null bounds read the deployment configuration.
      */
     public int estimateTokensPerImage() {
         if (bounds != null) {
@@ -536,7 +598,8 @@ public class DocumentSettings {
     /**
      * {@link #TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN}. A CDI instance reads the
      * deployment's configuration on every call, and a value that is not a positive
-     * number falls back to the default; explicit settings return the default.
+     * number falls back to the default; explicit settings with non-null bounds
+     * return the default; null bounds read the deployment configuration.
      */
     public int toolsMaxImageExtractionsPerTurn() {
         if (bounds != null) {
@@ -547,6 +610,79 @@ public class DocumentSettings {
                     .filter(calls -> calls > 0).orElse(DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN);
         } catch (IllegalArgumentException notANumber) {
             return DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
+        }
+    }
+
+    // --- WP-2b.4: page and region rendering ---
+
+    /** Most renderings one read produces. */
+    public static final String RENDER_MAX_PAGES_PER_WINDOW = "eddi.documents.render.max-pages-per-window";
+
+    /** Default of {@link #RENDER_MAX_PAGES_PER_WINDOW}. */
+    public static final int DEFAULT_RENDER_MAX_PAGES_PER_WINDOW = 30;
+
+    /** Most renderings stored for one document. */
+    public static final String RENDER_MAX_PAGES_PER_DOCUMENT = "eddi.documents.render.max-pages-per-document";
+
+    /** Default of {@link #RENDER_MAX_PAGES_PER_DOCUMENT}. */
+    public static final int DEFAULT_RENDER_MAX_PAGES_PER_DOCUMENT = 300;
+
+    /**
+     * Highest resolution an agent may ask for; the bound on
+     * {@code images.renderDpi} ({@link DocumentBounds}).
+     */
+    public static final String RENDER_MAX_DPI = "eddi.documents.render.max-dpi";
+
+    /** Default of {@link #RENDER_MAX_DPI}. */
+    public static final int DEFAULT_RENDER_MAX_DPI = 200;
+
+    /** How long one read's renders may take. */
+    public static final String RENDER_DEADLINE_SECONDS = "eddi.documents.render.deadline-seconds";
+
+    /** Default of {@link #RENDER_DEADLINE_SECONDS}. */
+    public static final int DEFAULT_RENDER_DEADLINE_SECONDS = 30;
+
+    /**
+     * {@link #RENDER_MAX_PAGES_PER_WINDOW}; a value that is not a positive number
+     * falls back to the default. Explicit settings return the default.
+     */
+    public int renderMaxPagesPerWindow() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_MAX_PAGES_PER_WINDOW, Integer.class),
+                DEFAULT_RENDER_MAX_PAGES_PER_WINDOW);
+    }
+
+    /**
+     * {@link #RENDER_MAX_PAGES_PER_DOCUMENT}, as
+     * {@link #renderMaxPagesPerWindow()}.
+     */
+    public int renderMaxPagesPerDocument() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_MAX_PAGES_PER_DOCUMENT, Integer.class),
+                DEFAULT_RENDER_MAX_PAGES_PER_DOCUMENT);
+    }
+
+    /**
+     * {@link #RENDER_MAX_DPI}, as {@link #renderMaxPagesPerWindow()}. The save-time
+     * bound on {@code images.renderDpi} reads the same property; this is the
+     * runtime cap, which holds even for settings without bounds.
+     */
+    public int renderMaxDpi() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_MAX_DPI, Integer.class), DEFAULT_RENDER_MAX_DPI);
+    }
+
+    /** {@link #RENDER_DEADLINE_SECONDS}, as {@link #renderMaxPagesPerWindow()}. */
+    public Duration renderDeadline() {
+        return Duration.ofSeconds(
+                positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_DEADLINE_SECONDS, Integer.class), DEFAULT_RENDER_DEADLINE_SECONDS));
+    }
+
+    private int positive(Supplier<Optional<Integer>> configured, int fallback) {
+        if (explicit) {
+            return fallback;
+        }
+        try {
+            return configured.get().filter(value -> value > 0).orElse(fallback);
+        } catch (IllegalArgumentException notANumber) {
+            return fallback;
         }
     }
 }

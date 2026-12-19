@@ -73,8 +73,20 @@ public class GroupConversationStore implements IGroupConversationStore {
 
     @Override
     public GroupConversation read(String id) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return read(id, false);
+    }
+
+    @Override
+    public GroupConversation readFromPrimary(String id) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return read(id, true);
+    }
+
+    private GroupConversation read(String id, boolean fromPrimary)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         try {
-            IResourceStorage.IResource<GroupConversation> resource = storage.read(id, SINGLE_VERSION);
+            IResourceStorage.IResource<GroupConversation> resource = fromPrimary
+                    ? storage.readFromPrimary(id, SINGLE_VERSION)
+                    : storage.read(id, SINGLE_VERSION);
             if (resource == null) {
                 throw new IResourceStore.ResourceNotFoundException("Group conversation not found.");
             }
