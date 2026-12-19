@@ -56,7 +56,19 @@ request when the overview is opened next. No backend change.
 
 **Alerts.** `AlertSource` gains `HEALTH` (with `healthTriggers` /
 `healthStatuses` on the condition type) and the inbox's source filter an *Agent
-health* option, which the dashboard link uses.
+health* option, which the dashboard link uses. **The rule editor authors HEALTH
+rules now.** A stored HEALTH rule used to open on the failed-turn editor: the
+source select had no HEALTH option, the condition showed error-kind checkboxes,
+Save was blocked for "no error kinds", and ticking one mixed `errorKinds` into
+the condition, which the backend refuses. The editor offers "An agent's health
+gets worse" with the three triggers and, for a status change, the statuses to
+report (none chosen: both); saving an untouched rule sends its condition back
+unchanged (checked live on MongoDB). The rule list labels it *Agent health*.
+
+**Owner report logo.** The report page drew `/branding/logo` as a plain image:
+the unbranded EDDI wordmark is a white glyph and vanished on the light page. It
+uses the sidebar's `BrandWordmark` now (dark in light mode, white in dark mode;
+a brand's own light and dark logos, or its name as text).
 
 ### Design decisions
 
@@ -65,15 +77,9 @@ health* option, which the dashboard link uses.
   `destructive`).
 - The marker list is fed by the series call the first readable section already
   makes (same measures, same query), so moving it costs no request.
-- The rule editor still does not author HEALTH rules (open question below).
 
 ### Open
 
-- The alert rule editor has no HEALTH source: a HEALTH rule opened there shows
-  the failed-turn condition editor. Authoring HEALTH rules in the Manager is a
-  product decision, not part of this pass.
-- The owner report page (`/manage/health-report`) shows the white EDDI wordmark
-  on its light background, nearly invisible; not changed here.
 - Reasons, hints and measure labels are English texts from the backend, so a
   German or Arabic screen mixes languages in those lines.
 
