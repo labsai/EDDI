@@ -820,7 +820,7 @@ public class MemberTurnExecutor {
             // inline ones and duplicates included, against max-per-turn, in this order, and
             // drops the rest: only the storage references within that count are delivered.
             int cap = groupConversationService != null ? groupConversationService.attachmentsMaxPerTurn() : 0;
-            Set<String> acceptedRefs = new LinkedHashSet<>();
+            Set<AttachmentSelector> acceptedSelectors = new LinkedHashSet<>();
             int counted = 0;
             for (Map.Entry<String, Context> entry : context.entrySet()) {
                 if (!entry.getKey().startsWith("attachment_")) {
@@ -833,14 +833,20 @@ public class MemberTurnExecutor {
                 Context c = entry.getValue();
                 if (c != null && c != beforeInjection.get(entry.getKey()) && c.getValue() instanceof Map<?, ?> m
                         && m.get("storageRef") instanceof String ref) {
-                    acceptedRefs.add(ref);
+                    // The whole selector, not the reference: a part of a file must not stand in
+                    // for the whole file, nor one part for another.
+                    acceptedSelectors.add(new AttachmentSelector(ref, fieldOf(m, "pages"), fieldOf(m, "unit"), fieldOf(m, "split")));
                 }
             }
-            pendingMarks.addAll(sharedSoFar.stream().filter(s -> s != null && acceptedRefs.contains(s.storageRef())).toList());
+            pendingMarks.addAll(sharedSoFar.stream().filter(s -> s != null && acceptedSelectors.contains(s)).toList());
         } else if (groupConversationService != null) {
             groupConversationService.deliverMemberShares(gc, memberConvId, context, pendingMarks);
         }
         return 0;
+    }
+
+    private static String fieldOf(Map<?, ?> value, String field) {
+        return value.get(field) instanceof String text && !text.isBlank() ? text : null;
     }
 
     private static void commitShareMarks(GroupConversation gc, String memberConvId, List<AttachmentSelector> pendingMarks) {

@@ -815,6 +815,41 @@ class MemberTurnExecutorTest {
     }
 
     /**
+     * A part of a file that fills the cap must not mark the whole-file share of the
+     * same file as delivered.
+     */
+    @Test
+    void executeAgentTurn_aPartDoesNotMarkTheWholeFileShareDelivered() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        String ref = "6560a1b2c3d4e5f6a7b8c911";
+        var part = new AttachmentSelector(ref, "1-2", "page", null);
+        var whole = AttachmentSelector.wholeFile(ref);
+        GroupAttachmentBinder.addMemberShare(gc, part, "x.pdf", "application/pdf", 1, "sharer-conv");
+        GroupAttachmentBinder.addMemberShare(gc, whole, "x.pdf", "application/pdf", 1, "sharer-conv");
+        var facade = Mockito.mock(GroupConversationService.class);
+        when(facade.attachmentsMaxPerTurn()).thenReturn(1);
+        doAnswer(inv -> {
+            Map<String, Context> context = inv.getArgument(2);
+            context.put("attachment_0", new Context(Context.ContextType.object, Map.of("storageRef", ref, "pages", "1-2", "unit", "page")));
+            context.put("attachment_1", new Context(Context.ContextType.object, Map.of("storageRef", ref)));
+            return null;
+        }).when(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+
+        firstTurnExecutor(conversationService, facade).executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null);
+
+        assertTrue(gc.getMemberShares().get(0).deliveredTo().contains("conv-1"));
+        assertFalse(gc.getMemberShares().get(1).deliveredTo().contains("conv-1"), "the whole file was not given");
+    }
+
+    /**
      * A queued turn that is skipped before it runs consumed nothing: the shares
      * stay owed.
      */
