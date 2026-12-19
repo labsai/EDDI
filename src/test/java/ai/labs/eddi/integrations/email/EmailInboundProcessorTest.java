@@ -1773,6 +1773,43 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("an answer never reuses the conversation an earlier attempt recorded under another identity")
+        void answerNeverReusesARecordedOrdinaryConversation() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            // First attempt: no send-out yet, so Jane's mail is an ordinary one
+            // (allowlisted); its turn is
+            // not submitted and the row keeps the conversation it started.
+            AtomicInteger says = new AtomicInteger();
+            doAnswer(invocation -> {
+                if (says.incrementAndGet() == 1) {
+                    throw new QuotaExceededException("tenant over its API-call rate");
+                }
+                sayConversations.add(invocation.getArgument(0));
+                return null;
+            }).when(conversations).say(anyString(), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                    any(ConversationResponseHandler.class));
+            var owner = new SimpleConversationMemorySnapshot();
+            owner.setAgentId(AGENT);
+            owner.setUserId(EmailUserIdentity.perSender(INTEGRATION, JANE));
+            when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(owner);
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+            Map<String, String> allowJane = Map.of("senderAllowlist", "*@supplier.com,*@customer.com");
+            assertEquals(Disposition.STOP, processor.process(withSendOut(allowJane, true), answer.polled(1), now));
+            assertEquals("conv-1", row(answer).conversationId());
+
+            // The send-out row exists now (or replies were switched on): the retry
+            // qualifies as an answer.
+            sent(now.minus(Duration.ofDays(1)));
+            when(conversations.startConversation(any(), eq(CLERK), anyString(), any()))
+                    .thenReturn(new ConversationResult("conv-2", null));
+            processor.process(withSendOut(allowJane, true), answer.polled(1), now.plus(Duration.ofMinutes(6)));
+
+            verify(conversations).startConversation(any(), eq(CLERK), eq(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID)), any());
+            assertFalse(sayConversations.contains("conv-1"), "not into the ordinary conversation recorded under another identity");
+        }
+
+        @Test
         @DisplayName("in conversation mode, even a sent row naming the requester's conversation is never continued by the answer")
         void answerNeverContinuesRequester() throws Exception {
             verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");

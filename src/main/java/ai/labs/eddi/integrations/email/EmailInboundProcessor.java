@@ -665,7 +665,8 @@ public class EmailInboundProcessor {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
             if (state != null && state != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
-                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
+                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))
+                    && recordedMatchesAnswerState(row.conversationId(), userId, answer != null)) {
                 existingConversation = row.conversationId();
             }
         }
