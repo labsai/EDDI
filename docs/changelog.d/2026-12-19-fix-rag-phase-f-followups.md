@@ -10,7 +10,7 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 
   If the withdrawal fails, the cursor holds. An upsert listed after the deletion still runs.
 - **A provider throttle met while listing holds the cursor.** The throttle stops before a work row exists, so nothing would hand the document over again once the checkpoint had passed it. In the drain, the deferred row already carries it.
-- **A cursor save the fence refuses is a hold.** `saveCursor` returned `false` and the result was discarded. Now the partition is marked held, `eddi.ingestion.cursor.held` counts it, the event is logged, and the run attempts no further save.
+- **A cursor save the fence refuses is a hold.** `saveCursor` returned `false` and the result was discarded. Now the partition is marked held, `eddi.ingestion.cursor.held` counts it, the event is logged, and no further save is attempted for that partition.
 - **PostgreSQL `saveCursor` locks the run row.** The fence was an `EXISTS` subquery that read the statement snapshot. A reap that committed while the insert ran could therefore let a reaped run's cursor land. It now selects the run row `FOR SHARE`, as `recordStateGeneration` does. MongoDB's fence is a single-document update and had no such window.
 
 **Sitemap source**
