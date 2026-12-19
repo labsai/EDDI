@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.hitl.HitlCrashRecoveryObserver;
+import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
@@ -38,6 +39,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -128,6 +130,13 @@ class ConversationHitlResumeRestartRaceTest {
                 ConversationServiceTestFixtures.hitlResumeEvent(), new CallerIdentityContext(null, null), 30);
         recovery = new HitlCrashRecoveryObserver(conversationMemoryStore, groupConversationStore, scheduleStore, conversationService,
                 groupConversationService, true, true, Optional.empty());
+        // The discarded-resume re-arm goes through the recovery's own re-arm
+        // (rearmSchedule).
+        Instance<HitlCrashRecoveryObserver> recoveryInstance = mock(Instance.class);
+        when(recoveryInstance.isResolvable()).thenReturn(true);
+        when(recoveryInstance.get()).thenReturn(recovery);
+        conversationService.hitlCrashRecoveryObserver = recoveryInstance;
+        lenient().when(scheduleStore.createSchedule(any())).thenReturn("rearmed-row");
 
         doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
         lenient().when(conversationMemoryStore.findPendingApprovalSummaries(anyInt())).thenReturn(List.of());
@@ -213,9 +222,25 @@ class ConversationHitlResumeRestartRaceTest {
     }
 
     @Test
+    @DisplayName("an Error after a successful claim does not leave the mark behind")
+    void errorAfterTheClaimLeavesNoMark() throws Exception {
+        doReturn(true).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.AWAITING_HUMAN,
+                ConversationState.IN_PROGRESS);
+        doThrow(new StackOverflowError("decoding a deeply nested snapshot")).when(conversationMemoryStore)
+                .loadConversationMemorySnapshot(CONVERSATION_ID);
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlVerdict.REJECTED);
+        decision.setDecidedBy("system:timeout");
+
+        assertThrows(StackOverflowError.class, () -> conversationService.resumeConversation(CONVERSATION_ID, decision, null));
+
+        assertFalse(conversationService.mayHaveLiveTurn(CONVERSATION_ID), "a mark left behind would hide the conversation until a restart");
+    }
+
+    @Test
     @DisplayName("a discarded resume whose pause was restored meanwhile re-arms that pause's timeout from the stored bookmark")
     void discardedResumeRearmsTheRestoredPause() throws Exception {
-        resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT), 0);
+        resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT), List.of());
 
         ArgumentCaptor<ScheduleConfiguration> schedule = ArgumentCaptor.forClass(ScheduleConfiguration.class);
         verify(scheduleStore).createSchedule(schedule.capture());
@@ -230,15 +255,35 @@ class ConversationHitlResumeRestartRaceTest {
     @Test
     @DisplayName("a discarded resume re-arms nothing when the pause still has a row that can fire")
     void discardedResumeKeepsAnArmedRow() throws Exception {
-        resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT), 1);
+        resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT), List.of(row(true)));
 
         verify(scheduleStore, never()).createSchedule(any());
     }
 
     @Test
+    @DisplayName("a discarded resume gives no enabled twin to a timeout row a person disabled")
+    void discardedResumeKeepsAHandDisabledRow() throws Exception {
+        resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT), List.of(row(false)));
+
+        verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    private static ScheduleConfiguration row(boolean enabled) {
+        var row = new ScheduleConfiguration();
+        row.setId("row-1");
+        row.setName("hitl-timeout-" + CONVERSATION_ID);
+        row.setAgentId(AGENT_ID);
+        row.setEnabled(enabled);
+        row.setNextFire(Instant.now().plusSeconds(60));
+        row.setMetadata(HitlSchedules.timeoutMetadata("AUTO_REJECT", HitlSchedules.SURFACE_REGULAR, CONVERSATION_ID,
+                HitlDecision.pauseIdOf(PAUSED_AT)));
+        return row;
+    }
+
+    @Test
     @DisplayName("a discarded resume re-arms nothing after an end won")
     void discardedResumeAfterAnEnd() throws Exception {
-        resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.ENDED, PAUSED_AT), 0);
+        resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.ENDED, PAUSED_AT), List.of());
 
         verify(scheduleStore, never()).createSchedule(any());
     }
@@ -246,19 +291,19 @@ class ConversationHitlResumeRestartRaceTest {
     @Test
     @DisplayName("a discarded resume re-arms nothing for a newer pause, which armed its own timeout")
     void discardedResumeAfterANewerPause() throws Exception {
-        resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT.plusSeconds(30)), 0);
+        resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT.plusSeconds(30)), List.of());
 
         verify(scheduleStore, never()).createSchedule(any());
     }
 
-    private void resumeWhoseWriteIsRefused(ConversationMemorySnapshot storedAfterwards, int pendingRows) throws Exception {
+    private void resumeWhoseWriteIsRefused(ConversationMemorySnapshot storedAfterwards, List<ScheduleConfiguration> storedRows) throws Exception {
         doReturn(true).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.AWAITING_HUMAN,
                 ConversationState.IN_PROGRESS);
         doReturn(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT), pausedSnapshot(ConversationState.IN_PROGRESS, PAUSED_AT),
                 storedAfterwards).when(conversationMemoryStore)
                 .loadConversationMemorySnapshot(CONVERSATION_ID);
         when(conversationMemoryStore.storeConversationMemorySnapshotIfState(any(), any())).thenReturn(false);
-        when(scheduleStore.countPendingSchedulesByName("hitl-timeout-" + CONVERSATION_ID)).thenReturn(pendingRows);
+        when(scheduleStore.readSchedulesByName(eq("hitl-timeout-" + CONVERSATION_ID), anyInt())).thenReturn(storedRows);
         IAgent agent = mock(IAgent.class);
         IConversation conversation = mock(IConversation.class);
         doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);

@@ -51,8 +51,19 @@ class PendingApprovalSummaryTest {
             var summary = new PendingApprovalSummary("conv-1", "agent-1", "user-1", Instant.now(), "r", "WAIT_INDEFINITELY");
             summary.setApprovalTimeout("PT20S");
             assertNull(summary.getApprovalTimeout());
-            summary.setTimeoutPolicy(null);
-            assertNull(summary.getApprovalTimeout(), "no policy decides nothing on a timer");
+        }
+
+        @Test
+        @DisplayName("a group HUMAN turn or tie-break pause stores its timer with no policy, and that timer is reported")
+        void noPolicyKeepsTheTimer() {
+            // As GroupLifecycleOps.listGroupPendingApprovals builds it for an
+            // AWAITING_HUMAN_INPUT
+            // discussion: no policy, and the duration is the human turn's timer, which
+            // fires.
+            var summary = new PendingApprovalSummary("gc-1", null, "user-1", Instant.now(), "your turn", null);
+            summary.setGroupId("group-1");
+            summary.setApprovalTimeout("PT10M");
+            assertEquals("PT10M", summary.getApprovalTimeout());
         }
     }
 

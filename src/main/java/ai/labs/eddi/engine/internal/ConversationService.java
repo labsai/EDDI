@@ -46,6 +46,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.health.HealthTurnRecorder;
+import ai.labs.eddi.engine.hitl.HitlCrashRecoveryObserver;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
@@ -1728,6 +1729,18 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     @Inject
     Instance<StandaloneDynamicAgents> standaloneDynamicAgents;
+
+    /**
+     * The HITL crash recovery, for its re-arm of a pause another writer restored
+     * while a resume of it ran. Looked up lazily: the recovery depends on this
+     * service. Field-injected; null in tests built with {@code new}.
+     */
+    @Inject
+    Instance<HitlCrashRecoveryObserver> hitlCrashRecoveryObserver;
+
+    HitlCrashRecoveryObserver hitlCrashRecovery() {
+        return hitlCrashRecoveryObserver != null && hitlCrashRecoveryObserver.isResolvable() ? hitlCrashRecoveryObserver.get() : null;
+    }
 
     void tearDownStandaloneSubAgents(String conversationId) {
         if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {

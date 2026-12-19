@@ -17,7 +17,10 @@ regression. Each was reproduced live on MongoDB and PostgreSQL before the fix.
     compare-and-set and lowers the mark once the resume is registered in flight, so `mayHaveLiveTurn` covers it
     until then. A refused claim is never marked, so a conversation that really is stuck stays visible.
   - Second line: a resume whose outcome is discarded re-arms the timeout of the pause when the store holds that
-    same pause again and no row of it can fire (`rearmTimeoutOfRestoredPause`, built from the stored bookmark).
+    same pause again (`rearmTimeoutOfRestoredPause`, built from the stored bookmark). It calls the recovery's own
+    re-arm (`HitlCrashRecoveryObserver.rearmRestoredRegularPause` -> `rearmSchedule(…, replace=true)`), so an armed or
+    hand-disabled row is kept and the pause is re-checked around the create, rather than a count-then-create of its own.
+    The claim mark is also released when an `Error` escapes between the claim and the in-flight registration.
 - **An approver's approval of a `${caller:…}` httpcall runs (F2).** The pin re-check before execution re-resolved
   the request outside the approver binding, so with no caller a `${caller:token}` / `${caller:userId}` call
   could not be built and was refused as "the request changed after it was approved". `ToolLoopResumer` now runs
@@ -38,7 +41,9 @@ regression. Each was reproduced live on MongoDB and PostgreSQL before the fix.
 - **No deadline for a pause nothing decides on a timer (N3).** A demoted `AUTO_APPROVE` (now `WAIT_INDEFINITELY`)
   kept its `approvalTimeout`, and approval-status and `list_pending_approvals` reported it. The bookmark now
   stores none under `WAIT_INDEFINITELY` (tool-pause demotion and the no-progress demotion), and
-  `HitlTimeoutPolicy.reportedTimeout` hides a stored one on every report surface, pauses stored earlier included.
+  `HitlTimeoutPolicy.reportedTimeout` hides a stored one on every report surface, pauses stored earlier included —
+  only under an explicit `WAIT_INDEFINITELY`: a group HUMAN turn and a tie-break pause store their timer with no
+  policy, and the group pending listings keep reporting it.
 
 **Docs.** `docs/hitl.md` (approval-status `approvalTimeout`, the demotion rule, request pinning: re-check as the
 approver and caller identity not pinned, crash recovery: live turns left alone and the re-arm),

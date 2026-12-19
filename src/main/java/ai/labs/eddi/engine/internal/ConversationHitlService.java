@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.hitl.HitlPauseIdPolicy;
 import ai.labs.eddi.engine.hitl.HitlPlanBinding;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
+import ai.labs.eddi.engine.hitl.HitlCrashRecoveryObserver;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.hitl.audit.HitlApprovalAudit;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
@@ -827,7 +828,7 @@ class ConversationHitlService {
         }
         try {
             conversationService.cacheConversationState(conversationId, ConversationState.IN_PROGRESS);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             unmarkResumeClaim(conversationId);
             throw e;
         }
@@ -1002,6 +1003,11 @@ class ConversationHitlService {
                 unmarkResumeClaim(conversationId);
             }
             throw new ResourceStoreException("Failed to load conversation for resume: " + e.getLocalizedMessage(), e);
+        } catch (Error e) {
+            // Not an Exception, so none of the paths above: the claim mark must not
+            // outlive this resume, or mayHaveLiveTurn reports it busy until a restart.
+            unmarkResumeClaim(conversationId);
+            throw e;
         }
 
         // #3: register the live memory IMMEDIATELY after the CAS so a concurrent
@@ -3169,12 +3175,24 @@ class ConversationHitlService {
             if (policy == null || policy == HitlTimeoutPolicy.WAIT_INDEFINITELY) {
                 return;
             }
-            if (scheduleStore.countPendingSchedulesByName(HitlSchedules.regularTimeoutScheduleName(conversationId)) > 0) {
+            // The recovery's own re-arm, not a create of our own: it keeps an armed row or
+            // one a
+            // person disabled, replaces a spent one, and re-checks the pause around the
+            // create,
+            // so it cannot race the startup pass or a person's decision into a second row.
+            HitlCrashRecoveryObserver recovery = conversationService.hitlCrashRecovery();
+            if (recovery == null) {
+                LOGGER.errorf("The discarded resume of conversation %s disarmed the timeout of the pause that was restored "
+                        + "meanwhile, and no recovery is available to re-arm it — it waits until crash recovery runs",
+                        sanitize(conversationId));
+                meterRegistry.counter(METRIC_TIMEOUT_ARM_FAILURES, "surface", HitlSchedules.SURFACE_REGULAR).increment();
                 return;
             }
-            LOGGER.warnf("The discarded resume of conversation %s had disarmed the timeout of the pause that was restored "
-                    + "meanwhile — re-arming it (policy: %s)", sanitize(conversationId), policy.name());
-            scheduleHitlTimeout(conversationId, stored.getAgentId(), policy, stored.getHitlApprovalTimeout(), stored.getHitlPausedAt());
+            if (recovery.rearmRestoredRegularPause(conversationId, stored.getAgentId(), policy.name(), stored.getHitlApprovalTimeout(),
+                    stored.getHitlPausedAt())) {
+                LOGGER.warnf("The discarded resume of conversation %s had disarmed the timeout of the pause that was restored "
+                        + "meanwhile — re-armed it (policy: %s)", sanitize(conversationId), policy.name());
+            }
         } catch (Exception e) {
             LOGGER.errorf("Could not re-arm the timeout of the restored pause of conversation %s — the pause waits without its "
                     + "timeout until crash recovery re-arms it: %s", sanitize(conversationId), sanitize(e.getMessage()));

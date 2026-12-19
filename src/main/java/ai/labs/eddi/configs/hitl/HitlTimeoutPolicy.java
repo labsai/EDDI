@@ -16,24 +16,17 @@ public enum HitlTimeoutPolicy {
 
     /**
      * The approval timeout a client may render as a deadline
-     * ({@code pausedAt + approvalTimeout}): the stored one under a finite policy,
-     * {@code null} under {@code WAIT_INDEFINITELY} or no policy — nothing decides
-     * such a pause on a timer, also when a duration was configured (for example an
-     * inherited {@code AUTO_APPROVE} demoted for a tool pause).
+     * ({@code pausedAt + approvalTimeout}): {@code null} under an explicit
+     * {@code WAIT_INDEFINITELY} — nothing decides such a pause on a timer, also
+     * when a duration was configured (for example an inherited {@code AUTO_APPROVE}
+     * demoted for a tool pause) — and the stored duration otherwise. No policy is
+     * not the same: a group's HUMAN turn and tie-break pause store their timer with
+     * no policy, and that timer fires.
      *
      * @param policy
-     *            the pause's policy name as stored; {@code null} or unknown counts
-     *            as no finite policy
+     *            the pause's policy name as stored, or {@code null}
      */
     public static String reportedTimeout(String policy, String approvalTimeout) {
-        if (policy == null) {
-            return null;
-        }
-        for (HitlTimeoutPolicy value : values()) {
-            if (value.name().equals(policy)) {
-                return value == WAIT_INDEFINITELY ? null : approvalTimeout;
-            }
-        }
-        return null;
+        return WAIT_INDEFINITELY.name().equals(policy) ? null : approvalTimeout;
     }
 }
