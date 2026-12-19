@@ -174,7 +174,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
     /**
      * From the primary at majority read concern: the rating was written with
      * majority write concern before its event fired, so this read sees it, where a
-     * lagging secondary ({@code nearest}, the client default) might not.
+     * lagging secondary might not.
      */
     @Override
     public List<ConversationRating> readByConversationCommitted(String conversationId) {

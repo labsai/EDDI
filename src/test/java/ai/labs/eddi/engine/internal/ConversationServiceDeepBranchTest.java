@@ -169,7 +169,7 @@ class ConversationServiceDeepBranchTest {
         void setsStateToEnded() {
             conversationService.endConversation(CONVERSATION_ID);
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(conversationStateCache).put(CONVERSATION_ID, ConversationState.ENDED);
         }
     }

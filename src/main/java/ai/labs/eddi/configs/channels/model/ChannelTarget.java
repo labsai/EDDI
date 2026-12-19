@@ -11,6 +11,7 @@ import com.fasterxml.jackson.annotation.JsonValue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * A single addressable target within a channel integration. Maps trigger
@@ -341,5 +342,20 @@ public class ChannelTarget {
 
     public void setRejectedReply(String rejectedReply) {
         this.rejectedReply = rejectedReply;
+    }
+
+    /**
+     * A target is what a thread is locked to: two targets are the same when they
+     * route to the same agent or group, whatever they are named or triggered by. A
+     * shared cache hands out copies, so its compare-and-set needs this.
+     */
+    @Override
+    public boolean equals(Object o) {
+        return o instanceof ChannelTarget other && type == other.type && Objects.equals(targetId, other.targetId);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(type, targetId);
     }
 }

@@ -6,9 +6,11 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.TurnAuditBuffer;
+import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.health.TurnExecutions;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
@@ -410,6 +412,17 @@ public class Conversation implements IConversation {
      */
     public static final String KEY_CONTESTED_MEMORIES = ContestedMemoryMarker.KEY;
 
+    /**
+     * Conversation property holding the user's document library cards (WP-5a.3): a
+     * list of {@code {name, title, pages, savedAt}} maps, most recently saved or
+     * opened first, at most the agent's {@code documents.library.maxCardsRecalled}.
+     * Present only when there is at least one card and the user may have a library.
+     * A designer shows it with {@code {properties.document_library}}; EDDI puts
+     * nothing into a prompt by itself. A long-term memory of the same name wins,
+     * with a WARN, as for {@link #KEY_CONTESTED_MEMORIES}.
+     */
+    public static final String KEY_DOCUMENT_LIBRARY = "document_library";
+
     private static boolean precedes(UserMemoryEntry a, UserMemoryEntry b) {
         int byScope = Integer.compare(scopeRank(a.visibility()), scopeRank(b.visibility()));
         if (byScope != 0) {
@@ -520,12 +533,60 @@ public class Conversation implements IConversation {
                 LOGGER.debugf("[MEMORY] Loaded %d user properties for user='%s', agent='%s'", entries.size(), userId, agentId);
             }
 
+            // The library's cards are not among `visible` (the stores leave category
+            // document out of a recall, so cards never take the places of memories):
+            // they are loaded on their own, capped, into one property.
+            loadDocumentCards(memory, store, userId, agentId, tainted);
+
             // Everything just loaded came FROM the store — it is by definition already
             // persisted and must not be re-upserted at the end of this turn.
             captureLongTermBaseline();
         } catch (IResourceStore.ResourceStoreException e) {
             throw new LifecycleException("Failed to load user properties: " + e.getLocalizedMessage(), e);
         }
+    }
+
+    /**
+     * Loads the user's document library cards into {@link #KEY_DOCUMENT_LIBRARY}:
+     * at most the largest {@code documents.library.maxCardsRecalled} of this
+     * agent's workflows, only for a user who may have a library. As for memories, a
+     * conversation no mail started is shown no card a mail-started one wrote. A
+     * failure costs the cards, never the conversation.
+     */
+    private void loadDocumentCards(IConversationMemory memory, IUserMemoryStore store, String userId, String agentId, boolean tainted) {
+        int max = documentCardsRecalled();
+        if (max <= 0 || !propertiesHandler.isLibraryUser()) {
+            return;
+        }
+        try {
+            List<Map<String, Object>> cards = DocumentCardWriter.recall(store, userId, agentId, memory.isPeerVerificationRequired(), tainted, max);
+            if (cards.isEmpty()) {
+                return;
+            }
+            Property occupant = memory.getConversationProperties().get(KEY_DOCUMENT_LIBRARY);
+            if (occupant != null && occupant.getScope() == Scope.longTerm) {
+                LOGGER.warnf("[MEMORY] Not exposing %d document library cards as '%s' for agent='%s': a memory of that name exists",
+                        cards.size(), KEY_DOCUMENT_LIBRARY, sanitize(agentId));
+                return;
+            }
+            memory.getConversationProperties().put(KEY_DOCUMENT_LIBRARY,
+                    new Property(KEY_DOCUMENT_LIBRARY, new ArrayList<Object>(cards), Scope.conversation));
+        } catch (Exception e) {
+            LOGGER.warnf("[MEMORY] Could not load the document library cards for agent='%s': %s", sanitize(agentId),
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    private int documentCardsRecalled() {
+        int max = 0;
+        if (executableWorkflows != null) {
+            for (IExecutableWorkflow workflow : executableWorkflows) {
+                if (workflow != null) {
+                    max = Math.max(max, workflow.documentCardsRecalled());
+                }
+            }
+        }
+        return max;
     }
 
     private ConversationState getConversationState() {
@@ -1333,6 +1394,17 @@ public class Conversation implements IConversation {
             for (Map.Entry<String, Property> propertyEntry : conversationMemory.getConversationProperties().entrySet()) {
                 Property property = propertyEntry.getValue();
                 if (property == null || property.getScope() != Scope.longTerm) {
+                    continue;
+                }
+                if (UserMemoryWriteRules.isDocumentCardKey(propertyEntry.getKey())) {
+                    // A document library's memory card is the library's: a property setter
+                    // naming such a key must not create or overwrite one.
+                    if (!property.equals(longTermBaseline.get(propertyEntry.getKey()))) {
+                        LOGGER.warnf("Not persisting longTerm property '%s' of conversation %s: keys starting with '%s' belong to the "
+                                + "document library", sanitize(propertyEntry.getKey()), sanitize(conversationId),
+                                UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
+                    }
+                    pending.remove(propertyEntry.getKey());
                     continue;
                 }
                 if (IUserMemoryStore.isRefusedWriteKey(propertyEntry.getKey())) {
