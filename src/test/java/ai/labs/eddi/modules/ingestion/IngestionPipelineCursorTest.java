@@ -613,6 +613,9 @@ class IngestionPipelineCursorTest {
     @Test
     @DisplayName("a state store failing inside accept holds the cursor, even when the connector carries on")
     void failureInsideAcceptHoldsTheCursor() {
+        // Inline, not queued: a queued deletion is durable and the drain retries it, so
+        // the cursor may pass it.
+        queueWork = false;
         var feed = new Feed().page("default", Entry.upsert("a"));
         run(feed);
 

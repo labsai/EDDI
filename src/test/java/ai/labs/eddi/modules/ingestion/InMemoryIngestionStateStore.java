@@ -99,7 +99,88 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         if (sourceId == null || documentId == null) {
             return Optional.empty();
         }
-        return Optional.ofNullable(documents.get(key(sourceId, documentId)));
+        return Optional.ofNullable(documents.get(key(sourceId, documentId))).map(this::withChain);
+    }
+
+    /** Folder chains, kept beside the rows as production keeps them on the row. */
+    private final Map<String, String> folderChains = new HashMap<>();
+
+    /** Change-feed cursors, one per source. */
+    private final Map<String, String> changeCursors = new HashMap<>();
+
+    private DocumentState withChain(DocumentState state) {
+        String documentKey = key(state.sourceId(), state.documentId());
+        String chain = folderChains.get(documentKey);
+        Work row = work.get(documentKey);
+        return new DocumentState(state.sourceId(), state.documentId(), state.contentHash(), state.etag(),
+                state.lastModified(), state.firstIngestedAt(), state.lastIngestedAt(), state.lastRunId(),
+                state.missedRuns(), state.tombstoned(), state.citationHash(), chain, pending(row),
+                deletionPending(row));
+    }
+
+    private static boolean pending(Work row) {
+        // A poisoned row is still retryable work: it counts as held.
+        return row != null && (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED
+                || row.state == WorkState.POISON);
+    }
+
+    private static boolean deletionPending(Work row) {
+        return row != null && (pending(row) || row.state == WorkState.POISON) && DELETE_TOKEN.equals(row.token);
+    }
+
+    @Override
+    public synchronized Optional<String> changeCursor(String sourceId) {
+        return Optional.ofNullable(changeCursors.get(sourceId));
+    }
+
+    @Override
+    public synchronized boolean recordChangeCursor(String sourceId, String expected, String cursor) {
+        if (!Objects.equals(changeCursors.get(sourceId), expected)) {
+            return false;
+        }
+        if (cursor == null) {
+            changeCursors.remove(sourceId);
+        } else {
+            changeCursors.put(sourceId, cursor);
+        }
+        return true;
+    }
+
+    @Override
+    public synchronized List<FolderMember> documentsUnderFolder(String sourceId, String folderId,
+                                                                String afterDocumentId, int limit) {
+        if (folderId == null || folderId.isEmpty()) {
+            return List.of();
+        }
+        String segment = "/" + folderId + "/";
+        List<FolderMember> members = new ArrayList<>();
+        for (DocumentState state : documents.values()) {
+            String documentKey = key(state.sourceId(), state.documentId());
+            String chain = folderChains.get(documentKey);
+            if (!state.sourceId().equals(sourceId) || chain == null || !chain.contains(segment)) {
+                continue;
+            }
+            Work row = work.get(documentKey);
+            boolean pending = pending(row);
+            if (state.tombstoned() && !pending) {
+                continue;
+            }
+            if (afterDocumentId != null && state.documentId().compareTo(afterDocumentId) <= 0) {
+                continue;
+            }
+            members.add(new FolderMember(state.documentId(), chain, deletionPending(row)));
+        }
+        members.sort(Comparator.comparing(FolderMember::documentId));
+        return members.size() > Math.max(1, limit) ? List.copyOf(members.subList(0, Math.max(1, limit))) : members;
+    }
+
+    @Override
+    public synchronized void recordFolderChain(String sourceId, String documentId, String runId,
+                                               String folderChain) {
+        String documentKey = key(sourceId, documentId);
+        if (documents.containsKey(documentKey) && owns(documentKey, runId)) {
+            folderChains.put(documentKey, folderChain);
+        }
     }
 
     /**
@@ -534,6 +615,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         return documents.values().stream()
                 .filter(state -> state.sourceId().equals(sourceId))
                 .limit(Math.max(1, limit))
+                .map(this::withChain)
                 .toList();
     }
 
@@ -546,7 +628,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         stateGenerations.remove(sourceId);
         resolvedScopes.remove(sourceId);
         scopeSignatures.remove(sourceId);
+        changeCursors.remove(sourceId);
         String prefix = sourceId + KEY_SEPARATOR;
+        folderChains.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         fencingRunIds.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         fencingGenerations.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         work.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
@@ -599,7 +683,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 run.documentsSkipped(),
                 run.stopReason() != null ? run.stopReason() : existing.stopReason(),
                 run.trigger() != null ? run.trigger() : existing.trigger(),
-                run.documentsThrottled(), run.resumeAfter()));
+                run.documentsThrottled(), run.resumeAfter(),
+                run.changeFeed() != null ? run.changeFeed() : existing.changeFeed(), run.changesSeen()));
     }
 
     @Override
@@ -776,6 +861,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             documents.put(documentKey, new DocumentState(sourceId, request.documentId(), null, null, null, null,
                     null, runId, 0, true, null));
             fencingRunIds.put(documentKey, runId);
+            if (request.folderChain() != null) {
+                folderChains.put(documentKey, request.folderChain());
+            }
             Work row = new Work(sourceId, request.documentId());
             arm(row, request, now, 1);
             work.put(documentKey, row);
@@ -785,6 +873,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             return EnqueueOutcome.FENCED;
         }
         documents.put(documentKey, withRunId(existing, runId));
+        if (request.folderChain() != null) {
+            folderChains.put(documentKey, request.folderChain());
+        }
         Work row = work.computeIfAbsent(documentKey, ignored -> new Work(sourceId, request.documentId()));
         boolean doneNeverIngested = row.state == WorkState.DONE && existing.lastIngestedAt() == null;
         boolean equal = (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED
@@ -928,6 +1019,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             DocumentState state = documents.get(entry.getKey());
             if (!row.sourceId.equals(sourceId) || !owns(entry.getKey(), runId)
                     || (row.state != WorkState.PENDING && row.state != WorkState.POISON)
+                    || DELETE_TOKEN.equals(row.token)
                     || (state != null && runId.equals(state.lastRunId()))) {
                 continue;
             }

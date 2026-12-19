@@ -33,13 +33,22 @@ import java.util.Objects;
  *            differs from the signature the last completed reconciliation
  *            applied, documents a complete listing did not see are removed at
  *            once instead of after {@code tombstoneAfterMissedRuns} runs
+ * @param changeFeed
+ *            what the discovery did with the source's change feed, for the run
+ *            history; null for a connector without one
  */
 public record DiscoveryResult(StopReason stopReason, Coverage coverage, String incompleteReason, String nextCursor,
-        String summary, String scopeSignature) {
+        String summary, String scopeSignature, ChangeFeed changeFeed) {
 
     public DiscoveryResult {
         Objects.requireNonNull(stopReason, "stopReason");
         Objects.requireNonNull(coverage, "coverage");
+    }
+
+    /** A discovery of a source without a change feed. */
+    public DiscoveryResult(StopReason stopReason, Coverage coverage, String incompleteReason, String nextCursor,
+            String summary, String scopeSignature) {
+        this(stopReason, coverage, incompleteReason, nextCursor, summary, scopeSignature, null);
     }
 
     /** A discovery of a source without a configurable scope. */
