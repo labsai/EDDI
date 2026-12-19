@@ -883,6 +883,9 @@ public class DocumentStructureService {
         if (manifest == null) {
             // A job's parts first: assembling them never opens the file.
             manifest = DocumentParts.manifest(store, root, conversationId, config, extractor).orElse(null);
+            if (manifest == null && !extract) {
+                return null;
+            }
             if (manifest == null) {
                 requirePdf(store, root, conversationId);
                 manifest = extract(store, root, conversationId, config);
