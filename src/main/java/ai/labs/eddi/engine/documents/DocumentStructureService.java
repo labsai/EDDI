@@ -20,6 +20,7 @@ import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
+import ai.labs.eddi.modules.ingestion.extract.TableText;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
@@ -30,6 +31,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
+import ai.labs.eddi.modules.ingestion.extract.document.TableBlock;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -45,6 +47,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -365,7 +368,10 @@ public class DocumentStructureService {
      *
      * @param tables
      *            the agent's effective {@code tables} block; {@code null} renders
-     *            no table region
+     *            no table region and detects no table. With a {@code format} (and
+     *            {@code eddi.documents.tables.enabled}), tables are detected
+     *            ({@link #tableOptions}) and each longer than {@code maxInlineRows}
+     *            is stored once as a derived CSV ({@link UnitBlocks#tableRefs()})
      */
     public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
                              EffectiveDocumentsConfig.Images images, EffectiveDocumentsConfig.Tables tables, ExtractionLimits limits) {
@@ -409,7 +415,8 @@ public class DocumentStructureService {
                         Set.copyOf(manifest.repeatedImages() != null ? manifest.repeatedImages() : List.of()), sink)
                 : null;
         BlockOptions.Renders renders = withRenders ? renders(pages, tableRegions, images, manifest, sink) : null;
-        BlockOptions options = BlockOptions.of(embedded, renders);
+        BlockOptions.Tables tableOptions = tableOptions(tables);
+        BlockOptions options = BlockOptions.of(embedded, renders, tableOptions);
         List<Block> blocks;
         try {
             blocks = extractor.blocks(bytes, unit, options, limits != null ? limits : ExtractionLimits.defaults());
@@ -420,7 +427,130 @@ public class DocumentStructureService {
         if (sink != null && sink.timedOut) {
             disableRendering(store, root, conversationId, config, manifest);
         }
-        return sink == null ? new UnitBlocks(blocks, Map.of(), List.of()) : new UnitBlocks(blocks, sink.refs, sink.errors);
+        List<String> errors = new ArrayList<>(sink == null ? List.of() : sink.errors);
+        Map<String, String> tableRefs = tableOptions == null
+                ? Map.of()
+                : storeLongTables(store, root, conversationId, blocks, tables.maxInlineRows() > 0 ? tables.maxInlineRows() : 60, errors);
+        return new UnitBlocks(blocks, sink == null ? Map.of() : sink.refs, errors, tableRefs);
+    }
+
+    // --- WP-8.3: structural tables and their files ---
+
+    /**
+     * The {@code unitId} prefix of a stored table:
+     * {@code table:<tableId>:<FORMAT>}.
+     */
+    public static final String TABLE_UNIT_PREFIX = "table:";
+
+    /** The file-name prefix of a stored table. */
+    static final String TABLE_FILE_PREFIX = "table-";
+
+    /** Characters one table file holds at most; the rest is cut, with a note. */
+    public static final int MAX_TABLE_FILE_CHARS = 4_000_000;
+
+    /**
+     * The extractor's table setting for an agent's effective {@code tables}: null
+     * (no detection) when the operator turned tables off
+     * ({@code eddi.documents.tables.enabled}), when the caller passes no
+     * {@code tables} block, or when it has no format.
+     */
+    BlockOptions.Tables tableOptions(EffectiveDocumentsConfig.Tables tables) {
+        if (tables == null || tables.format() == null || !settings.tablesEnabled()) {
+            return null;
+        }
+        return BlockOptions.Tables.defaults((float) settings.tablesMinConfidence(),
+                tables.image() == EffectiveDocumentsConfig.TableImage.LOW_CONFIDENCE);
+    }
+
+    /**
+     * Stores every table longer than {@code maxInlineRows} as a derived CSV, once;
+     * a table that cannot be stored adds an error and stays inline only.
+     */
+    private Map<String, String> storeLongTables(IAttachmentStore store, String root, String conversationId, List<Block> blocks,
+                                                int maxInlineRows, List<String> errors) {
+        Map<String, String> refs = new LinkedHashMap<>();
+        String fileName = null;
+        for (Block block : blocks) {
+            if (block instanceof TableBlock table && table.rows().size() > maxInlineRows) {
+                if (fileName == null) {
+                    fileName = fileName(store, root, conversationId);
+                }
+                StoredTable stored = storeTable(store, root, conversationId, fileName, table, TableText.Format.CSV);
+                if (stored.storageRef() != null) {
+                    refs.put(table.tableId(), stored.storageRef());
+                } else {
+                    errors.add("Table " + table.tableId() + " of '" + fileName + "' was not stored as a file: " + stored.refusal() + ".");
+                }
+            }
+        }
+        return refs;
+    }
+
+    /**
+     * A table stored as a file, or why not.
+     *
+     * @param storageRef
+     *            the derived {@code TABLE} blob, or null when refused
+     * @param refusal
+     *            why it was not stored, model-safe; null when stored
+     * @param truncated
+     *            whether the file holds only the first part of the table
+     */
+    public record StoredTable(String storageRef, String fileName, String mimeType, long sizeBytes, boolean truncated, String refusal) {
+        static StoredTable refused(String why) {
+            return new StoredTable(null, null, null, 0, false, why);
+        }
+    }
+
+    /**
+     * Stores {@code table} of the stored PDF {@code storageRef} as a derived
+     * {@link Derivation.Kind#TABLE} file in {@code format}, keyed
+     * {@code table:<tableId>:<FORMAT>}: found again rather than stored twice,
+     * counted against the file's per-source caps and charged to its owner, like an
+     * extracted image.
+     *
+     * @throws SelectorException
+     *             {@link Reason#NOT_FOUND} when the conversation cannot read the
+     *             file
+     */
+    public StoredTable storeTable(String storageRef, String conversationId, TableBlock table, TableText.Format format) {
+        IAttachmentStore store = requireStore();
+        String root = rootOf(store, storageRef, conversationId);
+        return storeTable(store, root, conversationId, fileName(store, root, conversationId), table, format);
+    }
+
+    private StoredTable storeTable(IAttachmentStore store, String root, String conversationId, String documentName, TableBlock table,
+                                   TableText.Format format) {
+        TableText.Format chosen = format != null ? format : TableText.Format.CSV;
+        String key = TABLE_UNIT_PREFIX + table.tableId() + ":" + chosen.name();
+        String name = TABLE_FILE_PREFIX + table.tableId() + chosen.extension();
+        try {
+            Optional<IAttachmentStore.Attachment> existing = store.findDerived(root, Derivation.Kind.TABLE, key, conversationId);
+            if (existing.isPresent()) {
+                IAttachmentStore.Attachment found = existing.get();
+                return new StoredTable(found.storageRef(), name, chosen.mimeType(), found.sizeBytes(), false, null);
+            }
+        } catch (AttachmentStoreException | RuntimeException e) {
+            // not found again: stored again, and the store de-duplicates the bytes
+        }
+        String text = TableText.write(table, chosen, Integer.MAX_VALUE, MAX_TABLE_FILE_CHARS);
+        boolean truncated = text.length() >= MAX_TABLE_FILE_CHARS;
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        try {
+            IAttachmentStore.Attachment kept = store.storeDerived(bytes, chosen.mimeType(), name,
+                    Derivation.of(root, Derivation.Kind.TABLE, key).withPage(table.firstPage()), conversationId);
+            return new StoredTable(kept.storageRef(), name, chosen.mimeType(), bytes.length, truncated, null);
+        } catch (AttachmentDerivedCapException e) {
+            meterRegistry.counter(METER_REFUSED, "reason", "TABLE_DERIVED_CAP").increment();
+            return StoredTable.refused("the file has reached its limit of stored views (" + e.getCap() + ")");
+        } catch (AttachmentQuotaExceededException e) {
+            meterRegistry.counter(METER_REFUSED, "reason", "TABLE_QUOTA").increment();
+            return StoredTable.refused("the storage quota of the file's owner is full");
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("A table of '%s' could not be stored: %s", LogSanitizer.sanitize(documentName), e.getClass().getSimpleName());
+            meterRegistry.counter(METER_REFUSED, "reason", "TABLE_NOT_STORED").increment();
+            return StoredTable.refused("it could not be stored");
+        }
     }
 
     // --- WP-2b.4: page and region rendering ---

@@ -25,12 +25,22 @@ import java.util.Map;
  *            one sentence per image that could not be kept, for the caller to
  *            add to the turn's {@code attachments:errors}; never text from the
  *            document beyond its file name
+ * @param tableRefs
+ *            the storage reference of the derived {@code TABLE} file (CSV) of
+ *            each table longer than {@code tables.maxInlineRows}, by
+ *            {@code TableBlock#tableId()}; never shown to a model
  */
-public record UnitBlocks(List<Block> blocks, Map<String, String> imageRefs, List<String> errors) {
+public record UnitBlocks(List<Block> blocks, Map<String, String> imageRefs, List<String> errors, Map<String, String> tableRefs) {
 
     public UnitBlocks {
         blocks = List.copyOf(blocks);
         imageRefs = Map.copyOf(imageRefs);
         errors = List.copyOf(errors);
+        tableRefs = tableRefs == null ? Map.of() : Map.copyOf(tableRefs);
+    }
+
+    /** Blocks without table files. */
+    public UnitBlocks(List<Block> blocks, Map<String, String> imageRefs, List<String> errors) {
+        this(blocks, imageRefs, errors, Map.of());
     }
 }

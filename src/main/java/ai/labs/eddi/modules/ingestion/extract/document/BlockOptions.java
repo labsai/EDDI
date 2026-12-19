@@ -17,14 +17,30 @@ import java.util.Set;
  * @param renders
  *            which pages and regions to render as images, or null for none:
  *            then nothing is rendered and no graphics pass runs
+ * @param tables
+ *            how to find tables, or null for none: then table text flows as
+ *            text
  */
-public record BlockOptions(Images images, Renders renders) {
+public record BlockOptions(Images images, Renders renders, Tables tables) {
 
-    private static final BlockOptions TEXT_ONLY = new BlockOptions(null, null);
+    private static final BlockOptions TEXT_ONLY = new BlockOptions(null, null, null);
 
     /** Embedded images only, nothing rendered. */
     public BlockOptions(Images images) {
-        this(images, null);
+        this(images, null, null);
+    }
+
+    /** Embedded images and renders, no table detection. */
+    public BlockOptions(Images images, Renders renders) {
+        this(images, renders, null);
+    }
+
+    /**
+     * Text, the embedded images {@code images} allows, the renders {@code renders}
+     * asks for and the tables {@code tables} detects (each null for none).
+     */
+    public static BlockOptions of(Images images, Renders renders, Tables tables) {
+        return images == null && renders == null && tables == null ? TEXT_ONLY : new BlockOptions(images, renders, tables);
     }
 
     /**
@@ -123,6 +139,41 @@ public record BlockOptions(Images images, Renders renders) {
             return pages != Pages.NONE || tableRegions;
         }
     }
+
+    // --- WP-8.3: structural tables ---
+
+    /**
+     * Whether and how a unit's tables are found ({@code TableDetector}): a table
+     * found with at least {@code minConfidence} becomes a {@link TableBlock} and
+     * its lines leave the text flow; one below it stays text. A ruled region's
+     * rendering ({@link Renders#tableRegions()}) then goes beside a table only when
+     * {@code renderOnlyUnsure} is false, or the table was not sure enough.
+     *
+     * @param minConfidence
+     *            0 to 1
+     * @param renderOnlyUnsure
+     *            {@code tables.image: LOW_CONFIDENCE}
+     * @param maxRows
+     *            rows of one table, joined parts included
+     * @param maxColumns
+     *            columns of one table
+     * @param maxCells
+     *            cells of one table on one page
+     * @param maxCellChars
+     *            characters of one cell
+     * @param maxTables
+     *            tables one read turns into blocks; past it, text
+     */
+    public record Tables(float minConfidence, boolean renderOnlyUnsure, int maxRows, int maxColumns, int maxCells, int maxCellChars,
+            int maxTables) {
+
+        /** The built-in bounds. */
+        public static Tables defaults(float minConfidence, boolean renderOnlyUnsure) {
+            return new Tables(minConfidence, renderOnlyUnsure, 1_000, 64, 20_000, 2_000, 100);
+        }
+    }
+
+    // --- end WP-8.3 ---
 
     /**
      * Which pages, or parts of pages, are rendered. Each includes the ones before

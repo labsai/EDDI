@@ -130,6 +130,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
     private boolean stopped;
 
     private LineListener listener;
+    private GlyphListener glyphListener;
     private final StringBuilder line = new StringBuilder();
     private float lineX;
     private float lineXEnd;
@@ -204,6 +205,34 @@ public final class BoundedTextStripper extends PDFTextStripper {
     /** Reports every laid-out line to {@code listener}; null to stop. */
     public void setLineListener(LineListener listener) {
         this.listener = listener;
+    }
+
+    /**
+     * Reports every glyph written to {@code listener}, with its box; null to stop.
+     * Observes only: the text extracted is the same with or without it.
+     */
+    public void setGlyphListener(GlyphListener listener) {
+        this.glyphListener = listener;
+    }
+
+    /** One glyph as it is written out, in points from the page's top-left. */
+    @FunctionalInterface
+    public interface GlyphListener {
+        /**
+         * @param page
+         *            1-based page number
+         * @param text
+         *            the glyph's text (one character, or a few for a ligature)
+         * @param x
+         *            its left edge
+         * @param right
+         *            its right edge
+         * @param top
+         *            its top
+         * @param bottom
+         *            its baseline
+         */
+        void glyph(int page, String text, float x, float right, float top, float bottom);
     }
 
     /**
@@ -417,6 +446,14 @@ public final class BoundedTextStripper extends PDFTextStripper {
     protected void writeString(String text, List<TextPosition> textPositions) throws IOException {
         if (listener != null) {
             observe(text, textPositions);
+        }
+        if (glyphListener != null) {
+            for (TextPosition position : textPositions) {
+                float x = position.getXDirAdj();
+                float bottom = position.getYDirAdj();
+                glyphListener.glyph(getCurrentPageNo(), position.getUnicode(), x, x + position.getWidthDirAdj(),
+                        bottom - position.getHeightDir(), bottom);
+            }
         }
         super.writeString(text, textPositions);
     }
