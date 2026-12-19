@@ -218,7 +218,7 @@ public class McpPromptSnippetTools {
             if (location != null) {
                 result.put("resourceUri", location);
             }
-            nameDescriptor(extractIdFromLocation(location), extractVersionFromLocation(location), name, description, result);
+            nameDescriptor(extractIdFromLocation(location), location, name, description, result);
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
             return failure("create_prompt_snippet", "Failed to create the prompt snippet", e);
@@ -287,7 +287,7 @@ public class McpPromptSnippetTools {
                 result.put("resourceUri", location);
             }
             if (name != null || description != null) {
-                nameDescriptor(snippetId, extractVersionFromLocation(location), name, description, result);
+                nameDescriptor(snippetId, location, name, description, result);
             }
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
@@ -333,10 +333,15 @@ public class McpPromptSnippetTools {
      * {@code list_prompt_snippets} would never match it. A failure leaves the
      * snippet in place, and the result says so in {@code warning}.
      */
-    private void nameDescriptor(String id, int version, String name, String description, Map<String, Object> result) {
-        if (id == null) {
+    private void nameDescriptor(String id, String location, String name, String description, Map<String, Object> result) {
+        if (id == null || location == null) {
+            // Without the Location header the new version is unknown; patching a guessed
+            // one would aim at a stale version, so say the name was not set instead.
+            result.put("warning", "The snippet was saved, but the response named no new version, so its descriptor name was not set: "
+                    + "list_prompt_snippets filter will not find it by name");
             return;
         }
+        int version = extractVersionFromLocation(location);
         try {
             var descriptor = new DocumentDescriptor();
             if (name != null) {
@@ -378,13 +383,14 @@ public class McpPromptSnippetTools {
     }
 
     /**
-     * The tool error for a failed call. A 400, 404 or 409 that the snippet resource
-     * answered over the loopback arrives as a plain {@link WebApplicationException}
-     * — not a {@link ClientErrorException} — which {@link McpToolUtils#toolFailure}
-     * would report as an internal failure with a reference id, hiding the reason
-     * the caller can act on (a name that is not {@code [a-z0-9_]+}, an unknown id,
-     * a stale version). That reason is the resource's own message, written for the
-     * API caller, so it is passed on; everything else goes to {@code toolFailure}.
+     * The tool error for a failed call. A 400, 404, 409 or 413 that the snippet
+     * resource answered over the loopback arrives as a plain
+     * {@link WebApplicationException} — not a {@link ClientErrorException} — which
+     * {@link McpToolUtils#toolFailure} would report as an internal failure with a
+     * reference id, hiding the reason the caller can act on (a name that is not
+     * {@code [a-z0-9_]+}, an unknown id, a stale version). That reason is the
+     * resource's own message, written for the API caller, so it is passed on;
+     * everything else goes to {@code toolFailure}.
      */
     private String failure(String tool, String what, Exception e) {
         String refusal = loopbackClientError(e, what);
@@ -404,6 +410,7 @@ public class McpPromptSnippetTools {
             case 400 -> "BAD_REQUEST";
             case 404 -> "NOT_FOUND";
             case 409 -> "CONFLICT";
+            case 413 -> "BAD_REQUEST";
             default -> null;
         };
         if (code == null) {
@@ -414,6 +421,7 @@ public class McpPromptSnippetTools {
             reason = switch (status) {
                 case 404 -> "The prompt snippet or version does not exist";
                 case 409 -> "The version is not the current one: read the snippet again and retry";
+                case 413 -> "The request is larger than this server accepts: shorten the content";
                 default -> "The request was rejected (HTTP 400)";
             };
         }

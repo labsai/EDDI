@@ -400,6 +400,19 @@ class McpPromptSnippetToolsTest {
         }
 
         @Test
+        @DisplayName("an oversized body answered 413 over the loopback is a size refusal, not an internal error")
+        void loopbackTooLarge() throws Exception {
+            var proxy = loopbackProxy();
+            when(proxy.readSnippet(ID, 1)).thenReturn(snippet("cautious_mode"));
+            when(proxy.updateSnippet(eq(ID), eq(1), any())).thenThrow(loopbackError(413, "", MediaType.TEXT_PLAIN_TYPE));
+
+            JsonNode result = json(tools.updatePromptSnippet(ID, 1, null, "x", null, null, null, null));
+
+            assertEquals("BAD_REQUEST", result.get("errorCode").asText());
+            assertTrue(result.toString().contains("larger than this server accepts"), result.toString());
+        }
+
+        @Test
         @DisplayName("id and version are required, and blank content is refused, before any request")
         void requiredArguments() throws Exception {
             assertEquals("BAD_REQUEST", json(tools.updatePromptSnippet("", 1, null, "x", null, null, null, null)).get("errorCode").asText());
