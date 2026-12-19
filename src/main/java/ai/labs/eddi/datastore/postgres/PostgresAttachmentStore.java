@@ -1988,14 +1988,24 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         String sha256 = DerivedBlobs.sha256Hex(bytes);
         Kind kind = derivation.kind();
         ensureSchema();
-        try (Connection conn = dataSourceInstance.get().getConnection()) {
+        try {
             // The owner is the root's at write time: when it changes between the read
             // and the lock (a promote), the write starts over with the new owner — its
             // buckets and locks — rather than failing.
             for (int attempt = 1;; attempt++) {
-                Lineage from = resolveSource(conn, derivation, requestingConversationId);
-                try {
-                    return storeDerivedOnce(conn, from, bytes, resolvedMime, filename, derivation, sha256);
+                Lineage from;
+                try (Connection conn = dataSourceInstance.get().getConnection()) {
+                    from = resolveSource(conn, derivation, requestingConversationId);
+                }
+                // A team's settings come from another store, on another connection: read
+                // them while this thread holds none, or a small pool deadlocks on itself.
+                // On every attempt, since a retry may have a different owner.
+                OwnerScope scope = OwnerScope.fromStored(from.ownerScope());
+                LibraryStoreSupport.Limits libraryLimits = DerivedCaps.countsTowardOwnerQuota(kind) && scope != OwnerScope.CONVERSATION
+                        ? libraryLimits(scope, from.ownerKey())
+                        : null;
+                try (Connection conn = dataSourceInstance.get().getConnection()) {
+                    return storeDerivedOnce(conn, from, bytes, resolvedMime, filename, derivation, sha256, libraryLimits);
                 } catch (OwnerChangedException e) {
                     if (attempt >= OWNER_CHANGE_ATTEMPTS) {
                         throw new AttachmentStoreException("The owner of this file changed while a view of it was being stored. Please retry.");
@@ -2015,7 +2025,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     private Attachment storeDerivedOnce(Connection conn, Lineage from, byte[] bytes, String resolvedMime, String filename, Derivation derivation,
-                                        String sha256)
+                                        String sha256, LibraryStoreSupport.Limits libraryLimits)
             throws SQLException, AttachmentStoreException {
         Kind kind = derivation.kind();
         String rootRef = from.lineageRoot();
@@ -2026,9 +2036,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         boolean conversationQuota = media && !library && maxTotalBytesPerConversation > 0;
         boolean userQuota = media && !library && from.userId() != null && maxTotalBytesPerUser > 0;
         boolean libraryQuota = media && library;
-        // Read before the transaction: a team's settings come from another store, on
-        // another connection, which must not be taken while this one holds locks.
-        LibraryStoreSupport.Limits libraryLimits = libraryQuota ? libraryLimits(scope, from.ownerKey()) : null;
+        // libraryLimits was read by the caller, before this connection was taken.
+
         String[] stored = new String[1];
         Attachment result = inTransaction(conn, () -> {
             // Lock order: conversation → user → team → source, as every writer takes

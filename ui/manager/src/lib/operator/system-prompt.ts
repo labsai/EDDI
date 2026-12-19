@@ -1405,7 +1405,8 @@ function buildAuthoringSection(endpoints: readonly string[]): string {
  * time and stays editable afterwards, like every other section. It is refreshed
  * by the operator UPGRADE (`operator-revision.ts`) when the admin has not edited
  * the instructions, or chooses the new default — this list is part of the
- * revision fingerprint, so a change here is what announces the upgrade. The
+ * provisioning source (`provisioning-source.ts`), so a change here needs a
+ * revision note, which is what announces the upgrade. The
  * rule below is written so a stale list still behaves correctly — the operator
  * must never argue a model out of existence, whether or not it appears here.
  */
@@ -2274,7 +2275,7 @@ export function defaultOperatorPromptBody(scope: OperatorScope): string {
 
 /**
  * The non-editable preamble for a scope, as shown in the activation review.
- * `productName` defaults to the brand in effect; the revision fingerprint passes
+ * `productName` defaults to the brand in effect; the provisioning source passes
  * the EDDI default, so that a rebrand is not mistaken for a provisioning change.
  */
 export function safetyPreambleForScope(scope: OperatorScope, productName?: string): string {

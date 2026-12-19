@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
+import ai.labs.eddi.engine.documents.library.QualifiedName;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
@@ -621,7 +622,8 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
                 // business: hidden from the other members.
                 continue;
             }
-            if (!q.isEmpty() && !contains(entry.title(), q) && !contains(entry.slug(), q) && !contains(entry.filename(), q)) {
+            if (!q.isEmpty() && !contains(entry.title(), q) && !contains(entry.slug(), q) && !contains(entry.filename(), q)
+                    && !contains(new QualifiedName(QualifiedName.Kind.TEAM, space.path(), entry.slug()).format(), q)) {
                 continue;
             }
             matched.add(entry);

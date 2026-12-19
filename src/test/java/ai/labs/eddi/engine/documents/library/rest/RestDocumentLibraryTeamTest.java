@@ -101,6 +101,7 @@ class RestDocumentLibraryTeamTest {
         void queryAndPaging() {
             f.as("carol", "engineering");
             assertEquals(List.of(ENG_DOC), refs(f.rest.listDocuments(null, "HANDBOOK", null, null, null, "engineering")));
+            assertEquals(List.of(ENG_DOC), refs(f.rest.listDocuments(null, "team:engineering/handbook", null, null, null, "engineering")));
             LibraryDocumentPage first = f.rest.listDocuments(null, null, null, 0, 1, "engineering");
             assertEquals(1, first.items().size());
             assertEquals(2, first.total());

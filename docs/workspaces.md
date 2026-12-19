@@ -130,7 +130,7 @@ team is the space — EDDI keeps no membership list of its own.
 
 | Action | Who |
 | --- | --- |
-| List, read, download | A verified member of the team; an administrator |
+| List, read, download | A verified member of the team; an administrator. Active documents only: a removed document is listed and read by its contributor and administrators alone, also with `includeRemoved=true` |
 | Remove (soft), restore, move to another team | The member who contributed the document; an administrator |
 | Read or change the team's settings | An administrator |
 | Add | Not available yet: adding needs the user's own confirmation and comes with a later release |
@@ -148,7 +148,9 @@ team is the space — EDDI keeps no membership list of its own.
   directory, never as a user id, and not at all when the directory has no name.
 - **Per-team settings** (`maxDocuments`, `maxTotalBytes`, `retentionDays`,
   `allowExternalShare`, `maxConcurrentJobs`) only ever tighten the
-  operator's values — see the [configuration
+  operator's values. A lowered `retentionDays` is not enforced yet: it moves the
+  `expiresAt` a document shows, but the expiry reaper still reads the
+  operator's value, so nothing is deleted earlier — see the [configuration
   reference](configuration-reference.md). A team's files leave the deployment
   only when the operator allows it and the team does.
 

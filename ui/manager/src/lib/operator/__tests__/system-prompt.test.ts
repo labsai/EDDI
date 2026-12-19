@@ -686,7 +686,7 @@ describe("the operator's persona follows the brand", () => {
     expect(preamble).not.toContain("EDDI Platform Operator");
   });
 
-  it("an explicit name wins over the brand, which is what the revision fingerprint relies on", () => {
+  it("an explicit name wins over the brand, which is what the provisioning source relies on", () => {
     setBrand({ branded: true, productName: "Acme Assist" });
     expect(safetyPreambleForScope("read_only", DEFAULT_BRAND.productName)).toMatch(/^You are the EDDI Platform Operator/);
   });

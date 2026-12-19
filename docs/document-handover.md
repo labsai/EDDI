@@ -286,7 +286,7 @@ A document is shown as `{ ref, name, title, scope, team, agentId, mimeType, size
 
 **Downloads are always attachments.** Every content response — `200`, `206` and `416` — carries `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`, so an uploaded SVG or HTML file is never rendered on EDDI's origin. The bytes are streamed from the store; a client never gets a backend URL.
 
-**Team libraries** use the same paths with `team=team:<path>` (or the bare group path), where workspaces are enforced and `eddi.documents.team-library.enabled=true`: `GET /documentlibrary/documents?team=…` lists one team's library, and `…/documents/{ref}?team=…` with `DELETE`, `/restore` and `/content` act on one of its documents. Each request names one library, so a team document is never found without its team and a personal one never with a team. A member lists, reads and downloads; the contributor or an administrator removes, restores and moves (`PUT /documentlibrary/documents/{ref}/space?team=<from>` with `{ "team": "<to>" }`, into a team the caller belongs to — an administrator: any — counted against the new team's quota; `409 REMOVED` for a removed document, `409 LIBRARY_FULL` for a full team). `GET|PUT /documentlibrary/teams/{spaceId}/settings` read and change a team's limits, administrators only; a value may only tighten the operator's (`400 INVALID_SETTINGS` names the bound). A team document's `name` is `team:<path>/<slug>`, `team` is its space, and `contributedBy` is the contributor's display name — for members only, never a user id. Anyone else, a self-asserted caller included, gets the same `404`. Adding a file to a team library (`POST` with `team` or `scope=team`) is refused with `400` in this version: it needs the user's confirmation. See [Workspaces → Team document libraries](workspaces.md#team-document-libraries).
+**Team libraries** use the same paths with `team=team:<path>` (or the bare group path), where workspaces are enforced and `eddi.documents.team-library.enabled=true`: `GET /documentlibrary/documents?team=…` lists one team's library, and `…/documents/{ref}?team=…` with `DELETE`, `/restore` and `/content` act on one of its documents. Each request names one library, so a team document is never found without its team and a personal one never with a team. A member lists, reads and downloads **active** documents only: a removed team document is visible to its contributor and administrators alone, also with `includeRemoved=true` (so the removed-documents wording of the paths above holds for them, not for other members). The contributor or an administrator removes, restores and moves (`PUT /documentlibrary/documents/{ref}/space?team=<from>` with `{ "team": "<to>" }`, into a team the caller belongs to — an administrator: any — counted against the new team's quota; `409 REMOVED` for a removed document, `409 LIBRARY_FULL` for a full team). `GET|PUT /documentlibrary/teams/{spaceId}/settings` read and change a team's limits, administrators only; a value may only tighten the operator's (`400 INVALID_SETTINGS` names the bound). A team document's `name` is `team:<path>/<slug>`, `team` is its space, and `contributedBy` is the contributor's display name — for members only, never a user id. Anyone else, a self-asserted caller included, gets the same `404`. Adding a file to a team library (`POST` with `team` or `scope=team`) is refused with `400` in this version: it needs the user's confirmation. See [Workspaces → Team document libraries](workspaces.md#team-document-libraries).
 
 ## Splitting a document across a group
 
@@ -343,6 +343,41 @@ When the server refuses a save, for example with "… is not available in this v
 | `eddi.documents.library.tools.max-changes-per-turn` | `3` | Saves and removals per conversation turn |
 | `eddi.documents.library.tools.max-opens-per-turn` | `5` | Opens per conversation turn |
 | `eddi.documents.library.max-cards-recalled` | `5` | Bound on `library.maxCardsRecalled`: most memory cards recalled at the start of a conversation |
+
+## Background jobs for large documents
+
+A large document is read by a **background job** rather than inside a turn: a durable record that is both the queue and the authority for the job's state, claimed by the `document-job-sweeper` ([scheduling.md](scheduling.md#document-job-sweeper)). Nothing requests a job in this release yet; the card and the tools that do follow.
+
+| Stage | What it stores | Cost |
+|---|---|---|
+| 0 `OUTLINE` | The page count (also recorded on the file) and the outline, as one derived file of the PDF | Seconds: no page's content is read |
+| 1 `STRUCTURE` | Per window of `eddi.documents.structure.window-pages` pages (50): the window's **text** in reading order and what the structure scan **measured** there (page estimates, headings, columns), as two derived files keyed `w<first>-<last>` | One open of the file per window |
+
+- **No PDF after the job.** Once stage 1 has stored every window, the structure of the file under **any** split is assembled from the stored windows, and reading a unit's text takes it from the stored text — neither opens the PDF again. The assembled structure equals the one a single read of the file gives, except that every page is measured rather than the first 500. Reading a part **with images** still opens the file.
+- **One thread per job.** A claimed job runs on a virtual thread of its own, under the node's `eddi.documents.processing.max-concurrent` permits — not the ones RAG crawls use. The file is copied once per run into the node's work directory ([Large documents: how they are read](attachments-guide.md#large-documents-how-they-are-read)) and read a window at a time, each window under its own decode budget and deadline. The job heartbeats after every window.
+- **A crash loses one window.** A node that dies stops heartbeating; the sweeper puts the job back in the queue after `eddi.documents.processing.heartbeat-stale-seconds`, and the next run skips every window whose files exist. Outputs are immutable and keyed, so the resumed job ends with exactly what an uninterrupted run stores.
+- **A window that cannot be read twice**, or whose text is larger than the store accepts (`eddi.attachments.max-size-bytes`), is stored as unread and named in the job's `failedWindows`; the job continues and ends `PARTIAL`. The structure then says which pages could not be read, and their text is missing.
+
+| State | Meaning |
+|---|---|
+| `QUEUED` | Waiting to be claimed, or back in the queue: after a crash, or waiting for the user's pages for the next day or for room in the work directory |
+| `RUNNING` | Claimed by a node, which heartbeats after every window |
+| `READY` | Every stage done |
+| `PARTIAL` | Every stage done, some windows unread |
+| `FAILED` | Refused or failed; the reason names the limit or the stage |
+| `CANCELLED` | The file was deleted, its user erased or restricted, or the job was cancelled |
+
+Every refusal names its limit:
+
+| Limit | Default | When reached |
+|---|---|---|
+| `eddi.documents.processing.max-pages` | `5000` | The job ends `FAILED` before any window is read |
+| `eddi.documents.processing.max-pages-per-user-per-day` | `20000` | The job goes back to the queue and continues the next day (UTC) where it stopped |
+| `eddi.documents.processing.max-job-minutes` | `120` | The run ends `FAILED`; a new request continues after the stored windows |
+| `eddi.attachments.large.work-dir-max-bytes` | 4 GiB | The job waits in the queue while the work directory is full; a file that could never fit ends `FAILED` |
+| `eddi.documents.processing.max-concurrent`, `-per-user`, `-per-team`, `max-queued`, `-per-user` | 2, 1, 2, 50, 3 | Stay queued / request refused ([scheduling.md](scheduling.md#document-job-sweeper)) |
+
+A job reads a file owned by a conversation, as that conversation. A library document cannot be processed in the background in this version: its job ends `FAILED`, saying so. The daily page counts are personal data, erased with the user ([gdpr-compliance.md](gdpr-compliance.md)). Meter: `eddi_document_job_duration_seconds{stage}` ([metrics.md](metrics.md#document-job-metrics)).
 
 ## Notes
 

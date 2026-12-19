@@ -298,8 +298,9 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public InputStream open(String storageRef, String requestingConversationId) {
-        throw new UnsupportedOperationException();
+    public InputStream open(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+        readable(storageRef, requestingConversationId);
+        return new ByteArrayInputStream(bytes.getOrDefault(storageRef, new byte[0]));
     }
 
     @Override

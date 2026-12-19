@@ -2246,7 +2246,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                         bytes.length, 0, maxTotalBytesPerUser);
             }
             if (libraryQuota) {
-                LibraryStoreSupport.checkQuota(0, libraryUsage(scope, ownerKey)[1], 0, bytes.length, libraryLimits(scope, ownerKey));
+                LibraryStoreSupport.checkQuota(0, libraryUsage(scope, ownerKey, supersededIds)[1], 0, bytes.length, libraryLimits(scope, ownerKey));
             }
             String storageRef = UUID.randomUUID().toString();
             Document metadata = new Document()
@@ -2557,6 +2557,14 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * an index: the roots by owner key, their views by root.
      */
     private long[] libraryUsage(OwnerScope scope, String ownerKey) {
+        return libraryUsage(scope, ownerKey, Set.of());
+    }
+
+    /**
+     * {@link #libraryUsage(OwnerScope, String)} without the views {@code without}
+     * names: the ones a write is about to replace, which must not be charged twice.
+     */
+    private long[] libraryUsage(OwnerScope scope, String ownerKey, Set<ObjectId> without) {
         long count = 0;
         long totalBytes = 0;
         List<String> refs = new ArrayList<>();
@@ -2568,7 +2576,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         if (!refs.isEmpty()) {
             for (GridFSFile view : primaryReadBucket.find(Filters.and(Filters.in("metadata." + META_ROOT_REF, refs), MEDIA_KINDS))) {
-                totalBytes += sizeOf(view);
+                if (!without.contains(view.getObjectId())) {
+                    totalBytes += sizeOf(view);
+                }
             }
         }
         return new long[]{count, totalBytes};

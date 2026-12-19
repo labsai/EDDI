@@ -409,7 +409,7 @@ public class ScheduleFireExecutor {
             Environment env = resolveEnvironment(schedule.getEnvironment());
 
             // 1. Resolve conversation
-            ResolvedConversation resolved = resolveConversation(schedule, env, runId);
+            ResolvedConversation resolved = resolveConversation(schedule, env, runId, attemptNumber);
             conversationId = resolved.id();
             ownsConversation = resolved.owned();
             if (resolved.alreadyRan()) {
@@ -1504,7 +1504,8 @@ public class ScheduleFireExecutor {
         }
     }
 
-    private ResolvedConversation resolveConversation(ScheduleConfiguration schedule, Environment env, String runId) throws Exception {
+    private ResolvedConversation resolveConversation(ScheduleConfiguration schedule, Environment env, String runId, int attemptNumber)
+            throws Exception {
         String strategy = schedule.getConversationStrategy();
         if (strategy == null) {
             // Default: heartbeats use persistent, cron uses new
@@ -1512,7 +1513,7 @@ public class ScheduleFireExecutor {
         }
 
         return switch (strategy) {
-            case "persistent" -> resolveOrCreatePersistent(schedule, env, runId);
+            case "persistent" -> resolveOrCreatePersistent(schedule, env, runId, attemptNumber);
             default -> resolveOccurrenceConversation(schedule, env, runId); // "new" or unknown
         };
     }
@@ -1690,6 +1691,24 @@ public class ScheduleFireExecutor {
     }
 
     /**
+     * Whether a persistent conversation runs this schedule's turns under the email
+     * gate the schedule carries: true for an untainted or ungated schedule, and for
+     * a check-back that continues its booker's conversation — that conversation's
+     * own recorded gate (the latest mail's) governs, by design. Otherwise the
+     * conversation must have recorded the same gate.
+     */
+    static boolean recordsScheduleGate(ScheduleConfiguration schedule, ConversationMemorySnapshot conversation) {
+        if (TurnOrigin.fromMetadata(schedule.getMetadata()) == null || FollowUpTools.continuesBookersConversation(schedule)) {
+            return true;
+        }
+        Map<String, Object> carried = carriedGateOf(schedule);
+        if (carried == null || EmailApprovalGate.startContextValue(carried) == null) {
+            return true;
+        }
+        return EmailApprovalGate.records(conversation.getEmailApprovalGate(), carried);
+    }
+
+    /**
      * The priced spend a conversation has recorded — for a conversation this fire
      * just started, what its startup workflow cost. Never throws: unreadable
      * accounting must not fail the fire, but it must not hand the turn the full
@@ -1826,7 +1845,8 @@ public class ScheduleFireExecutor {
         }
     }
 
-    private ResolvedConversation resolveOrCreatePersistent(ScheduleConfiguration schedule, Environment env, String runId) throws Exception {
+    private ResolvedConversation resolveOrCreatePersistent(ScheduleConfiguration schedule, Environment env, String runId, int attemptNumber)
+            throws Exception {
         // Before the reuse path below, which returns an existing conversation without
         // ever starting one.
         requireUnreservedUserId(schedule);
@@ -1855,6 +1875,24 @@ public class ScheduleFireExecutor {
                     // has ended", and the schedule never recovered on its own.
                     LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s has ended — starting a new one",
                             sanitize(conversationId), sanitize(schedule.getId()));
+                } else if (!recordsScheduleGate(schedule, existing) && attemptNumber > 1) {
+                    // A retry cannot swap the conversation: an earlier attempt of this
+                    // occurrence may have timed out with its turn still running, and it
+                    // can commit in this conversation later. The occurrence key is scoped
+                    // to one conversation, so a new one would run the input a second time.
+                    // The attempt fails (ungated reuse would run it outside the gate); the
+                    // next occurrence starts the replacement.
+                    throw new IllegalStateException("Schedule " + schedule.getId() + " carries an email approval gate that its persistent "
+                            + "conversation " + conversationId + " does not record, and an earlier attempt of this occurrence may still "
+                            + "commit there; the conversation is replaced at the next occurrence");
+                } else if (!recordsScheduleGate(schedule, existing)) {
+                    // The schedule carries an email gate its conversation does not record
+                    // (it was started before a tainted request created the gate, by an edit
+                    // or an older version): its turns would run under the conversation's
+                    // gate, or none. A new conversation starts under the schedule's gate
+                    // (createNewConversation) and records it; nothing is carried over.
+                    LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s does not record the schedule's email "
+                            + "approval gate — starting a new one under it", sanitize(conversationId), sanitize(schedule.getId()));
                 } else if (!rollOverIfDue(schedule, conversationId, existing)) {
                     // Started by an earlier attempt of this occurrence (after a rollover or
                     // an ended conversation) only if its first step carries this run id; a
