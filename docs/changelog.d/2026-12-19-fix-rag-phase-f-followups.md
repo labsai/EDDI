@@ -16,7 +16,7 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 **Sitemap source**
 
 - **A save that omits the source id matches the stored source by family.** `IngestionSourceIdentity` still compared raw types, so switching website to sitemap in such a save created a new id and discarded what was ingested.
-- **The stale-schedule check still compares the type as written.** `RagSourceIngestionService.stoppedSince` uses `sameScopeAs`, which now follows the family rule. A crawl and a sitemap read list different pages, so an old website schedule must not fire for a source that has become a sitemap source.
+- **The stale-schedule check compares the type as written.** #1716 brought the same check to `main` (`RagSourceIngestionService.stoppedSince`); this PR keeps `main`'s version and adds a test (`aWebToSitemapSwitchStopsTheFire`).
 - **Manager: switching keeps the scope.**
   - Switching a website source to Sitemap now carries over its exclusion patterns and request settings. Before, only the sitemaps, the path prefix and the robots flag carried over, so excluded pages could be ingested.
   - Switching a sitemap source to Website now creates the web block, carries the shared fields over and leaves the Start URL empty. Before, the save was refused with "needs a 'web' block".
@@ -27,7 +27,7 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 - `docs/metrics.md` and `docs/rag.md`:
   - An incomplete listing authorizes no deletion.
   - A budget stop or a throttle in the drain does not undo a complete listing's reconciliation.
-  - Spend recording is best effort.
+  - A spend write that fails is carried to the run's next charge (from #1716); only a charge still unwritten when the run ends is lost.
 - `2026-12-07-feat-rag-phase-f-review-fixes.md`:
   - A literal tab character had turned `tenantMonthly` into "<tab>enantMonthly". That line is rewritten.
   - The fragment no longer claims that the run history shows the quota service's refusal reason. It shows only the scope.
@@ -44,7 +44,7 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 - Fencing `clearCursor` and `clearCursors` on the claim. A stale clear costs one redundant full listing, and no change is lost.
 - Remembering listed partitions across cursor resets. This is latent: no connector here returns more than one partition.
 - Reserving the tenant budget before the embedding call. The overshoot is bounded to one estimate per concurrent source, and reservations are opt-in.
-- A durable carry of a charge whose ledger write failed. Recording is documented as best effort instead.
+- A carry of a failed spend write across runs. #1716 carries it within the run, which covers a short ledger outage.
 
 **Verification**
 

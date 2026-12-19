@@ -908,6 +908,35 @@ class RagSourceIngestionServiceTest {
             verify(pipeline, never()).reserveRun(anyString(), any());
         }
 
+        private IngestionSource sharePointSource(String site, Long maxFileBytes) {
+            var library = new IngestionSource.Microsoft365FilesSource();
+            library.setConnection("graph-app");
+            library.setSite(site);
+            library.setMaxFileBytes(maxFileBytes);
+            var source = new IngestionSource();
+            source.setId(SOURCE_ID);
+            source.setName("policies");
+            source.setType(IngestionSource.TYPE_MICROSOFT_365_FILES);
+            source.setMicrosoft365Files(library);
+            source.setCron("0 2 * * *");
+            return source;
+        }
+
+        @Test
+        @DisplayName("an old SharePoint schedule does not fire once the newest version reads another library or another size cap")
+        void aStaleSharePointScheduleStopsTheFire() throws Exception {
+            String hr = "contoso.sharepoint.com:/sites/HR";
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(sharePointSource(hr, null)));
+
+            newestVersionIs(knowledgeBase(sharePointSource("contoso.sharepoint.com:/sites/Legal", null)));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+
+            newestVersionIs(knowledgeBase(sharePointSource(hr, 1024L * 1024)));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome(),
+                    "under the old cap a run would delete the files the new cap indexed");
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
         @Test
         @DisplayName("an old schedule that still lists a Drive folder the newest version moved off does not fire, a cron-only change does")
         void aStaleDriveScopeStopsTheFire() throws Exception {

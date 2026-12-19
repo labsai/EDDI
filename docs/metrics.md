@@ -933,8 +933,8 @@ eddi_attachment_shared_total                # Files shared from one conversation
 eddi_attachment_share_refused_total         # Share requests refused; tag: reason (not_found, depth, shares_per_turn, …)
 eddi_attachment_blob_bytes_total            # Bytes a blob backend of large files wrote (direction=in) or handed out (direction=out); tags: backend, direction
 eddi_attachment_blob_tombstones_total       # Cumulative failed immediate blob discards (a delete, or an upload that failed), left to the tombstone sweep; never reduced by a sweep, see pendingTombstones for the backlog; tag: backend
-eddi_document_images_extracted_total        # Images taken from a PDF into a part's blocks and stored as IMAGE files; one found again under its own id is not counted, a second draw of identical bytes is (the store keeps one copy); tag: origin (EMBEDDED, PAGE_RENDER for a page rendered whole, REGION_RENDER for a rendered figure or table)
-eddi_document_refused_total                 # Document content refused or left out; tag: reason (IMAGE_UNSUPPORTED_FORMAT, IMAGE_TOO_MANY_PIXELS, IMAGE_DERIVED_CAP, IMAGE_QUOTA, IMAGE_PER_DOCUMENT_CAP, RENDER_TIMEOUT when a read's page renders were abandoned at eddi.documents.render.deadline-seconds and rendering was disabled for the document, …)
+eddi_document_images_extracted_total        # Images taken from a PDF into a part's blocks and stored as IMAGE files; one found again under its own id is not counted, a second draw of identical bytes is (the store keeps one copy); tag: origin (EMBEDDED, PAGE_RENDER for a page rendered whole, REGION_RENDER for a rendered figure or table; EMBEDDED_AUDIO counts embedded audio files stored as AUDIO files the same way)
+eddi_document_refused_total                 # Document content refused or left out; tag: reason (IMAGE_UNSUPPORTED_FORMAT, IMAGE_TOO_MANY_PIXELS, IMAGE_DERIVED_CAP, IMAGE_QUOTA, IMAGE_PER_DOCUMENT_CAP, AUDIO_TOO_LONG, RENDER_TIMEOUT when a read's page renders were abandoned at eddi.documents.render.deadline-seconds and rendering was disabled for the document, …)
 eddi_document_structure_duration_seconds    # Timer: working out a document's structure (its units) when it is not stored yet; tag: strategy (OUTLINE, HEADINGS, PAGES)
 eddi_document_blocks_total                  # Blocks put into a message as text and figures; tag: type (TEXT, IMAGE, IMAGE_NAMED, IMAGE_OMITTED)
 ```
@@ -943,7 +943,7 @@ The share meters are recorded by `AttachmentShareService`; the full tag lists ar
 
 `kind` is one of `MANIFEST`, `MANIFEST_PART`, `TEXT_PART`, `IMAGE`, `TABLE`, `AUDIO`, `PDF_SLICE`, `SUMMARY`, `DESCRIPTION`, `EMBEDDED`. No file name or reference is ever a tag. See [attachments-guide.md → Derived files](attachments-guide.md#derived-files).
 
-The two `eddi_document_*` meters are recorded by `DocumentStructureService` when a part of a PDF is read as blocks with images ([langchain.md → Images in a document's parts](langchain.md#images-in-a-documents-parts)). A `reason` of `IMAGE_` followed by an image decoder's refusal (`UNSUPPORTED_FORMAT`, `TOO_MANY_PIXELS`, `OVER_BUDGET`, `BAD_DIMENSIONS`, `UNDECODABLE`, …) is an image that could not be decoded; `IMAGE_DERIVED_CAP`, `IMAGE_QUOTA`, `IMAGE_PER_DOCUMENT_CAP` and `IMAGE_NOT_STORED` are images decoded but not kept. Tags are enum names only: never a file name, a caption or a reference.
+The two `eddi_document_*` meters are recorded by `DocumentStructureService` when a part of a PDF is read as blocks with images ([langchain.md → Images in a document's parts](langchain.md#images-in-a-documents-parts)). A `reason` of `IMAGE_` followed by an image decoder's refusal (`UNSUPPORTED_FORMAT`, `TOO_MANY_PIXELS`, `OVER_BUDGET`, `BAD_DIMENSIONS`, `UNDECODABLE`, …) is an image that could not be decoded; `IMAGE_DERIVED_CAP`, `IMAGE_QUOTA`, `IMAGE_PER_DOCUMENT_CAP` and `IMAGE_NOT_STORED` are images decoded but not kept. Embedded audio files ([document-handover.md → Embedded audio files](document-handover.md#embedded-audio-files)) use the same two meters: `origin` `EMBEDDED_AUDIO` for one stored, and `reason` `AUDIO_TOO_LARGE`, `AUDIO_OVER_BUDGET`, `AUDIO_DURATION_UNKNOWN` or `AUDIO_TOO_LONG` for one not read, `AUDIO_DERIVED_CAP`, `AUDIO_QUOTA`, `AUDIO_PER_DOCUMENT_CAP` or `AUDIO_NOT_STORED` for one read but not kept. Tags are enum names only: never a file name, a caption or a reference.
 
 `eddi_document_structure_duration_seconds` is recorded by `DocumentStructureService` each time it extracts a document's structure (a stored one is reused and not timed), tagged with the split strategy that cut it. `eddi_document_blocks_total` is recorded by `DocumentContentAssembler` when a part of a PDF goes to a model as text and figures ([document-handover.md → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model)): `TEXT` for a text block, `IMAGE` for a figure sent, `IMAGE_NAMED` for a figure only named (the model sees no images), `IMAGE_OMITTED` for a figure left out by a cap. A prompt rebuilt for a cascade step does not count again.
 
@@ -1135,6 +1135,18 @@ sustained rise is usually a mail loop — `refused` a reply the recipient rules 
 integration switched to trigger mode while a retry was pending), `bounced` a sent reply a delivery report failed, and
 `no_output` a turn that had nothing to say. `eddi_email_suppressions_total` rises with every permanent bounce; the
 list is read and cleared through `GET`/`POST /channelstore/channels/{id}/email-suppressions[/clear]`.
+
+**Microsoft Graph** (the shared Graph client: every call it makes, whichever feature makes it):
+
+```text
+eddi_microsoft_graph_requests_total         # Graph calls by outcome; tags: operation (mail.delta|mail.mime|mail.move|mail.send|mail.folder|mail.folder.create|mail.find|mail.canary), outcome (success|throttled|unauthorized|forbidden|not_found|cursor_invalid|bad_request|server|credential|policy|too_large|timeout|transport)
+eddi_microsoft_graph_throttled_total        # 429/503 answers and calls refused for want of a per-mailbox slot; tag: operation
+```
+
+A call retried after throttling counts once as `success` (or `throttled` when the budget ran out) and once per throttled
+answer in `eddi_microsoft_graph_throttled_total`. A steady `forbidden` on `mail.delta` or `mail.mime` is a mailbox the
+app may no longer read (an Exchange role removed); `cursor_invalid` on `mail.delta` is a delta token Graph gave up,
+which restarts the scan (`eddi_email_poll_cursor_resets_total`).
 
 ### Platform Operator Metrics
 
@@ -1493,6 +1505,7 @@ eddi_audit_checkpoint_runs_total            # Audit checkpoint runs; tag: outcom
 eddi_audit_checkpoint_entries_total         # Ledger entries covered by checkpoints written on this node
 eddi_audit_checkpoint_run_duration_seconds  # Duration of a checkpoint run (timer)
 eddi_audit_checkpoint_last_created_seconds  # Signing time of the newest checkpoint this node has seen, epoch seconds (gauge; 0 until its first run)
+eddi_audit_checkpoint_publications_total    # Checkpoint publications; tags: sink (log|webhook), outcome (delivered|failed|refused|superseded)
 ```
 
 The drop counter moves only once the queue is already full. Depth against
@@ -1501,6 +1514,12 @@ capacity is the warning before it — `EddiAuditQueueFilling` fires at half.
 The checkpoint meters exist only to be alerted on: `outcome="failed"` rising, or `eddi_audit_checkpoint_last_created_seconds`
 falling more than a few intervals behind the clock while the ledger is being written, means entries are accumulating
 without a [checkpoint](audit-ledger.md#checkpoints). A failed run never affects ledger writes.
+
+With a [publication sink](audit-ledger.md#publishing-checkpoints) switched on, alert on every
+`eddi_audit_checkpoint_publications_total` outcome other than `delivered`: `failed` means the sink did not
+accept a checkpoint (retried by the next run), `refused` a stored checkpoint that does not verify, a gap
+in the stored chain or an unreachable vault (the signature could not be checked), and `superseded` a checkpoint that was delivered and is now gone from the store or
+replaced: someone deleted checkpoints.
 
 `eddi_audit_sequence_collisions_total` is non-zero only on a multi-replica deployment
 without conversation affinity, where two nodes allocate the same per-conversation chain

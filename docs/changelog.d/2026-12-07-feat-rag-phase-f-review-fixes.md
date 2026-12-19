@@ -22,8 +22,8 @@ behavioural test was mutation-checked: with the fix reverted, it fails.
   store on the first charge of every run, even without a ceiling, and called the tenant ledger without
   a guard. Either could throw after the provider was paid, so the document failed and was embedded,
   and paid for, again next run. The spend is now read only for a ceiling check, before anything is
-  paid, and both ledger writes are guarded. Recording stays best effort: a write that fails is logged,
-  counted by the run that paid it, and not seen by later runs.
+  paid, and both ledger writes are guarded. A source-spend write that fails is logged and carried to
+  the run's next charge; only a charge still unwritten when the run ends is lost to later runs.
 - **The tenant budget applies to unpriced models too.** An embedding model with no price skipped
   the tenant gate entirely. It is now asked with a zero estimate, so a tenant already past its
   monthly budget (LLM spend counts too) ingests nothing more, as the docs already said.

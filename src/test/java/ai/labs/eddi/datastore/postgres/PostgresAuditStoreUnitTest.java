@@ -683,7 +683,7 @@ class PostgresAuditStoreUnitTest {
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
-        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?"),
+        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"),
                 sql.getAllValues().getLast());
         verify(preparedStatement).setString(1, "ai.labs.admin");
         verify(preparedStatement).setString(2, "admin-ann");

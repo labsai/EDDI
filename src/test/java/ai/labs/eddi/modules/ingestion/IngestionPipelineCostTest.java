@@ -406,6 +406,28 @@ class IngestionPipelineCostTest {
     }
 
     @Test
+    @DisplayName("a spend write that failed is written with the next charge, so a short ledger outage loses nothing")
+    void failedSpendWriteIsCarriedToTheNextCharge() {
+        double perDocument = costOfOneDocument();
+        int[] writes = {0};
+        stateStore = new InMemoryIngestionStateStore() {
+            @Override
+            public synchronized void addSpend(String sourceId, YearMonth month, double usd) {
+                if (writes[0]++ == 0) {
+                    throw new IllegalStateException("ledger down");
+                }
+                super.addSpend(sourceId, month, usd);
+            }
+        };
+
+        IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+
+        assertEquals(2, report.documentsIngested());
+        assertEquals(2 * perDocument, stateStore.monthlySpend(key(), thisMonth()), 1e-6,
+                "the first, unwritten charge is added to the second");
+    }
+
+    @Test
     @DisplayName("an embedding the provider was paid for is charged even when storing its vectors fails")
     @SuppressWarnings("unchecked")
     void paidEmbeddingIsChargedWhenTheStoreFails() {

@@ -638,6 +638,7 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   parameters, and any ingestion \`sources\` (website; \`sitemap\`: only the pages
   its sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`:
   docs/rag.md; each has an \`id\`, optional \`cron\`).
+  \`microsoft365Files\`: a SharePoint library.
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
@@ -697,7 +698,7 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   A FAILED run with an \`insufficient_quota\` error is billing, not a throttle.
   See docs/rag.md, "The work table".
 - \`stopReason: BUDGET_EXHAUSTED\`: a monthly cost ceiling was hit (source or
-  tenant): not a failure; its cron or a manual run resumes it next month or once raised.`;
+  tenant): not a failure; a later cron or manual run resumes it.`;
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 
