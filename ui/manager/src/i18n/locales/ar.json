@@ -6869,7 +6869,14 @@
       "lte": "على الأكثر",
       "contains": "يحتوي على"
     },
-    "sourceHealthShort": "صحة الوكلاء"
+    "sourceHealthShort": "صحة الوكلاء",
+    "sourceHealth": "تتراجع صحة أحد الوكلاء",
+    "healthTrigger": {
+      "STATUS_CHANGE": "تتراجع حالته",
+      "BURN_RATE": "الإخفاقات تستنزف ميزانية الأخطاء",
+      "CRITICAL_TREND": "يتراجع مقياس حرج تراجعًا ملحوظًا"
+    },
+    "healthStatusesHint": "الإبلاغ عن تغيّر الحالة إلى (عند عدم الاختيار: كلتاهما)"
   },
   "groupLearning": {
     "betToggle": "تسجيل كرهان",

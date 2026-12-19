@@ -6645,7 +6645,14 @@
       "lte": "is at most",
       "contains": "contains"
     },
-    "sourceHealthShort": "Agent health"
+    "sourceHealthShort": "Agent health",
+    "sourceHealth": "An agent's health gets worse",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Its status gets worse",
+      "BURN_RATE": "Failures burn the error budget",
+      "CRITICAL_TREND": "A critical measure gets significantly worse"
+    },
+    "healthStatusesHint": "Report a status change into (none chosen: both)"
   },
   "groupLearning": {
     "betToggle": "File as a bet",

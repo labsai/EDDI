@@ -305,7 +305,9 @@ function Rules({ agentId, isAdmin }: { agentId: string; isAdmin: boolean }) {
                     ? t("alerts.sourceRatingShort", "Ratings")
                     : rule.source === "OUTPUT_MATCH"
                       ? t("alerts.sourceOutputShort", "Turn results")
-                      : t("alerts.sourceErrorShort", "Failed turns")}{" "}
+                      : rule.source === "HEALTH"
+                        ? t("alerts.sourceHealthShort", "Agent health")
+                        : t("alerts.sourceErrorShort", "Failed turns")}{" "}
                   ·{" "}
                   {rule.scope.allAgents
                     ? t("alerts.allAgents", "Every agent")

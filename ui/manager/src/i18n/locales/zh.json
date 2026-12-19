@@ -6645,7 +6645,14 @@
       "lte": "至多为",
       "contains": "包含"
     },
-    "sourceHealthShort": "代理健康"
+    "sourceHealthShort": "代理健康",
+    "sourceHealth": "代理的健康状况变差",
+    "healthTrigger": {
+      "STATUS_CHANGE": "状态变差",
+      "BURN_RATE": "失败正在消耗错误预算",
+      "CRITICAL_TREND": "关键指标显著变差"
+    },
+    "healthStatusesHint": "报告状态变为（未选择时：两者）"
   },
   "groupLearning": {
     "betToggle": "作为押注创建",

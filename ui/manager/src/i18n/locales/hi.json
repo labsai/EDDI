@@ -6645,7 +6645,14 @@
       "lte": "अधिकतम है",
       "contains": "शामिल है"
     },
-    "sourceHealthShort": "एजेंट स्वास्थ्य"
+    "sourceHealthShort": "एजेंट स्वास्थ्य",
+    "sourceHealth": "किसी एजेंट का स्वास्थ्य बिगड़ता है",
+    "healthTrigger": {
+      "STATUS_CHANGE": "उसकी स्थिति बिगड़ती है",
+      "BURN_RATE": "विफलताएँ त्रुटि बजट खा रही हैं",
+      "CRITICAL_TREND": "कोई महत्वपूर्ण माप उल्लेखनीय रूप से बिगड़ता है"
+    },
+    "healthStatusesHint": "इस स्थिति में बदलाव की सूचना दें (कुछ न चुनें: दोनों)"
   },
   "groupLearning": {
     "betToggle": "दांव के रूप में दर्ज करें",

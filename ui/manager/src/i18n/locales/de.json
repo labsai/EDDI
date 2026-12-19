@@ -6645,7 +6645,14 @@
       "lte": "ist höchstens",
       "contains": "enthält"
     },
-    "sourceHealthShort": "Agent-Gesundheit"
+    "sourceHealthShort": "Agent-Gesundheit",
+    "sourceHealth": "Die Gesundheit eines Agenten verschlechtert sich",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Sein Status verschlechtert sich",
+      "BURN_RATE": "Fehler verbrauchen das Fehlerbudget",
+      "CRITICAL_TREND": "Eine kritische Kennzahl verschlechtert sich deutlich"
+    },
+    "healthStatusesHint": "Statuswechsel melden nach (keiner gewählt: beide)"
   },
   "groupLearning": {
     "betToggle": "Als Wette anlegen",

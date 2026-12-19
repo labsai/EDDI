@@ -6701,7 +6701,14 @@
       "lte": "est au plus",
       "contains": "contient"
     },
-    "sourceHealthShort": "Santé des agents"
+    "sourceHealthShort": "Santé des agents",
+    "sourceHealth": "La santé d'un agent se dégrade",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Son statut se dégrade",
+      "BURN_RATE": "Les échecs consomment le budget d'erreurs",
+      "CRITICAL_TREND": "Une mesure critique se dégrade nettement"
+    },
+    "healthStatusesHint": "Signaler un changement de statut vers (aucun choisi : les deux)"
   },
   "groupLearning": {
     "betToggle": "Enregistrer comme pari",

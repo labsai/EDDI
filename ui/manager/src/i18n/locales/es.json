@@ -6701,7 +6701,14 @@
       "lte": "es como máximo",
       "contains": "contiene"
     },
-    "sourceHealthShort": "Salud de agentes"
+    "sourceHealthShort": "Salud de agentes",
+    "sourceHealth": "La salud de un agente empeora",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Su estado empeora",
+      "BURN_RATE": "Los fallos consumen el presupuesto de errores",
+      "CRITICAL_TREND": "Una medida crítica empeora de forma significativa"
+    },
+    "healthStatusesHint": "Avisar de un cambio de estado a (ninguno elegido: ambos)"
   },
   "groupLearning": {
     "betToggle": "Registrar como apuesta",

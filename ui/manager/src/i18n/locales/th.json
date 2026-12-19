@@ -6645,7 +6645,14 @@
       "lte": "ไม่เกิน",
       "contains": "มี"
     },
-    "sourceHealthShort": "สุขภาพเอเจนต์"
+    "sourceHealthShort": "สุขภาพเอเจนต์",
+    "sourceHealth": "สุขภาพของเอเจนต์แย่ลง",
+    "healthTrigger": {
+      "STATUS_CHANGE": "สถานะแย่ลง",
+      "BURN_RATE": "ความล้มเหลวใช้งบข้อผิดพลาดเร็วเกินไป",
+      "CRITICAL_TREND": "ตัวชี้วัดสำคัญแย่ลงอย่างมีนัยสำคัญ"
+    },
+    "healthStatusesHint": "แจ้งเมื่อสถานะเปลี่ยนเป็น (ไม่เลือก: ทั้งสอง)"
   },
   "groupLearning": {
     "betToggle": "บันทึกเป็นการเดิมพัน",

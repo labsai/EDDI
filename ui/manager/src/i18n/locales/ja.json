@@ -6645,7 +6645,14 @@
       "lte": "以下",
       "contains": "含む"
     },
-    "sourceHealthShort": "エージェントのヘルス"
+    "sourceHealthShort": "エージェントのヘルス",
+    "sourceHealth": "エージェントのヘルスが悪化する",
+    "healthTrigger": {
+      "STATUS_CHANGE": "ステータスが悪化する",
+      "BURN_RATE": "失敗がエラーバジェットを消費している",
+      "CRITICAL_TREND": "重要な指標が有意に悪化する"
+    },
+    "healthStatusesHint": "次への変化を通知（未選択時：両方）"
   },
   "groupLearning": {
     "betToggle": "ベットとして登録",

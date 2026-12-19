@@ -6645,7 +6645,14 @@
       "lte": "이하",
       "contains": "포함함"
     },
-    "sourceHealthShort": "에이전트 상태"
+    "sourceHealthShort": "에이전트 상태",
+    "sourceHealth": "에이전트 상태가 나빠짐",
+    "healthTrigger": {
+      "STATUS_CHANGE": "상태 등급이 나빠짐",
+      "BURN_RATE": "실패가 오류 예산을 소진함",
+      "CRITICAL_TREND": "핵심 지표가 유의미하게 나빠짐"
+    },
+    "healthStatusesHint": "다음으로 바뀌면 알림(선택 없음: 둘 다)"
   },
   "groupLearning": {
     "betToggle": "베팅으로 등록",

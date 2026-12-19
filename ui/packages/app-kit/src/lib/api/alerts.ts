@@ -12,8 +12,8 @@ import { seg } from "./path-segment";
  */
 
 /**
- * `HEALTH` rules watch an agent's health (status change, burn rate, critical trend): the inbox lists and
- * filters their events, but the Manager's rule editor does not author them yet (create them over REST or MCP).
+ * `HEALTH` rules watch an agent's health (status change, burn rate, critical trend); their condition is
+ * `healthTriggers` and, for STATUS_CHANGE, `healthStatuses`.
  */
 export type AlertSource = "RATING" | "CONVERSATION_ERROR" | "OUTPUT_MATCH" | "HEALTH";
 export type MatchOp = "exists" | "eq" | "neq" | "in" | "gt" | "gte" | "lt" | "lte" | "contains";
@@ -24,6 +24,12 @@ export type EventState = "PENDING" | "DELIVERED" | "FAILED" | "INBOX_ONLY" | "DI
 export type DeliveryStatus = "PENDING" | "DELIVERED" | "FAILED";
 
 export const ERROR_KINDS: ErrorKind[] = ["TURN_ERROR", "TURN_INTERRUPTED", "TURN_DEADLINE", "COST_CEILING", "TENANT_BUDGET"];
+
+/** HEALTH triggers (docs/alerts.md, Sources and conditions). */
+export type HealthTrigger = "STATUS_CHANGE" | "BURN_RATE" | "CRITICAL_TREND";
+export const HEALTH_TRIGGERS: HealthTrigger[] = ["STATUS_CHANGE", "BURN_RATE", "CRITICAL_TREND"];
+/** The statuses a STATUS_CHANGE trigger can report; none chosen means both. */
+export const HEALTH_ALERT_STATUSES = ["WATCH", "NEEDS_ATTENTION"] as const;
 
 /** Mirrors AlertRuleValidator. */
 export const ALERT_LIMITS = {
@@ -262,6 +268,9 @@ export function defaultCondition(source: AlertSource): AlertCondition {
       return { maxNormalizedScore: 0.5, onComment: true };
     case "OUTPUT_MATCH":
       return { path: "properties.escalate", op: "eq", value: true, includeValue: false };
+    case "HEALTH":
+      // healthStatuses left out: the backend then reports both WATCH and NEEDS_ATTENTION.
+      return { healthTriggers: ["STATUS_CHANGE", "BURN_RATE"] };
     default:
       return { errorKinds: ["TURN_ERROR", "TURN_DEADLINE"] };
   }
