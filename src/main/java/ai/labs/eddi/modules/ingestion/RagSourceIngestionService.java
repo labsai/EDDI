@@ -826,7 +826,9 @@ public class RagSourceIngestionService {
         capped.setType(source.getType());
         capped.setWeb(source.getWeb());
         capped.setUpload(source.getUpload());
+        capped.setSitemap(source.getSitemap());
         capped.setGoogleDrive(source.getGoogleDrive());
+        capped.setMicrosoft365Files(source.getMicrosoft365Files());
         capped.setCron(null);
 
         var settings = new IngestionSource.IngestionSettings();
@@ -835,6 +837,10 @@ public class RagSourceIngestionService {
         settings.setMaxBytesPerPage(original.getMaxBytesPerPage());
         settings.setTombstoneAfterMissedRuns(original.getTombstoneAfterMissedRuns());
         settings.setMaxSegmentsPerRun(original.getMaxSegmentsPerRun());
+        settings.setFullResyncEveryDays(original.getFullResyncEveryDays());
+        // So the preview projects the cost the run would have.
+        settings.setCostPerThousandSegments(original.getCostPerThousandSegments());
+        settings.setCostPerMillionTokens(original.getCostPerMillionTokens());
         settings.setTimeBudgetMinutes(Math.min(original.timeBudgetMinutesOrDefault(), PREVIEW_TIME_BUDGET_MINUTES));
         capped.setSettings(settings);
         return capped;
@@ -895,6 +901,21 @@ public class RagSourceIngestionService {
             continuations.disarm(ragConfigId, sourceIdOf(source));
         }
         return true;
+    }
+
+    /**
+     * Forgets where a source's change feed resumes, so its next run lists it in
+     * full and reconciles deletions. The caller is expected to have checked EDIT
+     * access.
+     *
+     * <p>
+     * Under the run claim, like {@link #purge}: a run in flight would otherwise
+     * write its next checkpoint straight back over the reset.
+     *
+     * @return false when a run holds the source, and nothing was reset
+     */
+    public boolean resetCursors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        return pipeline.resetCursors(ragConfigId, knowledgeBase, source);
     }
 
     /**
@@ -1037,18 +1058,23 @@ public class RagSourceIngestionService {
         if (now.getCron() == null || now.getCron().isBlank()) {
             return "Source has no schedule in " + newest + " (scheduled version " + version + ")";
         }
-        if (!scheduled.sameScopeAs(now)) {
+        // A web source switched to sitemap keeps its ingested pages (same family), but
+        // a stale web
+        // schedule must not crawl beyond what the sitemap lists: the concrete type
+        // counts here.
+        if (!scheduled.typeOrDefault().equals(now.typeOrDefault()) || !scheduled.sameScopeAs(now)) {
             // A schedule that survived a failed synchronisation would list the old
             // scope in full and tombstone, as missing, what the newer version's runs
             // indexed from the new one. A cron-only change keeps the same scope and runs.
             return "Source reads something else in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
-        if (scheduled.getGoogleDrive() != null && now.getGoogleDrive() != null
-                && scheduled.getGoogleDrive().maxFileBytesOrDefault() != now.getGoogleDrive().maxFileBytesOrDefault()) {
+        Long scheduledCap = scheduled.maxFileBytesOrNull();
+        if (scheduledCap != null && !scheduledCap.equals(now.maxFileBytesOrNull())) {
             // The size cap is not scope, but a scheduled run under the old cap skips files
             // the newer cap indexes without marking them seen, and a whole-source run would
-            // then count them as missing and tombstone their chunks.
+            // then count them as missing and tombstone their chunks. A SharePoint run goes
+            // further: it sends an explicit delete for a known file over its cap.
             return "Source has a different maxFileBytes in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }

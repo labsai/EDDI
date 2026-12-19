@@ -209,6 +209,64 @@ class ConversationMemoryUtilitiesTest {
             assertTrue(output.containsKey("internal:debug"));
         }
 
+        /**
+         * m08-2, read side: a request record stored before the runtime redactor knew
+         * the "ends in key" rule holds the value in full; the detailed view masks it.
+         */
+        @Test
+        @DisplayName("returnDetailed masks a stored header whose name ends in Key")
+        void detailedMasksKeyHeadersInStoredRequests() {
+            var snapshot = buildSnapshotWithOutputs("input:initial");
+            String shapeless = "fixturefixturefixturefixture";
+            var request = new LinkedHashMap<String, Object>();
+            request.put("uri", "https://api.example.com/v1/items");
+            request.put("headers", new LinkedHashMap<>(Map.of("Ocp-Apim-Subscription-Key", shapeless, "Idempotency-Key", "order-42")));
+            snapshot.getConversationOutputs().getFirst().put("httpCalls:itemsRequest", request);
+
+            var simple = ConversationMemoryUtilities.convertSimpleConversationMemory(snapshot, true, false);
+
+            String shown = String.valueOf(simple.getConversationOutputs().getFirst().get("httpCalls:itemsRequest"));
+            assertFalse(shown.contains(shapeless), shown);
+            assertTrue(shown.contains("order-42"), "a benign key header stays visible: " + shown);
+        }
+
+        /**
+         * The floor that keeps short values legible under a credential-named key is for
+         * free text. A request record's header value is replaced whatever its length,
+         * as the request redactor does when it records one.
+         */
+        @Test
+        @DisplayName("returnDetailed replaces a short value under a credential header name, keeps a vault reference, and leaves other keys alone")
+        void detailedReplacesShortCredentialHeaderValues() {
+            var snapshot = buildSnapshotWithOutputs("input:initial");
+            var headers = new LinkedHashMap<String, Object>();
+            headers.put("X-Functions-Key", "fixture");
+            headers.put("Cookie", "s=fix");
+            headers.put("Authorization", "fix");
+            headers.put("Ocp-Apim-Subscription-Key", "${vault:fixture-entry}");
+            headers.put("Idempotency-Key", "order-7");
+            headers.put("Accept", "text/x");
+            var request = new LinkedHashMap<String, Object>();
+            request.put("headers", headers);
+            // Not a header: the 8-character floor still applies under a credential-named
+            // key.
+            request.put("body", new LinkedHashMap<>(Map.of("apiKey", "fix")));
+            snapshot.getConversationOutputs().getFirst().put("httpCalls:itemsRequest", request);
+
+            var simple = ConversationMemoryUtilities.convertSimpleConversationMemory(snapshot, true, false);
+
+            Map<?, ?> shown = (Map<?, ?>) simple.getConversationOutputs().getFirst().get("httpCalls:itemsRequest");
+            Map<?, ?> shownHeaders = (Map<?, ?>) shown.get("headers");
+            assertEquals(SecretRedactionFilter.REDACTED, shownHeaders.get("X-Functions-Key"), "seven characters are still a credential");
+            assertEquals(SecretRedactionFilter.REDACTED, shownHeaders.get("Cookie"));
+            assertEquals(SecretRedactionFilter.REDACTED, shownHeaders.get("Authorization"));
+            assertEquals("${vault:fixture-entry}", shownHeaders.get("Ocp-Apim-Subscription-Key"),
+                    "a reference names a vault entry, it holds no secret");
+            assertEquals("order-7", shownHeaders.get("Idempotency-Key"), "a benign key header stays visible");
+            assertEquals("text/x", shownHeaders.get("Accept"));
+            assertEquals("fix", ((Map<?, ?>) shown.get("body")).get("apiKey"), "outside a header map the masking is unchanged");
+        }
+
         @Test
         @DisplayName("the end reason reaches the client-facing snapshot")
         void endReasonIsCarried() {

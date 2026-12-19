@@ -484,6 +484,11 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
             "Paused by the provider's quota. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
           );
     }
+    case "BUDGET_EXHAUSTED":
+      return t(
+        "ragEditor.runs.stopBudgetExhausted",
+        "Paused — a monthly cost ceiling was reached; the rest waits for a later run, nothing was treated as deleted",
+      );
     default:
       return reason;
   }

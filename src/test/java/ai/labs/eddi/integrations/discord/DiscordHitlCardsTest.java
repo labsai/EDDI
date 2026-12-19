@@ -177,6 +177,20 @@ class DiscordHitlCardsTest {
     }
 
     @Test
+    @DisplayName("an edited answer is kept as typed — leading indentation is content — and only a blank one counts as none")
+    void anEditedAnswerIsNotTrimmed() {
+        String typed = "    indented: code\n  key: value\n";
+        var component = mapper.createObjectNode().put("type", 4).put("custom_id", "answer").put("value", typed);
+        var node = mapper.createObjectNode();
+        node.putObject("data").putArray("components").addObject().put("type", 18).set("component", component);
+        assertEquals(typed, DiscordHitlCards.submission(node).editedAnswer());
+        component.put("value", " \n ");
+        assertNull(DiscordHitlCards.submission(node).editedAnswer());
+        component.put("value", "y".repeat(5000));
+        assertEquals(DiscordHitlCards.ANSWER_MAX, DiscordHitlCards.submission(node).editedAnswer().length());
+    }
+
+    @Test
     void resolvedCardDropsTheButtons() {
         JsonNode node = mapper.valueToTree(DiscordHitlCards.resolvedCard("✅ Approved"));
         assertEquals(7, node.path("type").asInt());
