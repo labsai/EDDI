@@ -81,6 +81,7 @@
              takes whatever its default lifecycle binding says, which moves with the
              Maven wrapper. -->
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
+        <maven-antrun-plugin.version>3.1.0</maven-antrun-plugin.version>
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
     </properties>
     <dependencyManagement>
@@ -764,11 +765,12 @@
                     <exclude>META-INF/resources/img/**</exclude>
                 </excludes>
             </resource>
-            <!-- The Platform Operator's provisioning revision, owned by the Manager
+            <!-- The Platform Operator's base provisioning revision, owned by the Manager
                  (ui/manager/src/lib/operator/operator-revision.json). Copied onto the
                  backend classpath on EVERY build, -DskipUi included, so
                  OperatorRevisionCheck can warn at startup when the deployed operator
-                 predates the Manager this jar ships. One file, read by both halves. -->
+                 predates the Manager this jar ships. The revision is this base plus the
+                 revision notes, which maven-antrun-plugin lists (list-operator-revision-notes). -->
             <resource>
                 <directory>ui/manager/src/lib/operator</directory>
                 <targetPath>eddi-manager</targetPath>
@@ -1393,6 +1395,38 @@
                                     </includes>
                                 </fileset>
                             </filesets>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <!-- Lists the Platform Operator's revision notes
+                 (ui/manager/src/lib/operator/revisions/*.txt) onto the
+                 classpath, one file name per line, for OperatorRevisionCheck: the revision is
+                 operator-revision.json's baseRevision plus their count, exactly as
+                 operator-revision.ts computes it. A count of files rather than a stored number
+                 because every operator PR used to edit that number, and they all conflicted.
+                 process-resources, so compile, -DskipUi and `compile quarkus:dev` have it too. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>${maven-antrun-plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>list-operator-revision-notes</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <fileset id="operator.revision.notes" dir="${project.basedir}/ui/manager/src/lib/operator/revisions"
+                                         includes="*.txt"/>
+                                <pathconvert property="operator.revision.notes.list" refid="operator.revision.notes" pathsep="&#10;">
+                                    <flattenmapper/>
+                                </pathconvert>
+                                <echo file="${project.build.outputDirectory}/eddi-manager/operator-revision-notes.txt"
+                                      message="${operator.revision.notes.list}&#10;" encoding="UTF-8"/>
+                            </target>
                         </configuration>
                     </execution>
                 </executions>

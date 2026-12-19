@@ -478,7 +478,9 @@ each of their conversations, and every node drains its asynchronous writers — 
     still running (no cluster broadcast is needed). After the cascade it cancels again, then deletes every
     job row the user acts as or requested — finished ones included — and returns their number. Jobs on
     the user's conversation files mostly go earlier: the cascade deletes the files, and with each file its
-    jobs. Nothing requests a job yet in this release. The export lists the user's jobs under `jobs` in the
+    jobs. It also deletes the user's daily page counts (`eddi.documents.processing.max-pages-per-user-per-day`),
+    which count in the same number. The jobs go first, then the counts, and a running job checks after each charge that its own job still exists, taking the charge back (it never creates a row) when it does not, so an in-flight run cannot bring an erased user's count back; for the moment between its charge and the refund a row can exist. The counts carry their day and the sweeper prunes those older than 7 days; a rollback to a release without this ledger leaves the `document_job_pages` rows unpruned and outside erasure until they are dropped by hand. Nothing requests a job yet in this release. The export lists the
+    user's daily page counts under `pagesProcessedPerDay`, and the user's jobs under `jobs` in the
     `documentJobs` section of `additionalData` — state, stages, pages done, cost, attempts, the reason a
     job ended and its timestamps, and the teams of jobs that act as the user — never a storage reference
     or an owner key; at most 1,000, past that the section says `"truncated": true`

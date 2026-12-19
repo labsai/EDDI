@@ -61,6 +61,12 @@ public record DocumentManifest(String rootRef, String sha256, int pageCount, Spl
         this(rootRef, sha256, pageCount, splitUsed, units, embeddedFiles, warnings, null, false);
     }
 
+    /** A manifest whose files have not been listed. */
+    public DocumentManifest(String rootRef, String sha256, int pageCount, SplitStrategy splitUsed,
+            List<DocumentUnit> units, List<EmbeddedFileInfo> embeddedFiles, List<String> warnings, List<String> repeatedImages) {
+        this(rootRef, sha256, pageCount, splitUsed, units, embeddedFiles, warnings, repeatedImages, false);
+    }
+
     /** Whether the document's images have been counted. */
     public boolean imagesCounted() {
         return repeatedImages != null;
