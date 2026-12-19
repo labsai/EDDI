@@ -19,3 +19,4 @@
   checks the tenant budget under `OrgQuotaKeys.current`, `CallerTokenChainStartupCheck` binds its
   startup observer through `OrgJobs`, and `OperatorRevisionCheck` leaves `OrgHandOffGuardTest`'s
   not-yet-propagating list now that its worker carries the org.
+- **OrgHandOffGuardTest no longer skips a public interface wholesale.** An interface is judged by the bodies of its default and static methods only (its signatures hand nothing off), so a default method that submits to an executor without carrying the org is caught. Fixtures cover both.

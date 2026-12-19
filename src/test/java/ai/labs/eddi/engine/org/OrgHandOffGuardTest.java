@@ -80,6 +80,12 @@ class OrgHandOffGuardTest {
      */
     private static final Pattern INTERFACE = Pattern.compile("(?m)^public interface ");
     /**
+     * A {@code default} or {@code static} interface method with a body: it
+     * executes, so a hand-off in it counts like one in a class.
+     */
+    private static final Pattern INTERFACE_BODY = Pattern
+            .compile("(?m)^\\s+(?:public\\s+)?(?:default|static)\\s[^;{]*\\)\\s*(?:throws[^{;]*)?\\{");
+    /**
      * {@code OrgPropagation} itself, the coordinators' capture, or the caller
      * identity wrappers, which carry the org binding with the identity (package 6).
      */
@@ -129,6 +135,28 @@ class OrgHandOffGuardTest {
         return false;
     }
 
+    /**
+     * What counts as the file's work: all of a class, but only the bodies of the
+     * {@code default} and {@code static} methods of an interface, whose other lines
+     * are signatures (a {@code SseEventSink} parameter hands nothing off).
+     */
+    static String executableText(String text) {
+        if (!INTERFACE.matcher(text).find()) {
+            return text;
+        }
+        StringBuilder bodies = new StringBuilder();
+        Matcher method = INTERFACE_BODY.matcher(text);
+        while (method.find()) {
+            int depth = 1;
+            int i = method.end();
+            while (i < text.length() && depth > 0) {
+                char c = text.charAt(i++);
+                depth += c == '{' ? 1 : c == '}' ? -1 : 0;
+            }
+            bodies.append(text, method.end(), i).append('\n');
+        }
+        return bodies.toString();
+    }
     private record Source(String name, String text) {
     }
 
@@ -157,11 +185,24 @@ class OrgHandOffGuardTest {
     }
 
     @Test
+    void anInterfaceIsJudgedByItsExecutableMethodsOnly() {
+        // a signature naming a hand-off type hands nothing off
+        assertFalse(handsOffWork(executableText("public interface A {\n    void run(@Context SseEventSink sink);\n}\n")));
+        assertFalse(handsOffWork(executableText(
+                "public interface A {\n    void run(@Context SseEventSink sink);\n    default int one() {\n        return 1;\n    }\n}\n")));
+        // a default or static method that hands work off is judged like a class
+        assertTrue(handsOffWork(executableText(
+                "public interface A {\n    default void run(Executor executor, Runnable task) {\n        executor.execute(task);\n    }\n}\n")));
+        assertTrue(handsOffWork(executableText(
+                "public interface A {\n    static void run(Executor executor, Runnable task) throws Exception {\n        if (task != null) {\n            executor.execute(task);\n        }\n    }\n}\n")));
+        assertTrue(handsOffWork(executableText("public class A {\n    void run(SseEventSink sink) {\n    }\n}\n")));
+    }
+    @Test
     void everyHandOffPropagatesTheOrgOrIsAKnownLeftover() throws IOException {
         Set<String> unpropagated = new TreeSet<>();
         Set<String> propagating = new TreeSet<>();
         for (Source s : sources()) {
-            if (!handsOffWork(s.text()) || INTERFACE.matcher(s.text()).find()) {
+            if (!handsOffWork(executableText(s.text()))) {
                 continue;
             }
             if (PROPAGATES.matcher(s.text()).find()) {
