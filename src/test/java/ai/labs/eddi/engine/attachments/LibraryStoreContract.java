@@ -496,6 +496,28 @@ public interface LibraryStoreContract {
         assertEquals(List.of(root), store().listAccessible(ORIGIN).stream().map(Attachment::storageRef).toList());
     }
 
+    @Test
+    default void aSoftRemovedDocumentIsReadByNoGranteeUntilItIsRestored() throws Exception {
+        String root = upload(ORIGIN, "doc").storageRef();
+        promote(root, "doc");
+        String view = textView(root, "u1", "the text", ORIGIN).storageRef();
+        store().grantAccess(root, LIB_GRANTEE);
+        assertArrayEquals("doc".getBytes(StandardCharsets.UTF_8), store().load(root, LIB_GRANTEE));
+
+        assertTrue(store().softRemove(LIB_KEY, root, Instant.parse("2026-11-01T10:00:00Z")));
+
+        for (String reader : List.of(ORIGIN, LIB_GRANTEE)) {
+            assertThrows(AttachmentNotFoundException.class, () -> store().load(root, reader), "hidden from " + reader);
+            assertThrows(AttachmentNotFoundException.class, () -> store().getMetadata(root, reader));
+            assertThrows(AttachmentNotFoundException.class, () -> store().load(view, reader), "and so are its views");
+        }
+
+        assertTrue(store().restore(LIB_KEY, root));
+        assertArrayEquals("doc".getBytes(StandardCharsets.UTF_8), store().load(root, LIB_GRANTEE), "the grants kept give access back");
+        assertArrayEquals("doc".getBytes(StandardCharsets.UTF_8), store().load(root, ORIGIN));
+        assertNotNull(store().load(view, ORIGIN));
+    }
+
     // -------------------------------------------------------------- deletion
 
     @Test

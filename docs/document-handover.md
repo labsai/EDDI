@@ -212,7 +212,7 @@ A document can outlive its conversation: the agent saves it to the user's **pers
 
 ### Who has a library
 
-Only a **verified** user. The conversation's user id must have been produced by an authenticated identity; a user id a client merely asserted — the `/v1` adapter's `X-OpenWebUI-User-Id` behind one shared key (`eddi.openai-compat.trust-user-headers`, on by default), an anonymous session, a conversation created before provenance was recorded — gets **no library tool at all**, so nobody can open another user's library by claiming their id. An operator of a trusted single-tenant gateway may opt in with `eddi.documents.library.allow-self-asserted=true`.
+Only a **verified** user. The conversation's user id must have been produced by an authenticated identity; a user id a client merely asserted — the `/v1` adapter's `X-OpenWebUI-User-Id` behind one shared key (`eddi.openai-compat.trust-user-headers`, on by default), an anonymous session, a conversation created before provenance was recorded — gets **no library tool at all**, so nobody can open another user's library by claiming their id. Nor does a conversation an A2A peer started or continued, whatever id the peer authenticated with ([A2A → File parts](a2a-protocol.md)). An operator of a trusted single-tenant gateway may opt in with `eddi.documents.library.allow-self-asserted=true`.
 
 ### The tools
 
@@ -233,7 +233,7 @@ Titles were written by a user or an agent, possibly in another conversation, so 
 
 **Per-turn caps.** At most `eddi.documents.library.tools.max-changes-per-turn` (3) saves and removals together, and `eddi.documents.library.tools.max-opens-per-turn` (5) opens, per conversation turn.
 
-**Quotas.** A saved document leaves the conversation's upload quota and counts against the user's library (`eddi.documents.library.max-per-user`, 50 documents; `.max-total-bytes-per-user`, 2 GiB). A full library refuses with both numbers and never evicts. See [Attachments → Library documents](attachments-guide.md#library-documents).
+**Quotas.** A saved document leaves the conversation's upload quota and counts against the user's library (`eddi.documents.library.max-per-user`, 50 documents; `.max-total-bytes-per-user`, 2 GiB). A full library refuses with both numbers and never evicts. A removed document keeps counting until the `document-library-reaper` purges it, `eddi.documents.library.removal-grace-days` (30) after its removal ([Retention and removal](#retention-and-removal)); then its room is free again. See [Attachments → Library documents](attachments-guide.md#library-documents).
 
 Opening a library document and then sending it on — to a delegate, later to an A2A peer — follows the same rules as any file of the conversation. One difference from an upload: on later turns the model's prompt does not repeat a reminder of an opened document (it is recorded like a part, not as input); `listAttachments` lists it.
 

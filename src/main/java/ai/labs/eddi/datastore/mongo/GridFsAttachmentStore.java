@@ -3187,6 +3187,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             return;
         }
         if (OwnerScope.fromStored(meta(file, META_OWNER_SCOPE)) != OwnerScope.CONVERSATION) {
+            if (isRemovedLibraryRoot(file)) {
+                // Hidden while removed, from the conversations that opened it too.
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
             throw new AttachmentAccessDeniedException("Access denied: this library document has not been opened in this conversation");
         }
         // The owner is deliberately not named: this text reaches clients, and an owning
@@ -3195,8 +3199,22 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
-    /** Owner or grantee of a root file, in either grant shape. */
+    /** A soft-removed library document: no grant reads it until it is restored. */
+    private static boolean isRemovedLibraryRoot(GridFSFile root) {
+        Document metadata = root.getMetadata();
+        return metadata != null && metadata.get(META_REMOVED_AT) != null
+                && OwnerScope.fromStored(metadata.getString(META_OWNER_SCOPE)) != OwnerScope.CONVERSATION;
+    }
+
+    /**
+     * Owner or grantee of a root file, in either grant shape. A soft-removed
+     * library document is read by nobody through its grants, which stay, so a
+     * restore gives the conversations that opened it their access back.
+     */
     private boolean mayRead(GridFSFile root, String requester) {
+        if (isRemovedLibraryRoot(root)) {
+            return false;
+        }
         Document metadata = root.getMetadata();
         // Fails closed, as the PostgreSQL store does: a blob with no recorded owner
         // (a pre-ownership legacy blob) used to be readable by any conversation that

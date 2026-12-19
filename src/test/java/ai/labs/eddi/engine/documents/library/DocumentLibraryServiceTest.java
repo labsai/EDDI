@@ -259,7 +259,8 @@ class DocumentLibraryServiceTest {
             assertDoesNotThrow(() -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
             var e = assertThrows(LibraryRefusal.class, () -> service.save(caller(AGENT, CONV), MINUTES, Set.of(), null, null, "m"));
             assertEquals(Reason.LIBRARY_FULL, e.reason());
-            assertEquals("The library is full: 1 of 1 documents. Remove a document first.", e.getMessage());
+            assertEquals("The library is full: 1 of 1 documents. A removed document counts until it is purged, after the grace period.",
+                    e.getMessage());
         }
 
         @Test
