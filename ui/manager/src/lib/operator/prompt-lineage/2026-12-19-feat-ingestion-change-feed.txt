@@ -1,0 +1,3 @@
+# Lines of the default operator instructions that revision note 2026-12-19-feat-ingestion-change-feed added. Generated; see history.txt.
+e404d37c
+f4f6ab90
