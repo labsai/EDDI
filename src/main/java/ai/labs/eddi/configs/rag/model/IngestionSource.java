@@ -252,10 +252,14 @@ public class IngestionSource {
      * it already holds instead of paying to crawl and embed them all again.
      */
     public boolean sameTypeAs(IngestionSource other) {
-        return other != null && Objects.equals(family(typeOrDefault()), family(other.typeOrDefault()));
+        return other != null && Objects.equals(lifecycleFamily(typeOrDefault()), lifecycleFamily(other.typeOrDefault()));
     }
 
-    private static String family(String type) {
+    /**
+     * A website and a sitemap source are read by the same crawler into the same
+     * documents, so switching between them keeps what was already ingested.
+     */
+    private static String lifecycleFamily(String type) {
         return TYPE_SITEMAP.equals(type) ? TYPE_WEB : type;
     }
 
