@@ -175,11 +175,19 @@ public final class ImageSegmenter {
                             + (MAX_DECODED_BYTES / (1024 * 1024)) + " MB EDDI decodes.");
                 }
                 int orientation = "image/jpeg".equals(mimeType) ? exifOrientation(content) : 1;
-                BufferedImage decoded = decode(reader, subsampling);
                 boolean downscale = longEdge > MAX_EDGE;
                 String outMime = downscale || "image/jpeg".equals(mimeType) ? "image/jpeg" : "image/png";
-                BufferedImage canvas = canvas(decoded, orientation, "image/jpeg".equals(outMime));
-                byte[] encoded = "image/jpeg".equals(outMime) ? jpeg(canvas) : png(canvas);
+                byte[] encoded;
+                // The slot is held until the canvas is built and encoded: the decoded image
+                // and the canvas are the live buffers it bounds.
+                acquireDecodeSlot();
+                try {
+                    BufferedImage decoded = decode(reader, subsampling);
+                    BufferedImage canvas = canvas(decoded, orientation, "image/jpeg".equals(outMime));
+                    encoded = "image/jpeg".equals(outMime) ? jpeg(canvas) : png(canvas);
+                } finally {
+                    DECODES.release();
+                }
                 return List.of(new MediaSegment(MediaModality.IMAGE, outMime, encoded,
                         new MediaSegment.Locator.Whole()));
             } finally {
@@ -256,7 +264,7 @@ public final class ImageSegmenter {
         return (value + divisor - 1) / divisor;
     }
 
-    private static BufferedImage decode(ImageReader reader, int subsampling) throws IOException {
+    private static void acquireDecodeSlot() {
         boolean acquired;
         try {
             acquired = DECODES.tryAcquire(DECODE_WAIT_SECONDS, TimeUnit.SECONDS);
@@ -268,15 +276,15 @@ public final class ImageSegmenter {
             throw new DecodeBusyException("Every image decode slot (" + MAX_CONCURRENT_DECODES
                     + ") stayed busy for " + DECODE_WAIT_SECONDS + " s");
         }
-        try {
-            ImageReadParam param = reader.getDefaultReadParam();
-            if (subsampling > 1) {
-                param.setSourceSubsampling(subsampling, subsampling, 0, 0);
-            }
-            return reader.read(0, param);
-        } finally {
-            DECODES.release();
+    }
+
+    /** Reads the image; the caller holds a decode slot. */
+    private static BufferedImage decode(ImageReader reader, int subsampling) throws IOException {
+        ImageReadParam param = reader.getDefaultReadParam();
+        if (subsampling > 1) {
+            param.setSourceSubsampling(subsampling, subsampling, 0, 0);
         }
+        return reader.read(0, param);
     }
 
     /**

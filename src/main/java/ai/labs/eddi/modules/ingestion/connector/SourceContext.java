@@ -32,6 +32,11 @@ import java.util.Set;
  *            credential for each request — {@code SERVICE} connections only.
  *            Never null; {@link SourceCredentials#NONE} when the run has no
  *            connections
+ * @param mediaSignature
+ *            a fingerprint of the knowledge base's media settings that shape an
+ *            image's entries (vector mode, companion model); null when media is
+ *            off. A connector that keeps a cursor includes it in what the
+ *            cursor was read under, so a change re-lists the source in full
  * @param deadline
  *            when the run's time budget ends — the same instant as
  *            {@link DiscoveryContext#deadline()}, set before the connector's
@@ -40,7 +45,7 @@ import java.util.Set;
  *            the run has none
  */
 public record SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
-        SourceCredentials credentials, Instant deadline, Set<MediaModality> mediaModalities) {
+        SourceCredentials credentials, Instant deadline, Set<MediaModality> mediaModalities, String mediaSignature) {
 
     public SourceContext {
         Objects.requireNonNull(source, "source");
@@ -49,6 +54,15 @@ public record SourceContext(IngestionSource source, String sourceKey, String run
         mediaModalities = mediaModalities == null || mediaModalities.isEmpty()
                 ? Set.of()
                 : Set.copyOf(EnumSet.copyOf(mediaModalities));
+    }
+
+    /**
+     * A run whose media settings carry no signature: a connector then keys nothing
+     * on the vector mode or the companion model.
+     */
+    public SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
+            SourceCredentials credentials, Instant deadline, Set<MediaModality> mediaModalities) {
+        this(source, sourceKey, runId, preview, credentials, deadline, mediaModalities, null);
     }
 
     /**

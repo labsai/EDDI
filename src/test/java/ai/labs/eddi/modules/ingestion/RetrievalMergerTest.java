@@ -151,6 +151,21 @@ class RetrievalMergerTest {
     }
 
     @Test
+    @DisplayName("a full first page is not final while an unseen native hit could still outrank its worst text hit")
+    void keepsFetchingWhileAnUnseenNativeHitCouldWin() {
+        // maxResults=1, minScore=0.9, mediaMinScore=0.2: the first page holds only text
+        // at 0.95 and 0.94, the native hit at 0.8 is on the next page and ranks 0.75
+        // against the retained text hit's 0.5.
+        var sorted = List.of(text("t1", 0.95), text("t2", 0.94), media("n", "img#whole", "image", 0.8));
+        List<Integer> sizes = new ArrayList<>();
+        var merged = RetrievalMerger.retrieve((size, min) -> {
+            sizes.add(size);
+            return sorted.subList(0, Math.min(size, sorted.size()));
+        }, 1, 0.9, 0.2, 2, null);
+        assertEquals(List.of("n"), ids(merged));
+        assertEquals(List.of(2, 4), sizes);
+    }
+    @Test
     @DisplayName("the folder scope applies to media entries like any other chunk")
     void scopeApplies() {
         var outside = media("native", "img#whole", "image", 0.9);

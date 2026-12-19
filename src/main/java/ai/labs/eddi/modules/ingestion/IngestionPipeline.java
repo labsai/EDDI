@@ -579,7 +579,8 @@ public class IngestionPipeline {
                     sourceCredentials, deadline,
                     // With the media the source reads, which a connector cannot work out: it
                     // depends on the knowledge base's multimodal block.
-                    source.mediaModalities(knowledgeBase.getMultimodal(), requirePaidTierAck));
+                    source.mediaModalities(knowledgeBase.getMultimodal(), requirePaidTierAck),
+                    mediaSignature(knowledgeBase.getMultimodal()));
             // A continuation drains what an earlier listing queued and lists nothing,
             // so it concludes nothing about what is gone: INCREMENTAL coverage.
             boolean drainOnly = mode == Mode.INGEST && trigger == IngestionRun.Trigger.CONTINUATION;
@@ -4601,12 +4602,25 @@ public class IngestionPipeline {
             if (known.isEmpty() || known.get().tombstoned() || !stillOwnsRun(true)) {
                 return;
             }
+            // The indexed version is cleared before the vectors go, as withdrawBlanked
+            // does:
+            // were the removal to succeed and the tombstone write fail, re-enabling media
+            // would find the old version and never embed the file again.
+            try {
+                stateStore.recordContentVersion(sourceKey, document.documentId(), runId, null, null, null);
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not clear the indexed version of media '%s' of source '%s'; its vectors stay",
+                        LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
+                inconclusive++;
+                return;
+            }
             try {
                 store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(document.documentId())
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             } catch (UnsupportedFeatureException e) {
                 replaceUnsupported = true;
             } catch (RuntimeException e) {
+                restoreContentVersion(document.documentId(), known.get());
                 LOGGER.warnf(e, "Could not remove the vectors of media '%s' of source '%s'",
                         LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;

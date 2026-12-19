@@ -103,11 +103,39 @@ public final class RetrievalMerger {
             List<EmbeddingMatch<TextSegment>> matches = search.search(fetch, threshold);
             List<EmbeddingMatch<TextSegment>> merged = merge(matches, maxResults, minScore, mediaMinScore, admits);
             boolean exhausted = matches == null || matches.size() < fetch;
-            if (merged.size() >= maxResults || exhausted || fetch >= ceiling) {
+            if ((merged.size() >= maxResults && unseenCannotOutrank(matches, merged, minScore, mediaMinScore))
+                    || exhausted || fetch >= ceiling) {
                 return merged;
             }
             fetch = Math.min(fetch * 2, ceiling);
         }
+    }
+
+    /**
+     * Whether a hit the store has not returned yet can rank above the worst
+     * retained one. The store returns by raw score, so every unseen hit scores at
+     * most the lowest score seen; with one threshold for both kinds that already
+     * settles the order. With two, a native hit just above its lower threshold can
+     * outrank a text hit that scored higher raw, so the fetch has to go on until
+     * the bound proves otherwise.
+     */
+    private static boolean unseenCannotOutrank(List<EmbeddingMatch<TextSegment>> matches,
+                                               List<EmbeddingMatch<TextSegment>> merged, double minScore,
+                                               double mediaMinScore) {
+        if (minScore == mediaMinScore || matches == null || merged.isEmpty()) {
+            return true;
+        }
+        double floor = Double.MAX_VALUE;
+        for (EmbeddingMatch<TextSegment> match : matches) {
+            if (match.score() != null) {
+                floor = Math.min(floor, match.score());
+            }
+        }
+        EmbeddingMatch<TextSegment> last = merged.get(merged.size() - 1);
+        Metadata metadata = last.embedded() == null ? null : last.embedded().metadata();
+        double lastRank = rank(last.score(), MediaMetadataKeys.isNativeMediaEntry(metadata) ? mediaMinScore : minScore);
+        double unseen = Math.max(rank(floor, minScore), rank(floor, mediaMinScore));
+        return lastRank >= unseen;
     }
 
     /**

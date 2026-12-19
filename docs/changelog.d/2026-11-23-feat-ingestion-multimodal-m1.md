@@ -131,3 +131,5 @@ forged context.
   configurable.
 - **Drive** skips an image over `maxMediaBytes` from the listing's size, so it is never downloaded.
 - **Manager** shows the unpriced media calls and the captions owed; operator revision 136 (89 and 90 on the branch it grew in, renumbered above L's 133 and the email work's 134 and 135).
+
+- *Review round.* The image decode slot is held through canvas creation and encoding. Turning media off clears the indexed version before the vectors go. A Drive source with the change feed is listed in full when the vector mode or the companion model changes. Retrieval keeps fetching while an unseen native hit could still outrank the worst retained text hit.

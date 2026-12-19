@@ -260,7 +260,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     LogSanitizer.sanitize(warning));
         }
         String signature = scope.signature();
-        String filters = filterSignature(drive, source.mediaModalities());
+        String filters = filterSignature(drive, source.mediaModalities(), source.mediaSignature());
 
         // The change feed: only for a run whose discovered documents are queued
         // durably, never for a preview, and not when the operator turned it off.
@@ -403,6 +403,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * off, so a cursor written before media existed stays valid.
      */
     static String filterSignature(GoogleDriveSource drive, Set<MediaModality> media) {
+        return filterSignature(drive, media, null);
+    }
+
+    /**
+     * As above, with the fingerprint of the media settings that shape an image's
+     * entries (vector mode, companion model): changing them re-embeds the images
+     * already stored, which a feed that reports nothing would never do.
+     */
+    static String filterSignature(GoogleDriveSource drive, Set<MediaModality> media, String mediaSignature) {
         StringBuilder text = new StringBuilder("formats=")
                 .append(String.join(",", new TreeSet<>(drive.formatsOrDefault())))
                 .append("\nexclude=");
@@ -414,6 +423,9 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         if (media != null && !media.isEmpty()) {
             text.append("\nmedia=").append(String.join(",",
                     new TreeSet<>(media.stream().map(MediaModality::id).toList())));
+            if (mediaSignature != null) {
+                text.append("\nmediaSettings=").append(mediaSignature);
+            }
         }
         return "drive-filters:" + ContentHashes.sha256(text.toString()).substring(0, 32);
     }
