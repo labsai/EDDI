@@ -66,6 +66,7 @@ import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
@@ -244,6 +245,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useCallerTokenAuthorPolicy(CallerTokenAuthorPolicy policy) {
         this.callerTokenAuthorPolicy = policy;
+    }
+
+    /**
+     * Who may assemble a workflow or agent that runs {@code ${caller:token}}. The
+     * stores enforce it on every write; held here only to refuse a merge whose
+     * rollback could not run. Null when built outside the container.
+     */
+    private CallerTokenChainPolicy callerTokenChainPolicy;
+
+    @Inject
+    void useCallerTokenChainPolicy(CallerTokenChainPolicy policy) {
+        this.callerTokenChainPolicy = policy;
     }
 
     /**
@@ -1794,6 +1807,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (callerTokenAuthorPolicy != null) {
             // The store refuses ${caller:token} from a non-author.
             callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
+        }
+        if (callerTokenChainPolicy != null) {
+            // The same for a workflow or agent that RUNS such a configuration: the
+            // stores refuse writing it back for a non-author (CallerTokenChainPolicy).
+            callerTokenChainPolicy.requireMayRestore(previous, "resource '" + localId + "'");
         }
         if (vaultReferencePlacementGuard != null) {
             // A stored document that breaks the vault-reference placement rule.
