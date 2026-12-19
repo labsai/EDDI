@@ -180,7 +180,7 @@ class RetiredSigningKeysTest {
         IAgent running = mock(IAgent.class);
         when(running.getAgentId()).thenReturn(AGENT_ID);
         when(running.getAgentVersion()).thenReturn(3);
-        when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of(running));
+        when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of(running));
 
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
     }
@@ -203,7 +203,7 @@ class RetiredSigningKeysTest {
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID), "a deployed version");
 
         deployed(3, agent(true, key(2)));
-        when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenThrow(new ServiceException("runtime down"));
+        when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenThrow(new ServiceException("runtime down"));
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID), "the running agents");
 
         verify(signing, never()).discardKey(anyString(), anyString(), anyInt());

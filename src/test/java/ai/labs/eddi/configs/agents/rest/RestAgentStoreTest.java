@@ -236,7 +236,7 @@ class RestAgentStoreTest {
             IAgent newer = mock(IAgent.class);
             when(newer.getAgentId()).thenReturn(AGENT_ID);
             when(newer.getAgentVersion()).thenReturn(2);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(newer));
             when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(older, newer));
             when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
 

@@ -481,7 +481,7 @@ class RestAgentStoreSigningAlgorithmTest {
             IAgent running = mock(IAgent.class);
             when(running.getAgentId()).thenReturn(AGENT_ID);
             when(running.getAgentVersion()).thenReturn(8);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(running));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(running));
 
             store.supersedeSigningKey(AGENT_ID, 1, 1);
 

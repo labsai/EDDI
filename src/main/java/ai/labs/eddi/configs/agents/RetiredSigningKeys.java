@@ -169,7 +169,7 @@ public class RetiredSigningKeys {
             }
         }
         for (Deployment.Environment environment : Deployment.Environment.values()) {
-            for (IAgent agent : agentFactory.getAllLatestAgents(environment)) {
+            for (IAgent agent : agentFactory.getAllDeployedAgents(environment)) {
                 if (agentId.equals(agent.getAgentId()) && agent.getAgentVersion() != null) {
                     deployedVersions.add(agent.getAgentVersion());
                 }
