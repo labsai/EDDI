@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.internal.groups;
 
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ContextScope;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -102,11 +103,17 @@ final class ChapterResults {
      * author's, the ordered merge prompt replaces the default (which would quote
      * the results a second time, in completion order); with one, the ordered
      * results follow the author's rendered text. Any other phase, or a discussion
-     * without chapters, keeps {@code rendered}.
+     * without chapters, keeps {@code rendered} — and so does a phase whose
+     * {@code contextScope} is {@code NONE}: its author withheld earlier content.
      */
     static String synthesisInput(String rendered, DiscussionPhase phase, String question, GroupConversation gc,
                                  AgentGroupConfiguration config, GroupSigningGuard signingGuard, String readerId) {
         if (phase == null || phase.type() != PhaseType.SYNTHESIS || !present(gc) || strategy(config) != MergeStrategy.MODERATOR_SYNTHESIS) {
+            return rendered;
+        }
+        if (phase.contextScope() == ContextScope.NONE) {
+            // The phase author withheld earlier contributions from this phase; the chapter
+            // results are earlier contributions too.
             return rendered;
         }
         List<DocumentMergeBuilder.Unit> units = units(gc, forReader(signingGuard, gc, config, readerId));

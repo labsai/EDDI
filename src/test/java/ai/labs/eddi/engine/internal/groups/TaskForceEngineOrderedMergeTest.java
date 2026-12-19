@@ -261,6 +261,19 @@ class TaskForceEngineOrderedMergeTest {
         }
 
         @Test
+        @DisplayName("a synthesis phase whose context scope is NONE gets no chapter results appended")
+        void contextScopeNone_withholdsChapterResults() throws Exception {
+            var engine = engine(DocumentSplitPlannerTest.chapters(2, 4, 1_000), null);
+            var gc = discussion(GC_ID);
+            var config = group(split(null, null, null, null));
+            run(engine, gc, config, MemberFailurePolicy.SKIP, SUMMARIZE);
+            var none = new DiscussionPhase("Final Synthesis", PhaseType.SYNTHESIS, "MODERATOR", TurnOrder.SEQUENTIAL, ContextScope.NONE, false,
+                    "AUTHOR {question}", 1);
+
+            assertEquals("AUTHOR TEXT", ChapterResults.synthesisInput("AUTHOR TEXT", none, "q", gc, config, null, MODERATOR));
+        }
+
+        @Test
         @DisplayName("a discussion whose split filed no chapters synthesizes as before")
         void noChapters_promptUnchanged() {
             var gc = discussion(GC_ID);
