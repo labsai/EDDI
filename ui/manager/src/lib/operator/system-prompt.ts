@@ -637,7 +637,7 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   connection parameters, the chunking settings, the default retrieval
   parameters, and any ingestion \`sources\` (website; \`sitemap\`: only the pages
   its sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`:
-  docs/rag.md; each has an \`id\`, optional \`cron\`; a Drive source reads the change feed and re-lists in full when its token expires, the scope changed, or every \`fullRelistEveryDays\` (30); \`changeFeed: false\` always lists in full). Images: \`multimodal\` and \`settings.media\`, docs/rag.md.
+  docs/rag.md; each has an \`id\`, optional \`cron\`).
   \`microsoft365Files\`: a SharePoint library.
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
@@ -689,7 +689,7 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   that source's run history: the knowledge base id, the source's \`id\` (or its
   \`name\` when it has no id) and the knowledge base VERSION are all required.
   Each run reports documents seen, ingested, unchanged, failed and removed,
-  segments stored, cost and any error. No runs means it was never run. A Drive run reports \`changeFeed\` and \`changesSeen\`.
+  segments stored, cost and any error. No runs means it was never run.
 - A run with \`stopReason: THROTTLED\` was paused by a rate limit (embedding
   provider or source): not a failure, what is queued waits for a later run
   (\`documentsThrottled\` may be 0), and \`resumeAfter\` is when calls are taken
