@@ -29,7 +29,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 @ApplicationScoped
 public class DatastoreTypeGuard {
 
-    static final String POSTGRES_PROFILE = "postgres";
+    public static final String POSTGRES_PROFILE = "postgres";
 
     @ConfigProperty(name = "eddi.datastore.type", defaultValue = "mongodb")
     String datastoreType;
@@ -46,7 +46,7 @@ public class DatastoreTypeGuard {
      *             when the {@code postgres} profile is active but the type selects
      *             MongoDB
      */
-    static void check(String configuredType, boolean postgresProfileActive) {
+    public static void check(String configuredType, boolean postgresProfileActive) {
         DatastoreType type = DatastoreType.parse(configuredType);
         if (postgresProfileActive && type != DatastoreType.POSTGRES) {
             throw new IllegalStateException("The 'postgres' profile is active (QUARKUS_PROFILE=postgres) but eddi.datastore.type is '"

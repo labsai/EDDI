@@ -2218,4 +2218,64 @@ class LifecycleManagerTest {
         assertEquals("HTTP 400: quota exceeded", LifecycleManager.replaceJsonErrorBody("HTTP 400: {\"error\":\"quota exceeded\"}"));
         assertEquals("HTTP 400: (details omitted)", LifecycleManager.replaceJsonErrorBody("HTTP 400: {\"code\":17}"));
     }
+
+    @Test
+    @DisplayName("EDDI's own allowedHosts refusal keeps its reference, destination, list and fix")
+    void jsonErrorBody_keepsVaultRefusalText() {
+        String refusal = "LLM provider 'openai' sends ${vault:sc17h} to host.docker.internal:18217, which is not on that secret's "
+                + "allowedHosts [api.openai.com]. Add the host with PUT /secretstore/secrets/default/sc17h/grant {\"allowedHosts\": [...]} "
+                + "(an eddi-admin call that needs no secret value), or point the configuration at an allowed host.";
+        assertEquals(refusal, LifecycleManager.replaceJsonErrorBody(refusal));
+    }
+
+    @Test
+    @DisplayName("EDDI's own grant refusal keeps the vault reference")
+    void jsonErrorBody_keepsGrantRefusalReference() {
+        String refusal = "Vault secret ${vault:sc17h} is not resolved for agent 'a1' (LLM provider 'openai'): its grant (allowedAgents) "
+                + "does not include it.";
+        assertEquals(refusal, LifecycleManager.replaceJsonErrorBody(refusal));
+    }
+
+    @Test
+    @DisplayName("a provider body after a vault reference is still replaced; the reference is kept")
+    void jsonErrorBody_replacesProviderBodyAfterReference() {
+        assertEquals("key ${vault:k} refused: HTTP 401: Invalid API key",
+                LifecycleManager.replaceJsonErrorBody(
+                        "key ${vault:k} refused: HTTP 401: {\"error\":{\"type\":\"auth\",\"message\":\"Invalid API key\"},\"id\":\"r1\"}"));
+        assertEquals("a: x then b: y",
+                LifecycleManager.replaceJsonErrorBody("a: {\"message\":\"x\"} then b: {\"error\":\"y\"}"));
+    }
+
+    @Test
+    @DisplayName("a body that does not parse as JSON but is key/value-shaped is dropped: Python repr, NaN, bad escape, unquoted keys")
+    void jsonErrorBody_dropsUnparseableBodies() {
+        assertEquals("HTTP 401: (details omitted)",
+                LifecycleManager.replaceJsonErrorBody("HTTP 401: {'error': {'message': 'echoed hunter2', 'type': 'invalid_request_error'}}"));
+        assertEquals("HTTP 400: (details omitted)", LifecycleManager.replaceJsonErrorBody("HTTP 400: {\"error\": NaN, \"input\": \"hunter2\"}"));
+        assertEquals("HTTP 400: (details omitted)",
+                LifecycleManager.replaceJsonErrorBody("HTTP 400: {\"code\": 1, \"input\": \"bad \\q escape hunter2\"}"));
+        assertEquals("HTTP 400: (details omitted)", LifecycleManager.replaceJsonErrorBody("HTTP 400: {error: {input: hunter2}}"));
+    }
+
+    @Test
+    @DisplayName("brace text without a colon (a template expression) is kept")
+    void jsonErrorBody_keepsBraceTextWithoutAColon() {
+        String message = "Template {properties.city} could not be rendered";
+        assertEquals(message, LifecycleManager.replaceJsonErrorBody(message));
+    }
+
+    @Test
+    @DisplayName("a truncated pretty-printed or single-quoted body is dropped from where it opens")
+    void jsonErrorBody_dropsTruncatedPrettyAndSingleQuotedBodies() {
+        assertEquals("HTTP 429: (details omitted)",
+                LifecycleManager.replaceJsonErrorBody("HTTP 429: {\n    \"error\": {\n        \"message\": \"echoed hunter2 that was cut"));
+        assertEquals("HTTP 500: (details omitted)", LifecycleManager.replaceJsonErrorBody("HTTP 500: {'error': {'message': 'cut"));
+    }
+
+    @Test
+    @DisplayName("a provider body cut off before its closing brace is dropped from where it opens")
+    void jsonErrorBody_dropsTruncatedBody() {
+        assertEquals("HTTP 500: (details omitted)",
+                LifecycleManager.replaceJsonErrorBody("HTTP 500: {\"error\":{\"message\":\"echoed user text that was cut"));
+    }
 }

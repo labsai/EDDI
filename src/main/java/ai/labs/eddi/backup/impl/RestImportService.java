@@ -1753,6 +1753,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
                                   RestUpdate<T> restUpdate, RestUpdate<T> restoreUpdate, ImportTransaction transaction) {
         ImportTransaction.TrackedUpdate tracked = transaction.trackedUpdate(storeClass, localId);
+        transaction.addFindings(redactedPlaceholders(document));
         T previous = null;
         DocumentDescriptor previousDescriptor = null;
         if (tracked == null) {
@@ -2031,6 +2032,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // back) the import.
         RedactionMarkerGuard.requireNoneIfRedactedType(document);
         dropServerRecordedFields(document);
+        transaction.addFindings(redactedPlaceholders(document));
         if (vaultReferencePlacementGuard != null) {
             // Outside the try too, like the checks around it.
             vaultReferencePlacementGuard.requireNone(document);
@@ -3122,6 +3124,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         }
 
                         // Create new snippet
+                        transaction.addFindings(redactedPlaceholders(snippet));
                         Response createResp = restSnippetStore.createSnippet(snippet);
                         checkIfCreatedResponse(createResp);
                         recordCreatedSnippet(createResp, snippetName, transaction);
@@ -3434,6 +3437,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // and a 201 saying it all landed. Consuming the match sends the second one
             // down the create path instead, where nothing existing is touched.
             String matchedId = existingByName.remove(schedule.getName());
+            // $.id is assigned here (or by the store), whatever the archive carried; an
+            // export scrubs a schedule's UUID id to the placeholder, which is harmless.
+            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id")));
             ScheduleConfiguration overwritten = matchedId != null ? readScheduleForRollback(matchedId) : null;
             if (matchedId != null && overwritten != null) {
                 final String existingId = matchedId;
@@ -4511,6 +4517,31 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     .stream().map(problem -> "imported LLM configuration: " + problem).toList();
         } catch (Exception e) {
             LOGGER.debugf("Could not check vault references of an imported LLM config: %s", LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /**
+     * Where an imported document carries the export placeholder
+     * {@code ${vault:REDACTED}} ({@link ImportRedactedPlaceholders}) &mdash; told
+     * to every caller, for every config type: the placeholder is in the archive the
+     * caller sent and names no secret of this instance.
+     */
+    private List<String> redactedPlaceholders(Object document) {
+        return redactedPlaceholders(document, Set.of());
+    }
+
+    private List<String> redactedPlaceholders(Object document, Set<String> ignoredPaths) {
+        if (document == null) {
+            return List.of();
+        }
+        try {
+            return ImportRedactedPlaceholders.findIn(document, ignoredPaths);
+        } catch (Exception e) {
+            // Not silent: a document that could not be checked is exactly the case the
+            // check exists for.
+            LOGGER.warnf("Could not check an imported %s for export placeholders (${vault:REDACTED}): %s",
+                    document.getClass().getSimpleName(), LogSanitizer.sanitize(e.getMessage()));
             return List.of();
         }
     }
