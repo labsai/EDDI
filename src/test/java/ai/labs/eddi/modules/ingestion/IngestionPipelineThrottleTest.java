@@ -328,8 +328,8 @@ class IngestionPipelineThrottleTest {
         assertNotNull(throttled.resumeAfter());
         assertTrue(throttled.resumeAfter().isAfter(Instant.now().plusSeconds(20)));
         assertNull(throttled.message(), "a throttle is not an error to show in red");
-        assertEquals(3.0, meters.counter("eddi.ingestion.throttled", "knowledgeBase", "kb", "source", "throttled")
-                .count());
+        assertEquals(3.0, meters.get("eddi.ingestion.throttled").tag("knowledgeBase", "kb").tag("source", "throttled")
+                .counter().count());
 
         IngestionRun record = lastRun();
         assertEquals(IngestionRun.Status.COMPLETED, record.status());

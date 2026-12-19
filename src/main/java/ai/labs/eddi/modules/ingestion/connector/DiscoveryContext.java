@@ -72,6 +72,30 @@ public interface DiscoveryContext {
     void reportFailure(String documentId, String location, SourceError error);
 
     /**
+     * Records the cursor discovery would resume from if it stopped now — after a
+     * listing or change-feed page, once every document of that page has gone
+     * through {@link #accept}.
+     *
+     * <p>
+     * What makes a backfill larger than one run resumable: the next run starts from
+     * the last checkpoint instead of from the beginning. The framework stores it
+     * only while everything accepted for this partition so far is durably settled.
+     * Once a document could not be recorded (a transient failure, an embedding that
+     * did not land, a document deferred to the next run), the stored cursor stays
+     * where it was for the rest of the run, because a change feed never reports
+     * that document again. The next run replays from there; documents already
+     * ingested come back unchanged and cost no embedding.
+     *
+     * <p>
+     * Never call it with a cursor that covers documents not yet handed over. The
+     * value returned in {@link DiscoveryResult#nextCursor()} is a final checkpoint
+     * under the same rule. A preview stores nothing.
+     */
+    default void checkpoint(String cursor) {
+        // A framework that stores no cursors has nothing to do.
+    }
+
+    /**
      * Reports a document discovery found and deliberately did not hand over — a
      * format nothing can read, a name the source excludes, a file over the size
      * limit. Counted as skipped, not as failed: a drive full of images is not a

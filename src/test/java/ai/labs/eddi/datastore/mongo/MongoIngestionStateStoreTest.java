@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
+import ai.labs.eddi.modules.ingestion.IngestionCursorStoreContract;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
@@ -31,13 +32,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The shared {@link IngestionStateStoreContract} against MongoDB.
  */
 @DisplayName("MongoIngestionStateStore")
-class MongoIngestionStateStoreTest extends MongoTestBase implements IngestionStateStoreContract, IngestionWorkQueueContract {
+class MongoIngestionStateStoreTest extends MongoTestBase
+        implements
+            IngestionStateStoreContract,
+            IngestionWorkQueueContract,
+            IngestionCursorStoreContract {
 
     private MongoIngestionStateStore store;
 
     @BeforeEach
     void setUp() {
-        dropCollections("rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups");
+        dropCollections("rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups",
+                "rag_ingestion_spend");
         // Rebuilt per test: the constructor creates the indexes, including the
         // partial unique index that enforces one in-flight run per source, and
         // dropping the collections drops those with them.
