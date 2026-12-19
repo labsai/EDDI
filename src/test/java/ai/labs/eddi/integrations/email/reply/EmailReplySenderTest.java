@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.email.reply;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -16,6 +17,8 @@ import ai.labs.eddi.engine.mail.DeliveryReport;
 import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.engine.runtime.internal.Conversation;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.EmailMetrics;
@@ -910,11 +913,15 @@ class EmailReplySenderTest {
     @DisplayName("HITL in the thread")
     class Hitl {
 
+        /** A tool pause whose reason {@code reason} is the one the designer wrote. */
         private void paused(String reason) throws Exception {
+            var designed = new ToolApprovalsConfig();
+            designed.setPauseReason(reason);
             var stored = new ConversationMemorySnapshot();
             stored.setHitlPausedAt(Instant.ofEpochMilli(1_700_000_000_000L));
             stored.setHitlPauseReason(reason);
             stored.setHitlPauseType("TOOL_CALL");
+            stored.setHitlPendingToolCalls(batch(designed, "refund_order"));
             when(conversations.getConversationMemorySnapshot(CONVERSATION)).thenReturn(stored);
             when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(snapshot(ConversationState.AWAITING_HUMAN,
                     EmailUserIdentity.perSender(INTEGRATION, SENDER), output("Let me check the refund.", mail())));
@@ -935,6 +942,45 @@ class EmailReplySenderTest {
             assertTrue(text.contains("A refund over 100 EUR needs a person."), text);
             assertFalse(text.contains("TOOL_CALL"), text);
             assertEquals(List.of(SENDER), transport.recipients);
+        }
+
+        private PendingToolCallBatch batch(ToolApprovalsConfig effective, String toolName) {
+            var call = new PendingToolCallBatch.PendingToolCall();
+            call.setCallId("call-1");
+            call.setToolName(toolName);
+            var batch = new PendingToolCallBatch();
+            batch.setCalls(List.of(call));
+            batch.setEffectiveToolApprovals(effective);
+            return batch;
+        }
+
+        @Test
+        @DisplayName("a tool pause with the engine's defaults: the mail names no tool — neither the pending message nor the default reason")
+        void pauseNoticeNamesNoTool() throws Exception {
+            ledger.put(inbound(State.TURN_SUBMITTED));
+            var batch = batch(new ToolApprovalsConfig(), "calculate");
+            String pending = Conversation.resolvePendingMessage(batch, null);
+            assertTrue(pending.contains("calculate"), "the engine default names the tool: " + pending);
+            var stored = new ConversationMemorySnapshot();
+            stored.setHitlPausedAt(Instant.ofEpochMilli(1_700_000_000_000L));
+            stored.setHitlPauseReason("Tool call requires approval: calculate");
+            stored.setHitlPauseType("TOOL_CALL");
+            stored.setHitlPendingToolCalls(batch);
+            when(conversations.getConversationMemorySnapshot(CONVERSATION)).thenReturn(stored);
+            var mailStep = output(null, mail());
+            mailStep.put("output", List.of("Let me work that out.", pending));
+            var snapshot = snapshot(ConversationState.AWAITING_HUMAN, EmailUserIdentity.perSender(INTEGRATION, SENDER), mailStep);
+            snapshot.setHitlPauseType("TOOL_CALL");
+            snapshot.setHitlPendingToolCalls(batch);
+            when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(snapshot);
+
+            assertTrue(sender.onPauseCommitted(CONVERSATION, "1700000000000", NOW).isPresent());
+
+            String text = parse(transport.messages.get(0)).getContent().toString();
+            assertTrue(text.contains("Let me work that out."), "the agent's own output so far is kept: " + text);
+            assertTrue(text.contains(EmailReplySender.PAUSE_NOTICE.substring(0, 40)), text);
+            assertFalse(text.contains("calculate"), text);
+            assertFalse(text.contains("Reason:"), "no designer reason, so none at all: " + text);
         }
 
         @Test

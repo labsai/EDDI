@@ -900,7 +900,10 @@ continuation push:
 - **In-thread pause notice.** When the turn of a mail pauses, the sender gets a reply in the thread: the agent's
   output so far, a fixed sentence that a person must approve the next step, and the agent's `pauseReason`. Never the
   tool's name or its arguments — the same data minimisation as Slack's in-thread notice; the approver sees those on
-  the Approvals page or in their [notification](#email-notifications). It is sent from `HitlPauseCommittedEvent`,
+  the Approvals page or in their [notification](#email-notifications). For a `TOOL_CALL` pause, whose default pending
+  message and default reason both name the gated tool, the notice leaves out the pending message (whatever its
+  wording, a configured `pendingMessage` included) and carries the reason only when the designer wrote it — the
+  governing rule's or `toolApprovals.pauseReason` — without `{toolNames}`. It is sent from `HitlPauseCommittedEvent`,
   after the pause is durable, so it always carries the reason of the pause it is about.
 - **Continuation.** `EmailHitlResumeObserver` listens for `HitlResumeCompletedEvent`, as `SlackHitlResumeObserver`
   does: after an approval the sender gets the resumed turn's output; after a rejection, a cancellation or a timeout a

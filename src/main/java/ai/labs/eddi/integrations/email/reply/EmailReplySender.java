@@ -1074,7 +1074,9 @@ public class EmailReplySender {
 
     private Optional<Request> pauseRequest(Located located, SimpleConversationMemorySnapshot snapshot, String pauseId) {
         LedgerEntry inbound = located.inbound();
-        var outputs = snapshot.getConversationOutputs();
+        // A tool pause's pending message names the gated tool: never mailed.
+        var outputs = EmailPauseNotice.withoutPendingPlaceholder(snapshot.getConversationOutputs(), snapshot.getHitlPauseType(),
+                snapshot.getHitlPendingToolCalls());
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
         if (step < 0) {
             // A pause before the mail's own turn (in CONVERSATION_START): the mail was
@@ -1982,14 +1984,17 @@ public class EmailReplySender {
         }
     }
 
-    /** The pause reason the agent designer configured, when it is this pause. */
+    /**
+     * The pause reason the agent designer configured, when it is this pause — never
+     * one that names a gated tool ({@link EmailPauseNotice#senderReason}).
+     */
     private String pauseReason(String conversationId, String pauseId) {
         try {
             ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(conversationId);
             if (stored == null || !pauseId.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()))) {
                 return null;
             }
-            return stored.getHitlPauseReason();
+            return EmailPauseNotice.senderReason(stored.getHitlPauseReason(), stored.getHitlPauseType(), stored.getHitlPendingToolCalls());
         } catch (Exception e) {
             return null;
         }
