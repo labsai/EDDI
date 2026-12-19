@@ -1,7 +1,5 @@
 # Lines of the default operator instructions that revision note 2026-12-19-review-followups-email added. Generated; see history.txt.
-1ae271a6
-65b2f086
-6c2bc2b8
-834918e7
-8e04fcc1
-d19ba528
+29668710
+bd03fc76
+c53a914d
+d0bbea0b

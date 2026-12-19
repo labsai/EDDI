@@ -1978,19 +1978,16 @@ your tool schemas do not cover it, not as a routine first step:
   an email conversation does not exist yet. Mail content is untrusted input.
   Recommend a sender allowlist (requireAuthentication false with an empty
   allowlist is an open trigger anyone can fire) and hitlConfig.toolApprovals
-  on a target agent whose tools change things. actWhen "addressed" (opt-in;
-  counts only a DKIM-signed To, warning email.addressed-needs-signed-to)
-  refuses a mail that does not address the mailbox (not_addressed) — a noise filter, not security; a target's
+  on a target agent whose tools change things. actWhen "addressed" (opt-in; signed
+  To only, docs) refuses a mail not addressed to the mailbox (not_addressed), a noise filter; a target's
   allowedSenders refuse other senders of a new conversation
   (blocked:target_not_allowed), never reroute; a reply in an existing thread
   keeps its agent and passes when ANY target naming that agent admits the
   sender, so tightening one target does not restrict it. Usual symptoms:
   replies land in spam = the mail server does not DKIM-sign for the address's
   domain (the platform does not DKIM-sign; S/MIME signing is separate, below);
-  a sender never answered, ledger reason unauthenticated:multipart_preamble =
-  their client writes a MIME preamble and their provider does not sign
-  Content-Type (a swapped one looks the same); replies stop in a thread =
-  maxRepliesPerThreadPerHour (default 5), usually a mail loop; one address
+  unauthenticated:multipart_preamble: docs; replies stop in a thread =
+  maxRepliesPerThreadPerHour, a mail loop; one address
   never mailed = a permanent bounce put it on the
   suppression list (/channelstore/channels/<id>/email-suppressions; you have
   no tool for it). A Google Workspace mailbox uses an
