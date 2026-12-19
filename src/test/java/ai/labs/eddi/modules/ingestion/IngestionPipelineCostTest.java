@@ -387,7 +387,7 @@ class IngestionPipelineCostTest {
         int[] writes = {0};
         stateStore = new InMemoryIngestionStateStore() {
             @Override
-            public void addSpend(String sourceId, YearMonth month, double usd) {
+            public synchronized void addSpend(String sourceId, YearMonth month, double usd) {
                 if (writes[0]++ == 0) {
                     throw new IllegalStateException("ledger down");
                 }
