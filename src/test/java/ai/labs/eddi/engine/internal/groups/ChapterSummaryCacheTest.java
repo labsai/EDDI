@@ -108,6 +108,18 @@ class ChapterSummaryCacheTest {
     }
 
     @Test
+    @DisplayName("a different member input (another question) is a miss, and no input means no key")
+    void otherMemberInput_miss() {
+        TaskItem task = task(ROOT_ALICE, "Summarize");
+        cache.store(gc("conv-alice"), task, key(MEMBER, task), "Alice's summary");
+
+        assertEquals(Optional.empty(),
+                cache.find(gc("conv-alice"), task, cache.keyFor(MEMBER, CHAPTER, task, "Question: another question").orElseThrow()));
+        assertEquals(Optional.of("Alice's summary"), cache.find(gc("conv-alice"), task, cache.keyFor(MEMBER, CHAPTER, task, INPUT).orElseThrow()));
+        assertTrue(cache.keyFor(MEMBER, CHAPTER, task, null).isEmpty());
+    }
+
+    @Test
     @DisplayName("a GROUP or HUMAN member, an unknown producer or a chapter without a split hash has no key")
     void noKey() {
         TaskItem task = task(ROOT_ALICE, "Summarize");

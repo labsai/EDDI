@@ -152,11 +152,18 @@ class TaskForceEngineOrderedMergeTest {
     private void run(TaskForceEngine engine, GroupConversation gc, AgentGroupConfiguration config, MemberFailurePolicy onFailure,
                      TurnAnswer answer)
             throws Exception {
+        run(engine, gc, config, onFailure, answer, "Summarize the report");
+    }
+
+    /** As above, for the given discussion question. */
+    private void run(TaskForceEngine engine, GroupConversation gc, AgentGroupConfiguration config, MemberFailurePolicy onFailure,
+                     TurnAnswer answer, String question)
+            throws Exception {
         when(memberTurnExecutor.executeTaskTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
                 .thenAnswer(inv -> answer.answer(inv.getArgument(0), inv.getArgument(1), inv.getArgument(8)));
-        engine.executeTaskPhase(gc, config, List.of(config.getMembers().getFirst()), planPhase(), protocol(onFailure), "Summarize the report", 0,
+        engine.executeTaskPhase(gc, config, List.of(config.getMembers().getFirst()), planPhase(), protocol(onFailure), question, 0,
                 null, new AtomicInteger(), 50);
-        engine.executeTaskPhase(gc, config, List.of(), executePhase(), protocol(onFailure), "Summarize the report", 1, null, new AtomicInteger(),
+        engine.executeTaskPhase(gc, config, List.of(), executePhase(), protocol(onFailure), question, 1, null, new AtomicInteger(),
                 50);
     }
 
@@ -487,6 +494,23 @@ class TaskForceEngineOrderedMergeTest {
             var second = engine(chapters, cache(id -> Optional.of(new ChapterSummaryCache.Producer(3, "anthropic/claude"))));
             run(second, discussion("gc-2"), config, MemberFailurePolicy.SKIP, SUMMARIZE);
             verify(memberTurnExecutor, times(2)).executeTaskTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("another discussion question on the same document is a miss: the members run again")
+        void differentQuestion_miss() throws Exception {
+            var chapters = DocumentSplitPlannerTest.chapters(2, 4, 1_000);
+            var config = group(split(null, null, null, null));
+            run(engine(chapters, cache()), discussion(GC_ID), config, MemberFailurePolicy.SKIP, SUMMARIZE, "What are the risks?");
+            assertEquals(2, store.derivedRefs(PDF_REF, Derivation.Kind.SUMMARY).size());
+
+            store.grantAccess(PDF_REF, "gc-2");
+            var second = engine(chapters, cache());
+            run(second, discussion("gc-2"), config, MemberFailurePolicy.SKIP, (member, g, parts) -> result(member, summaryOf(parts) + " (revenue)"),
+                    "What is the revenue?");
+
+            verify(memberTurnExecutor, times(2)).executeTaskTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any());
+            assertEquals(4, store.derivedRefs(PDF_REF, Derivation.Kind.SUMMARY).size());
         }
 
         @Test
