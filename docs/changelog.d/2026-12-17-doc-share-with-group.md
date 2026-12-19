@@ -32,3 +32,5 @@ A group member can now hand a file of its own conversation to the whole discussi
 ```
 
 - Review fixes: a member's pending shares skip unreadable files instead of letting them use the per-turn cap; a first turn marks only the files it was actually given as delivered; the share tool's HUMAN-owner check now includes HUMAN members of nested groups and those recorded in the running discussion (unreadable nested group withholds the tool); duplicate shares are rechecked under the discussion monitor.
+
+**Delivery marking:** a member's shared files are now marked delivered only after its conversation accepted the turn (a turn it rejects while awaiting a human leaves them owed), and a first turn marks no more than eddi.attachments.max-per-turn of them.

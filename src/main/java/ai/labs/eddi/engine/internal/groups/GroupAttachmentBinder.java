@@ -553,6 +553,18 @@ public class GroupAttachmentBinder {
      * @return how many files were injected
      */
     public int deliverMemberShares(GroupConversation gc, String memberConvId, Map<String, Context> context, int maxFiles) {
+        return deliverMemberShares(gc, memberConvId, context, maxFiles, null);
+    }
+
+    /**
+     * As {@link #deliverMemberShares(GroupConversation, String, Map, int)}, but
+     * when {@code deliveredOut} is given the files are not marked delivered: they
+     * are added to it, for the caller to mark with
+     * {@link #markMemberSharesDelivered} once the member's conversation has
+     * accepted the turn. A turn it rejects therefore leaves them pending.
+     */
+    public int deliverMemberShares(GroupConversation gc, String memberConvId, Map<String, Context> context, int maxFiles,
+                                   List<AttachmentSelector> deliveredOut) {
         List<MemberShare> pending;
         synchronized (gc) {
             if (gc.getMemberShares() == null || memberConvId == null) {
@@ -578,7 +590,9 @@ public class GroupAttachmentBinder {
             }
         }
         context.putAll(injected);
-        if (!delivered.isEmpty()) {
+        if (deliveredOut != null) {
+            deliveredOut.addAll(delivered);
+        } else if (!delivered.isEmpty()) {
             synchronized (gc) {
                 gc.setMemberShares(gc.getMemberShares().stream()
                         .map(s -> delivered.contains(s.selector()) ? s.deliveredTo(memberConvId) : s).toList());

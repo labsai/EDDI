@@ -20,6 +20,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.api.IConversationService.ConversationAwaitingApprovalException;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
@@ -618,11 +619,11 @@ class MemberTurnExecutorTest {
 
         executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
         verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
-        verify(facade, never()).deliverMemberShares(any(), any(), any());
+        verify(facade, never()).deliverMemberShares(any(), any(), any(), any());
 
         executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
         verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
-        verify(facade).deliverMemberShares(eq(gc), eq("conv-1"), any());
+        verify(facade).deliverMemberShares(eq(gc), eq("conv-1"), any(), any());
     }
 
     /**
@@ -662,6 +663,78 @@ class MemberTurnExecutorTest {
         var shares = gc.getMemberShares();
         assertTrue(shares.get(0).deliveredTo().contains("conv-1"), "the injected share is marked delivered");
         assertFalse(shares.get(1).deliveredTo().contains("conv-1"), "the skipped share stays owed");
+    }
+
+    private MemberTurnExecutor firstTurnExecutor(IConversationService conversationService, GroupConversationService facade) throws Exception {
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        return new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), facade, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+    }
+
+    private static void injectBoth(GroupConversationService facade, GroupConversation gc, AttachmentSelector a, AttachmentSelector b) {
+        doAnswer(inv -> {
+            Map<String, Context> context = inv.getArgument(2);
+            context.put("attachment_0", new Context(Context.ContextType.object, Map.of("storageRef", a.storageRef())));
+            context.put("attachment_1", new Context(Context.ContextType.object, Map.of("storageRef", b.storageRef())));
+            return null;
+        }).when(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+    }
+
+    /**
+     * A turn the member conversation rejects (it is awaiting a human) delivers
+     * nothing: the shared files stay owed for a turn it accepts.
+     */
+    @Test
+    void executeAgentTurn_aRejectedFirstTurnLeavesTheSharesOwed() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        doAnswer(inv -> {
+            throw new ConversationAwaitingApprovalException("conv-1");
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        var b = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv");
+        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv");
+        var facade = Mockito.mock(GroupConversationService.class);
+        injectBoth(facade, gc, a, b);
+
+        firstTurnExecutor(conversationService, facade).executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null);
+
+        assertFalse(gc.getMemberShares().get(0).deliveredTo().contains("conv-1"));
+        assertFalse(gc.getMemberShares().get(1).deliveredTo().contains("conv-1"));
+    }
+
+    /**
+     * Intake keeps only max-per-turn files: a first turn carrying more marks just
+     * those, and the rest stay owed.
+     */
+    @Test
+    void executeAgentTurn_firstTurnMarksNoMoreSharesThanIntakeAccepts() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        var b = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv");
+        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv");
+        var facade = Mockito.mock(GroupConversationService.class);
+        when(facade.attachmentsMaxPerTurn()).thenReturn(1);
+        injectBoth(facade, gc, a, b);
+
+        firstTurnExecutor(conversationService, facade).executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null);
+
+        assertTrue(gc.getMemberShares().get(0).deliveredTo().contains("conv-1"));
+        assertFalse(gc.getMemberShares().get(1).deliveredTo().contains("conv-1"), "the file intake would drop stays owed");
     }
 
     // =================================================================

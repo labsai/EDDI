@@ -1121,6 +1121,24 @@ public class GroupConversationService implements IGroupConversationService, User
         return attachmentBinder().deliverMemberShares(gc, memberConvId, context, attachmentsMaxPerTurn);
     }
 
+    /**
+     * As {@link #deliverMemberShares(GroupConversation, String, Map)}, but the
+     * files are added to {@code deliveredOut} instead of being marked delivered:
+     * the caller marks them once the member's conversation accepted the turn.
+     */
+    public int deliverMemberShares(GroupConversation gc, String memberConvId, Map<String, Context> context,
+                                   List<AttachmentSelector> deliveredOut) {
+        return attachmentBinder().deliverMemberShares(gc, memberConvId, context, attachmentsMaxPerTurn, deliveredOut);
+    }
+
+    /**
+     * {@code eddi.attachments.max-per-turn}: how many files one turn takes in
+     * (non-positive: no cap).
+     */
+    public int attachmentsMaxPerTurn() {
+        return attachmentsMaxPerTurn;
+    }
+
     private GroupAttachmentBinder attachmentBinder() {
         return attachmentShareService != null
                 ? new GroupAttachmentBinder(attachmentStore, defaultTenantId, attachmentShareService)
