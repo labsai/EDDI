@@ -6,6 +6,9 @@ package ai.labs.eddi.integrations.email.reply;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
+import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -20,6 +23,7 @@ import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.mail.MessageIds;
 import ai.labs.eddi.engine.mail.PlainTextMailRenderer.RenderedMail;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
@@ -218,6 +222,12 @@ public class EmailReplySender {
     private final EmailReplyComposer composer;
     private final EmailOwnerNotifier ownerNotifier;
     private final Instance<AuditLedgerService> auditLedger;
+    /**
+     * The agent store, for the {@code toolApprovals} of a pause persisted without
+     * its effective config; field-injected, absent in a sender built by hand.
+     */
+    @Inject
+    Instance<IAgentStore> agentStore;
     private final GdprPseudonymizer pseudonymizer;
     private final EmailMetrics metrics;
     private final Executor executor;
@@ -587,8 +597,8 @@ public class EmailReplySender {
      * Whether a resume notice to the mail of {@code located} carries the turn's
      * answer ({@link #mayCarryAgentText}); a neutral notice answers nothing.
      */
-    private static boolean answersWithAgentText(Located located, SimpleConversationMemorySnapshot snapshot) {
-        var outputs = snapshot.getConversationOutputs();
+    private boolean answersWithAgentText(Located located, SimpleConversationMemorySnapshot snapshot) {
+        var outputs = senderOutputs(snapshot);
         int step = EmailReplyThread.mailStep(outputs, located.inbound().messageId());
         // A blank continuation is mailed as the neutral notice, which answers nothing.
         String continuation = continuationOf(located.settings(), located.inbound(), outputs, step);
@@ -1074,7 +1084,8 @@ public class EmailReplySender {
 
     private Optional<Request> pauseRequest(Located located, SimpleConversationMemorySnapshot snapshot, String pauseId) {
         LedgerEntry inbound = located.inbound();
-        var outputs = snapshot.getConversationOutputs();
+        // A tool pause's pending message names the gated tool: never mailed.
+        var outputs = senderOutputs(snapshot);
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
         if (step < 0) {
             // A pause before the mail's own turn (in CONVERSATION_START): the mail was
@@ -1112,7 +1123,9 @@ public class EmailReplySender {
 
     private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict, String decisionKey) {
         LedgerEntry inbound = located.inbound();
-        var outputs = snapshot.getConversationOutputs();
+        // A continuation that paused again on another tool call ends in that pause's
+        // pending message, which names the tool: never mailed.
+        var outputs = senderOutputs(snapshot);
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
         if (step < 0) {
             return Optional.empty();
@@ -1982,14 +1995,64 @@ public class EmailReplySender {
         }
     }
 
-    /** The pause reason the agent designer configured, when it is this pause. */
+    /**
+     * The conversation's outputs as a notice to the mail's sender may carry them:
+     * for a tool pause, without the pending message and the model's narration of
+     * the gated message ({@link EmailPauseNotice#withoutPauseText}). Read from the
+     * stored conversation, because the conversation read's names-only batch holds
+     * neither the effective config nor the narration; a batch persisted without its
+     * effective config is matched against the agent's own {@code toolApprovals}.
+     * When the stored conversation cannot be read, the paused step's text is left
+     * out.
+     */
+    List<ConversationOutput> senderOutputs(SimpleConversationMemorySnapshot snapshot) {
+        var outputs = snapshot.getConversationOutputs();
+        if (!EmailPauseNotice.isToolPause(snapshot.getHitlPauseType())) {
+            return outputs;
+        }
+        try {
+            ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(snapshot.getConversationId());
+            if (stored == null || stored.getHitlPendingToolCalls() == null) {
+                return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
+            }
+            var batch = stored.getHitlPendingToolCalls();
+            ToolApprovalsConfig agentToolApprovals = batch.getEffectiveToolApprovals() == null
+                    ? agentToolApprovals(stored.getAgentId(), stored.getAgentVersion())
+                    : null;
+            return EmailPauseNotice.withoutPauseText(outputs, snapshot.getHitlPauseType(), batch, agentToolApprovals);
+        } catch (Exception e) {
+            LOGGER.debugf("Conversation %s could not be read for its pause: %s", sanitize(snapshot.getConversationId()), e.getMessage());
+            return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
+        }
+    }
+
+    /**
+     * The agent version's own {@code toolApprovals}, or null when it cannot be
+     * read.
+     */
+    private ToolApprovalsConfig agentToolApprovals(String agentId, Integer agentVersion) {
+        if (agentStore == null || !agentStore.isResolvable() || agentId == null || agentVersion == null) {
+            return null;
+        }
+        try {
+            AgentConfiguration agent = agentStore.get().read(agentId, agentVersion);
+            return agent == null || agent.getHitlConfig() == null ? null : agent.getHitlConfig().getToolApprovals();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * The pause reason the agent designer configured, when it is this pause — never
+     * one that names a gated tool ({@link EmailPauseNotice#senderReason}).
+     */
     private String pauseReason(String conversationId, String pauseId) {
         try {
             ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(conversationId);
             if (stored == null || !pauseId.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()))) {
                 return null;
             }
-            return stored.getHitlPauseReason();
+            return EmailPauseNotice.senderReason(stored.getHitlPauseReason(), stored.getHitlPauseType(), stored.getHitlPendingToolCalls());
         } catch (Exception e) {
             return null;
         }

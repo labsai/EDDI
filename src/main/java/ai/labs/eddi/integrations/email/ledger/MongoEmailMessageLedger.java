@@ -651,6 +651,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         }
         if (!query.includeMarkers()) {
             filters.add(Filters.ne(F_ERROR, MARKER_REASON));
+            filters.add(Filters.nor(Filters.and(Filters.eq(F_KIND, Kind.SELF_TEST.name()), Filters.eq(F_SOURCE, SELF_TEST_SLOT_SOURCE))));
         }
         if (query.after() != null) {
             Date at = Date.from(query.after().createdAt());
