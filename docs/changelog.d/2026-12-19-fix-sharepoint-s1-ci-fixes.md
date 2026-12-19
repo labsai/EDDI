@@ -57,11 +57,13 @@ The first full CI run of the PR failed in two places, and one code-quality findi
   revision number this branch used to bump, following main's #1701.
 - Merged the outside push `6c66b5e65b` (main and Phase F merged, the stale-schedule check that
   compares the concrete type after a web-to-sitemap switch). Phase F's `lifecycleFamily` is kept
-  over that push's duplicate `family` helper.
+  over that push's duplicate `family` helper. Then merged the outside push `b4d85a146d` (a resync
+  of an ingested library is listed whole; a failed spend write is carried to the next charge).
 
 **Left open for a decision** (checked against the code, not fixed here): a purge or a cursor reset
-on a `startFromLatest` source is treated as a fresh source and skips the existing library; a full
-resync that spans several runs never reconciles deletions; and a throttled site or library lookup
-fails the run instead of stopping it as `THROTTLED`. Plausible from the code but not reproduced:
+on a `startFromLatest` source is treated as a fresh source and skips the existing library; a resync
+of an ingested library that the run deadline cuts short still reconciles no deletions (`b4d85a146d`
+lifted the `maxFiles` cut for that case); and a throttled site or library lookup fails the run
+instead of stopping it as `THROTTLED`. Plausible from the code but not reproduced:
 queued work rows from before a library change can still be fetched from the old drive, because the
 save does not retire them and `fetch` reads the drive recorded on each row.
