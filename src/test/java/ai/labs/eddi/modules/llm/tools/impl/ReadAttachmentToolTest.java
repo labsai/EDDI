@@ -62,7 +62,7 @@ class ReadAttachmentToolTest {
         assertTrue(out.contains("report.pdf"));
         assertTrue(out.contains("application/pdf"));
         assertTrue(out.contains("notes.txt"));
-        assertTrue(out.contains("r2"));
+        assertFalse(out.contains("r1") || out.contains("r2"), "no storage reference (share rule 1): " + out);
     }
 
     @Test
@@ -75,8 +75,9 @@ class ReadAttachmentToolTest {
         String out = tool.listAttachments();
 
         // Sorted by name, numbered as the name-taking tools count them.
-        assertTrue(out.contains("1. a.txt [text/plain, 5 bytes] ref=r1"), out);
-        assertTrue(out.contains("2. notes.txt [text/plain, 12 bytes] ref=r2"), out);
+        assertTrue(out.contains("1. a.txt [text/plain, 5 bytes]\n"), out);
+        assertTrue(out.contains("2. notes.txt [text/plain, 12 bytes]\n"), out);
+        assertFalse(out.contains("ref=") || out.contains("r1") || out.contains("r2"), "a model never holds a reference: " + out);
         assertTrue(tool.readAttachment("2", 0).contains("the notes"));
         assertTrue(tool.readAttachment("3", 0).startsWith("No attachment named"));
     }

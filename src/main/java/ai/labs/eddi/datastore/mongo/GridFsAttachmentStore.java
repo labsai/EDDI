@@ -84,6 +84,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -2848,7 +2849,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 List.of("$metadata." + META_LAST_ACCESSED_AT, new Document("$multiply", List.of(retention, 86_400_000L))));
         Bson due = Filters.expr(new Document("$and", List.of(new Document("$gt", List.of(retention, 0)),
                 new Document("$lte", List.of(expiresAt, Date.from(now))))));
-        return entries(Filters.and(LIBRARY_OWNED, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT), due),
+        // A soft-removed document is the purge's (removedBefore): its grace period
+        // keeps it restorable whatever its retention.
+        return entries(Filters.and(LIBRARY_OWNED, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT),
+                Filters.eq("metadata." + META_REMOVED_AT, null), due),
                 Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
     }
 
@@ -2889,6 +2893,27 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes", e);
         }
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
+        if (ownerKey == null || storageRef == null) {
+            return List.of();
+        }
+        Optional<LibraryEntry> entry = readEntry(ownerKey, storageRef);
+        if (entry.isEmpty()) {
+            return List.of();
+        }
+        Map<String, long[]> byKind = new TreeMap<>();
+        for (GridFSFile view : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, entry.get().storageRef()))) {
+            String kind = meta(view, META_KIND);
+            long[] sums = byKind.computeIfAbsent(kind != null ? kind : "UNKNOWN", k -> new long[2]);
+            sums[0]++;
+            sums[1] += sizeOf(view);
+        }
+        List<ViewSummary> views = new ArrayList<>();
+        byKind.forEach((kind, sums) -> views.add(new ViewSummary(kind, sums[0], sums[1])));
+        return views;
     }
 
     // ------------------------------------------------------- quota reservations
@@ -3162,6 +3187,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             return;
         }
         if (OwnerScope.fromStored(meta(file, META_OWNER_SCOPE)) != OwnerScope.CONVERSATION) {
+            if (isRemovedLibraryRoot(file)) {
+                // Hidden while removed, from the conversations that opened it too.
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
             throw new AttachmentAccessDeniedException("Access denied: this library document has not been opened in this conversation");
         }
         // The owner is deliberately not named: this text reaches clients, and an owning
@@ -3170,8 +3199,22 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
-    /** Owner or grantee of a root file, in either grant shape. */
+    /** A soft-removed library document: no grant reads it until it is restored. */
+    private static boolean isRemovedLibraryRoot(GridFSFile root) {
+        Document metadata = root.getMetadata();
+        return metadata != null && metadata.get(META_REMOVED_AT) != null
+                && OwnerScope.fromStored(metadata.getString(META_OWNER_SCOPE)) != OwnerScope.CONVERSATION;
+    }
+
+    /**
+     * Owner or grantee of a root file, in either grant shape. A soft-removed
+     * library document is read by nobody through its grants, which stay, so a
+     * restore gives the conversations that opened it their access back.
+     */
     private boolean mayRead(GridFSFile root, String requester) {
+        if (isRemovedLibraryRoot(root)) {
+            return false;
+        }
         Document metadata = root.getMetadata();
         // Fails closed, as the PostgreSQL store does: a blob with no recorded owner
         // (a pre-ownership legacy blob) used to be readable by any conversation that

@@ -215,6 +215,12 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         if (isBlank(agentId)) {
             throw notFound();
         }
+        // A file an A2A peer sent, or any file of a conversation a peer reached, never
+        // reaches a library (a2a-protocol.md, File parts).
+        if (memory.isA2aPeer()) {
+            throw error(Response.Status.CONFLICT, "A2A_CONVERSATION",
+                    "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
+        }
         // A turn that is still running may be deciding whether this file is withheld
         // (its refusal is recorded when it ends): a save now could move the file ahead
         // of that decision. The caller retries once the turn is over.
@@ -606,9 +612,13 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     /**
      * The last opening plus the document's own retention, else the deployment's;
-     * {@code null} for none.
+     * {@code null} for none. A removed document is not deleted by its retention but
+     * purged after the grace period (WP-5a.4): its removal plus the grace days.
      */
     private Instant expiresAt(LibraryEntry entry) {
+        if (entry.removedAt() != null) {
+            return entry.removedAt().plus(Duration.ofDays(settings.libraryRemovalGraceDays()));
+        }
         int days = entry.retentionDays() != null ? entry.retentionDays() : settings.libraryLimits().defaultRetentionDays();
         Instant from = entry.lastAccessedAt() != null ? entry.lastAccessedAt() : entry.savedAt();
         if (days <= 0 || from == null) {

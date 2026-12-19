@@ -117,18 +117,19 @@ public class ReadAttachmentTool {
                 sb.append(" [part of a file of this conversation (").append(e.mimeType())
                         .append("); read it with readDocumentUnit, or hand it to another agent by this name]\n");
             } else {
-                sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]")
-                        .append(" ref=").append(e.selector().storageRef()).append("\n");
+                // No reference: a model names files (share rule 1); the number resolves a
+                // name two files share.
+                sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]\n");
             }
         }
         return sb.toString();
     }
 
-    @Tool("Reads the text content of one attachment in this conversation. Identify it by file name or "
-            + "reference. For PDFs, pass a 1-based page number to read just that page, or 0 for the whole "
+    @Tool("Reads the text content of one attachment in this conversation. Identify it by file name or by the "
+            + "number listAttachments shows. For PDFs, pass a 1-based page number to read just that page, or 0 for the whole "
             + "document. Returns extracted text, or a note if the attachment has no extractable text.")
     public String readAttachment(
-                                 @P("The attachment's file name or storage reference") String nameOrRef,
+                                 @P("The attachment's file name, or the number listAttachments shows for it") String nameOrRef,
                                  @P("For PDFs: 1-based page to read, or 0 for the whole document. Ignored for other types.") int page) {
 
         Attachment match = resolve(nameOrRef);

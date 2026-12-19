@@ -168,13 +168,13 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"tables":{"maxInlineRows":1},"library":{"retentionDays":30,"scopes":["team"]},
+                    {"tables":{"maxInlineRows":1},"library":{"scopes":["team"]},
                      "index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
             // structure=AUTO_EXPAND and unitForm are live since WP-2b.3, library.memoryCard
-            // since WP-5a.3.
-            assertEquals(7, e.clampWarnings().size(), e.clampWarnings().toString());
+            // since WP-5a.3, library.retentionDays since WP-5a.4.
+            assertEquals(6, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
         @Test
@@ -201,10 +201,12 @@ class EffectiveDocumentsConfigTest {
                     {"library":{"enabled":true,"scopes":["self","team"],"memoryCard":false,"maxCardsRecalled":2,"retentionDays":30}}
                     """), DocumentSettings.none());
             // A list with one element that is not live is ignored whole: the built-in
-            // ["self"]. memoryCard and maxCardsRecalled are live since WP-5a.3.
-            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self"), List.of(), false, 2, null),
+            // ["self"]. memoryCard and maxCardsRecalled are live since WP-5a.3,
+            // retentionDays
+            // since WP-5a.4.
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self"), List.of(), false, 2, 30),
                     withTeam.library());
-            assertEquals(2, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
+            assertEquals(1, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
         }
 
         @Test

@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
 import ai.labs.eddi.engine.documents.job.DocumentJobRunLimits;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -741,5 +742,63 @@ public class DocumentSettings {
         } catch (IllegalArgumentException notANumber) {
             return fallback;
         }
+    }
+
+    // --- WP-5a.4: library retention ---
+
+    /**
+     * Explicit settings only: whether they allow unlimited library retention
+     * ({@link #withUnlimitedRetention()}); a CDI instance reads the property.
+     */
+    private boolean unlimitedRetention;
+
+    /**
+     * A copy of explicit settings that allows unlimited library retention, as
+     * {@value LibraryRetention#ALLOW_UNLIMITED_PROPERTY}{@code =true} would. For
+     * tests and callers holding explicit settings; a CDI instance is returned
+     * unchanged.
+     */
+    public DocumentSettings withUnlimitedRetention() {
+        if (bounds == null) {
+            return this;
+        }
+        DocumentSettings copy = new DocumentSettings(defaults, bounds, explicit);
+        copy.unlimitedRetention = true;
+        return copy;
+    }
+
+    /**
+     * {@value LibraryRetention#ALLOW_UNLIMITED_PROPERTY}: whether an agent may keep
+     * library documents until they are removed ({@code library.retentionDays: 0}).
+     * A CDI instance reads the deployment's configuration on every call; anything
+     * but {@code true} reads as {@code false}.
+     */
+    public boolean libraryUnlimitedRetentionAllowed() {
+        if (bounds != null) {
+            return unlimitedRetention;
+        }
+        return LibraryRetention.unlimitedAllowed();
+    }
+
+    /**
+     * The retention to store on a document an agent with the resolved
+     * {@code library.retentionDays} saves: {@link LibraryRetention#forDocument}
+     * against the deployment's {@value LibraryRetention#RETENTION_DAYS_PROPERTY}.
+     *
+     * @return the document's own retention, {@code null} for the deployment's
+     */
+    public Integer libraryRetentionFor(Integer designerDays) {
+        return LibraryRetention.forDocument(designerDays, libraryLimits().defaultRetentionDays(), libraryUnlimitedRetentionAllowed());
+    }
+
+    /**
+     * {@value LibraryRetention#REMOVAL_GRACE_DAYS_PROPERTY}: days a soft-removed
+     * library document stays restorable. Explicit settings return the default.
+     */
+    public int libraryRemovalGraceDays() {
+        if (bounds != null) {
+            return LibraryRetention.DEFAULT_REMOVAL_GRACE_DAYS;
+        }
+        return LibraryRetention.removalGraceDays();
     }
 }

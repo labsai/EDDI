@@ -191,7 +191,13 @@ other upload. The store's rules apply unchanged:
 
 A file is owned by its conversation and nothing else. It is erased with the
 conversation (and so by a GDPR erasure of the peer). It never reaches a
-document library: an A2A principal is not a verified user.
+document library: an A2A principal is not a verified user, even when it
+authenticated with the same id as a person. A conversation an A2A message
+starts or continues is marked as a peer conversation, for good and in the
+stored conversation: it is offered no library tool (one an A2A message starts
+also recalls no library card),
+and `POST /documentlibrary/documents` refuses its files (`409 A2A_CONVERSATION`),
+also when the same user later continues it over REST.
 
 **URIs.** Under `inline-and-uri`, the server fetches the URI the peer named.
 That URI is chosen by a remote party, so the fetch goes through EDDI's outbound

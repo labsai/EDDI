@@ -112,10 +112,11 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         if (root == null) {
             return false;
         }
-        if (library.containsKey(root.storageRef())) {
+        LibraryEntry entry = library.get(root.storageRef());
+        if (entry != null) {
             // A library document's conversation id is origin information only: reads
-            // go through a grant, like the real stores.
-            return isGranted(root.storageRef(), conversationId);
+            // go through a grant, like the real stores, and none while it is removed.
+            return !entry.removed() && isGranted(root.storageRef(), conversationId);
         }
         return root.conversationId().equals(conversationId) || isGranted(root.storageRef(), conversationId);
     }
@@ -332,7 +333,8 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         long count = library.values().stream().filter(e -> e.ownerKey().equals(newOwner.ownerKey())).count();
         if (libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
-                    "The library is full: %d of %d documents. Remove a document first.".formatted(count, libraryMaxDocuments));
+                    "The library is full: %d of %d documents. A removed document counts until it is purged, after the grace period.".formatted(count,
+                            libraryMaxDocuments));
         }
         String slug = LibraryStoreSupport.uniqueSlug(meta.slug(),
                 candidate -> library.values().stream().anyMatch(e -> e.ownerKey().equals(newOwner.ownerKey()) && e.slug().equals(candidate)));
@@ -410,6 +412,11 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
 
     @Override
     public List<LibraryEntry> expired(Instant now, int limit) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException();
     }
 

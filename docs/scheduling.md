@@ -889,6 +889,34 @@ when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)). Settings:
 [configuration-reference.md](configuration-reference.md#documents-background-jobs); meters:
 [metrics.md](metrics.md#document-job-metrics).
 
+## Document library reaper
+
+A document saved to a user's **personal library** ([document-handover.md](document-handover.md#the-personal-library))
+is kept until its retention runs out or until it is purged after a removal. The engine mints one
+recurring system schedule for both, `document-library-reaper` (a heartbeat every hour, marked
+`documentLibraryType: reaper`), and ensures it at startup. Like `document-job-sweeper` it cannot be
+created, changed, disabled or deleted over REST (`400` for a body that claims the name or the marker,
+`409 SYSTEM_SCHEDULE` for the stored row); it can be fired by hand, and a pass that found nothing
+writes no fire log.
+
+Each fire, on whichever node holds the schedule's claim, runs two independent steps:
+
+1. **Retention.** Deletes the documents whose retention ran out: `eddi.documents.library.retention-days`
+   (365) days after the document was last opened, or the shorter `documents.library.retentionDays` of
+   the agent that saved it. `0` keeps a document until it is removed — an agent may set it only when
+   `eddi.documents.library.retention.allow-unlimited=true`. A soft-removed document is not deleted by
+   retention: the grace period decides for it.
+2. **Purge.** Deletes the documents removed (soft) more than `eddi.documents.library.removal-grace-days`
+   (30) days ago. Until then a removed document can be restored.
+
+Each step reads at most 10 batches of 100 documents per pass. Every document is read again just before
+it is deleted, and one opened, restored or removed again since it was listed is left alone. A deletion
+takes the document's derived views, the grants on it and its bytes, and removes its background jobs
+and memory card. A deletion that fails is logged and retried at the next pass; a step that fails does
+not stop the other. Deleted documents are counted as `eddi.document.library.reaped{reason=expired|removed}`.
+A user's whole library is deleted when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)).
+Settings: [configuration-reference.md](configuration-reference.md).
+
 ## Best Practices
 
 1. **Start with longer intervals** — Begin with hourly or daily schedules and increase frequency only if needed

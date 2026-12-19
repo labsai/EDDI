@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
@@ -50,6 +51,11 @@ public final class DocumentBounds {
     public static final String MAX_CARDS_RECALLED_PROPERTY = "eddi.documents.library.max-cards-recalled";
     // --- end WP-5a.3 ---
 
+    // --- WP-5a.4: library retention ---
+    /** Bound on {@code library.retentionDays}; built-in 730. */
+    public static final String MAX_RETENTION_DAYS_PROPERTY = "eddi.documents.library.retention-days.max";
+    // --- end WP-5a.4 ---
+
     /**
      * Designer path → the operator property that bounds it. <b>Append-only</b>:
      * each package that ships a bounded key adds its line in a delimited block.
@@ -64,8 +70,11 @@ public final class DocumentBounds {
             Map.entry("images.renderDpi", MAX_RENDER_DPI_PROPERTY),
             // --- end WP-2b.4 ---
             // --- WP-5a.3: memory cards ---
-            Map.entry("library.maxCardsRecalled", MAX_CARDS_RECALLED_PROPERTY)
-    // --- end WP-5a.3 ---
+            Map.entry("library.maxCardsRecalled", MAX_CARDS_RECALLED_PROPERTY),
+            // --- end WP-5a.3 ---
+            // --- WP-5a.4: library retention ---
+            Map.entry("library.retentionDays", MAX_RETENTION_DAYS_PROPERTY)
+    // --- end WP-5a.4 ---
     );
 
     /**
@@ -81,8 +90,11 @@ public final class DocumentBounds {
             Map.entry("images.renderDpi", "200"),
             // --- end WP-2b.4 ---
             // --- WP-5a.3: memory cards ---
-            Map.entry("library.maxCardsRecalled", "5")
-    // --- end WP-5a.3 ---
+            Map.entry("library.maxCardsRecalled", "5"),
+            // --- end WP-5a.3 ---
+            // --- WP-5a.4: library retention ---
+            Map.entry("library.retentionDays", "" + LibraryRetention.DEFAULT_MAX_RETENTION_DAYS)
+    // --- end WP-5a.4 ---
     );
 
     private static final Logger LOGGER = Logger.getLogger(DocumentBounds.class);
@@ -174,6 +186,9 @@ public final class DocumentBounds {
             // --- WP-5a.3 ---
             case MAX_CARDS_RECALLED_PROPERTY -> config.getOptionalValue(MAX_CARDS_RECALLED_PROPERTY, String.class);
             // --- end WP-5a.3 ---
+            // --- WP-5a.4 ---
+            case MAX_RETENTION_DAYS_PROPERTY -> config.getOptionalValue(MAX_RETENTION_DAYS_PROPERTY, String.class);
+            // --- end WP-5a.4 ---
             default -> Optional.empty();
         };
     }

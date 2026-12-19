@@ -412,6 +412,22 @@ public class DocumentLibraryService {
     public LibraryEntry save(Caller caller, String rootRef, Set<String> withheldRootRefs, Scope scope, String title, String fileName,
                              boolean memoryCard, String origin)
             throws LibraryRefusal {
+        return save(caller, rootRef, withheldRootRefs, scope, title, fileName, memoryCard, origin, null);
+    }
+
+    /**
+     * {@link #save(Caller, String, Set, Scope, String, String, boolean, String)},
+     * with the document's own retention (WP-5a.4).
+     *
+     * @param retentionDays
+     *            what {@code DocumentSettings#libraryRetentionFor} made of the
+     *            agent's {@code library.retentionDays}: days after the last
+     *            opening, {@code 0} to keep it until removed, {@code null} for the
+     *            deployment's retention
+     */
+    public LibraryEntry save(Caller caller, String rootRef, Set<String> withheldRootRefs, Scope scope, String title, String fileName,
+                             boolean memoryCard, String origin, Integer retentionDays)
+            throws LibraryRefusal {
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
         }
@@ -435,7 +451,7 @@ public class DocumentLibraryService {
         LibraryEntry saved;
         try {
             LibraryMeta meta = new LibraryMeta(cleanTitle, QualifiedName.slugOf(slugSource),
-                    effectiveScope == Scope.SELF ? caller.agentId() : null, null);
+                    effectiveScope == Scope.SELF ? caller.agentId() : null, retentionDays);
             saved = store.promote(rootRef, caller.conversationId(), caller.user().owner(), meta);
         } catch (AttachmentNotFoundException e) {
             throw notFound();

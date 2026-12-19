@@ -270,6 +270,17 @@ class RestDocumentLibraryTest {
         }
 
         @Test
+        @DisplayName("a file of a conversation an A2A peer reached never reaches the library: 409, and nothing moves")
+        void a2aPeerConversation() {
+            conversations.get(ALICE_CONV).setA2aPeer(true);
+
+            var e = assertThrows(WebApplicationException.class, () -> add(ALICE_CONV, PDF, null, null));
+            assertEquals(409, e.getResponse().getStatus());
+            assertEquals("A2A_CONVERSATION", code(e));
+            assertNull(store.libraryEntries().get(PDF));
+        }
+
+        @Test
         @DisplayName("global has no agent; a blank title takes the file name")
         void globalAndFileName() {
             var view = (LibraryDocumentView) add(ALICE_CONV, PDF, "global", "  ").getEntity();
@@ -535,6 +546,15 @@ class RestDocumentLibraryTest {
         void expires() {
             var view = rest.readDocument(PDF);
             assertEquals(view.lastAccessedAt().plus(Duration.ofDays(365)), view.expiresAt());
+        }
+
+        @Test
+        @DisplayName("a removed document expires when the purge deletes it: its removal plus the grace days")
+        void removedExpiresAfterGrace() {
+            var removed = rest.removeDocument(PDF);
+            assertEquals(removed.removedAt().plus(Duration.ofDays(30)), removed.expiresAt());
+            var restored = rest.restoreDocument(PDF);
+            assertEquals(restored.lastAccessedAt().plus(Duration.ofDays(365)), restored.expiresAt(), "restoring brings retention back");
         }
 
         @Test
