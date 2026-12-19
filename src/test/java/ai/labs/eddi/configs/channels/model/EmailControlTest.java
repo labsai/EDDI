@@ -419,4 +419,15 @@ class EmailControlTest {
             assertFalse(withDomains.contains(EmailChannelSettings.WARNING_REPLY_REVIEW_NO_INTERNAL_DOMAINS));
         }
     }
+    @Test
+    void copyDoesNotShareTheSendOutRecipientList() {
+        var recipients = new ArrayList<>(List.of("a@x.com", "b@x.com"));
+        var control = new EmailControl()
+                .withSendOut(new EmailControl.SendOut(true, recipients, null, null, null, null, null, null), null);
+
+        control.copy().getSendOut().outboundRecipients().clear();
+        control.withSendOut(control.getSendOut(), null).getSendOut().outboundRecipients().clear();
+
+        assertEquals(List.of("a@x.com", "b@x.com"), control.getSendOut().outboundRecipients());
+    }
 }

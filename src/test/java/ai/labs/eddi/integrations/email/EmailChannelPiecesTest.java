@@ -124,6 +124,12 @@ class EmailChannelPiecesTest {
             assertFalse(EmailUserIdentity.isThreadIdentityOf(thread, "int"), "another integration's id that starts the same way");
             assertFalse(EmailUserIdentity.isThreadIdentityOf(EmailUserIdentity.thread("int12", "<root@x.com>"), "int1"));
             assertFalse(EmailUserIdentity.isThreadIdentityOf("email-thread:int1:not-a-digest", "int1"));
+            String answer = EmailUserIdentity.sendOut("int1", "<sent@x.com>");
+            assertTrue(EmailUserIdentity.isSendOutIdentityOf(answer, "int1"));
+            assertFalse(EmailUserIdentity.isSendOutIdentityOf(answer, "int"), "another integration's id that starts the same way");
+            assertFalse(EmailUserIdentity.isSendOutIdentityOf(EmailUserIdentity.sendOut("int12", "<sent@x.com>"), "int1"));
+            assertFalse(EmailUserIdentity.isSendOutIdentityOf(thread, "int1"));
+            assertFalse(EmailUserIdentity.isThreadIdentityOf(answer, "int1"), "reply audience logic keeps treating it as no thread");
             assertFalse(EmailUserIdentity.isThreadIdentityOf(EmailUserIdentity.perSender("int1", "alice@x.com"), "int1"));
             assertEquals(Optional.empty(), EmailUserIdentity.addressOf(thread), "names no address");
         }
@@ -490,6 +496,31 @@ class EmailChannelPiecesTest {
             var order = inOrder(purge, service);
             order.verify(purge).purge("conv-t");
             order.verify(service).deleteUserData("email:int1:alice@x.com");
+        }
+
+        @Test
+        @DisplayName("a send-out answer's conversation is reached through the ledger, only as that integration's own send-out identity")
+        void sendOutAnswerConversations() throws Exception {
+            EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+            var ledger = new InMemoryEmailMessageLedger();
+            Instant now = Instant.now();
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<a1@x.com>", "conv-answer", null, "in:1",
+                    "jane@x.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            ledger.insertIfAbsent(new LedgerEntry("in-2", "int1", Kind.TRIGGER, Direction.IN, "<a2@x.com>", "conv-other", null, "in:2",
+                    "jane@x.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var answer = new ConversationMemorySnapshot();
+            answer.setUserId(EmailUserIdentity.sendOut("int1", "<sent@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-answer")).thenReturn(answer);
+            var other = new ConversationMemorySnapshot();
+            other.setUserId(EmailUserIdentity.sendOut("int2", "<sent@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-other")).thenReturn(other);
+            GdprComplianceService service = mock(GdprComplianceService.class);
+            var participant = new EmailIdentityGdprParticipant(instanceOf(service), directory, ledger,
+                    new EmailLedgerGdprParticipant(ledger, null, instanceOf(store)), instanceOf(store), null, null, null);
+
+            assertEquals(Map.of("conv-answer", "int1"), participant.threadConversationsOf("jane@x.com"),
+                    "another integration's send-out identity is not this address's conversation");
         }
 
         @Test

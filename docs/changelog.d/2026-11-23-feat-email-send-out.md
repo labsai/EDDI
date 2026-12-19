@@ -6,6 +6,22 @@
 landed: the ledger row gains `requester` next to the review fields, `emailControl.internalDomains` is the one list the
 reply review and send-out share, and the recipient's answer is gated like any mail turn.
 
+### Review follow-up (2026-12-19)
+
+- `EmailSendOutService.parse` caps the body **as the approver is shown it** too: a bidi character is 3 bytes as sent and
+  8 once written out (`<U+202E>`), so a body inside the cap as sent could be clipped in the preview while the fingerprint
+  still covered all of it. Such a call is now refused before anyone is asked, for every approval client.
+- A recipient's answer conversation (`email-sendout:<integrationId>:<hash>`) is reached by the address's export and
+  erasure through the ledger row of the answer mail (`EmailThreadConversations`), and the ledger step keeps the rows
+  while it still exists. Not covered: an answer whose mail row was never linked to its conversation, and
+  `replyWindow` beyond `eddi.email.ledger-retention` (answers after the row is gone are ordinary mail).
+- A released-without-an-aligned-pass mail (anonymous release) never takes the send-out answer path; a recorded
+  conversation is reused for an answer only when it runs as exactly the answer's identity, and an ordinary mail never
+  reuses an answer's conversation. An answer needs its agent to still be a target of the channel.
+- `EmailControl.copy()`/`withSendOut()` copy the recipient list; the Manager treats `sendOut` and `internalDomains` as
+  store-owned when it adopts a newer version; `update_email_roles` refuses a `sendOut` key; the operator prompt lineage
+  is again the union of main's hashes and this branch's.
+
 ### What changed and why
 
 **C5 restrictions kept.** A role policy's `approvalPolicy` stays `none`-only (the replay onto main keeps main's rule; the loosened C6 rule was dropped); `sendOut: true` is accepted, never for `anonymous` (refused at save, ignored at runtime).

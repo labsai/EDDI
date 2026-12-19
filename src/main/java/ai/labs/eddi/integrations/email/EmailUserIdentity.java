@@ -121,6 +121,18 @@ public final class EmailUserIdentity {
     }
 
     /**
+     * Whether {@code userId} is a send-out answer identity of {@code integrationId}
+     * ({@link #sendOut}) — never another integration's.
+     */
+    public static boolean isSendOutIdentityOf(String userId, String integrationId) {
+        if (userId == null || integrationId == null || integrationId.isEmpty()) {
+            return false;
+        }
+        String prefix = SENDOUT_PREFIX + integrationId + ":";
+        return userId.startsWith(prefix) && DIGEST.matcher(userId.substring(prefix.length())).matches();
+    }
+
+    /**
      * The address of a per-sender email user id, or empty for any other id
      * (including the shared integration identity).
      */

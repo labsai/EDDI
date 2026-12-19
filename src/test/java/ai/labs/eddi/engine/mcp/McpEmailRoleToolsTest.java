@@ -112,6 +112,17 @@ class McpEmailRoleToolsTest {
     }
 
     @Test
+    @DisplayName("a sendOut key in roles is refused, even as null, so it is never read as an empty replacement")
+    void sendOutKeyIsRefused() throws Exception {
+        when(configParser.parse(anyString(), eq(EmailControl.class))).thenReturn(new EmailControl());
+
+        String result = tools.updateEmailRoles(ID, 3, "{\"sendOut\":null}", null);
+
+        assertTrue(result.contains("only senderRoles and rolePolicies"), result);
+        verify(store, never()).updateEmailRoles(any(), any());
+    }
+
+    @Test
     @DisplayName("a stale version is a CONFLICT; without a version or roles nothing is sent")
     void conflictAndRequired() throws Exception {
         when(configParser.parse(anyString(), eq(EmailControl.class))).thenReturn(new EmailControl());

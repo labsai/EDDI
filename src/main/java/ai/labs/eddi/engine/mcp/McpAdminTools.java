@@ -51,6 +51,8 @@ import ai.labs.eddi.engine.tenancy.QuotaRefusal;
 import ai.labs.eddi.modules.llm.impl.ToolBudgetEnforcement;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.engine.triggermanagement.model.AgentTriggerConfiguration;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -1772,6 +1774,18 @@ public class McpAdminTools {
         }
     }
 
+    /**
+     * Whether the JSON object {@code json} has {@code key} at its top level, even
+     * as null.
+     */
+    private static boolean hasTopLevelKey(String json, String key) {
+        try {
+            return new ObjectMapper().readTree(json).has(key);
+        } catch (JsonProcessingException e) {
+            return false;
+        }
+    }
+
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "update_email_roles", description = "Replace the sender roles and role policies of an email integration without "
             + "rewriting it. roles is JSON: {\"senderRoles\": [{\"role\": \"customer\", \"senders\": [\"*@customer.com\"]}], "
@@ -1800,7 +1814,8 @@ public class McpAdminTools {
                 return errorJson("roles must be a JSON object {senderRoles, rolePolicies}, or {} to remove every role");
             }
             EmailControl parsed = readCallerJson("roles", () -> configParser.parse(roles, EmailControl.class));
-            if (parsed != null && (parsed.getSmime() != null || parsed.getOnRefused() != null || parsed.getReview() != null)) {
+            if (parsed != null && (parsed.getSmime() != null || parsed.getOnRefused() != null || parsed.getReview() != null
+                    || hasTopLevelKey(roles, "sendOut"))) {
                 return errorJson("roles holds only senderRoles and rolePolicies; the rest of emailControl is not edited here");
             }
             var request = new EmailSenderRoles.UpdateRequest(expectedVersion, parsed == null ? null : parsed.getSenderRoles(),

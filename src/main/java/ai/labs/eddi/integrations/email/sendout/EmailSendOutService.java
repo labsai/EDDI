@@ -392,7 +392,13 @@ public class EmailSendOutService {
             throw new IllegalArgumentException("The subject must be 1-" + MAX_SUBJECT_CHARS + " characters; nothing was sent.");
         }
         String body = text(node, "body");
-        if (body == null || body.getBytes(StandardCharsets.UTF_8).length > MAX_BODY_BYTES) {
+        // The approver is shown the ESCAPED body (escapeForApprover), and a bidi
+        // character
+        // grows from 3 bytes to 8 when written out: a body inside the cap as sent can
+        // pass
+        // it as shown and be clipped, so the cap applies to both forms.
+        if (body == null || body.getBytes(StandardCharsets.UTF_8).length > MAX_BODY_BYTES
+                || escapeForApprover(body).getBytes(StandardCharsets.UTF_8).length > MAX_BODY_BYTES) {
             throw new IllegalArgumentException("The body must be 1-" + MAX_BODY_BYTES + " bytes (what an approver can see in full); nothing "
                     + "was sent. Shorten it.");
         }

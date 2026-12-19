@@ -25,6 +25,7 @@ import ai.labs.eddi.integrations.email.EmailInboundProcessor.Disposition;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.IntegrationContext;
 import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
@@ -352,6 +353,31 @@ class EmailInboundProcessorHeldMailTest {
         assertTrue(startUserId().startsWith(EmailUserIdentity.ANONYMOUS_PREFIX));
         assertTrue(EmailReviewState.anonymousReleaseMarked(row(mail).review()), row(mail).review());
         assertTrue(EmailReviewState.anonymousRelease(row(mail)));
+    }
+
+    @Test
+    @DisplayName("released without a stored aligned pass, a mail that qualifies as a send-out answer on the live verdict still runs anonymously")
+    void anonymousReleaseNeverTakesTheSendOutAnswerPath() throws Exception {
+        Instant sentAt = Instant.now().minus(Duration.ofHours(1));
+        String sentId = "<so-held@contoso.com>";
+        ledger.insertIfAbsent(new LedgerEntry("row-so", INTEGRATION, IEmailMessageLedger.Kind.SENDOUT, Direction.OUT, sentId, null,
+                "sendout:" + AGENT + ":req", "sendout:req:c1", STRANGER, State.SENT, 1, null, null, "250 OK", null, sentAt, sentAt,
+                sentAt.plus(Duration.ofDays(30)), "sendout").withRequester("alice@supplier.com"));
+        EmailControl control = review("review", "review").withSendOut(new EmailControl.SendOut(true, List.of("*@partner.com"), null, null, null,
+                null, null, null), null);
+        IntegrationContext ctx = context(control, Map.of(), EmailInboundProcessorTest.target("intake", AGENT));
+        EmailTestMail mail = EmailTestMail.mail().from(STRANGER).header("In-Reply-To: " + sentId);
+        verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        assertEquals(Disposition.HELD, processor.process(ctx, once(mail), Instant.now()));
+        release(mail, EmailReviewState.RUN_ONCE);
+        // The live check now passes, so the answer lookup would find the send-out.
+        verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "partner.com");
+
+        processor.process(ctx, once(mail), Instant.now());
+
+        String user = startUserId();
+        assertTrue(user.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX), "anonymous, never the send-out answer identity: " + user);
+        assertEquals(true, gateOf(inputs.get(0).getContext()).get("readOnlyOnly"));
     }
 
     @Test

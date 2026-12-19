@@ -461,6 +461,14 @@ public class EmailInboundProcessor {
             authenticated = false;
         }
         boolean anonymousRelease = released && !authenticated;
+        // An anonymous release is no send-out answer: the lookup above ran on the
+        // stored
+        // verdict, and the identity the release downgraded to must not take the
+        // answer's
+        // path (its identity, role and correlation).
+        if (anonymousRelease) {
+            answer = null;
+        }
         List<String> failing = new ArrayList<>();
         if (answer == null && !settings.senderAllowlist().isEmpty() && !SenderPatterns.matchesAny(sender, settings.senderAllowlist())
                 && !releasedFor.contains(EmailReviewState.NOT_ALLOWLISTED)) {
@@ -589,7 +597,13 @@ public class EmailInboundProcessor {
             }
             if (recorded != null && recorded != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
                     && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
-                existingConversation = row.conversationId();
+                RecordedMatch match = recordedMatch(row.conversationId(), userId, answer != null);
+                if (match == RecordedMatch.UNREADABLE) {
+                    return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+                }
+                if (match == RecordedMatch.MATCHES) {
+                    existingConversation = row.conversationId();
+                }
             }
         }
         // A reply in a thread EDDI answered continues that conversation whatever the
@@ -657,7 +671,13 @@ public class EmailInboundProcessor {
             }
             if (state != null && state != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
                     && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
-                existingConversation = row.conversationId();
+                RecordedMatch match = recordedMatch(row.conversationId(), userId, answer != null);
+                if (match == RecordedMatch.UNREADABLE) {
+                    return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+                }
+                if (match == RecordedMatch.MATCHES) {
+                    existingConversation = row.conversationId();
+                }
             }
         }
 
@@ -1194,6 +1214,13 @@ public class EmailInboundProcessor {
         }
         String agentId = sendOutAgentOf(root);
         if (agentId == null) {
+            return null;
+        }
+        // The agent must still be a target of the channel: a historical row does not
+        // keep alive a route the editor removed.
+        List<ChannelTarget> current = ctx.integration().getTargets();
+        if (current == null
+                || current.stream().noneMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.AGENT && agentId.equals(t.getTargetId()))) {
             return null;
         }
         ChannelTarget target = new ChannelTarget();
@@ -2040,6 +2067,30 @@ public class EmailInboundProcessor {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** Whether a recorded conversation may be reused by this attempt. */
+    private enum RecordedMatch {
+        MATCHES, MISMATCH, UNREADABLE
+    }
+
+    /**
+     * A recorded conversation serves a send-out answer only when it runs as exactly
+     * this answer's identity, and an ordinary mail never reuses a send-out answer's
+     * conversation (qualification as an answer can be lost between attempts). An
+     * unreadable owner is its own outcome: the caller defers the row, never reuses
+     * the conversation or starts a replacement during a store failure.
+     */
+    private RecordedMatch recordedMatch(String conversationId, String userId, boolean answer) {
+        Owner recorded = ownerOf(conversationId);
+        if (recorded.unreadable()) {
+            return RecordedMatch.UNREADABLE;
+        }
+        if (recorded.userId() == null) {
+            return RecordedMatch.MATCHES;
+        }
+        boolean matches = answer ? recorded.userId().equals(userId) : !recorded.userId().startsWith(EmailUserIdentity.SENDOUT_PREFIX);
+        return matches ? RecordedMatch.MATCHES : RecordedMatch.MISMATCH;
     }
 
     private Owner ownerOf(String conversationId) {
