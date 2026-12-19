@@ -13,3 +13,5 @@
 - **`OrgEntryPointBindingTest` now scans `StartupEvent` observers that take further
   parameters**, not only the single-parameter form, so such an observer cannot slip past the
   `OrgJobs` check. A test pins the pattern for one, several and non-startup observers.
+- **Two startup observers that main added are bound through OrgJobs:** PageRenderAvailability and
+  DiscordMetrics, which OrgEntryPointBindingTest found unbound after the merge.
