@@ -65,8 +65,7 @@ embed images.
 - **Manager.** Each upload and Drive source shows its media status (off, blocked and why, or which
   vectors each image gets, including the caption fallback), and run details show the media counts,
   in 11 locales. `lib/media-status.ts` mirrors the backend's rules.
-- **Operator.** The prompt learns media opt-in, the `BOTH` default, the capability fallback,
-  `mediaMinScore` and the run's `media` counts; the operator revision is 136.
+- **Operator.** The operator prompt is at its size budget and is left unchanged; the image settings are described in `docs/rag.md`, which the operator reads on demand.
 - **Docs.** `docs/rag.md` → "Media: images", with the Gemini Embedding 2 facts as Google documents
   them and a list of what is not verified.
 
