@@ -1810,6 +1810,42 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("an ordinary retry never reuses a conversation recorded for a send-out answer once qualification is lost")
+        void ordinaryRetryNeverReusesARecordedAnswerConversation() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            sent(now.minus(Duration.ofDays(1)));
+            AtomicInteger says = new AtomicInteger();
+            doAnswer(invocation -> {
+                if (says.incrementAndGet() == 1) {
+                    throw new QuotaExceededException("tenant over its API-call rate");
+                }
+                sayConversations.add(invocation.getArgument(0));
+                return null;
+            }).when(conversations).say(anyString(), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                    any(ConversationResponseHandler.class));
+            var owner = new SimpleConversationMemorySnapshot();
+            owner.setAgentId(CLERK);
+            owner.setUserId(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID));
+            when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(owner);
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+            Map<String, String> allowJane = Map.of("senderAllowlist", "*@supplier.com,*@customer.com");
+            assertEquals(Disposition.STOP, processor.process(withSendOut(allowJane, true), answer.polled(1), now));
+            assertEquals("conv-1", row(answer).conversationId(), "recorded as the answer's conversation");
+
+            // Replies were switched off meanwhile: the retry is an ordinary mail from an
+            // allowlisted sender.
+            IntegrationContext repliesOff = withSendOut(allowJane, true);
+            repliesOff.integration().setEmailControl(repliesOff.integration().getEmailControl()
+                    .withSendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, null, false, null),
+                            List.of("supplier.com")));
+            processor.process(repliesOff, answer.polled(1), now.plus(Duration.ofMinutes(6)));
+
+            assertFalse(sayConversations.contains("conv-1"), "not into the answer's conversation");
+            verify(conversations, times(2)).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
         @DisplayName("in conversation mode, even a sent row naming the requester's conversation is never continued by the answer")
         void answerNeverContinuesRequester() throws Exception {
             verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
