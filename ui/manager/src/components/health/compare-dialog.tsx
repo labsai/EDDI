@@ -196,7 +196,8 @@ export function CompareDialog({
                     </p>
                   ),
               )}
-              <CompareTable data={compare.data} />
+              {/* No deltas (a side without turns): a header row over nothing reads as a broken table. */}
+              {compare.data.deltas.length > 0 && <CompareTable data={compare.data} />}
             </>
           )}
         </div>

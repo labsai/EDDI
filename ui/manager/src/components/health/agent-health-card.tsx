@@ -76,6 +76,11 @@ function AgentHealthCardBody({ mayAlerts }: { mayAlerts: boolean }) {
           <p className="text-sm text-muted-foreground" data-testid="dashboard-health-empty">
             {t("dashboard.health.empty", "No agents to rate yet. Health fills in once people talk to your agents.")}
           </p>
+        ) : !rated ? (
+          // Every status is null (a backend that calculates none): four tiles of 0 would read as "nothing wrong".
+          <p className="text-sm text-muted-foreground" data-testid="dashboard-health-unrated">
+            {t("dashboard.health.unrated", "Statuses are not calculated on this deployment yet.")}
+          </p>
         ) : (
           <>
             <ul className="grid grid-cols-2 gap-2 @2xl/main:grid-cols-4" data-testid="dashboard-health-counts">
@@ -98,11 +103,7 @@ function AgentHealthCardBody({ mayAlerts }: { mayAlerts: boolean }) {
               })}
             </ul>
 
-            {!rated ? (
-              <p className="text-sm text-muted-foreground" data-testid="dashboard-health-unrated">
-                {t("dashboard.health.unrated", "Statuses are not calculated on this deployment yet.")}
-              </p>
-            ) : attention.length === 0 ? (
+            {attention.length === 0 ? (
               <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="dashboard-health-all-clear">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 {t("dashboard.health.allClear", "No agent needs attention right now.")}

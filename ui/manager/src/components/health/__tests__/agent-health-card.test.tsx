@@ -120,6 +120,8 @@ describe("AgentHealthCard (dashboard)", () => {
     renderCard();
     await screen.findByTestId("dashboard-health-unrated");
     expect(screen.queryByTestId("dashboard-health-all-clear")).toBeNull();
+    // Nor show four tiles of 0, which read as "nothing wrong" too.
+    expect(screen.queryByTestId("dashboard-health-counts")).toBeNull();
   });
 
   it("has an empty state when there are no agents", async () => {

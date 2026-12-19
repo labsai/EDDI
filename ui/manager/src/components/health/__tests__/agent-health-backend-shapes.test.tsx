@@ -219,6 +219,24 @@ describe("version compare", () => {
     expect(screen.getByTestId("health-compare-table")).toBeInTheDocument();
   });
 
+  // Live (MongoDB and PostgreSQL): an older version with no turns in its window answers `deltas: []`, and the
+  // dialog drew the table header over no rows under the "no turns" line.
+  it("draws no table when the backend sends no deltas", async () => {
+    server.use(
+      http.get("*/agents/:agentId/health/compare", () =>
+        HttpResponse.json({
+          agentId: "a1",
+          from: { version: 1, window: { from: "2026-12-05", to: "2026-12-18" }, sections: {} },
+          to: { version: 2, window: { from: "2026-12-19", to: "2026-12-19" }, sections: {} },
+          deltas: [],
+        }),
+      ),
+    );
+    renderWithProviders(<CompareDialog open onClose={() => {}} agentId="a1" latestVersion={2} />);
+    await screen.findByText(/v1: 2026-12-05/);
+    expect(screen.queryByTestId("health-compare-table")).toBeNull();
+  });
+
   it("says so for a side shaped as the backend sends it: count measures 0 with n = 0, rates null", async () => {
     server.use(
       http.get("*/agents/:agentId/health/compare", () => {
@@ -288,7 +306,8 @@ describe("version compare", () => {
       }),
     );
     renderWithProviders(<CompareDialog open onClose={() => {}} agentId="a1" latestVersion={8} />);
-    await screen.findByTestId("health-compare-table");
+    // No deltas, so no table: the loaded windows line is the signal that the answer arrived.
+    await screen.findByText(/v6: 2026-10-01/);
     expect(screen.queryByTestId("health-compare-no-turns")).toBeNull();
   });
 });

@@ -37,6 +37,10 @@ firing) turned up these, all fixed here:
   the page skeleton (title, subtitle). The status pills became status tiles with
   agent counts that also filter; each row carries its status as a coloured start
   edge. The origins filter lost the browser's ▶ marker for a chevron.
+- **Dialogs.** The five health dialogs (profile, report links, compare, sessions,
+  outcome mapping) rendered their content flush against the dialog edges; they
+  are padded now. Compare drew an empty table header under "v1 has no turns"
+  when the backend answers `deltas: []`; it draws no table then.
 - **Dev proxy.** `npm run dev` did not proxy `/health` or `/alerts`, so the
   overview showed "Unexpected non-JSON response" in dev mode.
 
@@ -44,7 +48,8 @@ firing) turned up these, all fixed here:
 over the last 7 days (a lower bound "+" while the portfolio has more pages), up to
 three agents that need a look (NEEDS_ATTENTION, then WATCH) linked to their
 Health panel, and the open `HEALTH` alerts linked to the inbox filtered to them.
-Loading, error, empty and "statuses not calculated" states. Shown to the roles
+Loading, error, empty and "statuses not calculated" states (no count tiles then:
+four zeros would read as "nothing wrong"). Shown to the roles
 that may open `/manage/health`; the alert line only to those that may open
 `/manage/alerts`. It reads the overview's own first-page query, so no extra
 request when the overview is opened next. No backend change.
@@ -67,6 +72,8 @@ health* option, which the dashboard link uses.
 - The alert rule editor has no HEALTH source: a HEALTH rule opened there shows
   the failed-turn condition editor. Authoring HEALTH rules in the Manager is a
   product decision, not part of this pass.
+- The owner report page (`/manage/health-report`) shows the white EDDI wordmark
+  on its light background, nearly invisible; not changed here.
 - Reasons, hints and measure labels are English texts from the backend, so a
   German or Arabic screen mixes languages in those lines.
 
