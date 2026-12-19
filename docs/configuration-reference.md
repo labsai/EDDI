@@ -732,6 +732,16 @@ Bounds on rendering pages, vector figures and ruled tables as images ([document-
 | `eddi.documents.render.max-dpi` | `200` | Highest `documents.images.renderDpi`: a higher value is refused at save and clamped at deploy |
 | `eddi.documents.render.deadline-seconds` | `30` | How long one read's renders may take, counted from when a render thread takes them (a read waits at most as long again for a thread). A page that takes longer than that on its own disables rendering for that document (and split); a read that runs out of time between pages keeps what it rendered, and the rest are placeholders until a later read. |
 
+#### Documents: tables
+
+Structural table detection in parts read as text and figures, and the `exportTable` tool ([document-handover.md → Tables](document-handover.md#tables), [security.md](security.md#table-detection)).
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.tables.enabled` | `true` | `false` turns table detection off for every agent: table text flows as text (as before 6.8.0) and `exportTable` is not assembled. Anything but `false` is on |
+| `eddi.documents.tables.min-confidence` | `0.7` | The confidence, 0 to 1, a detected table needs to become a table. Below it the table's text stays text, and its region is rendered beside it when `documents.tables.image` asks. A value outside 0..1 or not a number means the default |
+| `eddi.documents.tools.max-table-exports-per-turn` | `3` | Most `exportTable` calls one LLM task may make in one turn. Not a positive number means the default |
+
 #### Documents: background jobs
 
 Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). **Nothing requests a job yet** in this release. The limits are read at every sweep, so a change applies without a restart, with one exception: `eddi.documents.processing.max-concurrent` sizes the runner's permits at startup, so *lowering* it applies at the next sweep (the sweeper claims no more than the value) but *raising* it above the value the instance started with needs a restart. They are capacities: a value below `1` reads as `1`.

@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentImageTools;
+import ai.labs.eddi.modules.llm.tools.impl.DocumentTableTools;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentTools;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -133,6 +134,13 @@ class DocumentToolsProvider implements ToolSourceProvider {
                     : DocumentSettings.DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
             tools.add(new DocumentImageTools(memory, attachmentStore, structureService, documentTools, split, effective.images(),
                     effective.tables(), TurnCounter.onStep(memory, DocumentImageTools.KEY_EXTRACTIONS_PREFIX + taskId), maxExtractions));
+        }
+        // exportTable exists only where tables are detected: the operator has not
+        // turned them off and the task has a table format.
+        DocumentSettings resolved = settings != null ? settings : DocumentSettings.none();
+        if (effective.tables() != null && effective.tables().format() != null && resolved.tablesEnabled()) {
+            tools.add(new DocumentTableTools(memory, structureService, documentTools, split, effective.tables(),
+                    TurnCounter.onStep(memory, DocumentTableTools.KEY_EXPORTS_PREFIX + taskId), resolved.toolsMaxTableExportsPerTurn()));
         }
     }
 

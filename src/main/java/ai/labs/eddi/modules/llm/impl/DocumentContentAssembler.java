@@ -4,12 +4,15 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageNormalizer;
+import ai.labs.eddi.modules.ingestion.extract.TableText;
 import ai.labs.eddi.modules.ingestion.extract.document.AudioBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.TableBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
 import ai.labs.eddi.modules.llm.impl.DocumentForwardPlanner.Capabilities;
@@ -49,6 +52,11 @@ import java.util.Set;
  * every later figure become captioned placeholders, and a closing note counts
  * them. A placeholder never contains a storage reference or an image id.
  * <p>
+ * A table ({@link TableBlock}) is text: announced ({@code [Table t12.1 p.12,
+ * 8 rows × 4 columns, MARKDOWN]}) and written in the task's
+ * {@code tables.format}, at most {@code tables.maxInlineRows} rows, inside the
+ * data fence like the rest of the document's text.
+ * <p>
  * Stateless apart from the meter registry; the budget is the caller's and is
  * shared by every part of one request.
  *
@@ -62,7 +70,13 @@ public final class DocumentContentAssembler {
     /** Longest caption quoted, in characters. */
     static final int MAX_CAPTION_CHARS = 300;
 
+    /** Characters one table may take in a message at most. */
+    static final int MAX_TABLE_CHARS = 200_000;
+
     private final MeterRegistry meterRegistry;
+    private final TableText.Format tableFormat;
+    private final int maxInlineRows;
+    private final Set<String> storedTables;
 
     /**
      * @param meterRegistry
@@ -70,8 +84,27 @@ public final class DocumentContentAssembler {
      *            nothing (a pass that only rebuilds a prompt)
      */
     public DocumentContentAssembler(MeterRegistry meterRegistry) {
-        this.meterRegistry = meterRegistry;
+        this(meterRegistry, null, Set.of());
     }
+
+    /**
+     * @param tables
+     *            the task's effective {@code tables} block: the format tables are
+     *            written in and the rows shown inline; {@code null} for Markdown
+     *            and 60 rows
+     * @param storedTables
+     *            ids of the tables stored as files beside the document (those
+     *            longer than {@code maxInlineRows})
+     */
+    public DocumentContentAssembler(MeterRegistry meterRegistry, EffectiveDocumentsConfig.Tables tables, Set<String> storedTables) {
+        this.meterRegistry = meterRegistry;
+        this.tableFormat = tables != null && tables.format() != null ? TableText.Format.valueOf(tables.format().name()) : TableText.Format.MARKDOWN;
+        this.maxInlineRows = tables != null && tables.maxInlineRows() > 0 ? tables.maxInlineRows() : DEFAULT_MAX_INLINE_ROWS;
+        this.storedTables = storedTables != null ? Set.copyOf(storedTables) : Set.of();
+    }
+
+    /** The built-in {@code tables.maxInlineRows}. */
+    static final int DEFAULT_MAX_INLINE_ROWS = 60;
 
     /**
      * Who the part is: what the header names. Holds nothing from the document.
@@ -298,8 +331,13 @@ public final class DocumentContentAssembler {
                 count("AUDIO");
                 continue;
             }
+            if (block instanceof TableBlock table) {
+                line(data, table(table));
+                count("TABLE");
+                continue;
+            }
             if (!(block instanceof ImageBlock image)) {
-                continue; // tables arrive in a later package
+                continue;
             }
             if (!vision) {
                 if (scanned.contains(image.page())) {
@@ -394,6 +432,33 @@ public final class DocumentContentAssembler {
         data.setLength(0);
     }
 
+    /**
+     * A table as the message carries it: a line naming it, its first
+     * {@code maxInlineRows} rows in the task's format, and notes on what is not
+     * shown.
+     */
+    String table(TableBlock table) {
+        int rows = table.rows().size();
+        int columns = TableText.width(table);
+        String pages = table.firstPage() == table.lastPage() ? "p." + table.firstPage() : "pp." + table.firstPage() + "–" + table.lastPage();
+        StringBuilder out = new StringBuilder("[Table ").append(table.tableId()).append(' ').append(pages).append(", ").append(rows)
+                .append(rows == 1 ? " row" : " rows").append(" × ").append(columns).append(columns == 1 ? " column" : " columns")
+                .append(", ").append(tableFormat.name()).append("]\n");
+        out.append(TableText.write(table, tableFormat, maxInlineRows, MAX_TABLE_CHARS).stripTrailing());
+        if (rows > maxInlineRows) {
+            out.append("\n[Only the first ").append(maxInlineRows).append(" of ").append(rows).append(" rows are shown.");
+            if (storedTables.contains(table.tableId())) {
+                out.append(" The whole table is stored with the document as a CSV file; exportTable records it as a file of this "
+                        + "conversation.");
+            }
+            out.append(']');
+        }
+        if (tableFormat != TableText.Format.JSON && TableText.hasSpans(table)) {
+            out.append("\n[The table has merged cells: their text stands in their first column and row.]");
+        }
+        return out.toString();
+    }
+
     private static void line(StringBuilder data, String text) {
         if (!data.isEmpty()) {
             data.append('\n');
@@ -411,6 +476,8 @@ public final class DocumentContentAssembler {
         for (Block block : blocks) {
             if (block instanceof ImageBlock) {
                 withImages.add(block.page());
+            } else if (block instanceof TableBlock) {
+                withText.add(block.page());
             } else if (block instanceof TextBlock text && text.text() != null && !text.text().isBlank()
                     && !text.text().strip().startsWith("[")) {
                 withText.add(block.page());

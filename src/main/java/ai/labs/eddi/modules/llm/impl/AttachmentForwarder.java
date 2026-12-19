@@ -902,14 +902,16 @@ public class AttachmentForwarder {
         EffectiveDocumentsConfig documents = blocks.documents();
         EffectiveDocumentsConfig.Images images = DocumentForwardPlanner.withImages(documents) ? documents.images() : null;
         EffectiveDocumentsConfig.Audio audio = DocumentForwardPlanner.withAudio(documents) ? documents.audio() : null;
-        EffectiveDocumentsConfig.Tables tables = null;
-        if (images != null && capabilities.vision()) {
-            tables = documents.tables();
-        } else if (images != null) {
+        // Tables are text: detected for every model; only their renderings need vision.
+        EffectiveDocumentsConfig.Tables tables = documents != null ? documents.tables() : null;
+        if (images != null && !capabilities.vision()) {
             // A model that cannot see images gets no renderings: rendering would cost a
             // page program's run for a placeholder.
             images = new EffectiveDocumentsConfig.Images(images.mode(), EffectiveDocumentsConfig.PageRender.NEVER, images.maxPerUnit(),
                     images.maxEdgePx(), images.minEdgePx(), images.renderDpi());
+            tables = tables == null
+                    ? null
+                    : new EffectiveDocumentsConfig.Tables(EffectiveDocumentsConfig.TableImage.NEVER, tables.format(), tables.maxInlineRows());
         }
         UnitBlocks read;
         try {
@@ -922,7 +924,7 @@ public class AttachmentForwarder {
             return null;
         }
         errors.addAll(read.errors());
-        var assembler = new DocumentContentAssembler(blocks.record() ? meterRegistry : null);
+        var assembler = new DocumentContentAssembler(blocks.record() ? meterRegistry : null, tables, read.tableRefs().keySet());
         List<Content> produced = assembler.assemble(read.blocks(), new UnitHeader(name, selector.unit(), range.from(), range.to(), reason),
                 capabilities, blocks.budget(), id -> loadImage(read, id, conversationId));
         StringBuilder text = new StringBuilder();
