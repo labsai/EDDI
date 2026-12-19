@@ -75,3 +75,5 @@ a change cursor (RAG Phase F).
 - The CDN host of the download redirect passing the outbound policy.
 - Site and drive ids sent unencoded in paths.
 - Real page sizes.
+
+- *Review round.* A stale scheduled web source no longer runs after the source was switched to sitemap (the concrete type counts for the stale-schedule check, while content retention still treats the two as one family). The shared findings of the phase F branch flow in through the merge.
