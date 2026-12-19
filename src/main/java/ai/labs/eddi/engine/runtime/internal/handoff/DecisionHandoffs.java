@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.runtime.internal.handoff;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionRecord;
+import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionType;
+import ai.labs.eddi.configs.groups.model.HandoffPolicies;
 import ai.labs.eddi.configs.groups.model.HandoffPolicies.DecisionRule;
 import ai.labs.eddi.configs.groups.model.HandoffPolicies.GroupHandoffConfig;
 import ai.labs.eddi.configs.groups.model.HandoffPolicies.HandoffTarget;
@@ -15,14 +17,21 @@ import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.SourceKind;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.Trigger;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
+import ai.labs.eddi.engine.runtime.internal.handoff.HandoffResult.Outcome;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.utils.LogSanitizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -39,6 +48,19 @@ import java.util.regex.Pattern;
  * from any producer (VOTE, VERDICT, AGREEMENT, AWARD, a human tie-break) are
  * handled alike.
  * <p>
+ * <b>Ranked handoff ({@code topN}).</b> A rule with {@code topN} files one task
+ * per candidate of a VOTE: rank 1 is the decision's winner (which a moderator
+ * or human tie-break may have picked from tied options), then every other
+ * option that received a positive weighted total, by total descending, ties by
+ * option text, so the order does not depend on how a store returned the tally
+ * map. Fewer candidates than {@code topN} files what exists. Each candidate's
+ * dedupe key appends a hash of the candidate, so a reprocessed completion files
+ * each once even if a rank shifted. Every candidate goes through
+ * {@link TeamHandoffService#file} on its own, so the receiving team's consent,
+ * day caps, inbox and admission apply per task; the first refusal that would
+ * refuse every later candidate as well (a day cap, a full inbox, ...) stops the
+ * rule, so the top ranks get the remaining slots.
+ * <p>
  * <b>Decision data is data.</b> Templates are a closed set of
  * {@code {decision.*}} placeholders substituted in one pass; the substituted
  * values are never parsed or evaluated as a template, so a winner string cannot
@@ -53,10 +75,26 @@ public class DecisionHandoffs {
 
     private static final Logger LOGGER = Logger.getLogger(DecisionHandoffs.class);
 
-    static final Pattern PLACEHOLDER = Pattern.compile("\\{decision\\.(winner|outcome|type|method|phase)}");
+    static final Pattern PLACEHOLDER = Pattern.compile("\\{decision\\.(winner|outcome|type|method|phase|candidate|rank|votes)}");
     static final int MAX_SUBSTITUTED_CHARS = 1500;
+    /** The {@code totals} entry of a VOTE tally: option to weighted total. */
+    static final String TALLY_TOTALS = "totals";
+
+    /**
+     * Refusals that do not depend on the candidate: once one comes back, every
+     * later candidate of the same rule would be refused the same way.
+     */
+    private static final Set<Outcome> STOPS_RANKED_RULE = EnumSet.of(Outcome.NOT_ACCEPTED, Outcome.LOOP, Outcome.RUN_CAPPED,
+            Outcome.DAY_CAPPED, Outcome.INBOX_FULL, Outcome.BACKLOG_FULL, Outcome.UNAVAILABLE);
 
     private final TeamHandoffService service;
+
+    /**
+     * One task a rule files: the option it is about, its 1-based rank and its
+     * weighted total ({@code null} when the decision carries no tally for it).
+     */
+    record Candidate(String name, int rank, Double votes) {
+    }
 
     @Inject
     public DecisionHandoffs(TeamHandoffService service) {
@@ -104,13 +142,31 @@ public class DecisionHandoffs {
                     LogSanitizer.sanitize(rule.target()));
             return;
         }
-        String subject = abbreviate(render(rule.subjectTemplate(), decision), 200);
-        String description = abbreviate(render(rule.descriptionTemplate(), decision), handoff.maxDescriptionChars());
-        HandoffRunState state = gc.handoffStateOrCreate();
-        int priority = rule.priority() != null ? rule.priority() : target.defaultPriority();
         // Not a principal: joined with the separator so ReservedPrincipalsTest does not
         // read "decision:" as one.
         String dedupeKey = String.join(":", "decision", gc.getId(), String.valueOf(gc.getRound()), String.valueOf(index));
+        if (rule.topN() == null) {
+            fileCandidate(gc, handoff, rule, target, decision, winnerCandidate(decision), dedupeKey, listener);
+            return;
+        }
+        int n = Math.max(1, Math.min(rule.topN(), HandoffPolicies.MAX_TOP_N));
+        for (Candidate candidate : rankedCandidates(decision, n)) {
+            String candidateKey = dedupeKey + ":" + TeamHandoffService.sha256(candidate.name()).substring(0, 16);
+            Outcome outcome = fileCandidate(gc, handoff, rule, target, decision, candidate, candidateKey, listener);
+            if (STOPS_RANKED_RULE.contains(outcome)) {
+                LOGGER.debugf("onDecision[%d] of group %s stopped at rank %d: %s", index, LogSanitizer.sanitize(gc.getGroupId()),
+                        candidate.rank(), outcome);
+                return;
+            }
+        }
+    }
+
+    private Outcome fileCandidate(GroupConversation gc, GroupHandoffConfig handoff, DecisionRule rule, HandoffTarget target,
+                                  DecisionRecord decision, Candidate candidate, String dedupeKey, GroupDiscussionEventListener listener) {
+        String subject = abbreviate(render(rule.subjectTemplate(), decision, candidate), 200);
+        String description = abbreviate(render(rule.descriptionTemplate(), decision, candidate), handoff.maxDescriptionChars());
+        HandoffRunState state = gc.handoffStateOrCreate();
+        int priority = rule.priority() != null ? rule.priority() : target.defaultPriority();
         String decisionRef = decision.type().name() + (decision.decidedAtPhase() != null ? "@" + decision.decidedAtPhase() : "");
 
         HandoffRequest request = new HandoffRequest(SourceKind.GROUP, gc.getGroupId(), null, gc.getId(), null, gc.getUserId(), target.groupId(),
@@ -132,6 +188,7 @@ public class DecisionHandoffs {
                 LOGGER.debugf("Listener rejected team_handoff event: %s", e.getMessage());
             }
         }
+        return result.outcome();
     }
 
     private HandoffResult fileWithOrigin(String origin, HandoffRequest request) {
@@ -145,15 +202,70 @@ public class DecisionHandoffs {
     }
 
     /**
+     * The candidates a ranked rule files, at most {@code n}: the winner first, then
+     * every other option with a positive weighted total, by total descending and
+     * then by option text. Only a VOTE's tally is ranked; any other decision yields
+     * its winner alone. Empty when there is neither a winner nor a voted option.
+     */
+    static List<Candidate> rankedCandidates(DecisionRecord decision, int n) {
+        String winner = decision.winner() != null && !decision.winner().isBlank() ? decision.winner() : null;
+        Map<String, Double> totals = decision.type() == DecisionType.VOTE ? totalsOf(decision) : Map.of();
+        List<String> order = new ArrayList<>();
+        if (winner != null) {
+            order.add(winner);
+        }
+        totals.entrySet().stream()
+                .filter(e -> e.getValue() > 0.0 && !e.getKey().equals(winner))
+                .sorted(Map.Entry.<String, Double>comparingByValue(Comparator.reverseOrder()).thenComparing(Map.Entry.comparingByKey()))
+                .forEach(e -> order.add(e.getKey()));
+        List<Candidate> candidates = new ArrayList<>();
+        for (int i = 0; i < order.size() && i < n; i++) {
+            candidates.add(new Candidate(order.get(i), i + 1, totals.get(order.get(i))));
+        }
+        return candidates;
+    }
+
+    /**
+     * The tally's {@code totals}, read defensively: after a store round-trip it is
+     * whatever map and number types the store returned, so non-numeric and
+     * non-finite values are dropped rather than trusted.
+     */
+    static Map<String, Double> totalsOf(DecisionRecord decision) {
+        if (decision.tally() == null || !(decision.tally().get(TALLY_TOTALS) instanceof Map<?, ?> raw)) {
+            return Map.of();
+        }
+        Map<String, Double> totals = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : raw.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() instanceof Number number && Double.isFinite(number.doubleValue())) {
+                totals.put(entry.getKey().toString(), number.doubleValue());
+            }
+        }
+        return totals;
+    }
+
+    /** The single-task (no {@code topN}) candidate: the winner at rank 1. */
+    static Candidate winnerCandidate(DecisionRecord decision) {
+        String winner = nullToEmpty(decision.winner());
+        Double votes = decision.type() == DecisionType.VOTE ? totalsOf(decision).get(winner) : null;
+        return new Candidate(winner, 1, votes);
+    }
+
+    /** {@link #render(String, DecisionRecord, Candidate)} for the winner. */
+    static String render(String template, DecisionRecord decision) {
+        return render(template, decision, winnerCandidate(decision));
+    }
+
+    /**
      * One-pass substitution of {@code {decision.*}}. {@code Matcher} appends each
      * value quoted, and the output is never scanned again.
      */
-    static String render(String template, DecisionRecord decision) {
+    static String render(String template, DecisionRecord decision, Candidate candidate) {
         if (template == null) {
             return "";
         }
         Map<String, String> values = Map.of("winner", nullToEmpty(decision.winner()), "outcome", nullToEmpty(decision.outcome()), "type",
-                decision.type().name(), "method", nullToEmpty(decision.method()), "phase", nullToEmpty(decision.decidedAtPhase()));
+                decision.type().name(), "method", nullToEmpty(decision.method()), "phase", nullToEmpty(decision.decidedAtPhase()),
+                "candidate", nullToEmpty(candidate.name()), "rank", String.valueOf(candidate.rank()), "votes", formatVotes(candidate.votes()));
         Matcher matcher = PLACEHOLDER.matcher(template);
         StringBuilder out = new StringBuilder();
         while (matcher.find()) {
@@ -165,6 +277,17 @@ public class DecisionHandoffs {
         }
         matcher.appendTail(out);
         return out.toString();
+    }
+
+    /** {@code 3} for a whole total, {@code 2.75} otherwise, empty for none. */
+    static String formatVotes(Double votes) {
+        if (votes == null) {
+            return "";
+        }
+        if (votes == Math.rint(votes) && Math.abs(votes) < 1e15) {
+            return String.valueOf(votes.longValue());
+        }
+        return String.format(Locale.ROOT, "%.2f", votes);
     }
 
     private static String nullToEmpty(String value) {

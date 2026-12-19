@@ -1165,6 +1165,7 @@
       "problemRole": "Indica el rol que puede traspasar.",
       "problemRuleSubject": "Regla de decisión {{n}}: el asunto es obligatorio.",
       "problemRuleTarget": "Regla de decisión {{n}}: elige uno de los equipos de arriba.",
+      "problemRuleTopN": "Regla de decisión {{n}}: el traspaso por ranking necesita VOTE entre los tipos de decisión y un número del 1 al 10.",
       "problemRuleTypes": "Regla de decisión {{n}}: elige al menos un tipo de decisión.",
       "problemSource": "La fuente aceptada {{n}} debe ser agent:<id> o group:<id> (id exacto, sin comodín).",
       "problemSourceTwice": "La fuente aceptada {{n}} está duplicada.",
@@ -1177,7 +1178,8 @@
       "subjectTemplate": "Asunto, p. ej. Investigar cuenta: {decision.winner}",
       "targets": "Equipos a los que este grupo puede traspasar",
       "teamPerDay": "Todo el equipo, por día",
-      "title": "Traspaso entre equipos"
+      "title": "Traspaso entre equipos",
+      "topN": "Traspasar las N opciones más votadas (VOTE, 1-10; vacío = solo el ganador)"
     }
   },
   "feedback": {

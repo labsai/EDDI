@@ -82,6 +82,21 @@ describe("HandoffConfigSection", () => {
     ]);
   });
 
+  it("sets a rule's topN and drops the key again when the field is emptied (absent = winner only)", () => {
+    const spy = vi.fn();
+    renderWithProviders(
+      <Harness
+        initial={{ targets: [{ alias: "desk", groupId: "g" }], onDecision: [{ target: "desk", decisionTypes: ["VOTE"], subjectTemplate: "s" }] }}
+        spy={spy}
+      />,
+    );
+    const field = screen.getByTestId("adv-handoff-rule-0-topn");
+    fireEvent.change(field, { target: { value: "5" } });
+    expect(last(spy)!.onDecision![0]).toEqual({ target: "desk", decisionTypes: ["VOTE"], subjectTemplate: "s", topN: 5 });
+    fireEvent.change(field, { target: { value: "" } });
+    expect(last(spy)!.onDecision![0]).not.toHaveProperty("topN");
+  });
+
   it("explains every shape problem in a sentence, and none for a valid config", () => {
     const bad: GroupHandoffConfig = {
       targets: [
@@ -123,6 +138,16 @@ describe("handoffProblems", () => {
     expect(handoffProblems({ toolParticipants: "ROLE:" }).map((p) => p.code)).toEqual(["role"]);
     const many = Array.from({ length: 21 }, (_, i) => ({ alias: `t${i}`, groupId: "g" }));
     expect(handoffProblems({ targets: many }).map((p) => p.code)).toContain("tooManyTargets");
+  });
+
+  it("bounds topN to 1-10 and requires VOTE for it, mirroring the backend", () => {
+    const rule = (topN: number, types: ("VOTE" | "VERDICT")[] = ["VOTE"]) => ({
+      targets: [{ alias: "desk", groupId: "g" }],
+      onDecision: [{ target: "desk", decisionTypes: types, subjectTemplate: "s", topN }],
+    });
+    for (const ok of [1, 5, 10]) expect(handoffProblems(rule(ok))).toEqual([]);
+    for (const bad of [0, 11, 2.5]) expect(handoffProblems(rule(bad)).map((p) => p.code)).toEqual(["ruleTopN"]);
+    expect(handoffProblems(rule(3, ["VERDICT"])).map((p) => p.code)).toEqual(["ruleTopN"]);
   });
 
   it("does not check that a target group exists (an imported agent may name one this instance lacks)", () => {

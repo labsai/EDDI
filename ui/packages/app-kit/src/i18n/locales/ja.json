@@ -1156,6 +1156,7 @@
       "problemRole": "ハンドオフできるロールを指定してください。",
       "problemRuleSubject": "決定ルール {{n}}: 件名は必須です。",
       "problemRuleTarget": "決定ルール {{n}}: 上に挙げたチームから 1 つ選んでください。",
+      "problemRuleTopN": "決定ルール {{n}}: ランク付きハンドオフには決定タイプに VOTE と 1〜10 の数値が必要です。",
       "problemRuleTypes": "決定ルール {{n}}: 決定タイプを少なくとも 1 つ選んでください。",
       "problemSource": "受け入れる送信元 {{n}} は agent:<id> または group:<id> にしてください（正確な ID、ワイルドカード不可）。",
       "problemSourceTwice": "受け入れる送信元 {{n}} が重複しています。",
@@ -1168,7 +1169,8 @@
       "subjectTemplate": "件名、例: アカウント調査: {decision.winner}",
       "targets": "このグループがハンドオフできるチーム",
       "teamPerDay": "チーム全体の 1 日あたり",
-      "title": "チーム間ハンドオフ"
+      "title": "チーム間ハンドオフ",
+      "topN": "得票上位 N 件の選択肢を引き渡す（VOTE、1〜10、空欄 = 勝者のみ）"
     }
   },
   "feedback": {

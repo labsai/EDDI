@@ -1165,6 +1165,7 @@
       "problemRole": "Indiquez le rôle autorisé à transférer.",
       "problemRuleSubject": "Règle de décision {{n}} : le sujet est obligatoire.",
       "problemRuleTarget": "Règle de décision {{n}} : choisissez l'une des équipes listées ci-dessus.",
+      "problemRuleTopN": "Règle de décision {{n}} : le transfert classé exige VOTE parmi les types de décision et un nombre de 1 à 10.",
       "problemRuleTypes": "Règle de décision {{n}} : choisissez au moins un type de décision.",
       "problemSource": "La source acceptée {{n}} doit être agent:<id> ou group:<id> (identifiant exact, sans joker).",
       "problemSourceTwice": "La source acceptée {{n}} est listée deux fois.",
@@ -1177,7 +1178,8 @@
       "subjectTemplate": "Sujet, p. ex. Étudier le compte : {decision.winner}",
       "targets": "Équipes vers lesquelles ce groupe peut transférer",
       "teamPerDay": "Pour toute l'équipe, par jour",
-      "title": "Transfert entre équipes"
+      "title": "Transfert entre équipes",
+      "topN": "Transférer les N options les plus votées (VOTE, 1-10 ; vide = le gagnant seulement)"
     }
   },
   "feedback": {

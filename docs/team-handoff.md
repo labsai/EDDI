@@ -100,7 +100,7 @@ The task also needs `enableBuiltInTools: true`; if it has a non-empty `builtInTo
 | `maxPerTurn` | 2 | 5 | Accepted handoffs per member turn. |
 | `maxPerDiscussion` | 10 | 50 | Handoffs per discussion made through the `team_handoff` tool, atomic under parallel phases and persisted across pause and resume. Handoffs filed by matching `onDecision` rules do not count against it. |
 | `maxDescriptionChars` | 2000 | 4000 | |
-| `onDecision[]` | | 20 | See below. |
+| `onDecision[]` | | 20 | See below. Each rule: `target`, `decisionTypes`, `requireWinner` (default `true`), `subjectTemplate`, `descriptionTemplate`, `priority`, and the optional `topN` (1 to 10) for a ranked handoff. |
 
 ### Decision rules: no LLM in the loop
 
@@ -108,9 +108,26 @@ A rule files a handoff when the discussion **completes** with a matching structu
 
 - Matches on the decision's `type` (`VERDICT`, `VOTE`, `AGREEMENT`, `AWARD`), never on the method that produced it, so a human tie-break (`tiePolicy`) or any future producer is handled alike.
 - `requireWinner` (default `true`) skips a tie instead of filing "Research account: ".
-- Templates support exactly `{decision.winner}`, `{decision.outcome}`, `{decision.type}`, `{decision.method}`, `{decision.phase}`, substituted in **one pass as data**; each template is at most 1000 characters. A winner string that contains braces or template syntax comes through literally and is never evaluated.
+- Templates support exactly `{decision.winner}`, `{decision.outcome}`, `{decision.type}`, `{decision.method}`, `{decision.phase}`, `{decision.candidate}`, `{decision.rank}` and `{decision.votes}`, substituted in **one pass as data**; each template is at most 1000 characters. A winner or candidate string that contains braces or template syntax comes through literally and is never evaluated. Without `topN`, `{decision.candidate}` is the winner, `{decision.rank}` is `1` and `{decision.votes}` is the winner's weighted total (empty when the decision carries no vote tally).
 - Idempotent while the handoff is retained: the dedupe key is `decision:<discussion>:<round>:<rule index>`, so a completion processed twice files once, and a new round is a new decision. The key lives with the task's origin, so deleting the backlog task (or declining its inbox item and letting the tombstone age out) forgets it, and processing the same decision again can file it again.
-- v1 files one task from `winner`. A "file every approved option" mode would need a tally contract and is not built.
+- Without `topN` a rule files one task, from `winner`.
+
+#### Ranked handoff: `topN`
+
+`topN` (1 to 10, absent by default) makes a rule file one task for each of the top N options of a `VOTE`, for example a research team handing its five best-ranked accounts to the account desk as five tasks:
+
+```json
+{ "target": "account-desk", "decisionTypes": ["VOTE"], "topN": 5,
+  "subjectTemplate": "Research account #{decision.rank}: {decision.candidate}",
+  "descriptionTemplate": "{decision.candidate} received {decision.votes} weighted votes. {decision.outcome}" }
+```
+
+- **The ranking comes from the vote's own tally** (`decision.tally.totals`, option to weighted total); no new voting happens. Rank 1 is always the decision's `winner`, which a moderator or human tie-break may have chosen among tied options. The other options follow by weighted total, highest first.
+- **Ties** below rank 1 are ordered by option text, so the order is the same however a store returned the tally. A tie at the cutoff is not widened: exactly N tasks are filed, and the option that sorts later by text is the one left out.
+- **Short lists.** Only options that received a positive weighted total are candidates. If fewer than N options did, the rule files what exists; it never files an option nobody voted for.
+- **Other decision types.** Only a `VOTE` tally is ranked. A save fails when `topN` is set and `decisionTypes` does not include `VOTE`, or when `topN` is outside 1 to 10. A rule that lists `VOTE` together with another type files only the winner when the other type matches.
+- **Idempotent per candidate.** Each task's dedupe key appends a hash of its candidate to the rule's key, so a reprocessed completion files each candidate once, even if its rank changed.
+- **The receiving team's limits apply to each task.** Each candidate is filed on its own, in rank order, through the same consent, `maxPerDay`, inbox, backlog and admission checks as a single handoff, and in `REVIEW` mode each one waits in the inbox. N tasks use N day-cap slots. The first refusal that would also refuse every later candidate (not accepted, loop, day cap, full inbox or backlog, store unavailable) ends the rule, so the top ranks get the slots that are left. That refusal is recorded and streamed; the candidates after it are not attempted. Handoffs from `onDecision` rules still do not count against the sender's `maxPerDiscussion`.
 
 ## The tool
 

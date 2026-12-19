@@ -117,6 +117,20 @@ public final class HandoffConfigValidator {
             }
             requireTemplateLength(rule.subjectTemplate(), at + ".subjectTemplate");
             requireTemplateLength(rule.descriptionTemplate(), at + ".descriptionTemplate");
+            validateTopN(rule, at);
+        }
+    }
+
+    private static void validateTopN(DecisionRule rule, String at) {
+        if (rule.topN() == null) {
+            return;
+        }
+        if (rule.topN() < 1 || rule.topN() > HandoffPolicies.MAX_TOP_N) {
+            throw new IllegalArgumentException(at + ".topN is " + rule.topN() + "; it must be between 1 and " + HandoffPolicies.MAX_TOP_N
+                    + " (leave it out to file only the winner)");
+        }
+        if (!rule.decisionTypes().contains(DecisionType.VOTE.name())) {
+            throw new IllegalArgumentException(at + ".topN ranks the options of a VOTE, but decisionTypes does not include VOTE");
         }
     }
 

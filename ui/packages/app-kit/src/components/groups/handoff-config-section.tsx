@@ -9,6 +9,7 @@ import {
   HANDOFF_MAX_TARGETS,
   HANDOFF_MAX_TARGET_DESCRIPTION,
   HANDOFF_MAX_TEMPLATE_CHARS,
+  HANDOFF_MAX_TOP_N,
   handoffProblems,
   type AcceptRule,
   type DecisionKind,
@@ -51,6 +52,12 @@ function useProblemText() {
         return t("teamHandoff.config.problemRuleTypes", "Decision rule {{n}}: pick at least one decision type.", { n });
       case "ruleSubject":
         return t("teamHandoff.config.problemRuleSubject", "Decision rule {{n}}: the subject is required.", { n });
+      case "ruleTopN":
+        return t(
+          "teamHandoff.config.problemRuleTopN",
+          "Decision rule {{n}}: ranked handoff needs VOTE among the decision types and a number from 1 to 10.",
+          { n },
+        );
     }
   };
 }
@@ -246,6 +253,31 @@ export function HandoffConfigSection({ value, onChange }: HandoffConfigSectionPr
                         onChange={(e) => setRules(rules.map((x, j) => (j === i ? { ...x, requireWinner: e.target.checked } : x)))}
                       />
                       {t("teamHandoff.config.requireWinner", "Only when there is a winner")}
+                    </label>
+                    <label className="flex items-center gap-1 text-[11px] text-foreground">
+                      <input
+                        type="number"
+                        min={1}
+                        max={HANDOFF_MAX_TOP_N}
+                        value={rule.topN ?? ""}
+                        onChange={(e) =>
+                          setRules(
+                            rules.map((x, j) => {
+                              if (j !== i) return x;
+                              // Empty drops the key: an absent topN files only the winner.
+                              const next: DecisionRule = { ...x };
+                              if (e.target.value === "") delete next.topN;
+                              else next.topN = Number(e.target.value);
+                              return next;
+                            }),
+                          )
+                        }
+                        aria-label={t("teamHandoff.config.topN", "Hand off the top N voted options (VOTE, 1-10; empty = the winner only)")}
+                        title={t("teamHandoff.config.topN", "Hand off the top N voted options (VOTE, 1-10; empty = the winner only)")}
+                        className={`${inputCls} w-16`}
+                        data-testid={`adv-handoff-rule-${i}-topn`}
+                      />
+                      {t("teamHandoff.config.topN", "Hand off the top N voted options (VOTE, 1-10; empty = the winner only)")}
                     </label>
                   </div>
                   <input
