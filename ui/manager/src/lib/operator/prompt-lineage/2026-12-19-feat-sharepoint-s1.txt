@@ -1,0 +1,3 @@
+# Lines of the default operator instructions that revision note 2026-12-19-feat-sharepoint-s1 added. Generated; see history.txt.
+22fbad00
+a9403d6e
