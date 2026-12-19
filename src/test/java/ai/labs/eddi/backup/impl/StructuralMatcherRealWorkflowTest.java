@@ -147,6 +147,31 @@ class StructuralMatcherRealWorkflowTest {
         assertEquals(DiffAction.SKIP, diffOfType(preview, "agent").action());
     }
 
+    /**
+     * {@code callerTokenAuthor} records who saved a version on this instance; a
+     * source document cannot speak for it and the import never writes it. Compared
+     * as content, a source's mark against the target's made the agent and the
+     * workflow UPDATE on every sync.
+     */
+    @Test
+    @DisplayName("an agent and a workflow that differ only in the caller-token author mark SKIP")
+    void callerTokenAuthorMarkIsNotContent() throws Exception {
+        doReturn(llm("answer questions")).when(llmStore).readLlm(TARGET_LLM_ID, 1);
+        AgentConfiguration targetAgent = agentWith("support agent", 4);
+        targetAgent.setCallerTokenAuthor(false);
+        doReturn(targetAgent).when(agentStore).readAgent(TARGET_AGENT_ID, 1);
+        WorkflowConfiguration targetWorkflow = realShapedWorkflow();
+        targetWorkflow.setCallerTokenAuthor(false);
+        doReturn(targetWorkflow).when(workflowStore).readWorkflow(TARGET_WF_ID, 1);
+        AgentConfiguration sourceAgent = agentWith("support agent", 4);
+        sourceAgent.setCallerTokenAuthor(true);
+
+        ImportPreview preview = matcher.buildPreview(sourceWith(sourceAgent, llmJson("answer questions")), TARGET_AGENT_ID, true);
+
+        assertEquals(DiffAction.SKIP, diffOfType(preview, "agent").action());
+        assertEquals(DiffAction.SKIP, diffOfType(preview, "workflow").action());
+    }
+
     @Test
     @DisplayName("an agent that differs in content as well still UPDATEs")
     void realAgentChangeStillUpdates() throws Exception {
