@@ -614,9 +614,10 @@ A resource created before ownership was recorded has a descriptor with no owner
 and no space. Under `legacy-visibility=shared` every user may **read, use, edit
 and deploy** it, so an upgrade hides nothing and stops no one's work. Nobody but
 an administrator **owns** it: deleting it, sharing it or revoking a share,
-changing its visibility (publishing it), moving it to another space, and reading
-its grant list all need `OWN`, so a non-admin is refused them and the Manager
-does not offer them. An absent owner is not a grant of ownership; otherwise any
+changing its visibility (publishing it) and moving it to another space all need
+`OWN`, so a non-admin is refused them and the Manager does not offer them. Its
+grant list is shown only to an administrator or a user granted `OWN`: anyone else reading its
+sharing state gets an answer with an empty grant list. An absent owner is not a grant of ownership; otherwise any
 user could publish a colleague's pre-upgrade agent to anonymous callers, or move
 it into their own space and so take it from everyone else.
 

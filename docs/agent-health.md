@@ -5,7 +5,7 @@ job, is it getting better or worse, and why?* It is built in phases. This page
 describes what ships today — the **turn facts** every view is computed from,
 the **daily rollup**, **change markers**, **conversation outcomes** per session,
 a **status with reasons** judged by each agent's **health profile**,
-**`HEALTH` alerts**, **owner report links**, and the **REST and MCP views** over
+**business outcomes** matched from other systems, **`HEALTH` alerts**, **owner report links**, and the **REST and MCP views** over
 them — and marks what is still coming.
 
 | Phase | What it adds | Status |
@@ -15,7 +15,7 @@ them — and marks what is still coming.
 | H3 — Outcomes | Sessions, engagement, resolved / escalated / abandoned, coverage, drill-down | **Available** |
 | H4 — Status | Health profiles, presets, status with reasons, `HEALTH` alerts | **Available** |
 | H4b — Owner report | Read-only, branded report links for people without Manager access | **Available** — the owner report page is in the Manager; links are created, listed and revoked over REST (the Manager's link screens are not built yet) |
-| H5 — Business join | Outcome events from other systems matched by the agent's own references | Coming |
+| H5 — Business join | Outcome events from other systems matched by the agent's own references, business measures and export | **Available** |
 
 The design and the decisions behind it are in
 [`planning/agent-health-plan.md`](../planning/agent-health-plan.md).
@@ -479,7 +479,8 @@ A session is **engaged** when a person's turn comes after the agent's first
 output in the conversation (the [H0 rule](#what-a-turn-row-holds), with "first
 output" taken over the whole conversation, so a person who comes back the next
 day and asks one question is engaged). Greeting-only and empty sessions are
-counted, never judged.
+counted and still get an outcome row, but they never enter the outcome measures:
+[`resolutionRate`](#measures) and the rates beside it count engaged sessions only.
 
 Only **interactive** origins are judged: `api`, `v1`, `mcp`, `email`, `slack`.
 Sessions of `schedule`, `webhook`, `a2a`, `group-member`, `delegated` and
