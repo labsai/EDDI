@@ -1136,6 +1136,18 @@ integration switched to trigger mode while a retry was pending), `bounced` a sen
 `no_output` a turn that had nothing to say. `eddi_email_suppressions_total` rises with every permanent bounce; the
 list is read and cleared through `GET`/`POST /channelstore/channels/{id}/email-suppressions[/clear]`.
 
+**Microsoft Graph** (the shared Graph client: every call it makes, whichever feature makes it):
+
+```text
+eddi_microsoft_graph_requests_total         # Graph calls by outcome; tags: operation (mail.delta|mail.mime|mail.move|mail.send|mail.folder|mail.folder.create|mail.find|mail.canary), outcome (success|throttled|unauthorized|forbidden|not_found|cursor_invalid|bad_request|server|credential|policy|too_large|timeout|transport)
+eddi_microsoft_graph_throttled_total        # 429/503 answers and calls refused for want of a per-mailbox slot; tag: operation
+```
+
+A call retried after throttling counts once as `success` (or `throttled` when the budget ran out) and once per throttled
+answer in `eddi_microsoft_graph_throttled_total`. A steady `forbidden` on `mail.delta` or `mail.mime` is a mailbox the
+app may no longer read (an Exchange role removed); `cursor_invalid` on `mail.delta` is a delta token Graph gave up,
+which restarts the scan (`eddi_email_poll_cursor_resets_total`).
+
 ### Platform Operator Metrics
 
 ```text
