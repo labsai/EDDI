@@ -143,6 +143,13 @@ class ApiCallExecutorCallerPinTest {
     }
 
     @Test
+    @DisplayName("a ${caller:userId} query value does not change the pin either")
+    void callerIdentityInAQueryValueDoesNotChangeThePin() throws Exception {
+        var call = call("static", "a");
+        assertEquals(resolveAs("user", call).fingerprint(), resolveAs("he-approver", call).fingerprint());
+    }
+
+    @Test
     @DisplayName("everything else in the request is still pinned")
     void otherChangesStillChangeThePin() throws Exception {
         ResolvedRequest atGate = resolveAs("user", call("${caller:userId}", "a"));

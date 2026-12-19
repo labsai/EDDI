@@ -1896,13 +1896,18 @@ class ConversationStepRunner {
 
     /**
      * Whether the store confirms that the conversation was ended or no longer
-     * exists. A state that cannot be read is neither: that turn is answered as
+     * exists. Gone is judged as the queued-say guard judges it: no state and no
+     * revision in one read, which a store that cannot answer both at once never
+     * claims. A state that cannot be read is neither: that turn is answered as
      * before rather than told something the store did not say.
      */
     boolean conversationEndedOrGone(String conversationId) {
         try {
-            ConversationState state = conversationMemoryStore.getConversationState(conversationId);
-            return state == null || state == ConversationState.ENDED;
+            IConversationMemoryStore.StateAndRevision stored = conversationMemoryStore.getStateAndRevision(conversationId);
+            if (stored != null) {
+                return stored.state() == ConversationState.ENDED || (stored.state() == null && stored.revision() == null);
+            }
+            return conversationMemoryStore.getConversationState(conversationId) == ConversationState.ENDED;
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not read the state of conversation %s after its turn was cancelled: %s", sanitize(conversationId),
                     e.getMessage());

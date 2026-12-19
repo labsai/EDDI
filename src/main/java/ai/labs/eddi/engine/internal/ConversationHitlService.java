@@ -169,13 +169,13 @@ class ConversationHitlService {
     private final Object[] pauseStateLocks = new Object[PAUSE_STATE_LOCK_STRIPES];
     private static final int PAUSE_STATE_LOCK_STRIPES = 64;
     /**
-     * Resumes on this node that are claiming a pause or have claimed it and are not
-     * yet registered in {@code inFlightConversations}: counted per conversation,
-     * raised before the AWAITING_HUMAN -> IN_PROGRESS compare-and-set and lowered
-     * once the resume is registered in flight (or gave up). Together with the
-     * in-flight map it covers every moment the stored IN_PROGRESS belongs to a live
-     * resume of this node, so the startup recovery never mistakes one for a crashed
-     * resume and restores its pause from under it
+     * Resumes on this node that have claimed a pause and are not yet registered in
+     * {@code inFlightConversations}: counted per conversation, raised in the
+     * critical section of a successful AWAITING_HUMAN -> IN_PROGRESS
+     * compare-and-set and lowered once the resume is registered in flight (or gave
+     * up). Together with the in-flight map it covers the time the stored
+     * IN_PROGRESS belongs to a live resume of this node, so the startup recovery
+     * does not mistake one for a crashed resume and restore its pause from under it
      * ({@link #hasResumeClaimInProgress}).
      */
     private final ConcurrentHashMap<String, Integer> resumeClaimsInProgress = new ConcurrentHashMap<>();
@@ -798,30 +798,26 @@ class ConversationHitlService {
             }
         }
         boolean claimed;
-        // Marked BEFORE the compare-and-set, so there is no moment at which the stored
-        // IN_PROGRESS is this resume's and the mark is not yet visible: the startup
-        // recovery reads it (ConversationService#mayHaveLiveTurn) and leaves a live
-        // resume alone instead of "restoring a crashed resume" from under it. Lowered
-        // once the resume is registered in flight, which carries the same meaning from
-        // there on, or on every exit before that.
-        markResumeClaim(conversationId);
-        try {
-            synchronized (pauseStateLock(conversationId)) {
-                claimed = conversationMemoryStore.compareAndSetState(conversationId,
-                        ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
-                if (claimed) {
-                    // This resume owns the pause now: a restore still owed to an earlier,
-                    // failed resume must not pull the state from under it. Dropped in the
-                    // same critical section as the claim, so no retry runs in between.
-                    owedPauseRestores.remove(conversationId);
-                }
+        synchronized (pauseStateLock(conversationId)) {
+            claimed = conversationMemoryStore.compareAndSetState(conversationId,
+                    ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            if (claimed) {
+                // This resume owns the pause now: a restore still owed to an earlier,
+                // failed resume must not pull the state from under it. Dropped in the
+                // same critical section as the claim, so no retry runs in between.
+                owedPauseRestores.remove(conversationId);
+                // The stored IN_PROGRESS is this live resume's: the startup recovery reads
+                // the mark (ConversationService#mayHaveLiveTurn) and leaves the pause alone
+                // instead of "restoring a crashed resume" from under it. Raised only once
+                // the claim succeeded — a refused claim must never hide a conversation that
+                // really is stuck. Lowered once the resume is registered in flight, which
+                // says the same from there on, or on every exit before that. (A recovery
+                // pass that reads between the compare-and-set and this line is covered by
+                // the re-arm of a discarded resume, rearmTimeoutOfRestoredPause.)
+                markResumeClaim(conversationId);
             }
-        } catch (ResourceStoreException | RuntimeException e) {
-            unmarkResumeClaim(conversationId);
-            throw e;
         }
         if (!claimed) {
-            unmarkResumeClaim(conversationId);
             ConversationState current = conversationMemoryStore.getConversationState(conversationId);
             // IllegalStateException = wrong-state conflict (REST: 409);
             // ResourceStoreException = infrastructure failure (REST: 500)
@@ -829,7 +825,12 @@ class ConversationHitlService {
                     "Conversation is not in AWAITING_HUMAN state (current: " + current
                             + ") — it may have been resumed, cancelled, or timed out already");
         }
-        conversationService.cacheConversationState(conversationId, ConversationState.IN_PROGRESS);
+        try {
+            conversationService.cacheConversationState(conversationId, ConversationState.IN_PROGRESS);
+        } catch (RuntimeException e) {
+            unmarkResumeClaim(conversationId);
+            throw e;
+        }
 
         // From here on the pause's STATE has been consumed
         // (AWAITING_HUMAN->IN_PROGRESS): EVERY failure path must restore it, or the

@@ -13,8 +13,9 @@ regression. Each was reproduced live on MongoDB and PostgreSQL before the fix.
   a timeout until the next restart — a finite `AUTO_REJECT`/`ABORT`/`AUTO_APPROVE` silently became
   wait-forever. The log showed no crashed resume at all: the pauses were not due before the restart.
   - `HitlCrashRecoveryObserver.recoverRegularInProgress` skips a conversation `IConversationService.mayHaveLiveTurn`
-    reports busy. `ConversationHitlService` marks a resume claim *before* its compare-and-set and lowers the
-    mark once the resume is registered in flight, so `mayHaveLiveTurn` covers the whole window.
+    reports busy. `ConversationHitlService` marks a resume claim in the critical section of its successful
+    compare-and-set and lowers the mark once the resume is registered in flight, so `mayHaveLiveTurn` covers it
+    until then. A refused claim is never marked, so a conversation that really is stuck stays visible.
   - Second line: a resume whose outcome is discarded re-arms the timeout of the pause when the store holds that
     same pause again and no row of it can fire (`rearmTimeoutOfRestoredPause`, built from the stored bookmark).
 - **An approver's approval of a `${caller:…}` httpcall runs (F2).** The pin re-check before execution re-resolved
@@ -28,7 +29,7 @@ regression. Each was reproduced live on MongoDB and PostgreSQL before the fix.
   approved with `amendedArguments` or raised again.
 - **A turn that loses to an end or a delete is answered `410 conversation_ended` (F3).** The cancelled-turn branch
   of `ConversationStepRunner` discarded the turn but delivered its output with the stored state (200,
-  `ENDED`, the discarded answer). When the store confirms `ENDED` or the conversation is gone it now reports
+  `ENDED`, the discarded answer). When the store confirms `ENDED` or the conversation is gone (no state and no revision, judged as the queued-say guard does) it now reports
   `TURN_NOT_STORED` / `conversation_ended` and forgets the turn for idempotency. A plain cancel is unchanged.
 - **Arguments that do not parse are refused (N1).** For an httpcall tool without `argumentSchema`, arguments that
   are not one JSON object were dropped and the call ran with empty parameters after the approver had been shown
@@ -48,6 +49,8 @@ while the agent deploys restore nothing; a discarded resume re-arms only the sam
 armed row), `ApiCallExecutorCallerPinTest`; added cases in `HitlCrashRecoveryObserverTest`,
 `AgentOrchestratorResumeToolLoopTest`, `ConversationServiceTurnNotStoredTest`,
 `HttpCallToolsProviderArgumentSchemaTest`, `ConversationServiceToolTimeoutTest`, `PendingApprovalSummaryTest`.
+
+**Residual.** A recovery pass that reads between the compare-and-set and the mark still restores the live resume; the re-arm covers that. `${caller:userId}` on a call a non-owner approved now carries the approver's id on the wire, as §Who May Decide says; worth a product look if a receiving API attributes actions by that header. The one-time refusal of pauses pinned before the upgrade also applies to a `${caller:token}` in a header whose name is not redacted.
 
 **Not done.** The Platform Operator needs no change: no setting, endpoint or failure code is new. hitl N2 (a
 successful timeout fire logs "no longer holds its claim") is untouched.

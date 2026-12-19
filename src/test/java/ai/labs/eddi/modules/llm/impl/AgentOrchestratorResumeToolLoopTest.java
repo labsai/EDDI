@@ -57,6 +57,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -620,7 +621,9 @@ class AgentOrchestratorResumeToolLoopTest {
         var gated = gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}");
         var callerContext = new CallerIdentityContext(null, null);
         var resolvedAs = new ArrayList<String>();
+        var attempts = new AtomicInteger();
         ToolRequestResolver callerBoundResolver = req -> {
+            attempts.incrementAndGet();
             CallerIdentity caller = callerContext.current();
             if (caller == null) {
                 throw new LifecycleException("${caller:token} needs a caller");
@@ -631,6 +634,7 @@ class AgentOrchestratorResumeToolLoopTest {
         var approver = new CallerIdentity("approver-token", "he-approver", "https://eddi.example:443");
         gated.setRequestFingerprint(callerContext.withIdentity(approver, () -> callerBoundResolver.resolve(r1).fingerprint()).call());
         resolvedAs.clear();
+        attempts.set(0);
         var batch = batchWith(0, List.of(gated), List.of(r1));
         var spied = spy(orchestrator);
         doAnswer(invocation -> {
@@ -650,6 +654,11 @@ class AgentOrchestratorResumeToolLoopTest {
         verify(calculatorTool).calculate("6*7");
         assertFalse(resolvedAs.isEmpty(), "the pin re-check resolved the request");
         assertTrue(resolvedAs.stream().allMatch("he-approver"::equals), "every re-resolve ran as the approver: " + resolvedAs);
+        // The pin re-check and both self-protection checks resolve the request; none of
+        // them may run without the approver (a failed attempt would not be in
+        // resolvedAs).
+        assertEquals(attempts.get(), resolvedAs.size(), "attempts " + attempts.get() + ", as the approver " + resolvedAs.size());
+        assertTrue(attempts.get() >= 3, "the re-check and the two self-protection checks: " + attempts.get());
     }
 
     @Test

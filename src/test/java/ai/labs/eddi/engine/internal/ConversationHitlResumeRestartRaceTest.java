@@ -200,10 +200,10 @@ class ConversationHitlResumeRestartRaceTest {
     }
 
     @Test
-    @DisplayName("a refused claim leaves no mark behind")
+    @DisplayName("a refused claim is never marked: a conversation that really is stuck stays visible to the recovery")
     void refusedClaimLeavesNoMark() throws Exception {
         doAnswer(inv -> {
-            assertTrue(conversationService.mayHaveLiveTurn(CONVERSATION_ID), "marked before the compare-and-set");
+            assertFalse(conversationService.mayHaveLiveTurn(CONVERSATION_ID), "not marked while the claim is undecided");
             return false;
         }).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
 

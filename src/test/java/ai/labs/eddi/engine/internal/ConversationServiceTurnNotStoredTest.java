@@ -369,6 +369,7 @@ class ConversationServiceTurnNotStoredTest {
     void turnCancelledByADeleteIsConversationEnded() throws Exception {
         pipelineWork = memory -> {
             when(conversationMemoryStore.getConversationState(CONVERSATION_ID)).thenReturn(null);
+            when(conversationMemoryStore.getStateAndRevision(CONVERSATION_ID)).thenReturn(new IConversationMemoryStore.StateAndRevision(null, null));
             memory.setCancelled(true);
         };
 
