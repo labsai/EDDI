@@ -596,9 +596,14 @@ public class EmailInboundProcessor {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
             if (recorded != null && recorded != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
-                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))
-                    && recordedMatchesAnswerState(row.conversationId(), userId, answer != null)) {
-                existingConversation = row.conversationId();
+                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
+                RecordedMatch match = recordedMatch(row.conversationId(), userId, answer != null);
+                if (match == RecordedMatch.UNREADABLE) {
+                    return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+                }
+                if (match == RecordedMatch.MATCHES) {
+                    existingConversation = row.conversationId();
+                }
             }
         }
         // A reply in a thread EDDI answered continues that conversation whatever the
@@ -665,9 +670,14 @@ public class EmailInboundProcessor {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
             if (state != null && state != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
-                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))
-                    && recordedMatchesAnswerState(row.conversationId(), userId, answer != null)) {
-                existingConversation = row.conversationId();
+                    && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
+                RecordedMatch match = recordedMatch(row.conversationId(), userId, answer != null);
+                if (match == RecordedMatch.UNREADABLE) {
+                    return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+                }
+                if (match == RecordedMatch.MATCHES) {
+                    existingConversation = row.conversationId();
+                }
             }
         }
 
@@ -2059,18 +2069,28 @@ public class EmailInboundProcessor {
         }
     }
 
+    /** Whether a recorded conversation may be reused by this attempt. */
+    private enum RecordedMatch {
+        MATCHES, MISMATCH, UNREADABLE
+    }
+
     /**
      * A recorded conversation serves a send-out answer only when it runs as exactly
      * this answer's identity, and an ordinary mail never reuses a send-out answer's
      * conversation (qualification as an answer can be lost between attempts). An
-     * unreadable owner passes: the later owner check defers the mail.
+     * unreadable owner is its own outcome: the caller defers the row, never reuses
+     * the conversation or starts a replacement during a store failure.
      */
-    private boolean recordedMatchesAnswerState(String conversationId, String userId, boolean answer) {
+    private RecordedMatch recordedMatch(String conversationId, String userId, boolean answer) {
         Owner recorded = ownerOf(conversationId);
-        if (recorded.unreadable() || recorded.userId() == null) {
-            return true;
+        if (recorded.unreadable()) {
+            return RecordedMatch.UNREADABLE;
         }
-        return answer ? recorded.userId().equals(userId) : !recorded.userId().startsWith(EmailUserIdentity.SENDOUT_PREFIX);
+        if (recorded.userId() == null) {
+            return RecordedMatch.MATCHES;
+        }
+        boolean matches = answer ? recorded.userId().equals(userId) : !recorded.userId().startsWith(EmailUserIdentity.SENDOUT_PREFIX);
+        return matches ? RecordedMatch.MATCHES : RecordedMatch.MISMATCH;
     }
 
     private Owner ownerOf(String conversationId) {

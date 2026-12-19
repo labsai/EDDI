@@ -1810,6 +1810,32 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("an unreadable recorded owner defers the retry: no reuse, no replacement conversation during a store failure")
+        void unreadableRecordedOwnerDefers() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            AtomicInteger says = new AtomicInteger();
+            doAnswer(invocation -> {
+                if (says.incrementAndGet() == 1) {
+                    throw new QuotaExceededException("tenant over its API-call rate");
+                }
+                sayConversations.add(invocation.getArgument(0));
+                return null;
+            }).when(conversations).say(anyString(), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                    any(ConversationResponseHandler.class));
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+            Map<String, String> allowJane = Map.of("senderAllowlist", "*@supplier.com,*@customer.com");
+            assertEquals(Disposition.STOP, processor.process(withSendOut(allowJane, true), answer.polled(1), now));
+            sent(now.minus(Duration.ofDays(1)));
+            when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+            assertEquals(Disposition.DEFERRED, processor.process(withSendOut(allowJane, true), answer.polled(1), now.plus(Duration.ofMinutes(6))));
+
+            assertTrue(sayConversations.isEmpty(), "nothing was submitted");
+            verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
         @DisplayName("an ordinary retry never reuses a conversation recorded for a send-out answer once qualification is lost")
         void ordinaryRetryNeverReusesARecordedAnswerConversation() throws Exception {
             verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");

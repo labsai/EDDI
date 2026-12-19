@@ -88,6 +88,18 @@ describe("adoptStoredVersion — the send-out settings are applied on their own"
     expect(merged.emailControl.sendOut).toEqual({ outboundRecipients: ["a@x.com"] });
     expect(merged.emailControl.replyReview).toEqual({ x: 1 });
   });
+
+  it("keeps an internal-domains edit the user made since the seed, and adopts the stored list when it is untouched", () => {
+    const base = cfg({ internalDomains: ["a.com"], sendOut: { outboundRecipients: [] } });
+    const stored = cfg({ internalDomains: ["a.com", "stored.com"], sendOut: { outboundRecipients: ["x@y.com"] } });
+
+    const edited = adoptStoredVersion(cfg({ internalDomains: ["a.com", "mine.com"], sendOut: { outboundRecipients: [] } }), base, stored);
+    expect(edited.emailControl.internalDomains).toEqual(["a.com", "mine.com"]);
+    expect(edited.emailControl.sendOut).toEqual({ outboundRecipients: ["x@y.com"] });
+
+    const untouched = adoptStoredVersion(cfg({ internalDomains: ["a.com"], sendOut: { outboundRecipients: [] }, replyReview: { x: 1 } }), base, stored);
+    expect(untouched.emailControl.internalDomains).toEqual(["a.com", "stored.com"]);
+  });
 });
 
 describe("adoptStoredVersion", () => {
