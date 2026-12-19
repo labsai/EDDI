@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentSettings;
@@ -163,6 +164,23 @@ class DocumentToolsLargeTest {
         String mixed = tools(TINY_GUARD).readDocumentUnit("book.pdf", "p3-6");
         assertTrue(mixed.contains("Not read: pages 5-6"), mixed);
         assertTrue(mixed.contains("<<<document text>>>"), mixed);
+    }
+
+    @Test
+    @DisplayName("a library PDF over the large-document threshold is still described in the turn when no job can be requested")
+    void libraryPdfIsDescribedInTheTurn() throws Exception {
+        store.setPageCount(BOOK, 12);
+        org.mockito.Mockito.doReturn(new IAttachmentStore.OwnerRef(OwnerScope.USER, "tenant-1", "user-1")).when(store).ownerOf(eq(BOOK), any());
+        var lowThreshold = new EffectiveDocumentsConfig.Large(5, EffectiveDocumentsConfig.defaults().large().thresholdBytes(), false,
+                EffectiveDocumentsConfig.defaults().large().onReady(), EffectiveDocumentsConfig.defaults().large().summary());
+        var tools = new DocumentTools(memory, store, structure, new AttachmentTextExtractor(50_000), SplitConfig.defaults(),
+                TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + "lib"), 10)
+                .withLargeDocuments(new DocumentProcessing(() -> jobs, () -> store, () -> 50), lowThreshold, 0);
+
+        String answer = tools.describeDocument("book.pdf");
+
+        assertTrue(answer.startsWith("Structure of 'book.pdf'"), answer);
+        verify(jobs, never()).request(any());
     }
 
     @Test

@@ -172,7 +172,12 @@ public class DocumentTools {
         }
         ConversationListing.Entry root = lookup.root();
         if (processing != null && isLarge(root)) {
-            return describeLarge(root);
+            String large = describeLarge(root);
+            if (large != null) {
+                return large;
+            }
+            // Background processing is not available for this file (a library PDF) and it
+            // fits the memory guard: describe it here, as before large documents existed.
         }
         DocumentManifest manifest;
         try {
@@ -351,6 +356,8 @@ public class DocumentTools {
      * {@code describeDocument} for a large document: its structure as a background
      * job stored it, with where the job stands; before that, the job is requested
      * and the answer says so in one sentence. The file is never read in the turn.
+     * {@code null} when processing is not available for a file small enough to
+     * load: the caller describes it in the turn.
      */
     private String describeLarge(ConversationListing.Entry root) {
         String conversationId = memory.getConversationId();
@@ -368,6 +375,16 @@ public class DocumentTools {
             Status status = processing.status(root.rootRef());
             recordStatus(root, status);
             return render(root.displayName(), manifest.get()) + "\nProcessing: " + status.sentence();
+        }
+        if (!tooLargeToLoad(root)) {
+            Status status = processing.request(root.rootRef(), conversationId, memory.getUserId());
+            if (status.phase() == DocumentProcessing.Phase.UNAVAILABLE) {
+                return null;
+            }
+            recordStatus(root, status);
+            return "'" + root.displayName() + "' is a large document, read in the background rather than in this turn, and "
+                    + "its structure is not known yet. Processing: " + status.sentence()
+                    + (status.phase().terminal() ? "" : " Try again in a later turn.");
         }
         return notReadYet(root, "its structure is not known yet");
     }

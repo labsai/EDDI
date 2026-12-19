@@ -358,7 +358,7 @@ public class AttachmentForwarder {
         for (Attachment att : attachments) {
             // A document too large to send is a card, decided before any branch below
             // can load it.
-            List<Content> produced = cardOrNull(att, memory, documents, errors, processing, record);
+            List<Content> produced = cardOrNull(att, memory, withheld, documents, errors, processing, record);
             if (produced != null) {
                 carded.add(rootRefOf(att));
             } else {
@@ -398,8 +398,8 @@ public class AttachmentForwarder {
      * and — when the task sets {@code large.processOnUpload} — processing is
      * requested.
      */
-    private List<Content> cardOrNull(Attachment att, IConversationMemory memory, EffectiveDocumentsConfig documents, List<String> errors,
-                                     Map<String, Map<String, Object>> processing, boolean record) {
+    private List<Content> cardOrNull(Attachment att, IConversationMemory memory, Withheld withheld, EffectiveDocumentsConfig documents,
+                                     List<String> errors, Map<String, Map<String, Object>> processing, boolean record) {
         if (att.getContentSource() != Attachment.ContentSource.STORED || att.getStorageRef() == null || att.getMimeType() == null
                 || !att.getMimeType().toLowerCase(Locale.ROOT).startsWith("application/pdf")) {
             return null;
@@ -421,10 +421,10 @@ public class AttachmentForwarder {
         }
         String name = safeName(att.getFileName());
         // A file an input guardrail withheld gets no card either: a card carries its
-        // outline (text from the document) and may start its processing. Asked only
-        // once a card is decided, so a turn without one reads nothing more.
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory);
-        if (withheld.contains(ref) || withheld.contains(rootRefOf(att))) {
+        // outline (text from the document) and may start its processing. The same
+        // store-resolved set the other paths use, so a sibling view or the root of a
+        // withheld file is caught too.
+        if (isWithheld(att, withheld, conversationId)) {
             errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
             return List.of();
         }
@@ -560,26 +560,35 @@ public class AttachmentForwarder {
      */
     static Map<String, Map<String, Object>> newestProcessingRows(IConversationMemory memory) {
         Map<String, Map<String, Object>> newest = new LinkedHashMap<>();
+        // The current step first: a row an earlier forward call of this turn recorded
+        // is newer than any row of an earlier step, so a later call sees it and adds no
+        // second completion note.
+        if (memory.getCurrentStep() != null) {
+            collectNewest(memory.getCurrentStep().getData(ATTACHMENTS_PROCESSING.key()), newest);
+        }
         IConversationMemory.IConversationStepStack previous = memory.getPreviousSteps();
         if (previous == null) {
             return newest;
         }
         for (int i = 0; i < previous.size(); i++) {
-            IData<List<?>> data = previous.get(i).getData(ATTACHMENTS_PROCESSING.key());
-            if (data == null || data.getResult() == null) {
-                continue;
-            }
-            List<?> rows = data.getResult();
-            // Within a step, a later row is newer; across steps, get(0) is the newest.
-            for (int j = rows.size() - 1; j >= 0; j--) {
-                if (rows.get(j) instanceof Map<?, ?> raw && raw.get("storageRef") instanceof String ref && !newest.containsKey(ref)) {
-                    Map<String, Object> row = new HashMap<>();
-                    raw.forEach((k, v) -> row.put(String.valueOf(k), v));
-                    newest.put(ref, row);
-                }
-            }
+            collectNewest(previous.get(i).getData(ATTACHMENTS_PROCESSING.key()), newest);
         }
         return newest;
+    }
+
+    private static void collectNewest(IData<List<?>> data, Map<String, Map<String, Object>> newest) {
+        if (data == null || data.getResult() == null) {
+            return;
+        }
+        List<?> rows = data.getResult();
+        // Within a step, a later row is newer; across steps, get(0) is the newest.
+        for (int j = rows.size() - 1; j >= 0; j--) {
+            if (rows.get(j) instanceof Map<?, ?> raw && raw.get("storageRef") instanceof String ref && !newest.containsKey(ref)) {
+                Map<String, Object> row = new HashMap<>();
+                raw.forEach((k, v) -> row.put(String.valueOf(k), v));
+                newest.put(ref, row);
+            }
+        }
     }
 
     private static Integer number(Object value) {
