@@ -456,6 +456,12 @@ final class DriveChangeFeed {
                     relist = true;
                     continue;
                 }
+                WorkItem buffered = items.get(member.documentId());
+                if (buffered != null && buffered.action() != WorkItem.Action.DELETE) {
+                    // The file's own change on this page already read where it is now, and
+                    // it is in scope: the folder it left says nothing about it any more.
+                    continue;
+                }
                 String rebased = now == null ? null : rebase(member.folderChain(), folderId, now);
                 if (now != null && rebased == null) {
                     continue;
