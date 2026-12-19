@@ -591,6 +591,11 @@ public class VerifyAuditCheckpoints {
                         verdict = copyVerdict;
                     }
                 }
+                if (verdict == null) {
+                    // No copy at all (an empty list): nothing was exported for this leaf.
+                    notExported++;
+                    continue;
+                }
                 switch (verdict) {
                     case "intact" -> intact++;
                     case "redacted" -> redacted++;
