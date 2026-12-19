@@ -2007,11 +2007,7 @@ your tool schemas do not cover it, not as a routine first step:
   Per email AGENT target approvalPolicy none|actions|firstContact|everyTurn
   (docs "email-integration"; warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
-  Reply review (emailControl.replyReview): docs "email-integration".
-  An integration's Manager Mail control tab holds sender lists,
-  roles, approval gate, send-out, gate settings and a policy
-  summary (GET /channelstore/channels/{id}/email-policy). Admins edit there;
-  you change none. Docs "email-integration".
+  Reply review, send-out and the Mail control tab: docs "email-integration".
   smtpHost, smtpPort and fromName are valid in BOTH modes (trigger mode never
   replies; its relay serves the self-test only). Typed settings live in
   emailControl next to platformConfig (email integrations only):

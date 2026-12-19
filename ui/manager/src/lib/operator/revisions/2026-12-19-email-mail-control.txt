@@ -1,1 +1,1 @@
-Knows the Manager's Mail control tab for email integrations (sender lists, roles, approval gate, send-out, gate settings) and can read the effective policy summary (GET /channelstore/channels/{id}/email-policy); it changes none of them.
+Can read the effective policy summary of an email integration (GET /channelstore/channels/{id}/email-policy) and points to the email-integration docs page for the Manager Mail control tab and send-out; it changes none of them.
