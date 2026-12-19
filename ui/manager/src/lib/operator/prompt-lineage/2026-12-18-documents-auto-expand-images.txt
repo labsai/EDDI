@@ -1,0 +1,16 @@
+# Lines of the default operator instructions that revision note 2026-12-18-documents-auto-expand-images added. Generated; see history.txt.
+013c5c54
+0356a235
+109d6eec
+151895fe
+1931c09d
+38ddb691
+4ad5b775
+6a748759
+7ee2f5d2
+91f98b7e
+c21e531f
+ce1d69ff
+d4bee6c4
+df192364
+e876e4b1

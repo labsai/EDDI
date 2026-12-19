@@ -323,6 +323,12 @@ public class RestScheduleStore implements IRestScheduleStore {
             // creates — over httpcalls, MCP or the loopback — fires tainted. Added to
             // what the body says, never taken away by it.
             schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.current()));
+            // ... and it fires under the email gate of the turn that created it, so the
+            // mail cannot book work that later runs ungated. A gate the body names is
+            // dropped (only EDDI writes one), and a tainted schedule whose turn's gate
+            // is unknown gets the fail-closed one. Decided on the resulting metadata: a
+            // body (an imported archive) that says it is tainted is gated too.
+            schedule.setMetadata(EmailApprovalGate.gateCreatedSchedule(schedule.getMetadata(), requestEmailGate()));
 
             // Compute initial nextFire
             computeInitialNextFire(schedule);
@@ -516,6 +522,15 @@ public class RestScheduleStore implements IRestScheduleStore {
             // The email gate a check-back carries is as sticky as the origin it travels
             // with.
             schedule.setMetadata(EmailApprovalGate.keepStoredGate(schedule.getMetadata(), stored != null ? stored.getMetadata() : null));
+            // An edit from a tainted request of a schedule without an armed gate gates
+            // it, as a create from that request would: the edit can rewrite the message.
+            // So does an edit whose body brings a taint the stored row did not have (an
+            // import over an existing id): it is gated exactly as the same body created
+            // anew would be.
+            boolean newlyOrStillTaintedByThisEdit = TurnOrigin.current() != null
+                    || TurnOrigin.fromMetadata(stored != null ? stored.getMetadata() : null) == null;
+            schedule.setMetadata(
+                    EmailApprovalGate.gateEditedSchedule(schedule.getMetadata(), newlyOrStillTaintedByThisEdit, requestEmailGate()));
 
             // Recompute nextFire from the edited timing, and hand it to the store as it
             // is. A row on an unresolved run keeps the due time that names that run
@@ -941,6 +956,16 @@ public class RestScheduleStore implements IRestScheduleStore {
             return;
         }
         scheduleStore.setTurnOrigin(scheduleId, origin);
+    }
+
+    /**
+     * The email gate of the turn behind a tainted request, in its sticky form, or
+     * null when it is not known — the caller then gates fail-closed. Only the
+     * origin taint crosses the HTTP hop into this resource (as the sender-role tool
+     * ceiling does not), so the gate itself is unknown here.
+     */
+    private static Map<String, Object> requestEmailGate() {
+        return null;
     }
 
     /**

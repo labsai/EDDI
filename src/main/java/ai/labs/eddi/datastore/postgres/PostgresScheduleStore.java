@@ -488,8 +488,12 @@ public class PostgresScheduleStore implements IScheduleStore {
                 UPDATE eddi_schedules SET name=?, agent_id=?, tenant_id=?, user_id=?, trigger_type=?, cron_expression=?,
                     heartbeat_interval_seconds=?, conversation_strategy=?, max_cost_per_fire=?,
                     next_fire=CASE WHEN fire_status IN ('CLAIMED', 'FAILED', 'DEAD_LETTERED') THEN next_fire ELSE ? END,
-                    metadata=CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'
-                        THEN COALESCE(?::jsonb, '{}'::jsonb) || '{"turnOrigin":"email"}'::jsonb ELSE ?::jsonb END,
+                    metadata=CASE WHEN metadata->'emailApprovalGate' IS NOT NULL
+                        THEN COALESCE(CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'
+                            THEN COALESCE(?::jsonb, '{}'::jsonb) || '{"turnOrigin":"email"}'::jsonb ELSE ?::jsonb END, '{}'::jsonb)
+                            || jsonb_build_object('emailApprovalGate', metadata->'emailApprovalGate')
+                        ELSE CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'
+                            THEN COALESCE(?::jsonb, '{}'::jsonb) || '{"turnOrigin":"email"}'::jsonb ELSE ?::jsonb END END,
                     updated_at=?,
                     message=?, one_time_at=?, time_zone=?, environment=?, agent_version=?, allow_self_scheduling=?
                 WHERE id=?
@@ -505,20 +509,22 @@ public class PostgresScheduleStore implements IScheduleStore {
             ps.setString(8, schedule.getConversationStrategy());
             setNullableDouble(ps, 9, schedule.getMaxCostPerFire());
             setNullableEpoch(ps, 10, schedule.getNextFire());
-            // Twice: the CASE above keeps a stored origin taint (email plan v3 §5.3)
-            // inside this one UPDATE, so a caller's copy read before a tainted write
-            // landed cannot write the taint away.
+            // Four times: the CASE above keeps a stored origin taint (email plan v3 §5.3)
+            // and a stored email approval gate inside this one UPDATE, so a caller's
+            // copy read before a tainted or gated write landed cannot write either away.
             String metadata = serializeMetadata(schedule.getMetadata());
             ps.setString(11, metadata);
             ps.setString(12, metadata);
-            setNullableEpoch(ps, 13, schedule.getUpdatedAt());
-            ps.setString(14, schedule.getMessage());
-            ps.setString(15, schedule.getOneTimeAt());
-            ps.setString(16, schedule.getTimeZone());
-            ps.setString(17, schedule.getEnvironment());
-            ps.setInt(18, schedule.getAgentVersion());
-            ps.setBoolean(19, schedule.isAllowSelfScheduling());
-            ps.setString(20, scheduleId);
+            ps.setString(13, metadata);
+            ps.setString(14, metadata);
+            setNullableEpoch(ps, 15, schedule.getUpdatedAt());
+            ps.setString(16, schedule.getMessage());
+            ps.setString(17, schedule.getOneTimeAt());
+            ps.setString(18, schedule.getTimeZone());
+            ps.setString(19, schedule.getEnvironment());
+            ps.setInt(20, schedule.getAgentVersion());
+            ps.setBoolean(21, schedule.isAllowSelfScheduling());
+            ps.setString(22, scheduleId);
             int rows = ps.executeUpdate();
             if (rows == 0) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
