@@ -1,0 +1,1 @@
+Knows the sitemap and microsoft365Files (SharePoint, delta-synced) ingestion source types, and that a throttled run may come from the source as well as the embedding provider.
