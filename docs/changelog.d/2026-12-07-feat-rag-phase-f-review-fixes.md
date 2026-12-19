@@ -48,3 +48,4 @@ behavioural test was mutation-checked: with the fix reverted, it fails.
 - *A quota store that cannot be read is reported as `tenantMonthly`.* That is the tenant service's
   fail-closed policy. The run history shows the scope only, not the reason the service gave, so a
   spent budget and an unreadable quota store look the same there.
+- *Review round: three more fixes.* The monthly spend balance is cached only after its read succeeds, so a failed read can no longer let the next document check the ceiling against zero. A citation refresh or a blank-page withdrawal that fails now holds the cursor, as an unrecorded document does. Switching a source between web and sitemap keeps what it ingested (the two share a lifecycle).
