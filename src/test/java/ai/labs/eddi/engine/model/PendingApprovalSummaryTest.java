@@ -34,6 +34,29 @@ class PendingApprovalSummaryTest {
     }
 
     @Nested
+    @DisplayName("approvalTimeout (rt681 N3)")
+    class ReportedTimeout {
+
+        @Test
+        @DisplayName("a finite policy reports its timeout")
+        void finitePolicyReportsTimeout() {
+            var summary = new PendingApprovalSummary("conv-1", "agent-1", "user-1", Instant.now(), "r", "AUTO_REJECT");
+            summary.setApprovalTimeout("PT20S");
+            assertEquals("PT20S", summary.getApprovalTimeout());
+        }
+
+        @Test
+        @DisplayName("WAIT_INDEFINITELY reports none, even with a stored duration (a demoted AUTO_APPROVE)")
+        void waitIndefinitelyReportsNone() {
+            var summary = new PendingApprovalSummary("conv-1", "agent-1", "user-1", Instant.now(), "r", "WAIT_INDEFINITELY");
+            summary.setApprovalTimeout("PT20S");
+            assertNull(summary.getApprovalTimeout());
+            summary.setTimeoutPolicy(null);
+            assertNull(summary.getApprovalTimeout(), "no policy decides nothing on a timer");
+        }
+    }
+
+    @Nested
     @DisplayName("parameterized constructor")
     class ParameterizedConstructor {
 

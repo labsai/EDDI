@@ -1130,6 +1130,14 @@ class ConversationStepRunner {
                                 }
                                 settleCancelledTurn(conversationId);
                                 tearDownSubAgentsIfEnded(conversationId, conversationMemory);
+                                // An end (or a delete) won: its caller is told the turn is not
+                                // stored (410 conversation_ended), never answered with the
+                                // output this turn discarded. A plain cancel keeps its answer.
+                                if (conversationEndedOrGone(conversationId)) {
+                                    conversationService.forgetUnpersistedTurn(conversationId);
+                                    notStored = reportTurnNotStored(loggingContext, conversationMemory, TurnNotStored.Reason.CONVERSATION_ENDED,
+                                            "the conversation was ended while the turn ran");
+                                }
                                 return;
                             }
                             boolean awaitingHuman = conversationMemory.getConversationState() == ConversationState.AWAITING_HUMAN;
@@ -1883,6 +1891,22 @@ class ConversationStepRunner {
             }
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+        }
+    }
+
+    /**
+     * Whether the store confirms that the conversation was ended or no longer
+     * exists. A state that cannot be read is neither: that turn is answered as
+     * before rather than told something the store did not say.
+     */
+    boolean conversationEndedOrGone(String conversationId) {
+        try {
+            ConversationState state = conversationMemoryStore.getConversationState(conversationId);
+            return state == null || state == ConversationState.ENDED;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the state of conversation %s after its turn was cancelled: %s", sanitize(conversationId),
+                    e.getMessage());
+            return false;
         }
     }
 

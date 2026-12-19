@@ -344,6 +344,43 @@ class ConversationServiceTurnNotStoredTest {
 
     @Test
     @Timeout(30)
+    @DisplayName("rt681 F3: a turn an end signalled while it ran is 'conversation_ended' (410), never a 200 with its discarded output")
+    void turnCancelledByAnEndIsConversationEnded() throws Exception {
+        pipelineWork = memory -> {
+            // POST /endConversation while the model answers: the end is stored and the
+            // running turn is signalled.
+            when(conversationMemoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.ENDED);
+            memory.setCancelled(true);
+        };
+
+        SimpleConversationMemorySnapshot answer = runSay();
+
+        assertNotNull(answer.getError(), "the discarded turn is not answered as done");
+        assertEquals("conversation_ended", answer.getError().errorType());
+        assertEquals(410, TurnNotStored.reasonOf(answer.getError()).httpStatus());
+        assertTrue(answer.getConversationOutputs().isEmpty(), "the output the turn discarded is not delivered");
+        verify(conversationMemoryStore, never()).storeConversationMemorySnapshot(any());
+        verify(turnIdempotency).forgetUnpersisted(CONVERSATION_ID);
+    }
+
+    @Test
+    @Timeout(30)
+    @DisplayName("rt681 F3: a turn whose conversation was deleted while it ran is 'conversation_ended' too")
+    void turnCancelledByADeleteIsConversationEnded() throws Exception {
+        pipelineWork = memory -> {
+            when(conversationMemoryStore.getConversationState(CONVERSATION_ID)).thenReturn(null);
+            memory.setCancelled(true);
+        };
+
+        SimpleConversationMemorySnapshot answer = runSay();
+
+        assertNotNull(answer.getError());
+        assertEquals("conversation_ended", answer.getError().errorType());
+        assertTrue(answer.getConversationOutputs().isEmpty());
+    }
+
+    @Test
+    @Timeout(30)
     @SuppressWarnings("unchecked")
     @DisplayName("a write refused because an end won is answered first; the sub-agents the turn created are torn down after that")
     void refusalIsDeliveredBeforeTheSubAgentTeardown() throws Exception {

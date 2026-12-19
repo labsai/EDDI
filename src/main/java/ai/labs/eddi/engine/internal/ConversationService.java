@@ -4724,6 +4724,12 @@ public class ConversationService implements IConversationService, UserErasurePar
         if (admittedTurnsByConversation.containsKey(conversationId) || inFlightConversations.containsKey(conversationId)) {
             return true;
         }
+        // A resume claiming its pause: from just before its AWAITING_HUMAN ->
+        // IN_PROGRESS
+        // compare-and-set until it is registered in flight above.
+        if (conversationHitlService != null && conversationHitlService.hasResumeClaimInProgress(conversationId)) {
+            return true;
+        }
         if (leaseManager == null || !leaseManager.isClustered()) {
             return false;
         }

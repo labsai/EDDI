@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -604,6 +605,51 @@ class AgentOrchestratorResumeToolLoopTest {
         spied.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true);
 
         verify(journalStore).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("rt681 F2: a non-owner approver's approved call is re-resolved as the approver — a ${caller:...} call still runs")
+    void pinnedCallIsReResolvedAsTheApprover() throws Exception {
+        // The resumed turn of a non-owner's decision runs with no caller; only the
+        // approved calls run as the approver. The re-resolve before execution ran
+        // outside that binding, so a request carrying ${caller:token} could not be
+        // built ("no caller") and every cross-user approval of it was refused as
+        // changed. The resolver below fails exactly like ApiCallExecutor does then.
+        var task = twoToolTask();
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var gated = gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}");
+        var callerContext = new CallerIdentityContext(null, null);
+        var resolvedAs = new ArrayList<String>();
+        ToolRequestResolver callerBoundResolver = req -> {
+            CallerIdentity caller = callerContext.current();
+            if (caller == null) {
+                throw new LifecycleException("${caller:token} needs a caller");
+            }
+            resolvedAs.add(caller.userId());
+            return ResolvedRequest.of("GET", "https://eddi.example/me/memories", Map.of(), Map.of("Authorization", "<REDACTED>"), null, true);
+        };
+        var approver = new CallerIdentity("approver-token", "he-approver", "https://eddi.example:443");
+        gated.setRequestFingerprint(callerContext.withIdentity(approver, () -> callerBoundResolver.resolve(r1).fingerprint()).call());
+        resolvedAs.clear();
+        var batch = batchWith(0, List.of(gated), List.of(r1));
+        var spied = spy(orchestrator);
+        doAnswer(invocation -> {
+            var real = (AgentOrchestrator.ToolSetup) invocation.callRealMethod();
+            return new AgentOrchestrator.ToolSetup(real.toolSpecs(), real.toolExecutors(), real.toolSources(),
+                    real.builtInSpecs(), real.toolCanonicalNames(), real.toolEndpoints(), Map.of("calculate", callerBoundResolver));
+        }).when(spied).buildToolSetup(any(), any());
+        when(journalStore.tryClaim(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
+        when(calculatorTool.calculate("6*7")).thenReturn("42");
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("42"));
+
+        // What ConversationHitlService binds when the approver is not the owner.
+        callerContext.withIdentity(null, callerContext.withApprover(approver,
+                () -> spied.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true))).call();
+
+        verify(calculatorTool).calculate("6*7");
+        assertFalse(resolvedAs.isEmpty(), "the pin re-check resolved the request");
+        assertTrue(resolvedAs.stream().allMatch("he-approver"::equals), "every re-resolve ran as the approver: " + resolvedAs);
     }
 
     @Test

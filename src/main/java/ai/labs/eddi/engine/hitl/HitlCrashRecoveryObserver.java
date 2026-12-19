@@ -408,6 +408,15 @@ public class HitlCrashRecoveryObserver {
                 if (!eligible.test(conversationId)) {
                     continue;
                 }
+                // IN_PROGRESS is not proof of a crash: a turn of this process may hold it.
+                // At startup the schedule poller fires overdue timeouts concurrently with
+                // this pass, and a timeout's resume claims the pause and then waits for its
+                // agent to deploy — restoring its pause here made its outcome lose the
+                // compare-and-store, and the pause lost its timeout row with it.
+                if (conversationService.mayHaveLiveTurn(conversationId)) {
+                    LOGGER.infof("IN_PROGRESS conversation %s left alone: a turn of it is running", conversationId);
+                    continue;
+                }
                 try {
                     var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
                     if (snapshot == null)

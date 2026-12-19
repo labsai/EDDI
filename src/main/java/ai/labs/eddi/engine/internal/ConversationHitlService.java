@@ -168,6 +168,17 @@ class ConversationHitlService {
      */
     private final Object[] pauseStateLocks = new Object[PAUSE_STATE_LOCK_STRIPES];
     private static final int PAUSE_STATE_LOCK_STRIPES = 64;
+    /**
+     * Resumes on this node that are claiming a pause or have claimed it and are not
+     * yet registered in {@code inFlightConversations}: counted per conversation,
+     * raised before the AWAITING_HUMAN -> IN_PROGRESS compare-and-set and lowered
+     * once the resume is registered in flight (or gave up). Together with the
+     * in-flight map it covers every moment the stored IN_PROGRESS belongs to a live
+     * resume of this node, so the startup recovery never mistakes one for a crashed
+     * resume and restores its pause from under it
+     * ({@link #hasResumeClaimInProgress}).
+     */
+    private final ConcurrentHashMap<String, Integer> resumeClaimsInProgress = new ConcurrentHashMap<>();
 
     ConversationHitlService(ConversationService conversationService,
             IConversationMemoryStore conversationMemoryStore, IConversationCoordinator conversationCoordinator,
@@ -199,6 +210,22 @@ class ConversationHitlService {
 
     private Object pauseStateLock(String conversationId) {
         return pauseStateLocks[Math.floorMod(conversationId.hashCode(), pauseStateLocks.length)];
+    }
+
+    /**
+     * Whether a resume of this conversation is claiming its pause on this node and
+     * is not yet registered in flight — see {@link #resumeClaimsInProgress}.
+     */
+    boolean hasResumeClaimInProgress(String conversationId) {
+        return conversationId != null && resumeClaimsInProgress.containsKey(conversationId);
+    }
+
+    private void markResumeClaim(String conversationId) {
+        resumeClaimsInProgress.merge(conversationId, 1, Integer::sum);
+    }
+
+    private void unmarkResumeClaim(String conversationId) {
+        resumeClaimsInProgress.computeIfPresent(conversationId, (id, count) -> count > 1 ? count - 1 : null);
     }
 
     // --- HITL lifecycle ---
@@ -771,17 +798,30 @@ class ConversationHitlService {
             }
         }
         boolean claimed;
-        synchronized (pauseStateLock(conversationId)) {
-            claimed = conversationMemoryStore.compareAndSetState(conversationId,
-                    ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
-            if (claimed) {
-                // This resume owns the pause now: a restore still owed to an earlier,
-                // failed resume must not pull the state from under it. Dropped in the
-                // same critical section as the claim, so no retry runs in between.
-                owedPauseRestores.remove(conversationId);
+        // Marked BEFORE the compare-and-set, so there is no moment at which the stored
+        // IN_PROGRESS is this resume's and the mark is not yet visible: the startup
+        // recovery reads it (ConversationService#mayHaveLiveTurn) and leaves a live
+        // resume alone instead of "restoring a crashed resume" from under it. Lowered
+        // once the resume is registered in flight, which carries the same meaning from
+        // there on, or on every exit before that.
+        markResumeClaim(conversationId);
+        try {
+            synchronized (pauseStateLock(conversationId)) {
+                claimed = conversationMemoryStore.compareAndSetState(conversationId,
+                        ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+                if (claimed) {
+                    // This resume owns the pause now: a restore still owed to an earlier,
+                    // failed resume must not pull the state from under it. Dropped in the
+                    // same critical section as the claim, so no retry runs in between.
+                    owedPauseRestores.remove(conversationId);
+                }
             }
+        } catch (ResourceStoreException | RuntimeException e) {
+            unmarkResumeClaim(conversationId);
+            throw e;
         }
         if (!claimed) {
+            unmarkResumeClaim(conversationId);
             ConversationState current = conversationMemoryStore.getConversationState(conversationId);
             // IllegalStateException = wrong-state conflict (REST: 409);
             // ResourceStoreException = infrastructure failure (REST: 500)
@@ -949,19 +989,26 @@ class ConversationHitlService {
         } catch (ResourceNotFoundException | IConversationService.PauseMismatchException | ProcessingRestrictedException
                 | PauseIdRequiredException | ToolDecisionRefusedException | HitlPlanBinding.PlanHashRequired
                 | MandatoryApprovalRefusedException | ForbiddenException e) {
+            unmarkResumeClaim(conversationId);
             throw e; // genuinely deleted, or already restored above
         } catch (Exception e) {
             // transient store failure loading the snapshot — restore the pause. No
             // re-arm needed: the timeout schedule is deleted only after this load
             // succeeds, so it is still armed here and the finite policy still fires.
-            restorePauseAfterFailedResume(conversationId, null, false);
+            try {
+                restorePauseAfterFailedResume(conversationId, null, false);
+            } finally {
+                unmarkResumeClaim(conversationId);
+            }
             throw new ResourceStoreException("Failed to load conversation for resume: " + e.getLocalizedMessage(), e);
         }
 
         // #3: register the live memory IMMEDIATELY after the CAS so a concurrent
         // cancel can signal this resume before its callable starts. Removed in
-        // guardedResume's finally, or in the failure paths below.
+        // guardedResume's finally, or in the failure paths below. From here on the
+        // in-flight entry tells the startup recovery that this resume is alive.
         inFlightConversations.put(conversationId, memory);
+        unmarkResumeClaim(conversationId);
 
         try {
             IAgent agent = conversationService.getAgent(environment, agentId, agentVersion);
@@ -1326,6 +1373,10 @@ class ConversationHitlService {
                             LOGGER.infof("Resume of conversation %s not persisted: a concurrent writer moved it off "
                                     + "IN_PROGRESS or rewrote the document — discarding the resumed outcome so the "
                                     + "committed write wins", conversationId);
+                            // The resume deleted the pause's timeout row when it committed to
+                            // running (above). If the writer that won put the same pause back
+                            // (a restore), that pause would otherwise wait with no timeout.
+                            rearmTimeoutOfRestoredPause(conversationId, settledPauseId);
                             return;
                         }
                         conversationService.cacheConversationState(conversationId, memory.getConversationState());
@@ -2009,6 +2060,7 @@ class ConversationHitlService {
                 // WAIT_FOR_HUMAN (default): demote the new pause so no finite timeout can
                 // auto-decide it again — a human MUST break the loop.
                 memory.setHitlTimeoutPolicy(HitlTimeoutPolicy.WAIT_INDEFINITELY);
+                memory.setHitlApprovalTimeout(null);
                 recordGuard("no_progress");
                 auditGuard(conversationId, agentId, agentVersion, memory.getUserId(), environment,
                         "no_progress", newBatch.getFingerprint(), "system:no-progress");
@@ -2822,7 +2874,12 @@ class ConversationHitlService {
             effectivePolicy = HitlTimeoutPolicy.WAIT_INDEFINITELY;
         }
         memory.setHitlTimeoutPolicy(effectivePolicy);
-        memory.setHitlApprovalTimeout(effectiveTimeout);
+        // No duration under WAIT_INDEFINITELY: nothing decides the pause on a timer,
+        // and
+        // approval-status / list_pending_approvals would show pausedAt +
+        // approvalTimeout
+        // as a deadline that never fires (an inherited AUTO_APPROVE demoted here).
+        memory.setHitlApprovalTimeout(effectivePolicy == HitlTimeoutPolicy.WAIT_INDEFINITELY ? null : effectiveTimeout);
     }
 
     /** Whether the batch holds a call a mandatory-approval rule gated. */
@@ -3087,16 +3144,52 @@ class ConversationHitlService {
      * to now + timeout.
      */
     void scheduleHitlTimeout(String conversationId, IConversationMemory memory) {
+        scheduleHitlTimeout(conversationId, memory.getAgentId(), memory.getHitlTimeoutPolicy(), memory.getHitlApprovalTimeout(),
+                memory.getHitlPausedAt());
+    }
+
+    /**
+     * A resume whose outcome was discarded because another writer moved the
+     * conversation off IN_PROGRESS deleted the pause's timeout row before it ran.
+     * When the store now holds that same pause again (another writer restored it —
+     * the startup recovery, or a failed resume's restore), it gets a timeout again,
+     * built from the STORED bookmark, unless a row that can still fire exists. A
+     * conversation that ended, was interrupted or paused on another request is left
+     * alone: the first has no pause, the last armed its own timeout.
+     */
+    void rearmTimeoutOfRestoredPause(String conversationId, String settledPauseId) {
         try {
-            String timeoutStr = memory.getHitlApprovalTimeout();
-            HitlTimeoutPolicy policy = memory.getHitlTimeoutPolicy();
+            var stored = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
+            if (stored == null || stored.getConversationState() != ConversationState.AWAITING_HUMAN || settledPauseId == null
+                    || !settledPauseId.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()))) {
+                return;
+            }
+            HitlTimeoutPolicy policy = stored.getHitlTimeoutPolicy();
+            if (policy == null || policy == HitlTimeoutPolicy.WAIT_INDEFINITELY) {
+                return;
+            }
+            if (scheduleStore.countPendingSchedulesByName(HitlSchedules.regularTimeoutScheduleName(conversationId)) > 0) {
+                return;
+            }
+            LOGGER.warnf("The discarded resume of conversation %s had disarmed the timeout of the pause that was restored "
+                    + "meanwhile — re-arming it (policy: %s)", sanitize(conversationId), policy.name());
+            scheduleHitlTimeout(conversationId, stored.getAgentId(), policy, stored.getHitlApprovalTimeout(), stored.getHitlPausedAt());
+        } catch (Exception e) {
+            LOGGER.errorf("Could not re-arm the timeout of the restored pause of conversation %s — the pause waits without its "
+                    + "timeout until crash recovery re-arms it: %s", sanitize(conversationId), sanitize(e.getMessage()));
+            meterRegistry.counter(METRIC_TIMEOUT_ARM_FAILURES, "surface", HitlSchedules.SURFACE_REGULAR).increment();
+        }
+    }
+
+    private void scheduleHitlTimeout(String conversationId, String agentId, HitlTimeoutPolicy policy, String timeoutStr,
+                                     Instant pausedAt) {
+        try {
             if (timeoutStr == null || timeoutStr.isBlank() || policy == null
                     || policy == HitlTimeoutPolicy.WAIT_INDEFINITELY) {
                 return;
             }
 
             Duration timeout = Duration.parse(timeoutStr);
-            Instant pausedAt = memory.getHitlPausedAt();
             Instant now = Instant.now();
             Instant fireAt = pausedAt != null ? pausedAt.plus(timeout) : now.plus(timeout);
             // Clamp ONLY a past-due deadline (a restore-after-failed-resume or crash
@@ -3111,7 +3204,7 @@ class ConversationHitlService {
 
             var schedule = new ScheduleConfiguration();
             schedule.setName(HitlSchedules.regularTimeoutScheduleName(conversationId));
-            schedule.setAgentId(memory.getAgentId());
+            schedule.setAgentId(agentId);
             schedule.setOneTimeAt(fireAt.toString());
             schedule.setEnabled(true);
             schedule.setNextFire(fireAt);
