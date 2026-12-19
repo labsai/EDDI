@@ -16,4 +16,12 @@
   removed team documents are visible to their contributor and administrators only.
 - **Merged main:** `DocumentJobSweeper` keeps main's runner and `Pass` structure; the team's lowered
   concurrency is applied inside it.
-- **A move or a promote into a library refuses to write once its locks have lapsed.** GridFS moveOwner/promote read the team's limits before taking the locks, and check they still hold both locks before the lineage rekey and again before the root update (equireHolding), so a mover that stalled past its lease cannot commit on stale usage. A unit test covers the lost lease.
+- **A move or a promote into a library refuses to write once its locks have lapsed.** GridFS moveOwner/promote read the team's limits before taking the locks, and check they still hold both locks before the lineage rekey and again before the root update (
+- **A move or a promote into a library re-checks its locks before it writes.** GridFS `moveOwner` and
+  `promote` read the team's limits before taking the locks and check that they still hold both locks
+  before the lineage rekey and again before the root update (`requireHolding`). A mover that had
+  already lost its lease before one of those checks is refused and writes nothing further. The check is
+  not tied to the write: Mongo cannot make a file update conditional on a lock document without a
+  transaction, so a lease that lapses in the instant between the last check and the root update can
+  still let that move commit and exceed the team's document or byte limit by one document. A unit test
+  covers a lease already lost at the check.
