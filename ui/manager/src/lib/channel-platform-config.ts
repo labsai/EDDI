@@ -1,3 +1,4 @@
+import { withoutEmailApproval, type ChannelTarget } from "./api/channels";
 import { EMAIL_CONVERSATION_KEYS, initialEmailPlatformConfig } from "./email-channel";
 
 /**
@@ -108,10 +109,22 @@ function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedT
     Array.isArray(rows)
       ? (rows as Row[]).find((row) => row.name === target.name && row.type === target.type && row.targetId === target.targetId)
       : undefined;
-  return (draftTargets as Row[]).map((target) => {
-    const match = find(storedTargets, target);
+  // A target renamed in Settings (while an approval Apply was in flight) has no
+  // counterpart by name. When the list kept its shape (same length), the target at
+  // the same position with the same type and agent is the same target, renamed: its
+  // baseline row, and through it the stored row, carry the approval fields over.
+  const sameShape = Array.isArray(baseTargets) && (baseTargets as Row[]).length === (draftTargets as Row[]).length;
+  return (draftTargets as Row[]).map((target, index) => {
+    let base = find(baseTargets, target);
+    let match = find(storedTargets, target);
+    if (!base && !match && sameShape) {
+      const renamedFrom = (baseTargets as Row[])[index];
+      if (renamedFrom && renamedFrom.type === target.type && renamedFrom.targetId === target.targetId) {
+        base = renamedFrom;
+        match = find(storedTargets, renamedFrom);
+      }
+    }
     if (!match) return target;
-    const base = find(baseTargets, target);
     const merged: Row = { ...target };
     for (const field of APPROVAL_FIELDS) {
       const userEdited = !!base && !same(target[field], base[field]);
@@ -154,6 +167,10 @@ export function adoptStoredVersion<
           key === "targets" && emailDraft
             ? withStoredApproval(draft[k], (base as Record<string, unknown>).targets, (stored as Record<string, unknown>).targets)
             : draft[k];
+      } else if (key === "targets" && !emailDraft && Array.isArray(next.targets)) {
+        // The routing is the stored one, but the draft is no longer an email channel: the
+        // store refuses approval fields on another type, so none comes with it.
+        next.targets = (next.targets as ChannelTarget[]).map(withoutEmailApproval);
       }
       continue;
     }

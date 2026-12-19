@@ -119,6 +119,26 @@ describe("adoptStoredVersion — the approval gate is applied on its own", () =>
     expect(merged.targets[0]).not.toHaveProperty("approvalPolicy");
   });
 
+  it("keeps the stored approval policy on a target renamed while the Apply was in flight", () => {
+    const base = config([target({ name: "support", approvalPolicy: "none" })]);
+    const draft = config([target({ name: "helpdesk", approvalPolicy: "none" })]);
+    const stored = config([target({ name: "support", approvalPolicy: "everyTurn" })]);
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]).toMatchObject({ name: "helpdesk", approvalPolicy: "everyTurn" });
+  });
+
+  it("takes no approval fields from the store onto a non-email draft whose routing was not edited", () => {
+    const base = { ...config([target({ approvalPolicy: "none" })]), channelType: "email" };
+    const draft = { ...config([target({ approvalPolicy: "none" })]), channelType: "slack" };
+    const stored = { ...config([target({ approvalPolicy: "everyTurn", rejectedReply: "no" })]), channelType: "email" };
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]).not.toHaveProperty("approvalPolicy");
+    expect(merged.targets[0]).not.toHaveProperty("rejectedReply");
+  });
   it("keeps the policy a new target was created with", () => {
     const base = config([target()]);
     const draft = config([target(), target({ name: "fresh", targetId: "a2", approvalPolicy: "actions" })]);
