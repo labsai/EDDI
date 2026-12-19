@@ -416,6 +416,18 @@ class DelegateToGroupToolTest {
     }
 
     @Test
+    @DisplayName("one refused file hands on none: the survivors must not shift into the earlier slot")
+    void partlyRefusedHandsOnNothing() {
+        var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE);
+        var binding = new AttachmentShareBinding(memoryWithReport(), new AttachmentShareService(store, null, null), store, policy(5, 3, 0));
+
+        String result = tool((id, user) -> true, 0, binding).delegate(GROUP, "x", List.of("missing.pdf", "report.pdf"));
+
+        assertTrue(launcher.attachments.isEmpty(), launcher.attachments.toString());
+        assertTrue(result.contains("No file was handed on"), result);
+    }
+
+    @Test
     @DisplayName("a ref, or a name not in this conversation's listing, is not found and nothing is handed on")
     void refOrForeignNameNotHandedOn() {
         var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE).put(

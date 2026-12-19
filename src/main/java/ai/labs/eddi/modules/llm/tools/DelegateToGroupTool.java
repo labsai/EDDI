@@ -264,6 +264,15 @@ public class DelegateToGroupTool {
                 filesNote.append(" At most ").append(shareBinding.maxFilesPerShare()).append(" files can be handed on per call.");
             }
             filesNote.append('\n');
+            // A refused file that is not just the tail past the per-call cap would leave
+            // the
+            // survivors in an earlier slot than the one the model named: a task that
+            // selects
+            // its input by position could then run on the wrong file. Hand on nothing.
+            if (!vetted.shared().isEmpty() && vetted.refused().stream().anyMatch(r -> !Refusal.FILES_PER_SHARE.text().equals(r.reason()))) {
+                filesNote.append("⚠️ No file was handed on, so the order of the files cannot shift; name only files that can be handed on.\n");
+                return List.of();
+            }
         }
         return vetted.shared();
     }
