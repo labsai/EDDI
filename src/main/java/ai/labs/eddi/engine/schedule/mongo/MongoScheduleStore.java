@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
@@ -374,7 +375,16 @@ public class MongoScheduleStore implements IScheduleStore {
         fields.append("conversationStrategy", literal(schedule.getConversationStrategy()));
         fields.append("maxCostPerFire", literal(schedule.getMaxCostPerFire()));
         fields.append("allowSelfScheduling", literal(schedule.isAllowSelfScheduling()));
-        fields.append(METADATA, literal(schedule.getMetadata()));
+        // A stored email approval gate is sticky like the taint it travels with: the
+        // decision is the write's own, so a caller's copy read before the gate was
+        // armed cannot write it away.
+        String storedGate = "$" + METADATA + "." + EmailApprovalGate.SCHEDULE_METADATA_KEY;
+        Document edited = literal(schedule.getMetadata());
+        fields.append(METADATA, new Document("$cond", List.of(
+                new Document("$ne", Arrays.asList(new Document("$ifNull", Arrays.asList(storedGate, null)), null)),
+                new Document("$mergeObjects", Arrays.asList(new Document("$ifNull", Arrays.asList(edited, new Document())),
+                        new Document(EmailApprovalGate.SCHEDULE_METADATA_KEY, storedGate))),
+                edited)));
         fields.append(UPDATED_AT, literal(epochMillis(now)));
         fields.append(NEXT_FIRE, new Document("$cond", List.of(
                 new Document("$in", List.of(new Document("$ifNull", Arrays.asList("$" + FIRE_STATUS, null)), UNRESOLVED_RUN_STATUSES)),

@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents.job;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
@@ -16,6 +17,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -23,6 +25,7 @@ import org.jboss.logging.Logger;
 import java.time.Clock;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -139,16 +142,25 @@ public class DocumentJobService {
     private final DocumentJobMetrics metrics;
     private final DocumentJobSweeperSchedule schedule;
     private final Clock clock;
+    /** Null: no nudge, the next sweep starts a queued job. */
+    private final Event<DocumentJobRequested> requested;
 
     @Inject
     public DocumentJobService(IDocumentJobStore store, Instance<IAttachmentStore> attachmentStore, GdprComplianceService gdpr,
-            DocumentSettings settings, DocumentJobMetrics metrics, DocumentJobSweeperSchedule schedule) {
-        this(store, attachmentStore, gdpr, settings::jobLimits, metrics, schedule, Clock.systemUTC());
+            DocumentSettings settings, DocumentJobMetrics metrics, DocumentJobSweeperSchedule schedule, Event<DocumentJobRequested> requested) {
+        this(store, attachmentStore, gdpr, settings::jobLimits, metrics, schedule, Clock.systemUTC(), requested);
     }
 
-    /** Explicit limits and clock (tests). */
+    /** Explicit limits and clock, without the nudge (tests). */
     public DocumentJobService(IDocumentJobStore store, Instance<IAttachmentStore> attachmentStore, GdprComplianceService gdpr,
             Supplier<DocumentJobLimits> limits, DocumentJobMetrics metrics, DocumentJobSweeperSchedule schedule, Clock clock) {
+        this(store, attachmentStore, gdpr, limits, metrics, schedule, clock, null);
+    }
+
+    /** Explicit limits, clock and nudge (tests). */
+    public DocumentJobService(IDocumentJobStore store, Instance<IAttachmentStore> attachmentStore, GdprComplianceService gdpr,
+            Supplier<DocumentJobLimits> limits, DocumentJobMetrics metrics, DocumentJobSweeperSchedule schedule, Clock clock,
+            Event<DocumentJobRequested> requested) {
         this.store = store;
         this.attachmentStore = attachmentStore;
         this.gdpr = gdpr;
@@ -156,6 +168,7 @@ public class DocumentJobService {
         this.metrics = metrics;
         this.schedule = schedule;
         this.clock = clock;
+        this.requested = requested;
     }
 
     /** The limits in force now. */
@@ -203,15 +216,30 @@ public class DocumentJobService {
                 Optional<DocumentJob> reopened = store.reopen(existing.get().id(), actingAs, request.requestedBy(), clock.instant());
                 // Lost a race with another request that re-opened it first: that one is the
                 // job.
-                return new RequestResult(reopened.or(() -> store.read(existing.get().id())).orElse(existing.get()), null, null);
+                return nudged(new RequestResult(reopened.or(() -> store.read(existing.get().id())).orElse(existing.get()), null, null));
             }
             DocumentJob job = DocumentJob.queued(request.ownerScope(), request.ownerKey(), request.rootRef(), request.stages(),
                     request.configHash(), actingAs, request.requestedBy(), clock.instant());
-            return new RequestResult(store.create(job), null, null);
+            return nudged(new RequestResult(store.create(job), null, null));
         } catch (DocumentJobStoreException e) {
             LOGGER.warnf("A document job request failed: %s", sanitize(e.getMessage()));
             return refuse(Refusal.UNAVAILABLE, "Document processing was not started: the job store is unavailable.");
         }
+    }
+
+    /**
+     * Tells this node's runner about a queued job, which it may start through the
+     * sweeper's claim path. Never fails the request.
+     */
+    private RequestResult nudged(RequestResult result) {
+        if (requested != null && result.job() != null && result.job().state() == State.QUEUED && result.job().id() != null) {
+            try {
+                requested.fire(new DocumentJobRequested(result.job().id()));
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Could not nudge the document job runner; the next sweep starts the job: %s", sanitize(e.getMessage()));
+            }
+        }
+        return result;
     }
 
     private static boolean reopenable(DocumentJob job) {
@@ -306,8 +334,8 @@ public class DocumentJobService {
      */
     boolean cancelFor(DocumentJob job, Allowance allowance) {
         return switch (allowance) {
-            case ROOT_GONE -> store.cancel(job.id(), DocumentJob.REASON_ROOT_DELETED);
-            case RESTRICTED -> store.cancel(job.id(), DocumentJob.REASON_PROCESSING_RESTRICTED);
+            case ROOT_GONE -> store.cancelQueued(job.id(), job.updatedAt(), DocumentJob.REASON_ROOT_DELETED);
+            case RESTRICTED -> store.cancelQueued(job.id(), job.updatedAt(), DocumentJob.REASON_PROCESSING_RESTRICTED);
             default -> false;
         };
     }
@@ -319,7 +347,7 @@ public class DocumentJobService {
      * @return false when the runner must stop and write nothing more
      */
     public boolean heartbeat(DocumentJob claimed, String instanceId, Progress progress) {
-        if (!stillAllowed(claimed)) {
+        if (!stillAllowed(claimed, instanceId)) {
             return false;
         }
         return store.heartbeat(claimed.id(), instanceId, claimed.claims(), progress, clock.instant());
@@ -331,21 +359,97 @@ public class DocumentJobService {
      * @return false when the job was not finished by this call
      */
     public boolean finish(DocumentJob claimed, String instanceId, State terminal, Progress progress, String reason) {
-        if (!stillAllowed(claimed)) {
+        if (!stillAllowed(claimed, instanceId)) {
             return false;
         }
         return store.finish(claimed.id(), instanceId, claimed.claims(), terminal, progress, reason);
     }
 
-    private boolean stillAllowed(DocumentJob job) {
+    /**
+     * Puts a job the runner claimed back in the queue, to continue later where it
+     * stopped (a limit that frees up by itself). Re-checks first, like
+     * {@link #heartbeat}.
+     *
+     * @param countsAsAttempt
+     *            whether the run counts toward
+     *            {@code eddi.documents.processing.max-attempts}
+     * @return false when the job was not put back by this call
+     */
+    public boolean postpone(DocumentJob claimed, String instanceId, Progress progress, boolean countsAsAttempt) {
+        if (!stillAllowed(claimed, instanceId)) {
+            return false;
+        }
+        return store.postpone(claimed.id(), instanceId, claimed.claims(), progress, countsAsAttempt);
+    }
+
+    private boolean stillAllowed(DocumentJob job, String instanceId) {
         Allowance allowance = allowance(job);
         if (allowance == Allowance.ALLOWED) {
             return true;
         }
-        if (cancelFor(job, allowance)) {
+        if (cancelClaimedFor(job, instanceId, allowance)) {
             LOGGER.infof("Cancelled document job %s: %s", sanitize(job.id()), allowance);
         }
         return false;
+    }
+
+    /**
+     * Cancels the job on a runner's behalf, but only while that runner still holds
+     * the claim it ran under: a stalled run whose job was re-queued, claimed again
+     * or re-opened by a request must not cancel the successor's run by id.
+     */
+    private boolean cancelClaimedFor(DocumentJob job, String instanceId, Allowance allowance) {
+        String reason = switch (allowance) {
+            case ROOT_GONE -> DocumentJob.REASON_ROOT_DELETED;
+            case RESTRICTED -> DocumentJob.REASON_PROCESSING_RESTRICTED;
+            default -> null;
+        };
+        return reason != null && store.cancelClaimed(job.id(), instanceId, job.claims(), reason);
+    }
+
+    /**
+     * Whether the runner still holds the claim it ran under: the job exists, is
+     * {@code RUNNING}, and was claimed by this instance with this claim counter. An
+     * erased user's jobs are deleted, so a runner that charged pages for an erased
+     * user finds its job gone here.
+     */
+    public boolean holdsClaim(DocumentJob claimed, String instanceId) {
+        try {
+            return store.read(claimed.id()).filter(current -> held(current, claimed, instanceId)).isPresent();
+        } catch (DocumentJobStoreException e) {
+            LOGGER.warnf("Could not check a document job's claim: %s", sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    private static boolean held(DocumentJob current, DocumentJob claimed, String instanceId) {
+        return current.state() == State.RUNNING && Objects.equals(current.claimedBy(), instanceId) && current.claims() == claimed.claims();
+    }
+
+    /**
+     * Whether a runner may store a derived part of the root now: it still holds its
+     * claim, the job still has the owner it was claimed under, and the root itself
+     * is still owned by that owner. Promoting a conversation document to a library
+     * moves the root's owner (and re-keys the job) while a run may be mid-window; a
+     * run that sees the owner change stops instead of publishing into the library.
+     * When the check cannot be made, nothing is published.
+     */
+    public boolean mayPublish(DocumentJob claimed, String instanceId) {
+        try {
+            Optional<DocumentJob> current = store.read(claimed.id());
+            if (current.isEmpty() || !held(current.get(), claimed, instanceId) || current.get().ownerScope() != claimed.ownerScope()
+                    || !Objects.equals(current.get().ownerKey(), claimed.ownerKey())) {
+                return false;
+            }
+            OwnerRef owner = attachmentStore.get().ownerOf(claimed.rootRef(), claimed.ownerKey());
+            OwnerScope scope = claimed.ownerScope() == null ? OwnerScope.CONVERSATION : claimed.ownerScope();
+            return owner.scope() == scope && Objects.equals(owner.ownerKey(), claimed.ownerKey());
+        } catch (AttachmentNotFoundException e) {
+            return false;
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not check who owns the document of a document job; nothing is published: %s", sanitize(e.getMessage()));
+            return false;
+        }
     }
 
     private Allowance restriction(String userId) {
