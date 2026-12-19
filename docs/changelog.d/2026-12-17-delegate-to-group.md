@@ -65,3 +65,5 @@
 - Platform Operator: no prompt or allow-list change in this PR (the operator text for phase 7 is a later WP).
 - Manager/Workforce: an editor for `allowedGroupTargets` (the Workforce settings editor already preserves unknown
   `dynamicAgents` keys on save).
+
+**Schema:** `GroupConversation.CURRENT_SCHEMA_VERSION` is now 8 (identity hop from 7) because `delegated` is resume-consumed: a pod that predates it now refuses such a document instead of re-saving it without the flag and dropping the team-budget charge.

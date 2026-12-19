@@ -2564,7 +2564,11 @@ is on and the conversation holds a stored file, the tool takes a third argument,
 conversation: names are resolved against the conversation's own listing, and the
 rules of a delegation share apply — withheld files are not offered,
 `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` and the
-part resolution hold. The discussion receives the files as stored references taken
+part resolution hold. `sharing.maxDepth` limits hops within the delegating
+conversation's own chain only: members of the receiving group start at share depth 0
+with their own ceiling, so a member of the group that is itself allowed to share files
+can pass a file on even when the delegating agent's `maxDepth` is 1 — do not rely on it
+as a cross-group ceiling. The discussion receives the files as stored references taken
 from the calling conversation, which it accepts only when that conversation can
 read them (as for a nested group), and every member is granted them. The result
 names what was handed on, what was refused and why, and anything the discussion did

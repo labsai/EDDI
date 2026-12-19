@@ -109,7 +109,11 @@ public class GroupConversation {
     // by reference and rebuilds a part as the whole file — for this pod too, since
     // the list is gone. The bump makes such a pod refuse the document. Identity
     // hop: a v6 document has no list and rebuilds as it did before.
-    public static final int CURRENT_SCHEMA_VERSION = 7;
+    // v8: delegated (delegate_to_group). Resume-consumed: chargesTeamBudget()
+    // decides team-budget metering on every leg, so a pod that drops the flag
+    // would stop charging the target team. Identity hop: a v7 document was never
+    // delegated and reads false.
+    public static final int CURRENT_SCHEMA_VERSION = 8;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is
