@@ -2,8 +2,9 @@
 
 This guide is for an existing **EDDI 6.5.x deployment** moving to 6.6, 6.7 or 6.8, and for a 6.6 or
 6.7 deployment moving on. Everything up to [Changes in 6.7](#changes-in-67) applies from 6.6 on; that
-section adds what 6.7 changes on top, and [Changes after 6.7.0](#changes-after-670) what 6.7.1 and 6.8
-change after it. It collects the changes that a working 6.5 client notices. It is written as the changes land, so
+section adds what 6.7 changes on top, and [Changes after 6.7.0](#changes-after-670) what changed after
+6.7.0, for 6.8. The behaviour changes of the 6.7.1 patch release are listed in
+[its release notes](https://github.com/labsai/EDDI/releases/tag/6.7.1). It collects the changes that a working 6.5 client notices. It is written as the changes land, so
 read it again before you upgrade. For an older deployment, start with
 [Upgrading from 6.4](upgrading-from-6.4.md).
 
@@ -650,7 +651,7 @@ for example `default`) and look for keys whose `allowedAgents` is neither `["*"]
 knowledge-base (RAG) configuration references, directly or through a `${vars:…}` or `${connection:…}`. Under
 `warn` such uses are logged instead of refused; under `off` neither check runs.
 
-### Start-up now needs the database, and this release is the floor for organizations
+### Start-up now needs the database, and 6.8 is the floor release for organizations
 
 EDDI now reads a data-layout record before anything else at start-up and refuses to start on a layout it
 does not support.
@@ -661,10 +662,11 @@ does not support.
   rather than a not-ready pod. Raise the wait if your database routinely becomes reachable after EDDI does
   ([configuration reference](configuration-reference.md)).
 - **A record it cannot interpret is refused at once**, without retrying.
-- **The floor release.** This is the first release that checks the layout, and every later release does too.
-  Nothing writes a raised layout yet and organizations cannot be enabled in this release, so an upgrade from
-  6.7 writes no layout record and a rollback to 6.7 still works. Once a later release has enabled
-  organizations, rolling back below this release is not supported: an older binary has no check, and on
+- **The floor release.** 6.8 is the first release that checks the layout, and every later release does too.
+  Nothing in 6.8 writes a layout record and organizations cannot be enabled in it, so an upgrade from 6.7
+  writes none and the layout check itself does not stand in the way of a rollback (the other rollback notes in
+  this section still apply). Once a later release has enabled organizations, rolling back below 6.8 is not
+  supported: an older binary has no check, and on
   MongoDB it would read every organization's data without org filters.
 
 ### Export again: backups made with 6.7.1 or earlier can carry `${vault:REDACTED}`

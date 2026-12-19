@@ -5,8 +5,8 @@
 ### What changed and why
 
 A live upgrade from 6.7.1 and a feature-by-feature test of `main` found behaviour that works as designed but
-that the documentation either omits or describes as it was before. Docs only; every sentence was checked
-against the code or `git` (tags `6.7.0` and `6.7.1`).
+that the documentation either omits or describes as it was before. Docs only; the statements were checked
+against the code, the existing reference pages or `git` (tags `6.7.0` and `6.7.1`).
 
 - **[Upgrading from 6.5](../upgrading-from-6.5.md), "Changes after 6.7.0"** gains four entries:
   - *Vault grants are checked at every resolution* (#1616–#1618): knowledge-base endpoints, ingestion,
@@ -24,7 +24,8 @@ against the code or `git` (tags `6.7.0` and `6.7.1`).
   6.7.0" and says "first 6.8 start": #1335 is not in the 6.7.1 tag. The intro names 6.8.
 - **[Release notes](../release-notes.md):** the missing 6.7.1 row (tag date 2026-11-23, headline from its
   GitHub notes), and the upgrade-guide row now covers 6.7.x to 6.8. No 6.8 row: rows are written at release
-  time.
+  time. The guide on `main` has no "Behaviour changes in 6.7.1" section (it exists only on the `6.7.1` tag),
+  so the intro, the guide row and the 6.7.1 row point at the 6.7.1 GitHub notes for those.
 - **[langchain.md](../langchain.md):** the `documents` keys listed as "6.7.0" are 6.8.0 (no `documents`
   block exists in 6.7.x); `extractDocumentImages` is also assembled by `images.pageRender` / `tables.image`
   (`DocumentForwardPlanner.withImages`); retrieved-context and tool-activity block ids are a keyed hash under a
@@ -47,5 +48,7 @@ against the code or `git` (tags `6.7.0` and `6.7.1`).
 
 - The plaintext-to-remote-host refusal for restricted secrets (`eddi.vault.allow-plaintext-remote-hosts`)
   shipped in 6.7.0 and is not mentioned in the guide's "Changes in 6.7".
+- The 6.7.1 tag's "Behaviour changes in 6.7.1" section was never brought to `main`'s guide; porting it needs
+  each item checked against `main`, since some 6.7.1 fixes were made on the release branch.
 - The `DocumentToolsProvider` Javadoc still says `extractDocumentImages` needs `images.mode`; the langchain.md
   "Available since" table has no row for `library.memoryCard` / `library.maxCardsRecalled`.
