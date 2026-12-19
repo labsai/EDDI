@@ -151,7 +151,7 @@ class AuditLedgerErasureRedactionTest {
         assertNotNull(signed.hmac(), "the fixture must be a signed entry, or the re-sign path is never reached");
         ledger.eraseUser(USER);
         AuditLedgerService failing = spy(ledger);
-        doThrow(new IllegalStateException("signing key unreadable")).when(failing).reseal(any());
+        doThrow(new IllegalStateException("signing key unreadable")).when(failing).reseal(any(), any());
 
         AuditEntry drained = assertDoesNotThrow(() -> failing.pseudonymiseOnDrain(signed));
 
@@ -502,7 +502,7 @@ class AuditLedgerErasureRedactionTest {
         AuditEntry signed = store.rows().getFirst();
         ledger.markUserErased(USER);
         var failing = spy(ledger);
-        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any());
+        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any(), any());
 
         AuditEntry drained = failing.pseudonymiseOnDrain(signed);
         assertFalse(containsSsn(drained), "it lands redacted: " + drained);
@@ -521,7 +521,7 @@ class AuditLedgerErasureRedactionTest {
         ledger.submit(turn(USER, 1));
         ledger.markUserErased(USER);
         var failing = spy(ledger);
-        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any());
+        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any(), any());
 
         assertDoesNotThrow(failing::flush);
 

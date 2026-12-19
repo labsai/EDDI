@@ -2031,7 +2031,7 @@ public class AuditLedgerService implements UserErasureParticipant {
             LOGGER.warnf("Could not verify or re-sign a queued audit entry while redacting it for an erasure; it is stored redacted "
                     + "and unsealed: %s", e.getMessage());
             drainCountsFor(key).keptUnverified().incrementAndGet();
-            return rewritten.withPayload(redactionMarker(entry.hmac(), null), null, null, null);
+            return rewritten.withPayload(redactionMarker(entry.hmac(), null, null), null, null, null);
         }
     }
 
