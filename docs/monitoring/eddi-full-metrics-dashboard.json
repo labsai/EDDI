@@ -17594,6 +17594,82 @@
               "sort": "desc"
             }
           }
+        },
+        {
+          "id": 503,
+          "type": "timeseries",
+          "title": "Audit checkpoint publications",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_audit_checkpoint_publications_total{sink,outcome}` — checkpoints sent outside the deployment (`eddi.audit.checkpoints.publish.*`, off by default). Anything but `delivered` deserves a look: `failed` (the sink did not accept it; retried next run), `refused` (a stored checkpoint does not verify, or the stored chain has a gap) and `superseded` (a delivered checkpoint is gone from the store or was replaced: checkpoints were deleted). See audit-ledger.md#publishing-checkpoints.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 103
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (sink, outcome) (rate(eddi_audit_checkpoint_publications_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{sink}} {{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "single",
+              "sort": "desc"
+            }
+          }
         }
       ]
     },
