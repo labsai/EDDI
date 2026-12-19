@@ -77,6 +77,39 @@ class LoopbackCallerAuthFilterTest {
         assertFalse(headers.containsKey(HttpHeaders.AUTHORIZATION));
     }
 
+    /**
+     * A-d3: a turn whose credentials were withheld must not get them back from the
+     * live request — the fallback that serves a request thread with no binding.
+     */
+    @Test
+    @DisplayName("a withheld identity adds no header, even when the live request carries a token")
+    void withheldIdentityNeverFallsBackToTheRequest() {
+        MultivaluedMap<String, Object> headers = new MultivaluedHashMap<>();
+        CallerIdentity withheld = new CallerIdentity("admin-tok", "admin", "http://127.0.0.1:7070").withoutCredentials();
+        filterFor(withheld, new CallerIdentity("admin-tok", "admin", "http://127.0.0.1:7070")).filter(requestWith(headers));
+
+        assertFalse(headers.containsKey(HttpHeaders.AUTHORIZATION));
+    }
+
+    /**
+     * The filter enforces the withholding itself: the paths that bind an identity
+     * strip its token while credentials are withheld, but a binding that still
+     * carries one must not be forwarded either.
+     */
+    @Test
+    @DisplayName("withholding wins over a bound identity that still carries a token")
+    void withholdingWinsOverABoundToken() {
+        MultivaluedMap<String, Object> headers = new MultivaluedHashMap<>();
+        LoopbackCallerAuthFilter filter = filterFor(new CallerIdentity("fixturefixturefixture", "admin", "http://127.0.0.1:7070"), null);
+
+        CallerIdentityContext.withCredentialsWithheldIf(true, () -> {
+            filter.filter(requestWith(headers));
+            return null;
+        });
+
+        assertFalse(headers.containsKey(HttpHeaders.AUTHORIZATION));
+    }
+
     @Test
     @DisplayName("an identity without a token adds no header")
     void identityWithoutTokenAddsNoHeader() {

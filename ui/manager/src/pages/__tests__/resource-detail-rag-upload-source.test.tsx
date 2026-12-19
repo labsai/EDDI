@@ -244,8 +244,13 @@ describe("RAG upload source", () => {
     await user.click(await screen.findByRole("button", { name: "Cancel" }));
     expect(screen.getByTestId("ingestion-source-0-dropzone")).toBeInTheDocument();
 
-    // The radiogroup's arrow keys took the same unguarded path. Left from Files is
-    // Website; right is Google Drive since that type exists.
+    // The radiogroup's arrow keys took the same unguarded path. From Files, the
+    // next type is Sitemap, so the question is the general one.
+    fireEvent.keyDown(screen.getByRole("radiogroup", { name: "Source" }), { key: "ArrowRight" });
+    expect(await screen.findByText("Change this source's type?")).toBeInTheDocument();
+    expect(screen.getByTestId("ingestion-source-0-dropzone")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
     fireEvent.keyDown(screen.getByRole("radiogroup", { name: "Source" }), { key: "ArrowLeft" });
     expect(await screen.findByText("Turn this into a website source?")).toBeInTheDocument();
     expect(screen.getByTestId("ingestion-source-0-dropzone")).toBeInTheDocument();

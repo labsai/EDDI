@@ -202,5 +202,10 @@ class GoogleDriveSourceValidationTest {
         assertFalse(upload.sameTypeAs(web));
         web.setType(null);
         assertTrue(web.sameTypeAs(new IngestionSource()), "an absent type is web");
+        var sitemap = new IngestionSource();
+        sitemap.setType(IngestionSource.TYPE_SITEMAP);
+        assertTrue(web.sameTypeAs(sitemap), "web and sitemap share a lifecycle: switching keeps what was ingested");
+        assertTrue(sitemap.sameTypeAs(web));
+        assertFalse(sitemap.sameTypeAs(upload));
     }
 }

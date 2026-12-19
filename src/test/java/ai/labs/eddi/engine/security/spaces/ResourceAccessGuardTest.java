@@ -116,6 +116,37 @@ class ResourceAccessGuardTest {
             assertEquals(AccessLevel.OWN, g.effectiveLevel(ownedBy("alice")));
         }
 
+        /**
+         * idor-ownership-1 / authz-rest-2: while enforcement is off every caller holds
+         * OWN on everything, so sharing writes decided that way let any editor grant
+         * themselves OWN on, publish or move somebody else's resource, and the recorded
+         * grant became authoritative the moment enforcement was switched on. Sharing is
+         * decided structurally instead, like reading the grant list.
+         */
+        @Test
+        @DisplayName("sharing writes are the owner's or an administrator's even while not enforced")
+        void sharingNeedsRealOwnership() throws Exception {
+            var settings = settings(false, true, WorkspaceSettings.LEGACY_SHARED);
+            var store = mock(IDocumentDescriptorStore.class);
+            when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(ownedBy("alice"));
+
+            assertThrows(ForbiddenException.class, () -> guard(identity("mallory"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+            assertFalse(guard(identity("mallory"), settings, store).mayManageSharing(ownedBy("alice")), "nor a cascade target");
+
+            assertDoesNotThrow(() -> guard(identity("alice"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+            assertTrue(guard(identity("alice"), settings, store).mayManageSharing(ownedBy("alice")));
+            assertDoesNotThrow(() -> guard(identity("root", "eddi-admin"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+
+            // An unowned (legacy) resource is the administrator's to share, as under
+            // enforcement.
+            when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(DescriptorAccess.rebuildIndex(new DocumentDescriptor()));
+            assertThrows(ForbiddenException.class, () -> guard(identity("mallory"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+            assertDoesNotThrow(() -> guard(identity("root", "eddi-admin"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+
+            // Everything else keeps the pre-feature behaviour.
+            assertDoesNotThrow(() -> guard(identity("mallory"), settings, store).requireAccess(RESOURCE_ID, AccessLevel.OWN, "agent"));
+        }
+
         @Test
         @DisplayName("the flag alone does nothing while authentication is off")
         void needsAuthentication() {

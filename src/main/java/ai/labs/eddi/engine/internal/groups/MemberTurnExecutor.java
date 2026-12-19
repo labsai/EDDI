@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TurnOutcome;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.api.IConversationService.ConversationAwaitingApprovalException;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDepthExceededException;
@@ -244,8 +245,18 @@ public class MemberTurnExecutor {
         DiscussionCancellation.checkpoint(token);
         DiscussionCancellation.Link link = cancellation == null && token != null ? DiscussionCancellation.link(token) : null;
         try {
-            return doExecuteAgentTurn(member, gc, input, protocol, phaseIdx, phase, targetAgentId, listener,
-                    link != null ? link.cancellation() : cancellation, conversationKey, taskAttachments);
+            // The group decides where this member's answer goes — the moderator and every
+            // later speaker read the transcript — so the member runs with the chatting
+            // user's token and connection credentials only when an author saved the
+            // group (CallerTokenChainPolicy). Withheld here, every identity this turn
+            // captures, for its own conversation, a nested group or a thread it starts,
+            // carries none. One place for every kind of turn: speakers, nested groups,
+            // and the engine's own judge, facilitator and vote turns.
+            boolean withhold = groupConversationService != null && !groupConversationService.releasesCallerTokens(gc);
+            DiscussionCancellation.Link turnLink = link;
+            return CallerIdentityContext.withCredentialsWithheldIf(withhold,
+                    () -> doExecuteAgentTurn(member, gc, input, protocol, phaseIdx, phase, targetAgentId, listener,
+                            turnLink != null ? turnLink.cancellation() : cancellation, conversationKey, taskAttachments));
         } finally {
             if (link != null) {
                 link.close();

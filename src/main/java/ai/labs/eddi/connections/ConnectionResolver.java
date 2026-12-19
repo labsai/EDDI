@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.SecretAccess;
@@ -1702,6 +1703,11 @@ public class ConnectionResolver {
                                 + CallerIdentityContext.CONNECTION_CREDENTIAL_HEADER + "' header is dropped as unauthenticated input. "
                                 + "Enable OIDC (authorization.enabled=true) so the calling system is authenticated, or bind the "
                                 + "connection to a SERVICE credential instead.");
+            }
+            if (caller != null && caller.credentialsWithheld()) {
+                // The calling system may well have sent it; this turn is not allowed to use it.
+                throw new ConnectionException(ConnectionException.Reason.NO_CALLER_CREDENTIAL, "Connection '" + connection.getName()
+                        + "' is CALLER_SUPPLIED, but " + CallerTokenChainPolicy.WITHHELD_EXPLANATION);
             }
             throw new ConnectionException(ConnectionException.Reason.NO_CALLER_CREDENTIAL,
                     "Connection '" + connection.getName() + "' is CALLER_SUPPLIED, but this request carried no credential for it. "

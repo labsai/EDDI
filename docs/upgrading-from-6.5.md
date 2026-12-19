@@ -483,6 +483,39 @@ ruleset. Repair the two conditions differently:
 
 See [behavior-rules.md](behavior-rules.md#deployment-context).
 
+### `${caller:token}` agents must be saved again by an administrator
+
+Applies only with authorization on. Saving a **workflow or agent** that runs an httpcalls, mcpcalls
+or LLM configuration containing `${caller:token}` now needs `eddi.caller-identity.author-roles`
+(default `eddi-admin`), like saving that configuration already did; an editor gets **403**. And the
+token is sent only from an agent version and workflow version an author saved after the upgrade:
+versions stored before it carry no record of who wrote them, so **every existing caller-token agent
+stops sending the token** (its calls fail with a message naming the version) until an administrator
+saves its workflow and agent again and redeploys — a save without changes is enough (a save of each
+document itself: the agent cascade and MCP `apply_agent_changes` keep the old mark), but **check
+what the agent and its workflows run first**: re-saving vouches for every call in them, including
+one an editor added to forward data, and an editor's chain re-saved unread leaks again. For the
+**Platform Operator**, upgrade it from the Manager, which re-provisions it as the administrator (the
+Manager offers the upgrade, because this release raises the operator revision). The same holds for a
+**group**: its member turns carry the chatting user's credentials only when an administrator saved
+the group after the upgrade **and every agent it seats**, in its current and each deployed version.
+Until then they run with the credentials withheld, which stops more than `${caller:token}` calls:
+`CALLER_SUPPLIED` connections and tools that call EDDI back (such as creating a sub-agent) fail too,
+whether or not a member uses the caller's token. **For a group, a successful re-save and redeploy is
+not the end of it**: deploying a re-saved agent does not undeploy the version deployed before it, and
+that older version keeps the group withheld until it is undeployed; a discussion that was already
+running keeps the group version it started with. Find the blocking deployments, retire them and
+verify with a new discussion as described in
+[Restoring credentials to a group](httpcalls.md#restoring-credentials-to-a-group). At startup EDDI logs
+`[CALLER-TOKEN]` warnings naming every agent and every group affected, each group with the versions
+that block it. If you know no editor ever assembled a caller-token chain,
+`eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts every version **without a mark**
+instead. That is every version saved before the upgrade, and also a version an administrator's agent
+cascade or a signing-key rotation writes afterwards over one of them, because those keep the absent
+mark — so the upgrade date is not a boundary. An ordinary save always records who saved, so the switch
+never covers an edit of a workflow or an agent. It leaves any chain an editor did assemble before the
+upgrade exploitable. See
+[Who may assemble around it](httpcalls.md#who-may-assemble-around-it).
 ### Helm chart 3.0.0: TLS on an authenticated Ingress, SSRF protection on by default
 
 Chart 3.0.0 is a major version because an unchanged values file can break in three ways: the first two
