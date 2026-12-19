@@ -107,14 +107,25 @@ public class WebSourceConnector implements SourceConnector {
         return new SourceError.Transient(reason);
     }
 
-    /** One crawled page as a document. */
+    /** One crawled page as a document of a {@code web} source. */
     static SourceDocument toDocument(CrawlSink.CrawledPage page) {
+        return toDocument(page, IngestionSource.TYPE_WEB);
+    }
+
+    /**
+     * One crawled page as a document.
+     *
+     * @param provider
+     *            the type of the source that crawled it, {@code web} or
+     *            {@code sitemap}
+     */
+    static SourceDocument toDocument(CrawlSink.CrawledPage page, String provider) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put(SourceMetadataKeys.TITLE, page.title());
         metadata.put(SourceMetadataKeys.CITATION_URL, page.finalUrl());
         metadata.put(SourceMetadataKeys.MIME_TYPE, "text/html");
         metadata.put(SourceMetadataKeys.FORMAT, "html");
-        metadata.put(SourceMetadataKeys.PROVIDER, IngestionSource.TYPE_WEB);
+        metadata.put(SourceMetadataKeys.PROVIDER, provider);
         // No version token: an ETag is not reliably tied to the content, so the
         // hash of the converted text decides whether the page changed.
         // A page cut at the size cap keeps no validators: sent back, they would earn a
@@ -129,8 +140,11 @@ public class WebSourceConnector implements SourceConnector {
     }
 
     static CrawlRequest toCrawlRequest(IngestionSource source) {
-        IngestionSource.WebSource web = source.getWeb();
-        IngestionSource.IngestionSettings settings = source.settings();
+        return toCrawlRequest(source.getWeb(), source.settings(), false);
+    }
+
+    /** A crawl of {@code web}, under the source's {@code settings}. */
+    static CrawlRequest toCrawlRequest(IngestionSource.WebSource web, IngestionSource.IngestionSettings settings, boolean sitemapOnly) {
 
         var scope = new CrawlRequest.Scope(
                 web.isSameSiteOnly(),
@@ -153,11 +167,11 @@ public class WebSourceConnector implements SourceConnector {
                 web.getUserAgent(),
                 web.isRespectRobots());
 
-        return new CrawlRequest(web.getStartUrl(), scope, limits, politeness, web.getSitemapUrls());
+        return new CrawlRequest(web.getStartUrl(), scope, limits, politeness, web.getSitemapUrls(), sitemapOnly);
     }
 
     /** The crawler's callbacks, forwarded to the framework one for one. */
-    private record ContextSink(DiscoveryContext context, Partition partition) implements CrawlSink {
+    record ContextSink(DiscoveryContext context, Partition partition) implements CrawlSink {
 
         @Override
         public ConditionalHeaders conditionalFor(String documentId) {
@@ -175,7 +189,9 @@ public class WebSourceConnector implements SourceConnector {
 
         @Override
         public void onPage(CrawledPage page) {
-            context.accept(WorkItem.prefetched(toDocument(page), partition));
+            String type = context.source().source().getType();
+            context.accept(WorkItem.prefetched(
+                    toDocument(page, IngestionSource.TYPE_SITEMAP.equals(type) ? type : IngestionSource.TYPE_WEB), partition));
         }
 
         @Override

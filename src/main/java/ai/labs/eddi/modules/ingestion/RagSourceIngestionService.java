@@ -825,6 +825,7 @@ public class RagSourceIngestionService {
         capped.setType(source.getType());
         capped.setWeb(source.getWeb());
         capped.setUpload(source.getUpload());
+        capped.setSitemap(source.getSitemap());
         capped.setGoogleDrive(source.getGoogleDrive());
         capped.setCron(null);
 
@@ -834,6 +835,10 @@ public class RagSourceIngestionService {
         settings.setMaxBytesPerPage(original.getMaxBytesPerPage());
         settings.setTombstoneAfterMissedRuns(original.getTombstoneAfterMissedRuns());
         settings.setMaxSegmentsPerRun(original.getMaxSegmentsPerRun());
+        settings.setFullResyncEveryDays(original.getFullResyncEveryDays());
+        // So the preview projects the cost the run would have.
+        settings.setCostPerThousandSegments(original.getCostPerThousandSegments());
+        settings.setCostPerMillionTokens(original.getCostPerMillionTokens());
         settings.setTimeBudgetMinutes(Math.min(original.timeBudgetMinutesOrDefault(), PREVIEW_TIME_BUDGET_MINUTES));
         capped.setSettings(settings);
         return capped;
@@ -894,6 +899,21 @@ public class RagSourceIngestionService {
             continuations.disarm(ragConfigId, sourceIdOf(source));
         }
         return true;
+    }
+
+    /**
+     * Forgets where a source's change feed resumes, so its next run lists it in
+     * full and reconciles deletions. The caller is expected to have checked EDIT
+     * access.
+     *
+     * <p>
+     * Under the run claim, like {@link #purge}: a run in flight would otherwise
+     * write its next checkpoint straight back over the reset.
+     *
+     * @return false when a run holds the source, and nothing was reset
+     */
+    public boolean resetCursors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        return pipeline.resetCursors(ragConfigId, knowledgeBase, source);
     }
 
     /**

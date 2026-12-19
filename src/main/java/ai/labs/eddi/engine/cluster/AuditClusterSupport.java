@@ -168,6 +168,12 @@ public class AuditClusterSupport implements IAuditClusterSupport {
             return true;
         } catch (ClusterUnavailableException e) {
             return false;
+        } catch (RuntimeException e) {
+            // Any other failure of the NATS client (an argument or state it rejects) is
+            // just as much "not published": the caller then writes the local file. Thrown
+            // instead, it escaped the audit writer's flush and stopped every later flush
+            // (m01-1).
+            return false;
         }
     }
 

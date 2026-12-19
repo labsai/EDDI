@@ -106,6 +106,16 @@ class DocumentSettingsDefaultsTest {
     }
 
     @Test
+    @DisplayName("max-job-minutes: a value too large for a Duration reads as the ceiling, not an exception")
+    void jobMinutesCeiling() {
+        System.setProperty("eddi.documents.processing.max-job-minutes", String.valueOf(Long.MAX_VALUE));
+        try {
+            assertEquals(Duration.ofDays(365), DocumentSettings.of(Map.of(), null).jobRunLimits().maxJobDuration());
+        } finally {
+            System.clearProperty("eddi.documents.processing.max-job-minutes");
+        }
+    }
+    @Test
     @DisplayName("WP-1.2: every built-in bound belongs to a bounded path")
     void everyBuiltInBoundHasAProperty() {
         assertTrue(DocumentBounds.BOUND_PROPERTIES.keySet().containsAll(DocumentBounds.BOUND_DEFAULTS.keySet()),

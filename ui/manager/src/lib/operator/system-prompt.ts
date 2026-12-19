@@ -635,8 +635,9 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
 - A knowledge base is its own versioned document in the \`rag\` store. It holds
   its \`name\`, the embedding provider and model, the vector store type and its
   connection parameters, the chunking settings, the default retrieval
-  parameters, and any ingestion \`sources\` (website, files, Google
-  Drive, scoped by \`folders\`/\`excludeFolders\`: docs/rag.md; each has an \`id\`, optional \`cron\`).
+  parameters, and any ingestion \`sources\` (website; \`sitemap\`: only the pages
+  its sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`:
+  docs/rag.md; each has an \`id\`, optional \`cron\`).
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
@@ -688,12 +689,15 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   \`name\` when it has no id) and the knowledge base VERSION are all required.
   Each run reports documents seen, ingested, unchanged, failed and removed,
   segments stored, cost and any error. No runs means it was never run.
-- A run with \`stopReason: THROTTLED\` was paused by the embedding provider's
-  rate limit: not a failure, its \`documentsThrottled\` documents wait for a
-  later run, and \`resumeAfter\` is when the provider takes calls again (say
-  the date unless it is today). A \`trigger: CONTINUATION\` run drains queued
-  work. A FAILED run with an \`insufficient_quota\` error is billing, not a
-  throttle. See docs/rag.md, "The work table".`;
+- A run with \`stopReason: THROTTLED\` was paused by a rate limit (embedding
+  provider or source): not a failure, what is queued waits for a later run
+  (\`documentsThrottled\` may be 0), and \`resumeAfter\` is when calls are taken
+  again (say the date unless it is today). A \`trigger: CONTINUATION\` run drains
+  queued work.
+  A FAILED run with an \`insufficient_quota\` error is billing, not a throttle.
+  See docs/rag.md, "The work table".
+- \`stopReason: BUDGET_EXHAUSTED\`: a monthly cost ceiling was hit (source or
+  tenant): not a failure; it resumes next month or once raised.`;
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 
@@ -1405,7 +1409,8 @@ function buildAuthoringSection(endpoints: readonly string[]): string {
  * time and stays editable afterwards, like every other section. It is refreshed
  * by the operator UPGRADE (`operator-revision.ts`) when the admin has not edited
  * the instructions, or chooses the new default — this list is part of the
- * revision fingerprint, so a change here is what announces the upgrade. The
+ * provisioning source (`provisioning-source.ts`), so a change here needs a
+ * revision note, which is what announces the upgrade. The
  * rule below is written so a stale list still behaves correctly — the operator
  * must never argue a model out of existence, whether or not it appears here.
  */
@@ -2274,7 +2279,7 @@ export function defaultOperatorPromptBody(scope: OperatorScope): string {
 
 /**
  * The non-editable preamble for a scope, as shown in the activation review.
- * `productName` defaults to the brand in effect; the revision fingerprint passes
+ * `productName` defaults to the brand in effect; the provisioning source passes
  * the EDDI default, so that a rebrand is not mistaken for a provisioning change.
  */
 export function safetyPreambleForScope(scope: OperatorScope, productName?: string): string {

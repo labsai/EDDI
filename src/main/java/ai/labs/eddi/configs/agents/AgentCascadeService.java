@@ -121,6 +121,12 @@ public class AgentCascadeService {
              */
             UNAVAILABLE,
             /**
+             * A store refused the caller (403) — for example a workflow or agent that runs
+             * a {@code ${caller:token}} configuration, which only an author may save
+             * ({@code CallerTokenChainPolicy}). The message carries the store's reason.
+             */
+            FORBIDDEN,
+            /**
              * Something failed after the apply phase began; the message says what was and
              * was not written.
              */
@@ -372,6 +378,7 @@ public class AgentCascadeService {
         int status = cause instanceof WebApplicationException web && web.getResponse() != null ? web.getResponse().getStatus() : 0;
         CascadeException.Kind kind = switch (status) {
             case 400 -> CascadeException.Kind.BAD_REQUEST;
+            case 403 -> CascadeException.Kind.FORBIDDEN;
             case 409 -> CascadeException.Kind.CONFLICT;
             case 503 -> CascadeException.Kind.UNAVAILABLE;
             default -> CascadeException.Kind.FAILED;

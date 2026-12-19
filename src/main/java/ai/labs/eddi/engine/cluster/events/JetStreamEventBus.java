@@ -279,7 +279,13 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
             return;
         }
         try {
-            connections.requireConnected().publish(subjects.transientEvent(type), data);
+            // Signed like a stream event. It was published bare, so with
+            // signing.required=true every other node refused every transient event as
+            // UNSIGNED, and with a key but required=false each one counted as unsigned and
+            // logged the "a node without a key" warning that operators are told to wait out
+            // before requiring signatures (concurrency-cluster-1).
+            String subject = subjects.transientEvent(type);
+            connections.requireConnected().publish(subject, signer.sign(subject, data, null, ClusterEvent.VERSION), data);
             meterRegistry.counter("eddi.cluster.events.transient.published", "type", type).increment();
         } catch (RuntimeException e) {
             transientDropped(type);
@@ -385,7 +391,9 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
             try {
                 // Core NATS: no stream sequence, so a transient event never counts toward
                 // (or causes) a gap.
-                connection.createDispatcher(msg -> receive(msg.getData(), 0)).subscribe(subjects.transientEventWildcard());
+                // With its subject and headers: the signature is checked over them.
+                connection.createDispatcher(msg -> receive(msg.getSubject(), msg.hasHeaders() ? msg.getHeaders() : null, msg.getData(), 0))
+                        .subscribe(subjects.transientEventWildcard());
                 transientSubscribedOn = connection;
             } catch (RuntimeException e) {
                 LOGGER.warnf("Could not subscribe to transient cluster events: %s — retried on the next connect", e.getMessage());
@@ -586,7 +594,11 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
         String signedSubject = subject != null ? subject : subjects.event(event.type());
         // An event is legitimately up to the stream retention old when a node replays
         // what it missed while disconnected; a replayed copy is refused by its nonce.
-        ClusterMessageSigner.Verdict verdict = signer.verify("event", signedSubject, headers, data, maxAge.plus(signer.maxAge()), true);
+        // A transient event is never stored, so it is never legitimately older than the
+        // signer's own window; only a stream event may be replayed after a disconnect.
+        boolean transientEvent = subject != null && subject.startsWith(subjects.transientEventWildcard().replace(">", ""));
+        Duration window = transientEvent ? signer.maxAge() : maxAge.plus(signer.maxAge());
+        ClusterMessageSigner.Verdict verdict = signer.verify("event", signedSubject, headers, data, window, true);
         if (!verdict.accepted()) {
             if (verdict.rejection() == ClusterMessageSigner.Rejection.NONCE_CAPACITY
                     || verdict.rejection() == ClusterMessageSigner.Rejection.EXPIRED) {
