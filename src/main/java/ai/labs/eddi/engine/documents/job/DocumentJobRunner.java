@@ -347,10 +347,7 @@ public class DocumentJobRunner {
                 if (workDir == null) {
                     throw new IllegalStateException("No work directory");
                 }
-                // The whole read may take as long as the job may run
-                // (eddi.documents.processing.max-job-minutes), not a turn's 10 minutes.
-                reading = PdfWindowReader.Options.of(workDir.directory(), ExtractionLimits.defaults(), windowDeadline.get(),
-                        limits.maxJobDuration());
+                reading = PdfWindowReader.Options.of(workDir.directory(), ExtractionLimits.defaults(), windowDeadline.get());
             }
             return reading;
         }

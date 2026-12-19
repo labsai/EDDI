@@ -686,32 +686,4 @@ class DocumentJobRunnerTest {
 
         assertEquals(Optional.of(OrgId.DEFAULT), seen.get());
     }
-
-    @Test
-    @DisplayName("a job's whole read may take as long as the job may run (max-job-minutes), not a turn's read deadline")
-    void readDeadlineIsTheJobLimit() throws Exception {
-        runLimits = new DocumentJobRunLimits(DocumentJobRunLimits.DEFAULT_MAX_PAGES, DocumentJobRunLimits.DEFAULT_MAX_PAGES_PER_USER_PER_DAY,
-                Duration.ofMinutes(45));
-        List<Duration> seen = new ArrayList<>();
-        DocumentJobStage probe = new DocumentJobStage() {
-            @Override
-            public Stage stage() {
-                return Stage.OUTLINE;
-            }
-
-            @Override
-            public Progress run(Context context) {
-                seen.add(context.reading().readDeadline());
-                return context.progress();
-            }
-        };
-        DocumentJobSweeper probing = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(probe), runner,
-                clock);
-        service.request(new Request(OwnerScope.CONVERSATION, CONVERSATION, ROOT, List.of(Stage.OUTLINE), "cfg",
-                new ActingAs(USER, List.of(), null), USER));
-
-        probing.sweep();
-
-        assertEquals(List.of(Duration.ofMinutes(45)), seen);
-    }
 }

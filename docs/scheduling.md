@@ -389,6 +389,14 @@ or reset would leave it open. A `PUT` to a check-back keeps the stored markers �
 `turnOrigin` — whatever the body says about them: an edit can neither drop the taint of a
 check-back a mail-started turn booked, and a body cannot add one; the only way an edit adds it is being made from a mail-started turn, which taints the schedule by its own origin.
 
+`emailApprovalGate` — the email approval gate a mail-tainted schedule fires under — is EDDI's
+too. A body never sets it: a create drops it, and an edit keeps the stored one. A schedule a
+mail-tainted request creates (REST, MCP `create_schedule`, an httpcall, or a ZIP import whose
+schedule is tainted) gets the fail-closed gate, and so does one such a request edits while it has
+no armed gate; a `persistent` schedule whose conversation does not record its gate moves to a
+new conversation under it. See
+[Email Integration → the approval gate of a target](email-integration.md#the-approval-gate-of-a-target).
+
 ### Who Can See and Manage a Schedule
 
 With authorization on, schedule access follows who the schedule **runs as**:

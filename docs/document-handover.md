@@ -375,7 +375,7 @@ Tools: describeDocument("manual.pdf") shows its chapters (units) with their page
 
 ## Background jobs for large documents
 
-A large document is read by a **background job** rather than inside a turn: a durable record that is both the queue and the authority for the job's state, claimed by the `document-job-sweeper` ([scheduling.md](scheduling.md#document-job-sweeper)). It is requested by the [card](#large-documents-cards-and-status) (with `large.processOnUpload`) or by the document tools on first use.
+A large document is read by a **background job** rather than inside a turn: a durable record that is both the queue and the authority for the job's state, claimed by the `document-job-sweeper` ([scheduling.md](scheduling.md#document-job-sweeper)). Nothing requests a job in this release yet; the card and the tools that do follow.
 
 | Stage | What it stores | Cost |
 |---|---|---|
@@ -383,7 +383,6 @@ A large document is read by a **background job** rather than inside a turn: a du
 | 1 `STRUCTURE` | Per window of `eddi.documents.structure.window-pages` pages (50): the window's **text** in reading order and what the structure scan **measured** there (page estimates, headings, columns), as two derived files keyed `w<first>-<last>` | One open of the file per window |
 
 - **No PDF after the job.** Once stage 1 has stored every window, the structure of the file under **any** split is assembled from the stored windows, and reading a unit's text takes it from the stored text — neither opens the PDF again. The assembled structure equals the one a single read of the file gives, except that every page is measured rather than the first 500. Reading a part **with images** still opens the file.
-- **A run's own deadline.** Each read a job makes may take as long as the job may run (`eddi.documents.processing.max-job-minutes`), not a turn's `eddi.documents.structure.read-deadline-seconds`; the per-window deadline still applies, and the run checks its time before every window.
 - **One thread per job.** A claimed job runs on a virtual thread of its own, under the node's `eddi.documents.processing.max-concurrent` permits — not the ones RAG crawls use. The file is copied once per run into the node's work directory ([Large documents: how they are read](attachments-guide.md#large-documents-how-they-are-read)) and read a window at a time, each window under its own decode budget and deadline. The job heartbeats after every window.
 - **A crash loses one window.** A node that dies stops heartbeating; the sweeper puts the job back in the queue after `eddi.documents.processing.heartbeat-stale-seconds`, and the next run skips every window whose files exist. Outputs are immutable and keyed, so the resumed job ends with exactly what an uninterrupted run stores.
 - **A window that cannot be read twice**, or whose text is larger than the store accepts (`eddi.attachments.max-size-bytes`), is stored as unread and named in the job's `failedWindows`; the job continues and ends `PARTIAL`. The structure then says which pages could not be read, and their text is missing.
