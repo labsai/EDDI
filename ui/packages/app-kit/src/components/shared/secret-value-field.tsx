@@ -1,4 +1,4 @@
-import { useEffect, useState, type ClipboardEvent, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { Eye, EyeOff } from "lucide-react";
 import { cn } from "../../lib/utils";
@@ -49,9 +49,11 @@ export function SecretValueField({
   const [visible, setVisible] = useState(false);
   // A value that already holds a line break can only be shown as one.
   const [multiline, setMultiline] = useState(() => value.includes("\n"));
-  // Cleared by the host (a form reset): start over as a hidden single line.
+  const fieldRef = useRef<HTMLTextAreaElement & HTMLInputElement>(null);
+  // Cleared by the host (a form reset): start over as a hidden single line. Not
+  // while the person is editing: emptying the text area by hand keeps it.
   useEffect(() => {
-    if (value === "") {
+    if (value === "" && document.activeElement !== fieldRef.current) {
       setMultiline(false);
       setVisible(false);
     }
@@ -71,6 +73,7 @@ export function SecretValueField({
 
   const eyeLabel = visible ? t("secrets.hideValue", "Hide value") : t("secrets.showValue", "Show value");
   const common = {
+    ref: fieldRef,
     id,
     value,
     placeholder,

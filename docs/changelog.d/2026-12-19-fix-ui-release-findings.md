@@ -54,7 +54,8 @@ Chat UI and one backend path.
   line break: a PEM signing certificate pasted there was stored as one line and the email channel
   refused it ("holds no private key"). The new `SecretValueField` (`@eddi/app-kit`) switches to a text
   area when the pasted text holds a line break, keeping it as pasted, and offers a "Multi-line value"
-  checkbox; hidden, the text area masks its characters where the browser can. The `secrets.hideValue` /
+  checkbox; hidden, the text area masks its characters where the browser can; emptying it by hand keeps the text area,
+  the host's form reset returns it to a hidden single line. The `secrets.hideValue` /
   `showValue` strings moved from the Manager's locales to `@eddi/app-kit`'s, beside the two new ones.
   Docs: [Connections](../connections.md), S/MIME signing certificate.
 - **Texts that said the opposite of what happens (F9).** The Secrets page said secrets are "shared
@@ -75,8 +76,9 @@ Chat UI and one backend path.
     profile it already reads (`useAgentReviewProfile`) for the agent picker and the `ReplyAnnouncer`,
     with the internal name one hover away; the chat store keeps the internal name, which hand-offs record.
   - Workforce names agents through the new `useAgentDisplayNames` (from `GET /catalog/agents`): the
-    sidebar's chat list (and so an untitled chat's title and Home's Recent line), the agent roster and
-    the quick switcher.
+    sidebar's chat list (and so an untitled chat's title and Home's Recent line), its search results, the agent roster and
+    the quick switcher. The starters stay on Workforce's Home, where a new chat begins; `ChatPanel`
+    offers none.
   - The Chat UI widget fills its `agentAppearanceLayer` seam: the profile's `appearance`
     (`parseAgentAppearance` in `@eddi/core`) is kept as host state, not merged into the config, so it
     ranks below the URL and the embedder (`agentAccent`, `shownAgentName` in `src/api/brand.ts`); its
@@ -101,6 +103,8 @@ the roster under the display names and showed Streaming off for a `streaming:fal
 pasting a PEM into Add Secret switched to the text area and sent it with its line breaks (`201`). As
 `viewer`, 25 s on the Manager sent no pending-approvals request, offered no Workforce, and `/workforce`
 went to `/manage/coordinator`. `GET /` answered the redirect page, `POST /` and the stores `401`.
+With auth off, a Workforce chat whose previous turn failed (`error500`) showed the "not saved" notice
+after Stop on a `linger` turn, on both databases.
 With auth off, the Chat UI widget showed the display name, accent, tab title and starters; a starter
 was sent and the starters went away. A cancel after a failed turn left `EXECUTION_INTERRUPTED`.
 
