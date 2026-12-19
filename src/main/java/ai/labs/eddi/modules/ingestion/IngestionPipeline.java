@@ -104,6 +104,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.function.LongToDoubleFunction;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -4491,7 +4492,7 @@ public class IngestionPipeline {
                 if (pricePerMillionTokens() != null) {
                     // What the run would pay: splitting is local and free, so a preview
                     // can price exactly what it would send.
-                    tokenSpend += priceOf(body.estimatedTokens());
+                    tokenSpend += body.estimatedCostUsd(source.settings(), this::priceOf);
                 }
                 return;
             }
@@ -4519,7 +4520,7 @@ public class IngestionPipeline {
                 deferOverBudget(documentId, existing.isPresent(), entries, budget);
                 return;
             }
-            String ceiling = ceilingCrossedBy(priceOf(body.estimatedTokens()));
+            String ceiling = ceilingCrossedBy(body.estimatedCostUsd(source.settings(), this::priceOf));
             if (ceiling != null) {
                 deferForCost(documentId, existing.isPresent(), ceiling);
                 return;
@@ -4905,10 +4906,12 @@ public class IngestionPipeline {
             // not
             // priced by the cost ceilings (its native and caption calls report no tokens).
             long priced = body.estimatedTokens();
+            double usd = body.paidMediaCalls() * source.settings().mediaCostPerItemUsdOrDefault();
             if (priced > 0) {
                 Integer reported = embedded.reportedTokens();
-                charge(priceOf(reported != null && reported > 0 ? reported : priced));
+                usd += priceOf(reported != null && reported > 0 ? reported : priced);
             }
+            charge(usd);
             try {
                 // The store's grant, after the embedding call and before anything below
                 // records the knowledge base's model or vector size: a grant narrowed
@@ -5040,6 +5043,23 @@ public class IngestionPipeline {
                 return 0;
             }
 
+            /**
+             * The paid media calls this body makes (native embeddings and captions), priced
+             * at {@code mediaCostPerItemUsd} for the ceilings, since they report no token
+             * count.
+             */
+            default int paidMediaCalls() {
+                return 0;
+            }
+
+            /**
+             * What the cost ceilings and the ledger take this body to cost, before the
+             * provider reports.
+             */
+            default double estimatedCostUsd(IngestionSource.IngestionSettings settings, LongToDoubleFunction price) {
+                return price.applyAsDouble(estimatedTokens()) + paidMediaCalls() * settings.mediaCostPerItemUsdOrDefault();
+            }
+
             /** Called once the entries are stored. */
             default void onStored() {
             }
@@ -5146,6 +5166,11 @@ public class IngestionPipeline {
             @Override
             public int entries() {
                 return MediaIndexer.entriesFor(parts, vectors);
+            }
+
+            @Override
+            public int paidMediaCalls() {
+                return entries();
             }
 
             @Override

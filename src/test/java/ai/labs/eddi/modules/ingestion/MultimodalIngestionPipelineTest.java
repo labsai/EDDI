@@ -15,6 +15,7 @@ import ai.labs.eddi.connections.ResolvedCredential;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
+import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.drive.FakeDrive;
 import ai.labs.eddi.modules.ingestion.drive.GoogleDriveSourceConnector;
@@ -45,6 +46,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -472,6 +475,39 @@ class MultimodalIngestionPipelineTest {
         assertEquals(described, companion.described.size(), "no second caption was paid for");
     }
 
+    @Test
+    @DisplayName("a capped source stops embedding and captioning images once the monthly cap is reached")
+    void monthlyCeilingGatesImagesBeforeTheCall() throws Exception {
+        byte[] second = ImageSegmenterTest.image(40, 30, "png");
+        drive.file("img2", "scooter.png", "image/png", FOLDER, second);
+        // BOTH is two paid calls per image: 0.02 at 0.01 a call. A cap of 0.025 admits
+        // the first.
+        source.settings().setMediaCostPerItemUsd(0.01);
+        source.settings().setMaxCostPerMonthUsd(0.025);
+
+        IngestionReport report = run();
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+        assertEquals(1, model.mediaRequests.size(), "the second image's native embedding was never sent");
+        assertEquals(1, companion.described.size(), "and its caption was never paid for");
+        assertEquals(0.02, stateStore.monthlySpend(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), YearMonth.now(ZoneOffset.UTC)), 1e-9,
+                "the first image is counted against the ceiling");
+    }
+
+    @Test
+    @DisplayName("an image that grew past the media byte limit after it was listed is not buffered: skipped, never embedded")
+    void downloadIsCappedAtTheMediaLimit() {
+        source.settings().getMedia().setMaxMediaBytes(2_000L);
+        // Listed small, then replaced by a larger file before the download.
+        drive.editOnNextDownload("img1", "x".repeat(5_000));
+
+        IngestionReport report = run();
+
+        assertTrue(imageEntries().isEmpty(), "nothing of the oversized file is stored");
+        assertEquals(0, model.mediaRequests.size());
+        assertEquals(0, companion.described.size());
+        assertEquals(0, report.documentsFailed(), String.valueOf(report));
+    }
     @Test
     @DisplayName("a pair counts as two segments against maxSegmentsPerRun, checked before anything is paid")
     void budgetCountsBothEntries() {

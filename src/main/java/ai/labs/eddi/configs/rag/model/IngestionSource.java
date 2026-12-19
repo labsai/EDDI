@@ -1701,6 +1701,18 @@ public class IngestionSource {
          */
         private Double maxCostPerMonthUsd;
 
+        static final double DEFAULT_MEDIA_COST_PER_ITEM_USD = 0.01;
+
+        /**
+         * What one paid media call (a native image embedding, or a caption with its
+         * text embedding) is taken to cost, in USD, when the provider reports no token
+         * count for it. Gates and counts media against {@link #maxCostPerMonthUsd} and
+         * the tenant's budget. A pair under {@code BOTH} is two calls. Unset means
+         * {@value #DEFAULT_MEDIA_COST_PER_ITEM_USD}: deliberately on the high side, so
+         * a capped source stops early rather than late.
+         */
+        private Double mediaCostPerItemUsd;
+
         /** Cap on a single response body. */
         private Long maxBytesPerPage = 5L * 1024 * 1024;
 
@@ -1766,6 +1778,10 @@ public class IngestionSource {
             }
             if (maxCostPerMonthUsd != null && (!Double.isFinite(maxCostPerMonthUsd) || maxCostPerMonthUsd < 0)) {
                 throw new IllegalArgumentException("maxCostPerMonthUsd of ingestion source '" + sourceName
+                        + "' must be a finite amount, zero or more");
+            }
+            if (mediaCostPerItemUsd != null && (!Double.isFinite(mediaCostPerItemUsd) || mediaCostPerItemUsd < 0)) {
+                throw new IllegalArgumentException("mediaCostPerItemUsd of ingestion source '" + sourceName
                         + "' must be a finite amount, zero or more");
             }
             if (fullResyncEveryDays != null && (fullResyncEveryDays < 1 || fullResyncEveryDays > 365)) {
@@ -1912,6 +1928,18 @@ public class IngestionSource {
 
         public void setCostPerMillionTokens(Double costPerMillionTokens) {
             this.costPerMillionTokens = costPerMillionTokens;
+        }
+
+        public Double getMediaCostPerItemUsd() {
+            return mediaCostPerItemUsd;
+        }
+
+        public void setMediaCostPerItemUsd(Double mediaCostPerItemUsd) {
+            this.mediaCostPerItemUsd = mediaCostPerItemUsd;
+        }
+
+        public double mediaCostPerItemUsdOrDefault() {
+            return mediaCostPerItemUsd == null ? DEFAULT_MEDIA_COST_PER_ITEM_USD : mediaCostPerItemUsd;
         }
 
         public Double getMaxCostPerMonthUsd() {

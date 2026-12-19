@@ -736,7 +736,13 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         }
 
         DriveApi api = api(context, requestDeadline(context));
-        long maxBytes = drive.maxFileBytesOrDefault();
+        // An image is read into memory to be decoded: its own limit caps the download
+        // too, so a file
+        // that grew after it was listed cannot be buffered up to the larger general
+        // limit.
+        long maxBytes = format.isMedia()
+                ? Math.min(drive.maxFileBytesOrDefault(), context.source().settings().mediaOrDefault().maxMediaBytesOrDefault())
+                : drive.maxFileBytesOrDefault();
         DriveResponse response;
         try {
             response = format.isNative()
@@ -758,7 +764,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             throw e;
         }
         if (response.tooLarge()) {
-            return skipped(item, context, name, "it is larger than googleDrive.maxFileBytes (" + maxBytes + " bytes)",
+            return skipped(item, context, name, "it is larger than " + (format.isMedia() ? "the media size limit" : "googleDrive.maxFileBytes")
+                    + " (" + maxBytes + " bytes)",
                     metadata);
         }
 
