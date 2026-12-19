@@ -207,7 +207,7 @@ public class IngestionSource {
      * library name, drive id); the other types answer {@link #sameTypeAs}.
      */
     public boolean sameScopeAs(IngestionSource other) {
-        if (!sameTypeAs(other)) {
+        if (other == null || !sameTypeAs(other)) {
             return false;
         }
         if (TYPE_GOOGLE_DRIVE.equals(typeOrDefault())) {
