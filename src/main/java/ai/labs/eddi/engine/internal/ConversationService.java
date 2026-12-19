@@ -4243,6 +4243,12 @@ public class ConversationService implements IConversationService, UserErasurePar
         if (ceiling != null) {
             turn.put("toolCeiling", List.copyOf(new TreeSet<>(ceiling)));
         }
+        // A turn an A2A peer sent, so a replay of it marks the conversation too: a
+        // failed
+        // turn may never have reached the builder that stores the mark.
+        if (memory.isA2aPeer() || A2AConversations.isPeerContext(inputData == null ? null : inputData.getContext())) {
+            turn.put(A2AConversations.CONTEXT_PEER, true);
+        }
         if (captureDeadLetterInput && inputData != null) {
             if (isSecretInput(inputData) || agent == null || agent.hasSecretPropertyInstructions()) {
                 // A turn the client flagged secretInput, or one addressed to an agent
