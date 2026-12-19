@@ -109,12 +109,29 @@ class DocumentToolsReadingOrderTest {
     }
 
     @Test
-    @DisplayName("a page in columns carries the note the part form gives it, since its lines alternate")
-    void columnsAreNoted() {
+    @DisplayName("a page in columns keeps the stream order — a column at a time, not interleaved — behind a note saying so")
+    void columnsKeepStreamOrder() {
         String page1 = tools().readDocumentUnit("columns.pdf", "p1");
         String page2 = tools().readDocumentUnit("columns.pdf", "p2");
 
-        assertTrue(page1.contains("[Page 1 has text in columns; it is read top to bottom across them, so their lines alternate.]"), page1);
+        assertTrue(page1.contains("[Page 1 has text in columns; its text follows the order the file stores it, usually a column at a time.]"),
+                page1);
+        // The fixture draws the right column, then the left: each column stays whole.
+        int right1 = page1.indexOf("Right 1 ");
+        int right12 = page1.indexOf("Right 12 ");
+        int left1 = page1.indexOf("Left 1 ");
+        assertTrue(right1 >= 0 && right12 > right1 && left1 > right12, page1);
         assertFalse(page2.contains("has text in columns"), page2);
+    }
+
+    @Test
+    @DisplayName("a part named as it was spelled before (book.pdf — p.7–7) still names the recorded page")
+    void legacyPartSpelling() {
+        tools().readDocumentUnit("book.pdf", "p7");
+        memory.startNextStep();
+
+        String out = tools().readDocumentUnit("book.pdf — p.7–7", null);
+
+        assertTrue(out.startsWith("Page 7 of 'book.pdf'."), out);
     }
 }

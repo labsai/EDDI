@@ -78,6 +78,11 @@ public final class BoundedTextStripper extends PDFTextStripper {
     /** How many content-stream operators run between deadline checks. */
     static final int OPERATORS_PER_DEADLINE_CHECK = 256;
 
+    /**
+     * {@link #getTextInReadingOrder}'s note on a page in columns, after "[Page N ".
+     */
+    static final String COLUMNS_NOTE = "has text in columns; its text follows the order the file stores it, usually a column at a time.";
+
     /** What the ingestion path tells the user when a file runs out of time. */
     static final String TOO_LONG = "This PDF took too long to read. Split it into smaller files and upload those.";
 
@@ -403,9 +408,12 @@ public final class BoundedTextStripper extends PDFTextStripper {
      * lines in reading order — top to bottom, left to right within a row — as the
      * blocks of a document's parts give them ({@code PageLayout.readingOrder}),
      * rather than in the order the content stream draws them: a generated PDF that
-     * draws a table's bottom row first reads here as it is printed. Lines end in
-     * {@code \n} and blank ones are left out. Every bound of {@link #getText}
-     * holds: the lines are the ones it lays out.
+     * draws a table's bottom row first reads here as it is printed. A page set in
+     * columns is the exception: sorting its lines by height would interleave the
+     * columns line by line, while the content stream usually draws a column at a
+     * time, so such a page keeps the stream order, behind a note that says so.
+     * Lines end in {@code \n} and blank ones are left out. Every bound of
+     * {@link #getText} holds: the lines are the ones it lays out.
      */
     public String getTextInReadingOrder(PDDocument document) throws IOException {
         LineListener previous = listener;
@@ -420,12 +428,13 @@ public final class BoundedTextStripper extends PDFTextStripper {
         StringBuilder out = new StringBuilder();
         for (Map.Entry<Integer, List<PageLayout.Line>> page : pages.entrySet()) {
             List<PageLayout.Line> lines = page.getValue();
+            List<PageLayout.Line> ordered = lines;
             if (PageLayout.multiColumn(lines, PageLayout.bodySize(lines))) {
-                // The note the part form's blocks carry for the same page.
-                out.append("[Page ").append(page.getKey())
-                        .append(" has text in columns; it is read top to bottom across them, so their lines alternate.]\n");
+                out.append("[Page ").append(page.getKey()).append(' ').append(COLUMNS_NOTE).append("]\n");
+            } else {
+                ordered = PageLayout.readingOrder(lines);
             }
-            for (PageLayout.Line line : PageLayout.readingOrder(lines)) {
+            for (PageLayout.Line line : ordered) {
                 String text = line.text().strip();
                 if (!text.isEmpty()) {
                     out.append(text).append('\n');

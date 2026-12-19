@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -107,6 +108,7 @@ public class DocumentTools {
     private final SplitConfig split;
     private final TurnCounter reads;
     private final int maxReadsPerTurn;
+    private BooleanSupplier filesCanBeHandedOn = () -> false;
 
     /**
      * @param memory
@@ -135,6 +137,16 @@ public class DocumentTools {
         this.split = split != null ? split : SplitConfig.defaults();
         this.reads = reads != null ? reads : TurnCounter.local();
         this.maxReadsPerTurn = maxReadsPerTurn;
+    }
+
+    /**
+     * Whether this task can hand a file to another agent this turn
+     * ({@code FileHandOn}): only then is it offered for a figure. Read at each
+     * call. Returns these tools.
+     */
+    public DocumentTools withFileHandOn(BooleanSupplier filesCanBeHandedOn) {
+        this.filesCanBeHandedOn = filesCanBeHandedOn != null ? filesCanBeHandedOn : () -> false;
+        return this;
     }
 
     @Tool("Shows the structure of a PDF in this conversation: its chapters (units) with page ranges and size estimates. "
@@ -388,7 +400,9 @@ public class DocumentTools {
         if (found.derived() && found.mimeType() != null && found.mimeType().strip().toLowerCase(Locale.ROOT).startsWith("image/")) {
             // A figure extractDocumentImages recorded: it has no units and no text.
             return new Lookup(null, null, "'" + found.displayName() + "' is an image, not a document: no tool reads it as text. "
-                    + "Hand it to another agent by this name (converseWithAgent attachments).");
+                    + (filesCanBeHandedOn.getAsBoolean()
+                            ? "Hand it to another agent by this name (converseWithAgent attachments)."
+                            : "It may be shown to you on a later turn."));
         }
         ConversationListing.Entry root = found.derived() ? listing.entryForRoot(found.rootRef()).orElse(null) : found;
         if (root == null) {

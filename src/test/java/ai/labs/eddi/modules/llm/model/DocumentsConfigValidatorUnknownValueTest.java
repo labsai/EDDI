@@ -66,4 +66,12 @@ class DocumentsConfigValidatorUnknownValueTest {
                 () -> DocumentsConfigValidator.validate(config, PATH, Set.of(), DocumentBounds.none()));
         assertEquals(PATH + ".structure is not available in this version", e.getMessage());
     }
+
+    @Test
+    @DisplayName("a value that is not a text is shown as its JSON, not as an empty name")
+    void nonTextualValueIsShownAsJson() throws Exception {
+        assertEquals("{\"a\":1}", DocumentsConfigValidator.shown(MAPPER.readTree("{\"a\":1}")));
+        assertEquals("[1,2]", DocumentsConfigValidator.shown(MAPPER.readTree("[1,2]")));
+        assertEquals("ON_DEMAD", DocumentsConfigValidator.shown(MAPPER.readTree("\"ON_DEMAD\"")));
+    }
 }

@@ -231,12 +231,12 @@ public final class DocumentsConfigValidator {
             if (value.isArray()) {
                 for (JsonNode element : value) {
                     if (!element.isTextual() || !known.contains(element.asText())) {
-                        unknown = element.asText();
+                        unknown = shown(element);
                         break;
                     }
                 }
             } else if (!value.isTextual() || !known.contains(value.asText())) {
-                unknown = value.asText();
+                unknown = shown(value);
             }
             List<String> accepted = known.stream().filter(name -> liveKeys.contains(path + "=" + name)).sorted().toList();
             if (unknown != null && !accepted.isEmpty()) {
@@ -244,6 +244,13 @@ public final class DocumentsConfigValidator {
             }
         }
         return field + " is not available in this version";
+    }
+
+    /**
+     * A value as a refusal shows it: a text as itself, anything else as its JSON.
+     */
+    static String shown(JsonNode value) {
+        return value.isTextual() ? value.asText() : value.toString();
     }
 
     private static void checkEnum(String path, JsonNode value, String field) {
@@ -254,12 +261,12 @@ public final class DocumentsConfigValidator {
         if (value.isArray()) {
             for (JsonNode element : value) {
                 if (!element.isTextual() || !known.contains(element.asText())) {
-                    throw new IllegalArgumentException(field + " contains unknown value '" + element.asText() + "' (known: "
+                    throw new IllegalArgumentException(field + " contains unknown value '" + shown(element) + "' (known: "
                             + String.join(", ", known.stream().sorted().toList()) + ")");
                 }
             }
         } else if (!value.isTextual() || !known.contains(value.asText())) {
-            throw new IllegalArgumentException(field + " has unknown value '" + value.asText() + "' (known: "
+            throw new IllegalArgumentException(field + " has unknown value '" + shown(value) + "' (known: "
                     + String.join(", ", known.stream().sorted().toList()) + ")");
         }
     }
