@@ -534,7 +534,7 @@ class EmailApprovalGateTest {
 
     @Nested
     @DisplayName("schedules created or edited through the schedule API")
-    class ApiSchedules {
+    static class ApiSchedules {
 
         private final Map<String, Object> failClosed = Map.of("policy", "actions", "readOnlyTools", List.of());
 

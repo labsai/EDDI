@@ -407,6 +407,19 @@ class ScheduleFireExecutorTest {
         verify(conversationService).say(any(), any(), eq("conv-new"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
     }
 
+    /**
+     * A retry may not swap the conversation: an earlier attempt that timed out can
+     * still commit in the old one, and the occurrence key is scoped to one
+     * conversation, so a new one would run the input a second time.
+     */
+    @Test
+    void fire_retryOfAnOccurrence_neverReplacesTheConversationOnAGateMismatch() throws Exception {
+        firePersistentGated("conv-ungated", null, 2);
+
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
     @Test
     void fire_persistentConversationRecordingANoneGate_isReplacedToo() throws Exception {
         firePersistentGated("conv-none", Map.of("policy", "none"));
@@ -451,6 +464,11 @@ class ScheduleFireExecutorTest {
     private ScheduleConfiguration schedule;
 
     private ArgumentCaptor<Map<String, Context>> firePersistentGated(String conversationId, Map<String, Object> recorded) throws Exception {
+        return firePersistentGated(conversationId, recorded, 1);
+    }
+
+    private ArgumentCaptor<Map<String, Context>> firePersistentGated(String conversationId, Map<String, Object> recorded, int attempt)
+            throws Exception {
         schedule = makeCronSchedule("sched-pgate", "persistent");
         schedule.setPersistentConversationId(conversationId);
         schedule.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY,
@@ -471,7 +489,7 @@ class ScheduleFireExecutorTest {
             return null;
         }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
 
-        executor.fire(schedule, "instance-1", 1);
+        executor.fire(schedule, "instance-1", attempt);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Context>> startContext = ArgumentCaptor.forClass(Map.class);

@@ -65,3 +65,13 @@ Each security assertion was mutation-checked (fix reverted, test fails).
   recorded gate; the stamped gate does not apply there.
 - Legacy rows: a schedule a tainted request created over the API before this fix has the taint and no gate and still
   fires ungated until a tainted edit gates it or it is re-created.
+
+### Review follow-up (2026-12-19)
+
+- Both datastores' `updateSchedule` now keep a stored `metadata.emailApprovalGate` inside the one atomic write
+  (PostgreSQL `CASE`, MongoDB `$cond`/`$mergeObjects`), as they already did for `turnOrigin`, so a PUT whose copy was
+  read before the gate was armed cannot write it away.
+- A retry (attempt 2 or later) of an occurrence no longer swaps a persistent conversation that does not record the
+  schedule's gate: an earlier attempt that timed out can still commit there, and the occurrence key is scoped to one
+  conversation, so a new one would run the input twice. The attempt fails; the next occurrence starts the replacement.
+- Fixed the `#approval-gate` anchor (now `#the-approval-gate-of-a-target`).
