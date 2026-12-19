@@ -163,7 +163,12 @@ public final class RetrievalMerger {
             }
             Ranked ranked = new Ranked(match, rank(match.score(), own), nativeEntry);
             String segmentId = MediaMetadataKeys.segmentIdOf(metadata);
-            Object key = segmentId == null ? Integer.valueOf(position) : segmentId;
+            // Scoped to the source: two sources of one knowledge base can hold a file of
+            // the
+            // same name, and their hits are two results, not one segment's two entries.
+            Object key = segmentId == null
+                    ? Integer.valueOf(position)
+                    : segmentId + "|" + metadata.getString(IngestionPipeline.METADATA_SOURCE_KEY);
             Ranked kept = groups.get(key);
             if (kept == null || ranked.beats(kept)) {
                 groups.put(key, ranked);

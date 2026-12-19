@@ -166,6 +166,16 @@ class RetrievalMergerTest {
         assertEquals(List.of(2, 4), sizes);
     }
     @Test
+    @DisplayName("same-named images of two sources are two hits, not one segment's two entries")
+    void sameSegmentIdInTwoSourcesStaysTwoHits() {
+        var a = media("a-native", "diagram.png#whole", "image", 0.9);
+        a.embedded().metadata().put(IngestionPipeline.METADATA_SOURCE_KEY, "src-a");
+        var b = media("b-native", "diagram.png#whole", "image", 0.8);
+        b.embedded().metadata().put(IngestionPipeline.METADATA_SOURCE_KEY, "src-b");
+        var merged = RetrievalMerger.merge(List.of(a, b), 5, 0.5, 0.5, null);
+        assertEquals(List.of("a-native", "b-native"), ids(merged));
+    }
+    @Test
     @DisplayName("the folder scope applies to media entries like any other chunk")
     void scopeApplies() {
         var outside = media("native", "img#whole", "image", 0.9);
