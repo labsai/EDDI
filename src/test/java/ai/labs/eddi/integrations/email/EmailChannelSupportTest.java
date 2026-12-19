@@ -324,6 +324,9 @@ class EmailChannelSupportTest {
             var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(conversation(), null));
             assertTrue(error.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), error.getMessage());
             verify(resolver, never()).requireMailLoginTarget(anyString(), any());
+            // The auth type of a connection the caller may not use is not looked up either: it would
+            // show up as a duplicate-login error and tell a caller without USE that it exists.
+            verify(resolver, never()).authTypeOf(anyString());
         }
 
         /** Every connection exists, and the caller may use none of them. */

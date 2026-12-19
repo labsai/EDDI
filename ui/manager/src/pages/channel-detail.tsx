@@ -511,7 +511,9 @@ export function ChannelDetailPage() {
       // The version this page just saved, and something was typed while it loaded.
       const editedWhileLoading =
         savedVersionKey.current === key && previous !== null && draftRef.current !== null && JSON.stringify(draftRef.current) !== previous;
-      if (savedVersionKey.current === key) savedVersionKey.current = null;
+      // Cleared on every seed: a marker left from a version never seeded would else merge
+      // edits made on another version into it when the user returns.
+      savedVersionKey.current = null;
       if (sameChannel && (adopts || editedWhileLoading) && previous !== null) {
         // The version a sender-list change wrote, or the one this page's save wrote
         // while the user kept typing: every field takes its stored value, except one

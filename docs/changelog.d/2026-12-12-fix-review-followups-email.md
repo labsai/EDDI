@@ -39,7 +39,7 @@ Fixes for defects found in the email-channel pull requests after they had merged
 
 ### Platform Operator and Manager texts
 
-- The operator's prompt no longer calls `actWhen: addressed` the default for new integrations; it names the save warning and the `unauthenticated:multipart_preamble` symptom, which is usually a client's preamble and can also be a swapped `Content-Type`. The operator revision is 115 in `operator-revision.json`, so existing operators are offered the upgrade; `operator-prompt-lineage.json` lists the lines of the new prompt and runs through revision 115 (a union with the lines it already held).
+- The operator's prompt no longer calls `actWhen: addressed` the default for new integrations; it names the save warning and the `unauthenticated:multipart_preamble` symptom, which is usually a client's preamble and can also be a swapped `Content-Type`. The change is one revision note (`revisions/2026-12-19-review-followups-email.txt`), so existing operators are offered the upgrade, and its prompt-lineage fragment lists the lines of the new prompt that no earlier file held.
 - The Manager translates the two new save warnings (`email.addressed-needs-signed-to`, `email.guarded-path-foreign-host`) and the extended `actWhen` hint in all eleven locales.
 
 ### Email: held mail (#1526)

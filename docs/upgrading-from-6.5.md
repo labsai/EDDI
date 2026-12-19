@@ -465,7 +465,8 @@ does not preselect `actWhen: addressed` for a new email integration: choose it k
 
 - **Routing reads signed headers only.** For an authenticated mail, `To`, `Cc`, `Subject` and `Reply-To` count only
   as far as the aligned DKIM signature lists them in `h=`. A sender whose provider does not sign `To` therefore no
-  longer reaches a plus-tag target (`invoices+urgent@…`): the mail runs on the default target. With
+  longer reaches a plus-tag target (`invoices+urgent@…`): unless a signed `Cc`, a mention or a signed subject routes it
+  elsewhere, the mail runs on the default target (the fallback when no other rule matches). With
   `actWhen: addressed`, such a sender's first mail to the mailbox is not addressed either — it needs a mention, or a
   reply to EDDI's mail. Check which providers your senders use before relying on plus-tags or `actWhen: addressed`.
 - **Unsigned content headers.** A mail whose signature leaves out `Content-Type` authenticates only when the signed body
@@ -473,8 +474,8 @@ does not preselect `actWhen: addressed` for a new email integration: choose it k
   multi-part message in MIME format." before it makes the mail unauthenticated; the ledger records it as
   `unauthenticated:multipart_preamble` and `eddi_email_inbound_total` counts it under `outcome="unauthenticated_preamble"`,
   so affected senders can be found), and a single-part type over a body that begins with a MIME delimiter, or holds a
-  MIME part after a preamble, is refused. A signature older than seven days does not authenticate
-  (`eddi.email.dkim.max-signature-age`).
+  MIME part after a preamble, is refused. A signature older than the limit does not authenticate: seven days by default, set with
+  `eddi.email.dkim.max-signature-age`, and `0` turns the age check off.
 - **The strict rule refuses every unsigned `Content-Type`.** With `eddi.email.dkim.require-signed-content-headers=true`,
   a mail whose signature leaves out `Content-Type` no longer authenticates, whatever its value: it used to refuse only an
   unsigned multipart type and pass a single-part one. A deployment that set it now also refuses single-part mail from
@@ -491,8 +492,8 @@ does not preselect `actWhen: addressed` for a new email integration: choose it k
 An alert rule scoped to one agent may post only into a Slack channel served by a Slack integration that targets that
 agent; this is checked at save and again at every delivery. A rule stored before this release carries no record of
 having been saved by an administrator, so a **single-agent** rule is checked like an editor's whoever saved it: if it
-posts into a channel of another integration (an ops channel, say), its Slack deliveries now end `FAILED` and the alerts
-reach only the inbox. An administrator re-saving the rule records the exemption. Rules covering several or all agents
+posts into a channel of another integration (an ops channel, say), that Slack delivery now ends `FAILED`; the rule's
+other targets still receive the alert. An administrator re-saving the rule records the exemption. Rules covering several or all agents
 are not affected. See [Alerts](alerts.md).
 
 ### Behavior rules with `tagMatches` or a reference-less `dependency`

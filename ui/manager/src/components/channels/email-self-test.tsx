@@ -148,6 +148,11 @@ export function EmailSelfTestPanel({
 
   // Take up the pending start of the panel this one replaced: its answer (and token)
   // lands here, and no second test can be started meanwhile.
+  // Applied once per adopted start: a language change gives `rateLimitedOr` a new
+  // identity, and must neither reattach to the settled promise (replaying its result)
+  // nor clear `starting` for a newer test. The latest translation is read at the time.
+  const rateLimitedOrRef = useRef(rateLimitedOr);
+  rateLimitedOrRef.current = rateLimitedOr;
   useEffect(() => {
     if (!adopted) return;
     let active = true;
@@ -158,7 +163,7 @@ export function EmailSelfTestPanel({
         setResult(started);
       })
       .catch((e: unknown) => {
-        if (active) setError(rateLimitedOr(e));
+        if (active) setError(rateLimitedOrRef.current(e));
       })
       .finally(() => {
         if (active) setStarting(false);
@@ -166,7 +171,7 @@ export function EmailSelfTestPanel({
     return () => {
       active = false;
     };
-  }, [adopted, rateLimitedOr]);
+  }, [adopted]);
 
   // Ask again while the test mail has not come back, until it closes.
   const waiting = result?.status === "waiting";

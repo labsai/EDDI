@@ -131,7 +131,13 @@ export function adoptStoredVersion<
   // page stores by dropping the key): it is treated as empty, so the stored roles are
   // still restored and the next save does not drop them (ROLES_DROPPED).
   const storedHasRoles = !!storedControl && ["senderRoles", "rolePolicies"].some((key) => key in storedControl);
-  if ((mergedControl && mergedControl !== storedControl) || (!mergedControl && storedHasRoles)) {
+  // Another channel type carries no emailControl (the backend refuses it): the stored one
+  // is not restored into a draft the user switched away from email.
+  const mergedType = (next as Record<string, unknown>).channelType;
+  const emailMerged = mergedType == null || String(mergedType).toLowerCase() === "email";
+  if (!emailMerged) {
+    delete next.emailControl;
+  } else if ((mergedControl && mergedControl !== storedControl) || (!mergedControl && storedHasRoles)) {
     const merged: Record<string, unknown> = { ...(mergedControl ?? {}) };
     for (const key of ["senderRoles", "rolePolicies"]) {
       if (storedControl && key in storedControl) merged[key] = storedControl[key];

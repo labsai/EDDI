@@ -181,3 +181,15 @@ describe("adoptStoredVersion routing", () => {
     expect(merged.defaultTargetName).toBe("A");
   });
 });
+
+describe("adoptStoredVersion — a channel type switched away from email", () => {
+  it("does not restore the stored emailControl into the non-email draft", () => {
+    const base = { name: "n", channelType: "email", platformConfig: {} as Record<string, string>, emailControl: { senderRoles: [{ role: "a" }] } };
+    const draft = { name: "n", channelType: "slack", platformConfig: {} as Record<string, string> };
+    const stored = { ...base, emailControl: { senderRoles: [{ role: "a" }, { role: "b" }] } };
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as Record<string, unknown>;
+
+    expect(merged).not.toHaveProperty("emailControl");
+  });
+});
