@@ -590,6 +590,9 @@ export function ConfigEditorLayout({
         onCancel={() => setShowDiscardConfirm(false)}
         title={t("editor.discardTitle", "Discard Changes?")}
         message={t("editor.discardMessage", "Are you sure you want to discard all unsaved changes? This action cannot be undone.")}
+        // Discarding stays on the page: "Discard & Leave" promised a navigation that never came.
+        confirmLabel={t("editor.discard", "Discard")}
+        cancelLabel={t("editor.keepEditing", "Keep editing")}
       />
 
     </div>
