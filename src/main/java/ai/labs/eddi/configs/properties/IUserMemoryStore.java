@@ -483,6 +483,12 @@ public interface IUserMemoryStore {
      * each supplied group. The team branch never widens the user's own scope — a
      * personal entry of another human user is unreachable through it, because team
      * owner ids are derived from the supplied group ids, not caller-supplied.
+     * <p>
+     * A document library's memory cards (category
+     * {@code UserMemoryWriteRules.DOCUMENT_CATEGORY}) are never returned: they
+     * would take places in the recall window, and a conversation loads them on
+     * their own, capped ({@link #getEntriesByCategory}). Left out in the query, so
+     * {@code maxEntries} counts memories only.
      *
      * @param recallOrder
      *            "most_recent" (updatedAt DESC) or "most_accessed" (accessCount
@@ -606,6 +612,9 @@ public interface IUserMemoryStore {
      * {@link #deleteAllForUser} let a restricted user lift their own Art. 18
      * restriction by clearing their memories, with no admin and no audit entry.
      * <p>
+     * A document library's memory cards are kept too: a card goes with its library
+     * document, and only the library (or the erasure cascade) removes it.
+     * <p>
      * Entry by entry rather than one filtered delete so the contract needs no new
      * query in every backend; a user's memories are bounded by
      * {@code maxEntriesPerUser}.
@@ -615,7 +624,8 @@ public interface IUserMemoryStore {
     default long deleteAllExceptReserved(String userId) throws IResourceStore.ResourceStoreException {
         long deleted = 0;
         for (UserMemoryEntry entry : getAllEntries(userId)) {
-            if (entry.id() != null && !isReservedKey(entry.key())) {
+            if (entry.id() != null && !isReservedKey(entry.key()) && !UserMemoryWriteRules.isDocumentCategory(entry.category())
+                    && !UserMemoryWriteRules.isDocumentCardKey(entry.key())) {
                 deleteEntry(entry.id());
                 deleted++;
             }

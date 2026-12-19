@@ -1,6 +1,6 @@
 {
   "//": "Generated. Do not edit by hand — run: node scripts/refresh-openapi-operations.mjs",
-  "eddiVersion": "6.7.0",
+  "eddiVersion": "6.8.0",
   "operations": [
     "DELETE /AgentTriggerStore/agenttriggers/{intent}",
     "DELETE /admin/gdpr/{userId}",
@@ -417,6 +417,7 @@
     "POST /channelstore/channels/{id}/email-self-test",
     "POST /channelstore/channels/{id}/email-senders",
     "POST /channelstore/channels/{id}/email-suppressions/clear",
+    "POST /channelstore/discord/{id}/commands",
     "POST /connections/{name}/authorize",
     "POST /connections/{name}/mailbox-grants/authorize",
     "POST /connections/{name}/mailbox-grants/unlink",
@@ -459,6 +460,8 @@
     "POST /hitl/autonomy/{agentId}/dismiss",
     "POST /hitl/autonomy/{agentId}/lift",
     "POST /hitl/autonomy/{agentId}/suspend",
+    "POST /integrations/discord/events/{applicationId}",
+    "POST /integrations/discord/interactions/{applicationId}",
     "POST /integrations/slack/events",
     "POST /integrations/slack/interactive",
     "POST /integrations/teams/messages",
@@ -492,6 +495,7 @@
     "POST /ragstore/rags/{id}/search",
     "POST /ragstore/rags/{id}/sources/{sourceId}/files",
     "POST /ragstore/rags/{id}/sources/{sourceId}/preview",
+    "POST /ragstore/rags/{id}/sources/{sourceId}/reset-cursor",
     "POST /ragstore/rags/{id}/sources/{sourceId}/retry-failed",
     "POST /ragstore/rags/{id}/sources/{sourceId}/run",
     "POST /ratings/review",

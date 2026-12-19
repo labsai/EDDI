@@ -13,9 +13,9 @@ import java.util.Comparator;
  *
  * <p>
  * {@code PdfStructureExtractor.blocks} produces {@link TextBlock}s and
- * {@link NoteBlock}s and, when asked, {@link ImageBlock}s for embedded images;
- * the other types are defined now so the manifest and its consumers are built
- * against the final shape.
+ * {@link NoteBlock}s and, when asked, {@link ImageBlock}s for embedded images
+ * and {@link AudioBlock}s for embedded audio files; the other types are defined
+ * now so the manifest and its consumers are built against the final shape.
  */
 public sealed interface Block permits TextBlock, NoteBlock, ImageBlock, TableBlock, AudioBlock {
 

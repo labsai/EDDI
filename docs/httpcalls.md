@@ -141,6 +141,161 @@ its rollback could not write that version back. The check covers the whole docum
 editor can neither add the reference nor edit a call that already carries it.
 `${caller:userId}` is a name, not a credential, and stays open to editors.
 
+#### Who may assemble around it
+
+Restricting the document that holds the reference is not enough: it only runs
+inside a workflow, and the workflow inside an agent. An editor who cannot save
+`Bearer ${caller:token}` could still write a workflow whose first step is an
+administrator's caller-token call and whose second step sends the response to a
+server the editor controls, wrap it in an agent, and wait for an administrator to
+chat. Whoever decides what runs around the call decides where its answer goes.
+So the same roles are required to **assemble** such a chain, checked twice:
+
+- **When a workflow or an agent is written.** A caller without an author role
+  gets **403** naming the configuration and `eddi.caller-identity.author-roles`
+  when they create or update a workflow that references an httpcalls, mcpcalls,
+  LLM (or any other) configuration containing `${caller:token}`, or an agent one
+  of whose workflows does. The check sits in the workflow and agent stores, below
+  every path that writes one: REST create, update, duplicate and
+  `updateResourceUri`, `POST /agentstore/agents/{id}/cascade`, setup-api, import,
+  sync, the upgrade executor and the MCP admin tools. There is no exemption for
+  a reference the previous version already had: re-saving an administrator's
+  workflow with one extra step is the attack. A merge import is refused up front
+  when it would replace such a workflow or agent, because its rollback could not
+  write it back.
+- **When the token is released.** Every agent and workflow version records
+  whether an author wrote it (`callerTokenAuthor: true` or `false`, set by the
+  store from the identity of the request that saved it; a value in the request
+  body is ignored, and so is one in an imported or synced document). The token is sent
+  only from a turn whose **agent version**, whose running **workflow version**,
+  and every other workflow of that agent version that runs a `${caller:token}`
+  configuration all carry that mark — an LLM step's tools come from all of the
+  agent's workflows, so the call can be configured in one workflow and run from
+  another. Otherwise the call fails with a message naming the version and the
+  property. Generating or revoking a signing key writes a new agent version that
+  differs only in its identity; it keeps the previous version's mark, or its
+  absence, because rotating a key assembles nothing. The agent cascade
+  (`POST /agentstore/agents/{id}/cascade`, MCP `apply_agent_changes`) is treated
+  the same way: it only moves a workflow step and the agent to other versions,
+  so the workflow and agent versions it writes keep the mark of the versions
+  they replace and never get a higher one, whoever runs it (`false` when the
+  caller holds no author role). **A cascade never vouches for a chain; only a
+  save of the workflow and of the agent themselves does.** Exports keep the field as
+  information; every import and sync ignores it. "Last written by" means the writer of the exact
+  version that runs: versions are immutable and references pin them, so an
+  editor's later version is a different version with no mark, and an agent
+  pinning an older workflow version keeps that version's mark.
+
+The same holds one level out, where an agent's answer goes to **another agent**:
+
+- **Groups.** A group decides where its members' answers go: the moderator and
+  every later speaker read the transcript. So saving a group whose member,
+  moderator or enabled facilitator is an agent that runs a `${caller:token}`
+  configuration (directly, or through a nested group) needs the author roles
+  too. A member turn of a group runs with the chatting user's token and
+  caller-supplied connection credentials **withheld** unless an author saved
+  the group's current version *and* every agent it seats (members, moderator,
+  a facilitator that is enabled, the seats of nested groups, and agents that
+  joined the discussion at runtime) is author-written in its current version
+  **and in every deployed version**: the member that speaks is a deployed
+  version, which need not be the current one. A facilitator that is switched
+  off is never consulted and holds no seat. A group names its members by id, so
+  it cannot vouch for an editor's member edited after the group was saved.
+  **A discussion that is running keeps the group version it started with**, so
+  that version is judged as well: a discussion started on a version no author
+  saved stays withheld to its end, whatever is saved meanwhile, and the
+  re-saved group takes effect with the next discussion (or the next time a
+  paused one is resumed). A group that can no longer be found (deleted while
+  its discussion runs) withholds too. That covers speakers, nested groups and
+  the engine's own judge, facilitator and vote turns. A decision sent straight
+  to a paused member's conversation is judged like that member's turn, and
+  runs withheld whenever its discussion cannot be established: not stored, not
+  listing the conversation, or running on another node.
+- **An agent calling an agent.** A conversation started or continued from
+  inside another agent's pipeline carries the caller's credentials only when
+  that calling chain was assembled by an author.
+
+**What a withheld turn loses**: everything that would act with the chatting
+user's credentials. Its `${caller:token}` calls and its `CALLER_SUPPLIED`
+connections fail with a message saying the credentials were withheld and why,
+and tools that call EDDI back over the loopback (creating a sub-agent, for
+example) go out unauthenticated, which a deployment with authorization on
+answers with 401. `${caller:userId}` still works. Each discussion that runs
+withheld is logged once at INFO, and at startup a `[CALLER-TOKEN]` warning names
+every group whose member turns run withheld, each with what blocks it.
+
+##### Restoring credentials to a group
+
+Re-saving a group and the agents it seats, and deploying the new agent
+versions, is **not** enough when an older version of a seated agent is still
+deployed: deploying a version does not undeploy the one before it, and the
+group is judged by every deployed version of every seat, in every
+environment. Until that version is retired the group stays withheld, although
+every save and deployment succeeded.
+
+1. **Find what blocks the group.** The startup warning lists each withheld
+   group with its blockers, for example
+   `agent 5aaf98e19f7dd421ac3c7de9 version 3 (deployed) was saved before the upgrade`.
+   `GET /administration/{environment}/deploymentstatus` lists what is deployed
+   in an environment; check `production` and `test`.
+2. **Decide what happens to the conversations on that version.** Undeploying
+   it does not end a conversation that another deployed version of the same
+   compatibility generation can serve (save the agent with `?compatible=true`
+   to keep the generation); it moves there on its next turn. Any other
+   conversation makes the undeploy answer `409` until you end it
+   (`endAllActiveConversations=true`) or move it — see
+   [Running conversations and new agent versions](deployment-management-of-agents.md#running-conversations-and-new-agent-versions).
+3. **Undeploy the blocking version**:
+   `POST /administration/{environment}/undeploy/{agentId}?version=3`. The
+   agent's schedules stay enabled as long as another version of it is deployed
+   in that environment; they are disabled only when the last one goes.
+4. **Verify with a new discussion.** A discussion that was already running
+   keeps the group version it started with. Start a new one and check that a
+   member's `${caller:token}` call goes out, and that no
+   `member turns run without the caller's token` line is logged for it. After
+   the next restart the warning no longer names the group.
+
+A version saved **before this check existed carries no mark** at all (every
+version saved since carries `true` or `false`; a cascade or a key rotation over
+an unmarked version leaves it unmarked), so an existing caller-token
+agent, the Platform Operator included, stops sending the token until an
+administrator saves its agent and workflow again (a save without changes is
+enough — `PUT` the workflow, then the agent pointing at the new workflow
+version, or save both in the Manager's editors; a cascade does not count —
+then redeploy the new agent version) or upgrades the operator from the
+Manager. That is deliberate: nothing recorded who wrote those versions, and an
+editor may have. So **look before you re-save**: saving vouches for everything
+the agent and its workflows run. An editor's chain re-saved unread by an
+administrator sends the next administrator's data wherever the editor's steps
+point, exactly as before the fix. Check every call in every workflow of the agent
+and where each one sends its data.
+
+A conversation that is already running stays on the version it runs unless the
+agent save is declared compatible (`?compatible=true`), so declare it compatible
+or start new conversations. At startup EDDI logs a warning naming every agent
+whose current version will release nothing for this reason (an older version
+still deployed is not named).
+
+An operator who knows that no editor ever assembled a caller-token chain can
+accept the older versions deliberately with
+`eddi.caller-identity.grandfather-pre-upgrade-versions=true`: a version **with
+no mark** then counts as written by an author. The switch goes by the stored
+mark, not by the date a version was saved. An ordinary save always records
+`true` or `false`, so the switch never vouches for an edit of a workflow or an
+agent. But a version written *after* the upgrade can still be without a mark:
+an administrator's agent cascade and a signing-key rotation carry the mark of
+the version they replace forward, an absent one included, and the switch
+accepts such a version too. So the upgrade date is not a boundary: a cascade
+can move an unmarked workflow onto a newer version of a configuration it
+references, edited after the upgrade, and the chain is still accepted. What the
+switch leaves open is exactly the attack above for any chain that already existed: an
+editor's workflow or agent around an administrator's call, saved before the
+upgrade, releases the token of whoever chats with it again. **Downgrades count as
+"before":** a version saved while the deployment ran an older release (rolled
+back, then upgraded again) carries no mark either, so the switch accepts it too.
+If the deployment was ever rolled back, leave the switch off, or check what was
+saved during that window first.
+
 The token is released only to a `${caller:token}` written **in the header
 itself**. A header whose `${vars:…}` or `${vault:…}` value resolves to the
 reference fails the call: the save-time check reads the configuration as
@@ -643,7 +798,17 @@ when the spec marks it `required`, and requiredness inside the body is the spec'
 parameter the model may leave out is also listed in `request.optionalQueryParams`, so an omitted one
 is not sent at all and the server applies its own default. `readOnly` body fields are left out.
 Tools are named after their `operationId`; when a spec repeats one, the later operation is named by
-its method and path (`get_groups_groupid_outcomes`), so no tool is lost to a name collision.
+its method and path (`get_groups_groupid_outcomes`), so no tool is lost to a name collision. Model
+providers accept only 1-64 characters of `[A-Za-z0-9_-]` as a tool name and refuse every request of
+the agent otherwise, so other characters become `_` (`repos/list-for-org` → `repos_list-for-org`) and a
+longer id is cut and ends in eight hex digits of its hash. Each rename is listed in a WARN at import.
+Every argument schema of one spec together holds at most 100,000 nodes (10,000 per parameter or
+body) and 2,000,000 characters of descriptions, property names and enum values; past that an object
+stops adding properties and accepts the rest with any value (an object that forbids a property
+stays closed instead, so the rest cannot be sent), and the import logs a WARN. A
+`setup-api/sync` that would leave an approval gate naming a tool that no longer exists (a
+`requireApproval` or `exempt` entry such as `pets.delete`, now `pets_delete`) is refused with the
+reference named, rather than leaving the tool ungated; gates by method and path keep matching.
 
 ```json
 {

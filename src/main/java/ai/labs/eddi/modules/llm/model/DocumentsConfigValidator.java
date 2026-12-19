@@ -60,10 +60,19 @@ public final class DocumentsConfigValidator {
             // --- WP-2b.3: ordered blocks, AUTO_EXPAND ---
             "structure=AUTO_EXPAND", "unitForm",
             // --- end WP-2b.3 ---
+            // --- WP-2b.4: page and region rendering ---
+            "images.pageRender", "images.renderDpi", "tables.image",
+            // --- end WP-2b.4 ---
             // --- WP-5a.2: the personal library and its four tools (scopes self and global)
             // ---
-            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global"
-    // --- end WP-5a.2 ---
+            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
+            // --- end WP-5a.2 ---
+            // --- WP-8.1: embedded audio files in a unit's blocks ---
+            "audio.extract", "audio.maxFiles", "audio.maxPerUnit", "audio.maxDurationSeconds",
+            // --- end WP-8.1 ---
+            // --- WP-5a.3: memory cards and their recall ---
+            "library.memoryCard", "library.maxCardsRecalled"
+    // --- end WP-5a.3 ---
     );
 
     /**

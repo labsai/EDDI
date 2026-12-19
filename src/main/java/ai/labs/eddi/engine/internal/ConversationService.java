@@ -23,14 +23,19 @@ import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.groups.IGroupConversationStore;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
@@ -91,6 +96,7 @@ import ai.labs.eddi.engine.runtime.ILeaseAwareTask;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -177,6 +183,120 @@ public class ConversationService implements IConversationService, UserErasurePar
     private final IRuntime runtime;
     final IContextLogger contextLogger;
     final CallerIdentityContext callerIdentityContext;
+
+    /**
+     * Withholds the caller's credentials from a turn started inside an agent's
+     * pipeline no author assembled. Field-injected; null in services built by hand
+     * in tests, where nothing is withheld.
+     */
+    @Inject
+    CallerTokenChainPolicy callerTokenChainPolicy;
+
+    /**
+     * The caller a turn starting now should run as: whatever
+     * {@link CallerIdentityContext#captureOrCurrent()} finds, without credentials
+     * when this turn is started from inside the pipeline of an agent no author
+     * assembled ({@link CallerTokenChainPolicy#forNestedTurn}) — an agent calling
+     * an agent passes the chatting user's token on only from an author's chain.
+     */
+    CallerIdentity callerForTurn() {
+        if (callerIdentityContext == null) {
+            return null;
+        }
+        CallerIdentity identity = callerIdentityContext.captureOrCurrent();
+        return callerTokenChainPolicy == null ? identity : callerTokenChainPolicy.forNestedTurn(identity);
+    }
+
+    /**
+     * Whether a resume of this paused conversation must run without the deciding
+     * person's credentials: it is a member's conversation of a group whose member
+     * turns run with them withheld
+     * ({@link CallerTokenChainPolicy#groupReleasesCallerTokens}).
+     * <p>
+     * A resume the group drives itself already runs withheld, because the group's
+     * thread is. This is for a decision sent straight to the member's conversation,
+     * on a request thread that knows nothing of the group: the resumed turn is
+     * still that member's turn, and what it produces stays in the conversation its
+     * later group turns read.
+     * <p>
+     * The group and the discussion are the paused step's {@code groupId} and
+     * {@code groupConversationId} context values, which only the group engine can
+     * set ({@code ClientContextGuard}). The resume is judged by what a member turn
+     * of that discussion would be judged by, and that has to be established first:
+     * <ul>
+     * <li>while a leg of the discussion runs on this node, by the live discussion —
+     * the configuration that leg executes and everyone who joined it at runtime
+     * ({@link CallerTokenChainPolicy#discussionReleasesCallerTokens});</li>
+     * <li>while no leg runs anywhere, by the stored discussion, whose roster is
+     * then complete, and the group's current version, which the next leg or
+     * follow-up loads
+     * ({@link CallerTokenChainPolicy#groupReleasesCallerTokens}).</li>
+     * </ul>
+     * Anything else withholds: a step that names no discussion, a discussion that
+     * does not list this conversation as a member or belongs to another group, one
+     * that cannot be read, and one whose leg runs on another node (its roster there
+     * may be ahead of the stored one). An empty roster is never assumed.
+     */
+    boolean resumeRunsWithheld(IConversationMemory memory) {
+        CallerTokenChainPolicy policy = callerTokenChainPolicy;
+        if (policy == null || memory == null || !policy.isActive()) {
+            return false;
+        }
+        try {
+            List<String> groupIds = ConversationGroups.resolveGroupIds(memory);
+            if (groupIds.isEmpty()) {
+                return false;
+            }
+            String groupId = groupIds.get(0);
+            var step = memory.getCurrentStep();
+            var discussion = step == null ? null : step.getData("context:" + GROUP_CONVERSATION_ID);
+            Object discussionValue = discussion == null
+                    ? null
+                    : discussion.getResult() instanceof Context context ? context.getValue() : discussion.getResult();
+            String discussionId = discussionValue == null ? "" : String.valueOf(discussionValue);
+            if (discussionId.isBlank()) {
+                return withheldUnjudged(memory, "its paused step names a group but no discussion");
+            }
+            LiveDiscussionRegistry registry = liveDiscussionRegistry;
+            GroupConversation live = registry == null ? null : registry.getForMember(discussionId, memory.getConversationId()).orElse(null);
+            if (live != null) {
+                if (!groupId.equals(live.getGroupId())) {
+                    return withheldUnjudged(memory, "its discussion belongs to another group");
+                }
+                return !policy.discussionReleasesCallerTokens(groupId, live.getGoverningConfig(), GroupConversationService.runtimeAgentIds(live));
+            }
+            IGroupConversationStore discussions = groupConversationStore;
+            GroupConversation stored = discussions == null ? null : discussions.read(discussionId);
+            if (stored == null || !groupId.equals(stored.getGroupId()) || stored.getMemberConversationIds() == null
+                    || !stored.getMemberConversationIds().containsValue(memory.getConversationId())) {
+                return withheldUnjudged(memory, "it is not a member conversation of a stored discussion of that group");
+            }
+            GroupConversation.GroupConversationState state = stored.getState();
+            if (state == null || state == GroupConversation.GroupConversationState.CREATED
+                    || state == GroupConversation.GroupConversationState.IN_PROGRESS
+                    || state == GroupConversation.GroupConversationState.SYNTHESIZING) {
+                return withheldUnjudged(memory, "its discussion is running, but not on this node, so who joined it is not known here");
+            }
+            return !policy.groupReleasesCallerTokens(groupId, GroupConversationService.runtimeAgentIds(stored));
+        } catch (RuntimeException | ResourceNotFoundException | ResourceStoreException e) {
+            LOGGER.warnf("Could not decide whether the resume of conversation %s carries the caller's credentials; they are withheld: %s",
+                    sanitize(memory.getConversationId()), sanitize(e.getMessage()));
+            return true;
+        }
+    }
+
+    private static boolean withheldUnjudged(IConversationMemory memory, String why) {
+        LOGGER.infof("The resume of conversation %s runs without the caller's credentials: %s.", sanitize(memory.getConversationId()), why);
+        return true;
+    }
+
+    /**
+     * Stored discussions, to establish a paused member's discussion when no leg of
+     * it runs on this node ({@link #resumeRunsWithheld}). Field-injected; null in
+     * services built by hand, where such a resume runs withheld.
+     */
+    @Inject
+    IGroupConversationStore groupConversationStore;
     private final AuditLedgerService auditLedgerService;
     private final GdprComplianceService gdprComplianceService;
     private final TenantQuotaService tenantQuotaService;
@@ -843,7 +963,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             // with no caller bound at all — so ${caller:token} and every
             // CALLER_SUPPLIED connection failed closed on turn 0 with a message
             // blaming a "scheduled run".
-            CallerIdentity startCaller = callerIdentityContext == null ? null : callerIdentityContext.captureOrCurrent();
+            CallerIdentity startCaller = callerForTurn();
             ResolutionPrincipal resolutionPrincipal = deriveResolutionPrincipal(userId, startCaller, TurnOrigin.fromContext(context),
                     TurnToolCeiling.fromContext(context));
 
@@ -860,8 +980,8 @@ public class ConversationService implements IConversationService, UserErasurePar
             // its own, so its requests never state that call's approval
             // (ApprovedCallScope#approvesHere).
             try (ApprovedCallScope.TurnBinding startTurnBinding = ApprovedCallScope.enterTurn(null)) {
-                conversation = latestAgent.startConversation(userId, context,
-                        createPropertiesHandler(userId, latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled()), null);
+                conversation = latestAgent.startConversation(userId, context, createPropertiesHandler(userId,
+                        latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled(), resolutionPrincipal.provenance()), null);
             } finally {
                 // Restore rather than clear — this can be a sub-agent conversation
                 // started from inside a parent's pipeline turn, whose bindings must
@@ -1098,6 +1218,18 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     @Inject
     Instance<ApprovalContextRenderer> approvalContextRenderer;
+
+    /**
+     * The documents settings, for the library's identity rule. Field-injected:
+     * {@code null} in unit tests that build the service by hand, where a
+     * self-asserted user has no library.
+     */
+    @Inject
+    Instance<DocumentSettings> documentSettings;
+
+    private boolean librarySelfAssertedAllowed() {
+        return documentSettings != null && documentSettings.isResolvable() && documentSettings.get().libraryAllowSelfAsserted();
+    }
 
     /** The approval-context renderer, or {@code null} when none is available. */
     ApprovalContextRenderer approvalContextRenderer() {
@@ -3538,8 +3670,9 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
             // GDPR bookkeeping and engine keys are never written from a conversation —
             // the store refuses them, as the turn boundary does
-            // (Conversation.storePropertiesPermanently).
-            if (IUserMemoryStore.isRefusedWriteKey(key)) {
+            // (Conversation.storePropertiesPermanently). Nor is a document library's
+            // memory card, which is the library's.
+            if (IUserMemoryStore.isRefusedWriteKey(key) || UserMemoryWriteRules.isDocumentCardKey(key)) {
                 return;
             }
             try {
@@ -3660,6 +3793,17 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     IPropertiesHandler createPropertiesHandler(final String userId, final AgentConfiguration.UserMemoryConfig memoryConfig,
                                                final boolean memoryToolsEnabled) {
+        return createPropertiesHandler(userId, memoryConfig, memoryToolsEnabled, null);
+    }
+
+    /**
+     * @param provenance
+     *            how the conversation's user id was established, for a conversation
+     *            that starts now — it decides whether its first turn recalls the
+     *            user's document library cards ({@code null}: not verified)
+     */
+    IPropertiesHandler createPropertiesHandler(final String userId, final AgentConfiguration.UserMemoryConfig memoryConfig,
+                                               final boolean memoryToolsEnabled, final ResolutionPrincipal.Provenance provenance) {
         // An agent-test conversation neither reads nor writes long-term user memory:
         // without a store, Conversation skips loadUserProperties at init and
         // storePropertiesPermanently at every turn end. A test must not change what
@@ -3674,6 +3818,15 @@ public class ConversationService implements IConversationService, UserErasurePar
             @Override
             public IUserMemoryStore getUserMemoryStore() {
                 return memoryStore;
+            }
+
+            @Override
+            public boolean isLibraryUser() {
+                // The library's own identity rule (I2): a self-asserted user id — one
+                // shared /v1 key can claim any — is shown no library card, unless the
+                // operator allows it. Asked once, by Conversation.init.
+                return memoryStore != null && provenance != null
+                        && LibraryIdentity.of(userId, provenance, librarySelfAssertedAllowed()).isPresent();
             }
 
             @Override

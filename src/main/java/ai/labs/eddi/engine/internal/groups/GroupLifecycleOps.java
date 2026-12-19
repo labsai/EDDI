@@ -29,6 +29,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupCostCeilingExceededException;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupExecutionException;
@@ -227,6 +228,11 @@ public class GroupLifecycleOps {
     public GroupConversation readGroupConversation(String groupConversationId)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         return conversationStore.read(groupConversationId);
+    }
+
+    public GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return conversationStore.readFromPrimary(groupConversationId);
     }
 
     public void deleteGroupConversation(String groupConversationId)
@@ -429,22 +435,30 @@ public class GroupLifecycleOps {
                 // The member's pipeline failed (conversation ERROR, no output): the
                 // follow-up failed — reported as such, never recorded as an answer.
                 final boolean[] memberErrored = {false};
+                // As a phase turn (MemberTurnExecutor.executeAgentTurn): the member carries
+                // the chatting user's credentials only when an author saved the group.
+                boolean withhold = !groupConversationService.releasesCallerTokensOutsideLeg(gc);
+                final String memberAgentId = resolvedAgentId;
+                final String memberConversationId = privateConvId;
                 try {
-                    conversationService.say(DEFAULT_ENV, resolvedAgentId, privateConvId, true, true, null, inputData, false, snapshot -> {
-                        // The same bookkeeping as a phase turn (MemberTurnExecutor): the
-                        // tracking propagation is the only writer of createdAgentIds,
-                        // which close/delete cleanup undeploys from, and the cost harvest
-                        // keeps totalCost — and so the ceiling — honest.
-                        propagateDynamicAgentTracking(snapshot, followUpGc);
-                        GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
-                        // F6: the follow-up's spend goes to the team like a phase turn's.
-                        groupConversationService.chargeTeamBudget(followUpGc);
-                        String response = groupConversationService.extractResponse(snapshot);
-                        if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
-                            memberErrored[0] = true;
-                            response = null;
-                        }
-                        responseFuture.complete(response);
+                    CallerIdentityContext.withCredentialsWithheldIf(withhold, () -> {
+                        conversationService.say(DEFAULT_ENV, memberAgentId, memberConversationId, true, true, null, inputData, false, snapshot -> {
+                            // The same bookkeeping as a phase turn (MemberTurnExecutor): the
+                            // tracking propagation is the only writer of createdAgentIds,
+                            // which close/delete cleanup undeploys from, and the cost harvest
+                            // keeps totalCost — and so the ceiling — honest.
+                            propagateDynamicAgentTracking(snapshot, followUpGc);
+                            GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
+                            // F6: the follow-up's spend goes to the team like a phase turn's.
+                            groupConversationService.chargeTeamBudget(followUpGc);
+                            String response = groupConversationService.extractResponse(snapshot);
+                            if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
+                                memberErrored[0] = true;
+                                response = null;
+                            }
+                            responseFuture.complete(response);
+                        });
+                        return null;
                     });
                 } catch (Exception e) {
                     throw new GroupExecutionException("Failed to call agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);
@@ -589,8 +603,22 @@ public class GroupLifecycleOps {
                         "Cannot continue: conversation is not in COMPLETED state (current: %s)".formatted(gc.getState()));
             }
 
-            // Re-read after CAS
-            gc = conversationStore.read(groupConversationId);
+            // Re-read after CAS. The CAS already committed IN_PROGRESS and nothing else
+            // has changed yet, so a failed read hands the discussion back as COMPLETED:
+            // left alone it would stay IN_PROGRESS with no leg running, and every retry
+            // would be refused until startup crash recovery.
+            try {
+                gc = conversationStore.read(groupConversationId);
+            } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException | RuntimeException e) {
+                try {
+                    conversationStore.compareAndSetState(groupConversationId, GroupConversationState.IN_PROGRESS,
+                            GroupConversationState.COMPLETED);
+                } catch (Exception recoveryEx) {
+                    LOGGER.warnf("Failed to restore COMPLETED state after a failed re-read for %s: %s",
+                            LogSanitizer.sanitize(groupConversationId), recoveryEx.getMessage());
+                }
+                throw e;
+            }
             // A continuation from a tainted turn taints the discussion for good (email
             // plan v3 §5.3); every member turn of this round reads it from gc.
             gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));

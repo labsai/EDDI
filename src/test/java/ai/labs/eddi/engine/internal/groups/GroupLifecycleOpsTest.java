@@ -1293,6 +1293,18 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
+    void continueDiscussion_whoseReReadAfterTheCasFails_handsTheDiscussionBackAsCompleted() throws Exception {
+        var stored = completedGc();
+        var ops = continueOps(stored, new AtomicInteger(), new AtomicReference<String>());
+        // First read (before the CAS) works, the re-read after it throws.
+        when(conversationStore.read("gc-1")).thenReturn(stored).thenThrow(new IResourceStore.ResourceStoreException("store down"));
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> ops.continueDiscussion("gc-1", "round three?", null));
+
+        verify(conversationStore).compareAndSetState("gc-1", GroupConversationState.IN_PROGRESS, GroupConversationState.COMPLETED);
+    }
+
+    @Test
     void continueDiscussion_ofADocumentStoredWithStalePauseState_resetsItBeforeTheRoundRuns() throws Exception {
         // A COMPLETED document written before failConversation cleared these.
         var stored = completedGc();

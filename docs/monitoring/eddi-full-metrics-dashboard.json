@@ -13028,7 +13028,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes, and the bytes the blob backends of large files wrote and read (`eddi_attachment_blob_bytes_total`) and the deleted files whose bytes a backend could not remove at once (`eddi_attachment_blob_tombstones_total`, retried by the tombstone sweep). Also the images taken from PDFs into a part's blocks (`eddi_document_images_extracted_total`, by origin) and the document content refused or left out (`eddi_document_refused_total`, by reason). Also the background document jobs: queued and running as the last sweep counted them (`eddi_document_jobs_queued`, `eddi_document_jobs_running`, deployment-wide, so max across nodes), jobs re-queued after a stale heartbeat, and requests refused by reason. Also the personal document library: documents put into libraries (`eddi_document_library_documents_total`, by scope) and library operations refused (`eddi_document_library_refused_total`, by reason). Also the personal document library: documents put into libraries (`eddi_document_library_documents_total`, by scope) and library operations refused (`eddi_document_library_refused_total`, by reason). Also the blocks sent to models as text and figures (`eddi_document_blocks_total`, by type) and the document structures built (`eddi_document_structure_duration_seconds_count`, by split strategy).",
+          "description": "`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes, and the bytes the blob backends of large files wrote and read (`eddi_attachment_blob_bytes_total`) and the deleted files whose bytes a backend could not remove at once (`eddi_attachment_blob_tombstones_total`, retried by the tombstone sweep). Also the images taken from PDFs into a part's blocks (`eddi_document_images_extracted_total`, by origin) and the document content refused or left out (`eddi_document_refused_total`, by reason). Also the background document jobs: queued and running as the last sweep counted them (`eddi_document_jobs_queued`, `eddi_document_jobs_running`, deployment-wide, so max across nodes), jobs re-queued after a stale heartbeat, requests refused by reason, and the stages runs went through (`eddi_document_job_duration_seconds`, by stage). Also the personal document library: documents put into libraries (`eddi_document_library_documents_total`, by scope) and library operations refused (`eddi_document_library_refused_total`, by reason). Also the blocks sent to models as text and figures (`eddi_document_blocks_total`, by type) and the document structures built (`eddi_document_structure_duration_seconds_count`, by split strategy).",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -13189,6 +13189,17 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "document jobs running"
+            },
+            {
+              "refId": "NA",
+              "expr": "sum by (stage) (rate(eddi_document_job_duration_seconds_count{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "document job stages run: {{stage}}"
             },
             {
               "refId": "O",
@@ -13961,6 +13972,158 @@
           "description": "Addresses added to an integration's suppression list per hour (a reply bounced permanently). Nothing is sent to them until an administrator clears the entry (POST /channelstore/channels/{id}/email-suppressions/clear)."
         },
         {
+          "id": 495,
+          "type": "timeseries",
+          "title": "Microsoft Graph calls by outcome",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_microsoft_graph_requests_total`",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 88
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (operation, outcome) (rate(eddi_microsoft_graph_requests_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{operation}} {{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 496,
+          "type": "timeseries",
+          "title": "Microsoft Graph throttling",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_microsoft_graph_throttled_total`",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 88
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (operation) (rate(eddi_microsoft_graph_throttled_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{operation}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
           "id": 462,
           "type": "timeseries",
           "title": "Channel config refusals",
@@ -14199,6 +14362,235 @@
             }
           },
           "description": "Mean envelope recipients of a sent conversation-mode reply (1, or 1 plus its copies under replyAudience: thread), and how many thread replies were sent to the sender alone because they had more than maxReplyRecipients copies. A sustained rise in the second series means threads regularly exceed the cap."
+        },
+        {
+          "id": 492,
+          "type": "timeseries",
+          "title": "Discord interactions",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "Verified Discord interactions by outcome (`eddi_discord_interactions_total`: handled = passed triage, so a command refused for the concurrent-turn limit counts busy as well; ping, duplicate, guild_refused, user_install_refused, dm_refused, channel_not_served, unsupported_channel, unknown_command, unsupported_type, help, busy = a command refused because the concurrent-turn limit was reached) and requests refused before the request was acted on (`eddi_discord_requests_refused_total` by reason: bad_signature, missing_header, malformed, stale_timestamp, unknown_application, application_mismatch, too_large, cluster_unavailable = refused fail-closed while the shared dedup store was unreachable). A request without a signature header (or with a blank signature or timestamp) counts missing_header, not bad_signature, once it reaches signature verification; an unsigned request for an unknown application counts unknown_application first. A steady bad_signature rate is usually Discord's own probing, but any wrongly signed request counts, whoever sent it; a burst of guild_refused is a server outside allowedGuildIds.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 109
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (outcome) (rate(eddi_discord_interactions_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{outcome}}"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (reason) (rate(eddi_discord_requests_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "refused {{reason}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 493,
+          "type": "timeseries",
+          "title": "Discord delivery",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "Outbound Discord calls by route and outcome (`eddi_discord_api_requests_total`; circuit_open = not sent because the integration's breaker is open; the breaker refuses new bot-token calls only, not replies that use the interaction token), breakers opened after five 401/403 answers without a 2xx in between (`eddi_discord_circuit_opened_total`), threads by source (`eddi_discord_thread_created_total`: deferred_response, own_message, existing, failed), webhook events (`eddi_discord_app_events_total`) and applications whose integrations disagree on the public key (`eddi_discord_key_disagreement_total`). Group discussions in a thread by outcome (`eddi_discord_group_runs_total`: started, continued, busy, not_owner, failed, start_failed, timeout, superseded, cluster_unavailable, budget_refused). Approval cards by outcome (`eddi_discord_hitl_total`: card_posted, modal_opened, decision_accepted, decision_refused, plan_changed, decision_failed, correction_failed).",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 109
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (route, outcome) (rate(eddi_discord_api_requests_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{route}} {{outcome}}"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(rate(eddi_discord_circuit_opened_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "breaker opened"
+            },
+            {
+              "refId": "C",
+              "expr": "sum by (source) (rate(eddi_discord_thread_created_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "thread {{source}}"
+            },
+            {
+              "refId": "D",
+              "expr": "sum by (event, outcome) (rate(eddi_discord_app_events_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "event {{event}} {{outcome}}"
+            },
+            {
+              "refId": "E",
+              "expr": "sum(rate(eddi_discord_key_disagreement_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "key disagreement"
+            },
+            {
+              "refId": "F",
+              "expr": "sum by (outcome) (rate(eddi_discord_group_runs_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "group {{outcome}}"
+            },
+            {
+              "refId": "G",
+              "expr": "sum by (outcome) (rate(eddi_discord_hitl_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "approval {{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
         }
       ]
     },
@@ -17354,6 +17746,82 @@
               "sort": "desc"
             }
           }
+        },
+        {
+          "id": 503,
+          "type": "timeseries",
+          "title": "Audit checkpoint publications",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_audit_checkpoint_publications_total{sink,outcome}` — checkpoints sent outside the deployment (`eddi.audit.checkpoints.publish.*`, off by default). Anything but `delivered` deserves a look: `failed` (the sink did not accept it; retried next run), `refused` (a stored checkpoint does not verify, or the stored chain has a gap) and `superseded` (a delivered checkpoint is gone from the store or was replaced: checkpoints were deleted). See audit-ledger.md#publishing-checkpoints.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 103
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (sink, outcome) (rate(eddi_audit_checkpoint_publications_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{sink}} {{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "single",
+              "sort": "desc"
+            }
+          }
         }
       ]
     },
@@ -18800,6 +19268,234 @@
           "fieldConfig": {
             "defaults": {
               "unit": "s",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 501,
+          "type": "timeseries",
+          "title": "Change cursor resets",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_ingestion_cursor_resets_total` — runs that listed a partition in full instead of resuming its stored change cursor, per `reason`: `invalid` (the provider rejected the cursor), `resync` (fullResyncEveryDays passed), `partition_removed`, `operator` (reset-cursor). A steady `invalid` rate means a connector keeps losing its feed.",
+          "gridPos": {
+            "h": 6,
+            "w": 12,
+            "x": 12,
+            "y": 43
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason) (rate(eddi_ingestion_cursor_resets_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{reason}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 502,
+          "type": "timeseries",
+          "title": "Change cursor held",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_ingestion_cursor_held_total` — runs whose change cursor stayed at its last checkpoint because a document could not be recorded (transient failure, embedding that did not land, budget deferral), per `source`. The next run replays from there. A source that holds every run has a document that never reads.",
+          "gridPos": {
+            "h": 6,
+            "w": 12,
+            "x": 0,
+            "y": 49
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (source) (rate(eddi_ingestion_cursor_held_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{source}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 494,
+          "type": "timeseries",
+          "title": "Ingestion runs stopped by a cost ceiling",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_ingestion_budget_exhausted_total` — runs stopped before an embedding would cross a cost ceiling, per `scope`: `sourceMonthly` (the source's `maxCostPerMonthUsd`) or `tenantMonthly` (the tenant's monthly budget). The remaining documents wait for a later run.",
+          "gridPos": {
+            "h": 6,
+            "w": 12,
+            "x": 12,
+            "y": 49
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (source, scope) (rate(eddi_ingestion_budget_exhausted_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{source}} ({{scope}})"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
               "color": {
                 "mode": "palette-classic"
               },

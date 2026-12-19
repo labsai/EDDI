@@ -5,6 +5,7 @@
 package ai.labs.eddi.backup.impl;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IRestImportService;
@@ -65,6 +66,7 @@ import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
@@ -243,6 +245,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useCallerTokenAuthorPolicy(CallerTokenAuthorPolicy policy) {
         this.callerTokenAuthorPolicy = policy;
+    }
+
+    /**
+     * Who may assemble a workflow or agent that runs {@code ${caller:token}}. The
+     * stores enforce it on every write; held here only to refuse a merge whose
+     * rollback could not run. Null when built outside the container.
+     */
+    private CallerTokenChainPolicy callerTokenChainPolicy;
+
+    @Inject
+    void useCallerTokenChainPolicy(CallerTokenChainPolicy policy) {
+        this.callerTokenChainPolicy = policy;
     }
 
     /**
@@ -1794,6 +1808,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // The store refuses ${caller:token} from a non-author.
             callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
         }
+        if (callerTokenChainPolicy != null) {
+            // The same for a workflow or agent that RUNS such a configuration: the
+            // stores refuse writing it back for a non-author (CallerTokenChainPolicy).
+            callerTokenChainPolicy.requireMayRestore(previous, "resource '" + localId + "'");
+        }
         if (vaultReferencePlacementGuard != null) {
             // A stored document that breaks the vault-reference placement rule.
             vaultReferencePlacementGuard.requireNone(previous);
@@ -1992,6 +2011,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * Every creation is recorded on the {@link ImportTransaction} so a later
      * failure can delete it again.
      */
+    /**
+     * Clears what only the server may record. A channel integration's application
+     * proof has an unkeyed digest, so an archive must not be able to carry one; an
+     * imported binding proves itself at intake
+     * ({@code ChannelConnectionCredentials#applicationProven}) instead.
+     */
+    static void dropServerRecordedFields(Object document) {
+        if (document instanceof ChannelIntegrationConfiguration channel) {
+            channel.setKeyProof(null);
+        }
+    }
+
     private <T> URI createResourceDirect(Class<?> storeClass, T document, String resourceUri, ImportTransaction transaction) {
         // The direct create bypasses the REST stores, so it repeats their refusal of a
         // document carrying the read-redaction marker — for the five types whose
@@ -1999,6 +2030,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // Outside the try, like the caller-token check: a refusal must fail (and roll
         // back) the import.
         RedactionMarkerGuard.requireNoneIfRedactedType(document);
+        dropServerRecordedFields(document);
         if (vaultReferencePlacementGuard != null) {
             // Outside the try too, like the checks around it.
             vaultReferencePlacementGuard.requireNone(document);

@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.ToLongFunction;
 
 /**
  * Decides in which form a PDF attachment reaches a model — the one place that
@@ -58,7 +59,8 @@ import java.util.Map;
  * </tr>
  * <tr>
  * <td>a page range</td>
- * <td>otherwise, with {@code images.mode} set (there are figures to show)</td>
+ * <td>otherwise, with {@code images.mode} set (there are figures to show) or
+ * {@code audio.extract} on (a PDF part does not carry embedded audio)</td>
  * <td>{@link Form#BLOCKS}</td>
  * </tr>
  * <tr>
@@ -108,12 +110,20 @@ public final class DocumentForwardPlanner {
      *            whether it reads PDFs natively
      * @param vision
      *            whether it sees images; without it a figure is named, not sent
+     * @param audio
+     *            whether it hears audio; without it an embedded audio file is
+     *            named, not sent
      */
-    public record Capabilities(boolean documents, boolean vision) {
+    public record Capabilities(boolean documents, boolean vision, boolean audio) {
 
         /** A model that may read PDFs and sees no images. */
         public Capabilities(boolean documents) {
-            this(documents, false);
+            this(documents, false, false);
+        }
+
+        /** A model that may read PDFs and see images, and hears no audio. */
+        public Capabilities(boolean documents, boolean vision) {
+            this(documents, vision, false);
         }
     }
 
@@ -188,7 +198,7 @@ public final class DocumentForwardPlanner {
         if (nativePdf && !tooLarge) {
             return Form.SLICE_NATIVE;
         }
-        return withImages(documents) ? Form.BLOCKS : Form.RANGE_TEXT;
+        return withImages(documents) || withAudio(documents) ? Form.BLOCKS : Form.RANGE_TEXT;
     }
 
     /** Whether {@code selector} names part of a file rather than all of it. */
@@ -228,6 +238,16 @@ public final class DocumentForwardPlanner {
      *            the manifest's units (a tree through {@code parentId})
      */
     public static Expansion expansion(List<DocumentUnit> units, long tokenBudget, int tokensPerImage, int maxUnitTokens) {
+        return expansion(units, tokenBudget, tokensPerImage, maxUnitTokens, unit -> 0L);
+    }
+
+    /**
+     * {@link #expansion(List, long, int, int)}, each unit's estimate raised by
+     * {@code extraTokens} — the tokens of the embedded audio it carries, for a
+     * model that hears it.
+     */
+    public static Expansion expansion(List<DocumentUnit> units, long tokenBudget, int tokensPerImage, int maxUnitTokens,
+                                      ToLongFunction<DocumentUnit> extraTokens) {
         if (units == null || units.isEmpty()) {
             return new Expansion(List.of(), List.of());
         }
@@ -242,13 +262,13 @@ public final class DocumentForwardPlanner {
         }
         List<DocumentUnit> flat = new ArrayList<>();
         for (DocumentUnit unit : top) {
-            flatten(unit, children, tokensPerImage, maxUnitTokens, flat, 0);
+            flatten(unit, children, tokensPerImage, extraTokens, maxUnitTokens, flat, 0);
         }
         List<DocumentUnit> included = new ArrayList<>();
         List<DocumentUnit> remaining = new ArrayList<>();
         long used = 0;
         for (DocumentUnit unit : flat) {
-            long estimate = estimate(unit, tokensPerImage);
+            long estimate = estimate(unit, tokensPerImage, extraTokens);
             if (remaining.isEmpty() && (included.isEmpty() || used + estimate <= tokenBudget)) {
                 included.add(unit);
                 used += estimate;
@@ -262,24 +282,46 @@ public final class DocumentForwardPlanner {
     /** Most levels descended; the extractor's trees are far shallower. */
     private static final int MAX_DEPTH = 16;
 
-    private static void flatten(DocumentUnit unit, Map<String, List<DocumentUnit>> children, int tokensPerImage, int maxUnitTokens,
-                                List<DocumentUnit> out, int depth) {
+    private static void flatten(DocumentUnit unit, Map<String, List<DocumentUnit>> children, int tokensPerImage,
+                                ToLongFunction<DocumentUnit> extraTokens, int maxUnitTokens, List<DocumentUnit> out, int depth) {
         List<DocumentUnit> parts = unit.id() == null ? List.of() : children.getOrDefault(unit.id(), List.of());
-        if (parts.isEmpty() || depth >= MAX_DEPTH || estimate(unit, tokensPerImage) <= maxUnitTokens) {
+        if (parts.isEmpty() || depth >= MAX_DEPTH || estimate(unit, tokensPerImage, extraTokens) <= maxUnitTokens) {
             out.add(unit);
             return;
         }
         for (DocumentUnit part : parts) {
-            flatten(part, children, tokensPerImage, maxUnitTokens, out, depth + 1);
+            flatten(part, children, tokensPerImage, extraTokens, maxUnitTokens, out, depth + 1);
         }
     }
 
-    private static long estimate(DocumentUnit unit, int tokensPerImage) {
-        return Math.max(0, unit.estimatedTokens()) + (long) Math.max(0, unit.imageCount()) * Math.max(0, tokensPerImage);
+    private static long estimate(DocumentUnit unit, int tokensPerImage, ToLongFunction<DocumentUnit> extraTokens) {
+        return Math.max(0, unit.estimatedTokens()) + (long) Math.max(0, unit.imageCount()) * Math.max(0, tokensPerImage)
+                + Math.max(0, extraTokens.applyAsLong(unit));
     }
 
-    /** Whether the task takes images from documents. */
+    /** Whether the task takes embedded audio files from documents. */
+    static boolean withAudio(EffectiveDocumentsConfig documents) {
+        return documents != null && documents.audio() != null && documents.audio().extract();
+    }
+
+    /**
+     * Whether the task takes images from documents: embedded ones
+     * ({@code images.mode}), or renderings of pages, figures or tables
+     * ({@code images.pageRender}, {@code tables.image}).
+     */
     static boolean withImages(EffectiveDocumentsConfig documents) {
-        return documents != null && documents.images() != null && documents.images().mode() != null;
+        return documents != null && documents.images() != null && (documents.images().mode() != null || withRenders(documents));
+    }
+
+    /** Whether the task asks for pages, figures or tables to be rendered. */
+    static boolean withRenders(EffectiveDocumentsConfig documents) {
+        if (documents == null) {
+            return false;
+        }
+        boolean pages = documents.images() != null && documents.images().pageRender() != null
+                && documents.images().pageRender() != EffectiveDocumentsConfig.PageRender.NEVER;
+        boolean tables = documents.tables() != null && documents.tables().image() != null
+                && documents.tables().image() != EffectiveDocumentsConfig.TableImage.NEVER;
+        return pages || tables;
     }
 }
