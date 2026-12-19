@@ -1038,6 +1038,11 @@ public class StructuralMatcher {
     private static final String COMPATIBILITY_GENERATION_FIELD = "compatibilityGeneration";
 
     /**
+     * {@code AgentConfiguration} / {@code WorkflowConfiguration#callerTokenAuthor}.
+     */
+    private static final String CALLER_TOKEN_AUTHOR_FIELD = "callerTokenAuthor";
+
+    /**
      * Compares two configs for equality of <em>content</em>, not of text.
      * <p>
      * The two sides are produced by different pipelines: source content is the
@@ -1068,6 +1073,15 @@ public class StructuralMatcher {
             Object tree = jsonSerialization.deserialize(json);
             if (tree == null) {
                 return json;
+            }
+            if (tree instanceof Map<?, ?> map && map.containsKey(CALLER_TOKEN_AUTHOR_FIELD)) {
+                // Store-owned on agents and workflows: it records who saved THIS version on
+                // THIS instance, which a source document cannot speak for and a sync never
+                // writes. Compared as content, a source's `true` against a local `false`
+                // made every such agent and workflow read as changed on every sync.
+                Map<Object, Object> copy = new LinkedHashMap<>(map);
+                copy.remove(CALLER_TOKEN_AUTHOR_FIELD);
+                tree = copy;
             }
             String canonical = jsonSerialization.serialize(sortKeys(tree));
             return canonical != null ? canonical : json;

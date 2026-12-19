@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
+import ai.labs.eddi.modules.ingestion.IngestionCursorStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
@@ -36,7 +37,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * replaces had drifted apart in ways neither suite could see.
  */
 @DisplayName("PostgresIngestionStateStore")
-class PostgresIngestionStateStoreTest extends PostgresTestBase implements IngestionStateStoreContract, IngestionWorkQueueContract {
+class PostgresIngestionStateStoreTest extends PostgresTestBase
+        implements
+            IngestionStateStoreContract,
+            IngestionWorkQueueContract,
+            IngestionCursorStoreContract {
 
     private static PostgresIngestionStateStore store;
     private static DataSource dataSource;
@@ -50,7 +55,8 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase implements Ingest
 
     @BeforeEach
     void clean() throws Exception {
-        truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups");
+        truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups",
+                "rag_ingestion_cursors", "rag_ingestion_spend");
     }
 
     @Override
