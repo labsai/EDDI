@@ -1546,7 +1546,9 @@ public class GroupConversationService implements IGroupConversationService, User
                     boolean sliceablePhase = phase.type() != PhaseType.PLAN && phase.type() != PhaseType.EXECUTE
                             && phase.type() != PhaseType.VERIFY;
                     List<TranscriptEntry> repeatEntries = List.of();
-                    if (sliceablePhase) {
+                    // A CONCATENATE merge is answered without a model call: no convergence judge
+                    // either.
+                    if (sliceablePhase && !concatenatedChapters) {
                         synchronized (gc.getTranscript()) {
                             int size = gc.getTranscript().size();
                             repeatEntries = transcriptSizeBeforeRepeat <= size

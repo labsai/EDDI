@@ -40,6 +40,7 @@ import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Metrics;
 import org.jboss.logging.Logger;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -321,16 +322,21 @@ public class TaskForceEngine {
     static final String GAP_PAGES_UNRESOLVED = "its pages could not be resolved";
 
     /**
-     * Records the chapter tasks among {@code created} as a new batch (WP 3.3).
-     * Nothing is recorded when there are none — a run whose split did not run keeps
-     * the previous batch, and the ordered merge with it only if one exists.
+     * Records the chapter tasks among {@code created} as a new batch (WP 3.3). When
+     * there are none, the previous batch is retired, so the round merges no chapter
+     * results of an earlier question.
      */
-    private static void markChapters(GroupConversation gc, List<TaskItem> created, Map<Integer, DocumentSplitSource.Chapter> chapters,
-                                     SplitConfig groupSplit, Map<String, String> unresolvable) {
+    static void markChapters(GroupConversation gc, List<TaskItem> created, Map<Integer, DocumentSplitSource.Chapter> chapters,
+                             SplitConfig groupSplit, Map<String, String> unresolvable) {
+        SharedTaskList taskList = gc.getTaskList();
         if (chapters == null || chapters.isEmpty()) {
+            // A plan that files no chapters retires the earlier batch: its results belong
+            // to an earlier question, and synthesis must not merge them into this answer.
+            if (!taskList.latestChapterTasks().isEmpty()) {
+                taskList.nextChapterBatch();
+            }
             return;
         }
-        SharedTaskList taskList = gc.getTaskList();
         int batch = taskList.nextChapterBatch();
         String splitHash = groupSplit != null ? groupSplit.hash() : null;
         for (Map.Entry<Integer, DocumentSplitSource.Chapter> entry : chapters.entrySet()) {
@@ -1161,9 +1167,12 @@ public class TaskForceEngine {
         if (before == null) {
             return;
         }
-        double spent = before.spentUsd() + (Double.isFinite(delta) ? Math.max(0.0, delta) : 0.0);
+        // Decimal, so 0.35 + 0.05 reaches a bound of 0.40 exactly instead of falling a
+        // rounding error short of it.
+        BigDecimal total = BigDecimal.valueOf(before.spentUsd()).add(BigDecimal.valueOf(Double.isFinite(delta) ? Math.max(0.0, delta) : 0.0));
+        double spent = total.doubleValue();
         double cap = policy.maxCostPerUnit();
-        boolean reached = cap > 0 && spent >= cap;
+        boolean reached = cap > 0 && total.compareTo(BigDecimal.valueOf(cap)) >= 0;
         taskList.updateChapter(task.id(), c -> c.withSpent(spent, reached));
         if (reached && !before.capped()) {
             Metrics.counter(METER_CHAPTER_CAPPED).increment();

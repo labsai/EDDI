@@ -48,6 +48,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -419,6 +420,37 @@ class TaskForceEngineOrderedMergeTest {
             TaskItem first = taskOf(gc, "u1");
             assertEquals(TaskStatus.COMPLETED, first.status());
             assertTrue(gc.getTaskList().chapterOf(first.id()).capped());
+        }
+
+        @Test
+        @DisplayName("costs are added as decimals: 0.35 and 0.05 reach a bound of 0.40")
+        void decimalAccumulation_reachesTheBound() throws Exception {
+            var engine = engine(DocumentSplitPlannerTest.chapters(1, 4, 1_000), null);
+            var gc = discussion(GC_ID);
+            run(engine, gc, group(split(null, 0.40, null, true)), MemberFailurePolicy.SKIP, (member, g, parts) -> {
+                if (member.agentId().equals("a")) {
+                    g.getMemberCosts().merge("a", 0.35, Double::sum);
+                    return skipped(member);
+                }
+                g.getMemberCosts().merge(member.agentId(), 0.05, Double::sum);
+                return result(member, summaryOf(parts));
+            });
+
+            var chapter = gc.getTaskList().chapterOf(taskOf(gc, "u1").id());
+            assertTrue(chapter.capped(), "spent " + chapter.spentUsd());
+        }
+
+        @Test
+        @DisplayName("a plan that files no chapters retires the earlier batch")
+        void planWithoutChapters_retiresEarlierBatch() throws Exception {
+            var engine = engine(DocumentSplitPlannerTest.chapters(2, 4, 1_000), null);
+            var gc = discussion(GC_ID);
+            run(engine, gc, group(split(null, null, null, null)), MemberFailurePolicy.SKIP, SUMMARIZE);
+            assertEquals(2, gc.getTaskList().latestChapterTasks().size());
+
+            TaskForceEngine.markChapters(gc, List.of(), Map.of(), null, Map.of());
+
+            assertTrue(gc.getTaskList().latestChapterTasks().isEmpty(), "earlier chapter results must not feed the new round's merge");
         }
 
         @Test

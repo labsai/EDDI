@@ -470,10 +470,44 @@ class MongoScheduleStoreTest {
         assertEquals("$name", literalOf(set, "name").asString().getValue());
         assertEquals("$concat", literalOf(set, "message").asString().getValue());
         for (String field : set.keySet()) {
-            if (!"nextFire".equals(field)) {
+            if (!"nextFire".equals(field) && !"metadata".equals(field)) {
                 literalOf(set, field);
             }
         }
+        // metadata keeps a stored email approval gate, so it is a $cond whose edited
+        // value is a $literal.
+        literalOf(metadataCond(set), 2);
+    }
+
+    @Test
+    @DisplayName("updateSchedule — a stored email approval gate survives an edit written from a copy read before it")
+    void updateScheduleKeepsAStoredEmailApprovalGate() throws Exception {
+        stubPipelineUpdate(1L);
+        store.updateSchedule("sched-1", new ScheduleConfiguration());
+
+        String cond = metadataCond(pipelineSet()).toJson();
+        assertTrue(cond.contains("\"$metadata.emailApprovalGate\"") && cond.contains("$mergeObjects"), cond);
+    }
+
+    /**
+     * The edit's metadata: the {@code $cond} that keeps a stored email approval
+     * gate ({@code $mergeObjects} of the edit and the stored gate) falls back to
+     * the edit as a {@code $literal}.
+     */
+    private static BsonValue editedMetadata(BsonDocument set) {
+        BsonDocument cond = metadataCond(set);
+        BsonDocument edited = cond.getArray("$cond").get(2).asDocument();
+        assertTrue(edited.containsKey("$literal"), "the edited metadata must be a $literal: " + set.toJson());
+        return edited.get("$literal");
+    }
+
+    private static BsonDocument metadataCond(BsonDocument set) {
+        assertTrue(set.isDocument("metadata") && set.getDocument("metadata").containsKey("$cond"), set.toJson());
+        return set.getDocument("metadata");
+    }
+
+    private static void literalOf(BsonDocument cond, int index) {
+        assertTrue(cond.getArray("$cond").get(index).asDocument().containsKey("$literal"), cond.toJson());
     }
 
     /**
@@ -496,7 +530,7 @@ class MongoScheduleStoreTest {
 
         store.updateSchedule("sched-1", config);
 
-        BsonDocument metadata = assertDoesNotThrow(() -> literalOf(pipelineSet(), "metadata").asDocument(),
+        BsonDocument metadata = assertDoesNotThrow(() -> editedMetadata(pipelineSet()).asDocument(),
                 "the update must encode with the driver's default registry — a plain Map needs MapCodecProvider");
         assertEquals("hitl_timeout", metadata.getString("hitlType").getValue());
         assertEquals("AUTO_APPROVE", metadata.getDocument("nested").getString("policy").getValue());
