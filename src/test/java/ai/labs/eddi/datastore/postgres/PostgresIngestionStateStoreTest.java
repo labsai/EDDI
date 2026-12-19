@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.modules.ingestion.IngestionChangeFeedContract;
 import ai.labs.eddi.modules.ingestion.IngestionMediaContract;
+import ai.labs.eddi.modules.ingestion.IngestionCursorStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
@@ -43,6 +44,7 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
             IngestionStateStoreContract,
             IngestionWorkQueueContract,
             IngestionChangeFeedContract,
+            IngestionCursorStoreContract,
             IngestionMediaContract {
 
     private static PostgresIngestionStateStore store;
@@ -57,7 +59,8 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
 
     @BeforeEach
     void clean() throws Exception {
-        truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups");
+        truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups",
+                "rag_ingestion_cursors", "rag_ingestion_spend");
     }
 
     @Override

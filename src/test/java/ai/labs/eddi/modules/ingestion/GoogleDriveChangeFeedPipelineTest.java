@@ -37,6 +37,8 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -162,7 +164,7 @@ class GoogleDriveChangeFeedPipelineTest {
     }
 
     private Optional<String> cursor() {
-        return stateStore.changeCursor(key());
+        return stateStore.cursors(key()).stream().map(IIngestionStateStore.PartitionCursor::cursor).findFirst();
     }
 
     private long listingRequestsSince(int from) {
@@ -524,6 +526,65 @@ class GoogleDriveChangeFeedPipelineTest {
     }
 
     @Test
+    @DisplayName("a file edited on the page that then moves its folder out of the scope leaves with the folder")
+    void editedFileLeavesWithItsMovedFolder() {
+        backfill();
+        assertTrue(live("s2"));
+        // The edit comes first on the page, so the file is buffered with the chain it
+        // had.
+        drive.edit("s2", "An archived offer, corrected.").move("fArchive", "fHR");
+
+        IngestionReport second = run();
+
+        assertEquals(2, lastRun().changesSeen(), "the edit comes before the move on the page: " + lastRun());
+        assertFalse(live("s2"), "its folder left the scope, so it did: " + second);
+        assertTrue(live("s1"), "its sibling in Sales stays");
+    }
+
+    @Test
+    @DisplayName("a live folder whose place cannot be read keeps its documents and owes a listing")
+    void unreadableFolderKeepsItsDocuments() {
+        // The listing that follows tombstones only after three misses, so a document it
+        // cannot
+        // reach is not removed by it either: what is asserted below is the feed's own
+        // restraint.
+        source.getSettings().setTombstoneAfterMissedRuns(3);
+        backfill();
+        drive.folder("fGone", "Gone", DRIVE);
+        drive.move("fArchive", "fGone").delete("fGone");
+
+        IngestionReport second = run();
+
+        assertEquals("APPLIED_THEN_LISTED", lastRun().changeFeed(), "a listing settles it, not the feed alone: " + lastRun());
+        assertFalse(stateStore.lookup(key(), "s2").orElseThrow().deletionPending(),
+                "nothing was concluded about the document: " + second);
+        assertTrue(live("s2"), "the vectors are not removed on a guess: " + second);
+    }
+
+    @Test
+    @DisplayName("a deletion whose removal throws leaves the indexed version cleared, so a returning file is embedded again")
+    void failedRemovalKeepsTheVersionCleared() {
+        backfill();
+        assertNotNull(stateStore.lookup(key(), "s1").orElseThrow().contentHash());
+        embeddingStore.withFailingRemoval();
+        drive.trash("s1");
+
+        run();
+
+        var after = stateStore.lookup(key(), "s1").orElseThrow();
+        assertNull(after.contentHash(), "the delete may have reached the store: " + after);
+        assertTrue(live("s1"), "the vectors are still there");
+        assertTrue(after.deletionPending(), "the deletion stays queued for a retry");
+
+        // The store recovers and the file comes back with the same content: it must be
+        // embedded again.
+        embeddingStore.withWorkingRemoval();
+        drive.restore("s1");
+        IngestionReport third = run();
+        assertEquals(1, third.documentsIngested(), "the returning file is embedded again, not judged unchanged: " + third);
+    }
+
+    @Test
     @DisplayName("a folder reached through a shortcut is not judged by its real place: its changes owe a listing")
     void shortcutReachedFolderOwesAListing() {
         drive.folder("fShared", "Shared", "fHR")
@@ -598,11 +659,22 @@ class GoogleDriveChangeFeedPipelineTest {
         // Make the last complete listing 31 days old.
         String aged = stored.replaceFirst("\"l\":\\d+", "\"l\":" + Instant.now().minusSeconds(31L * 86_400)
                 .toEpochMilli());
-        assertTrue(stateStore.recordChangeCursor(key(), stored, aged));
+        var partition = stateStore.cursors(key()).getFirst();
+        String claimed = stateStore.startRun(key()).orElseThrow();
+        assertTrue(stateStore.saveCursor(key(), partition.partitionId(), aged, partition.listingStartedAt(), claimed));
+        stateStore.finishRun(new IngestionRun(claimed, key(), IngestionRun.Status.COMPLETED, Instant.EPOCH, Instant.EPOCH, 0, 0, 0, 0, 0, 0,
+                0.0, null));
 
-        run();
+        // The claim above is a run row of its own: let the clock move so the real run
+        // sorts after it.
+        try {
+            Thread.sleep(20);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        IngestionReport relist = run();
 
-        assertEquals("APPLIED_THEN_LISTED", lastRun().changeFeed());
+        assertEquals("APPLIED_THEN_LISTED", lastRun().changeFeed(), String.valueOf(relist) + " / " + stateStore.cursors(key()));
         assertFalse(cursor().orElseThrow().equals(aged));
         run();
         assertEquals("APPLIED", lastRun().changeFeed(), "and the clock restarts");

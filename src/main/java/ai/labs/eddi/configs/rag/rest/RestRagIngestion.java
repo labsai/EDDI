@@ -403,6 +403,25 @@ public class RestRagIngestion implements IRestRagIngestion {
     }
 
     @Override
+    public Response resetSourceCursor(String ragConfigId, String sourceId, Integer version) {
+        // EDIT, like a run: the next run re-lists the whole source against a third
+        // party and may re-embed what changed.
+        resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.EDIT, "RAG configuration");
+
+        var resolved = resolveSource(ragConfigId, sourceId, version);
+        if (resolved.error() != null) {
+            return resolved.error();
+        }
+        if (!sourceIngestionService.resetCursors(ragConfigId, resolved.knowledgeBase(), resolved.source())) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", "A run is in flight for this source; reset its cursor once it ends",
+                            "sourceId", sourceId))
+                    .build();
+        }
+        return Response.ok(Map.of("status", "reset", "sourceId", sourceId)).build();
+    }
+
+    @Override
     public Response previewSource(String ragConfigId, String sourceId, Integer version) {
         // A preview crawls the source, which is a visible amount of traffic to a
         // third party even though it writes nothing — so it is gated like a run.

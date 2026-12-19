@@ -34,6 +34,24 @@ export interface UploadSource {
   maxTotalBytes?: number;
 }
 
+/**
+ * A `sitemap` source: exactly the pages the sitemaps list, no link followed
+ * (`IngestionSource.SitemapSource`). The site is the origin of the first sitemap.
+ */
+export interface SitemapSource {
+  sitemapUrls?: string[];
+  sameSiteOnly?: boolean;
+  includeSubdomains?: boolean;
+  pathPrefix?: string;
+  excludePatterns?: string[];
+  /** Pages one run reads, 1–5000; the server's default is 2000. */
+  maxUrls?: number;
+  requestDelayMs?: number;
+  timeoutSeconds?: number;
+  userAgent?: string;
+  respectRobots?: boolean;
+}
+
 /** The formats a `googleDrive` source may list in `mimeTypes` (`GoogleDriveSource.FORMATS`). */
 export const GOOGLE_DRIVE_FORMATS = [
   "google-docs",
@@ -93,12 +111,40 @@ export interface GoogleDriveSource {
   fullRelistEveryDays?: number;
 }
 
+/**
+ * A `microsoft365Files` source: one SharePoint document library read through
+ * Microsoft Graph (`IngestionSource.Microsoft365FilesSource`). The library is named
+ * by `site` (+ `driveName`) or by `driveId`, never both.
+ */
+export interface Microsoft365FilesSource {
+  /** A SERVICE-bound OAUTH2_CLIENT_CREDENTIALS connection to Entra. */
+  connection?: string;
+  /** `contoso.sharepoint.com:/sites/HR`, or a bare host for the root site. */
+  site?: string;
+  /** The library on `site`; `Documents` when absent. */
+  driveName?: string;
+  /** The library's drive id, instead of `site` — for a grant on the library only. */
+  driveId?: string;
+  /** The first run takes `token=latest` and ingests only later changes. */
+  startFromLatest?: boolean;
+  /** Files one run downloads at most (server default 2000). */
+  maxFiles?: number;
+  /** Bytes one file may be (server default 25 MB, at most 50 MB). */
+  maxFileBytes?: number;
+}
+
 /** Limits that apply to the ingestion rather than to the crawl. */
 export interface IngestionSettings {
   maxContentLength?: number;
   tombstoneAfterMissedRuns?: number;
   maxSegmentsPerRun?: number;
   costPerThousandSegments?: number;
+  /** USD per million embedding tokens; overrides the model price catalog. */
+  costPerMillionTokens?: number;
+  /** The most the source may spend on embedding per calendar month (UTC), in USD. */
+  maxCostPerMonthUsd?: number;
+  /** For sources that keep a change cursor: days between full listings (default 7). */
+  fullResyncEveryDays?: number;
   maxBytesPerPage?: number;
   timeBudgetMinutes?: number;
   /** The source's opt-in to media (images); off when absent. */
@@ -111,13 +157,16 @@ export interface IngestionSource {
   name?: string;
   enabled?: boolean;
   /**
-   * `web` crawls a site; `upload` reads files stored on the source;
-   * `googleDrive` reads a Google Shared Drive.
+   * `web` crawls a site; `upload` reads files stored on the source; `sitemap`
+   * reads exactly the pages a site's sitemaps list; `googleDrive` reads a Google
+   * Shared Drive; `microsoft365Files` reads a SharePoint document library.
    */
   type?: string;
   web?: WebSource;
   upload?: UploadSource;
+  sitemap?: SitemapSource;
   googleDrive?: GoogleDriveSource;
+  microsoft365Files?: Microsoft365FilesSource;
   settings?: IngestionSettings;
   /** Standard cron; absent means the source only runs when triggered by hand. */
   cron?: string;
@@ -315,6 +364,14 @@ export function listDriveFolders(
   const params = new URLSearchParams({ version: String(version), parentId });
   if (pageToken) params.set("pageToken", pageToken);
   return api.get<DriveFolderPage>(`${base(kbId, sourceId)}/drive/folders?${params.toString()}`);
+}
+
+/**
+ * Forgets where the source's change feed resumes, so its next run lists it in full.
+ * The server answers 409 while a run is in flight.
+ */
+export function resetSourceCursor(kbId: string, sourceId: string, version: number) {
+  return api.post<{ status: string; sourceId: string }>(`${base(kbId, sourceId)}/reset-cursor?version=${version}`);
 }
 
 // ── Uploaded files ───────────────────────────────────────────────────────────

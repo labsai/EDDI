@@ -321,8 +321,10 @@ public class CallerIdentityContext {
 
     /**
      * Wrap work that will run on another thread so it keeps <em>everything</em>
-     * this thread's turn has bound: the current caller AND the current
-     * {@link ResolutionPrincipal}.
+     * this thread's turn has bound: the current caller, the current
+     * {@link ResolutionPrincipal}, the approver and the {@link ExecutingChain}
+     * (without which a tool call on another thread could never release
+     * {@code ${caller:token}}).
      * <p>
      * Used where the pipeline hands work to a further executor — a model cascade
      * step, a fire-and-forget batch — which would otherwise lose the bindings and
@@ -341,12 +343,69 @@ public class CallerIdentityContext {
      * resume, where the two identities are different people).
      */
     public <T> Callable<T> propagate(Callable<T> work) {
-        return withIdentity(current(), withApprover(approver(), PRINCIPALS.propagate(work)));
+        return withIdentity(currentForDispatch(), withApprover(approver(), withExecutingChain(currentExecutingChain(), PRINCIPALS.propagate(work))));
     }
 
     /** {@link #propagate(Callable)} for work dispatched as a {@link Runnable}. */
     public Runnable propagate(Runnable work) {
-        return withIdentity(current(), withApprover(approver(), PRINCIPALS.propagate(work)));
+        return withIdentity(currentForDispatch(), withApprover(approver(), withExecutingChain(currentExecutingChain(), PRINCIPALS.propagate(work))));
+    }
+
+    // ─── The agent and workflow whose tasks are running ────────────────────────
+
+    /**
+     * The {@link ExecutingChain} of this thread's turn — what
+     * {@code ${caller:token}} would be released from. See
+     * {@link CallerTokenChainPolicy}.
+     */
+    private static final ThreadLocal<ExecutingChain> EXECUTING = new ThreadLocal<>();
+
+    /** The chain bound to this thread, or {@code null}. */
+    public static ExecutingChain currentExecutingChain() {
+        return EXECUTING.get();
+    }
+
+    /**
+     * Binds {@code chain} (or nothing, for {@code null}) and returns what was bound
+     * before, for the caller to restore in a {@code finally}.
+     */
+    public static ExecutingChain bindExecutingChain(ExecutingChain chain) {
+        ExecutingChain previous = EXECUTING.get();
+        if (chain == null) {
+            EXECUTING.remove();
+        } else {
+            EXECUTING.set(chain);
+        }
+        return previous;
+    }
+
+    /**
+     * Bind {@code chain} around {@code work}, restoring the previous binding
+     * afterwards.
+     */
+    public static <T> Callable<T> withExecutingChain(ExecutingChain chain, Callable<T> work) {
+        return () -> {
+            ExecutingChain previous = bindExecutingChain(chain);
+            try {
+                return work.call();
+            } finally {
+                bindExecutingChain(previous);
+            }
+        };
+    }
+
+    /**
+     * {@link #withExecutingChain(ExecutingChain, Callable)} for a {@link Runnable}.
+     */
+    public static Runnable withExecutingChain(ExecutingChain chain, Runnable work) {
+        return () -> {
+            ExecutingChain previous = bindExecutingChain(chain);
+            try {
+                work.run();
+            } finally {
+                bindExecutingChain(previous);
+            }
+        };
     }
 
     // ─── The approver of a HITL resume ─────────────────────────────────────────
@@ -449,7 +508,60 @@ public class CallerIdentityContext {
      */
     public CallerIdentity captureOrCurrent() {
         var captured = capture();
-        return captured != null ? captured : current();
+        CallerIdentity identity = captured != null ? captured : current();
+        // Applied to whatever was found, the request's own identity included: a group
+        // run synchronously on a request thread captures the request, and a binding
+        // made underneath would never be seen.
+        return identity != null && isCredentialsWithheld() ? identity.withoutCredentials() : identity;
+    }
+
+    // ─── Credentials withheld for work no author vouched for ───────────────────
+
+    /**
+     * Set while this thread runs work whose assembly no
+     * {@code eddi.caller-identity.author-roles} holder vouched for — a member turn
+     * of a group an editor saved ({@code CallerTokenChainPolicy}). Every identity
+     * {@link #captureOrCurrent} hands out meanwhile carries no token and no
+     * connection credentials, and so does every turn and thread dispatched from
+     * here, because they all capture through it (or {@link #propagate} it).
+     */
+    private static final ThreadLocal<Boolean> CREDENTIALS_WITHHELD = new ThreadLocal<>();
+
+    /**
+     * The bound identity as work dispatched from here should carry it: without
+     * credentials while they are withheld on this thread.
+     */
+    private CallerIdentity currentForDispatch() {
+        CallerIdentity identity = current();
+        return identity != null && isCredentialsWithheld() ? identity.withoutCredentials() : identity;
+    }
+
+    /** Whether credentials are withheld on this thread; see above. */
+    public static boolean isCredentialsWithheld() {
+        return Boolean.TRUE.equals(CREDENTIALS_WITHHELD.get());
+    }
+
+    /** Work that may throw what its caller declares. */
+    @FunctionalInterface
+    public interface WithheldWork<T, E extends Exception> {
+        T run() throws E;
+    }
+
+    /**
+     * Runs {@code work} with credentials withheld when {@code withhold} is true,
+     * restoring the previous state afterwards; just runs it otherwise. Never lifts
+     * a withholding an enclosing caller set.
+     */
+    public static <T, E extends Exception> T withCredentialsWithheldIf(boolean withhold, WithheldWork<T, E> work) throws E {
+        if (!withhold || isCredentialsWithheld()) {
+            return work.run();
+        }
+        CREDENTIALS_WITHHELD.set(Boolean.TRUE);
+        try {
+            return work.run();
+        } finally {
+            CREDENTIALS_WITHHELD.remove();
+        }
     }
 
     /**

@@ -431,7 +431,15 @@ public final class ImageSegmenter {
 
     private static byte[] png(BufferedImage image) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        if (!ImageIO.write(image, "png", out)) {
+        // An explicit in-memory stream: ImageIO.write on a plain OutputStream may open
+        // a temporary
+        // cache file, and a cache directory that is not writable would fail a valid
+        // PNG.
+        boolean written;
+        try (MemoryCacheImageOutputStream stream = new MemoryCacheImageOutputStream(out)) {
+            written = ImageIO.write(image, "png", stream);
+        }
+        if (!written) {
             throw new UnreadableDocumentException("This image could not be converted to PNG.");
         }
         return out.toByteArray();

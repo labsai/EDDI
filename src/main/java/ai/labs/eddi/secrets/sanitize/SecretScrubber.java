@@ -960,7 +960,7 @@ public class SecretScrubber {
             // value goes into an exported config, where the angle brackets are not
             // URI characters and a vault placeholder is both legible and what the
             // importer expects an operator to replace.
-            String redactedUrl = redactCredentialQueryValues(UriRedactor.redactUri(textValue, REDACTED));
+            String redactedUrl = redactCredentialQueryValues(UriRedactor.redactUriKeepingReferences(textValue, REDACTED));
             return redactedUrl.equals(textValue) ? null : redactedUrl;
         }
 

@@ -21,6 +21,7 @@ class InMemoryIngestionStateStoreTest
             IngestionStateStoreContract,
             IngestionWorkQueueContract,
             IngestionChangeFeedContract,
+            IngestionCursorStoreContract,
             IngestionMediaContract {
 
     @Override

@@ -389,7 +389,15 @@ public class PostgresAuditStore implements IAuditStore {
     @Override
     public List<AuditEntry> getEntries(String conversationId, int skip, int limit) {
         ensureSchema();
-        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
+        return queryEntries(sql, conversationId, limit, skip);
+    }
+
+    @Override
+    public List<AuditEntry> getEntriesInChainOrder(String conversationId, int skip, int limit) {
+        ensureSchema();
+        // Served by idx_audit_conv_seq; id breaks the tie between unsequenced rows.
+        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE conversation_id = ? ORDER BY sequence DESC, id DESC LIMIT ? OFFSET ?";
         return queryEntries(sql, conversationId, limit, skip);
     }
 
@@ -398,7 +406,7 @@ public class PostgresAuditStore implements IAuditStore {
         ensureSchema();
         if (agentVersion != null) {
             String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger"
-                    + " WHERE AGENT_ID = ? AND AGENT_VERSION = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+                    + " WHERE AGENT_ID = ? AND AGENT_VERSION = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
             try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, agentId);
                 ps.setInt(2, agentVersion);
@@ -409,7 +417,7 @@ public class PostgresAuditStore implements IAuditStore {
                 throw new RuntimeException("Failed to query audit entries by agent", e);
             }
         } else {
-            String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE AGENT_ID = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+            String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE AGENT_ID = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
             return queryEntries(sql, agentId, limit, skip);
         }
     }
@@ -508,7 +516,9 @@ public class PostgresAuditStore implements IAuditStore {
     public List<AuditEntry> getEntriesByUserId(String userId, int skip, int limit) {
         ensureSchema();
         String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger"
-                + " WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+        // id: a unique tie-breaker for the erasure sweep, which pages through this
+        // read; see AuditStore.getEntriesByUserId.
+                + " WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
         return queryEntries(sql, userId, limit, skip);
     }
 
@@ -516,10 +526,11 @@ public class PostgresAuditStore implements IAuditStore {
     public List<AuditEntry> getEntriesByTask(String taskId, String userId, int skip, int limit) {
         ensureSchema();
         if (userId == null) {
-            String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE task_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+            String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
             return queryEntries(sql, taskId, limit, skip);
         }
-        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+        String sql = "SELECT " + SELECT_ALL
+                + " FROM audit_ledger WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, taskId);
             ps.setString(2, userId);

@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -118,7 +119,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     private static boolean pending(Work row) {
-        return row != null && (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED);
+        // A poisoned row is still retryable work: it counts as held.
+        return row != null && (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED
+                || row.state == WorkState.POISON);
     }
 
     private static boolean deletionPending(Work row) {
@@ -158,7 +161,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 continue;
             }
             Work row = work.get(documentKey);
-            boolean pending = row != null && (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED);
+            boolean pending = pending(row);
             if (state.tombstoned() && !pending) {
                 continue;
             }
@@ -331,6 +334,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public synchronized void invalidateContent(String sourceId) {
+        clearCursors(sourceId);
         for (Map.Entry<String, DocumentState> entry : documents.entrySet()) {
             DocumentState state = entry.getValue();
             if (state.sourceId().equals(sourceId)) {
@@ -374,6 +378,58 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     @Override
     public synchronized void recordStoreFingerprint(String sourceId, String fingerprint) {
         storeFingerprints.put(sourceId, fingerprint);
+    }
+
+    /** Per source and month; not touched by purgeSource, as in production. */
+    private final Map<String, Double> spend = new HashMap<>();
+
+    @Override
+    public synchronized double monthlySpend(String sourceId, YearMonth month) {
+        return spend.getOrDefault(key(sourceId, month.toString()), 0.0);
+    }
+
+    @Override
+    public synchronized void addSpend(String sourceId, YearMonth month, double usd) {
+        if (usd > 0 && Double.isFinite(usd)) {
+            spend.merge(key(sourceId, month.toString()), usd, Double::sum);
+        }
+    }
+
+    /** Per source, per partition. */
+    private final Map<String, Map<String, PartitionCursor>> cursors = new HashMap<>();
+
+    @Override
+    public synchronized List<PartitionCursor> cursors(String sourceId) {
+        return List.copyOf(cursors.getOrDefault(sourceId, Map.of()).values());
+    }
+
+    @Override
+    public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor,
+                                           Instant listingStartedAt, String runId) {
+        if (cursor == null || cursor.length() > MAX_CURSOR_LENGTH || runId == null) {
+            return false;
+        }
+        // The fence both backends apply: only the source's RUNNING run may write.
+        IngestionRun run = runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        cursors.computeIfAbsent(sourceId, k -> new LinkedHashMap<>())
+                .put(partitionId, new PartitionCursor(partitionId, cursor, listingStartedAt, Instant.now()));
+        return true;
+    }
+
+    @Override
+    public synchronized void clearCursor(String sourceId, String partitionId) {
+        Map<String, PartitionCursor> forSource = cursors.get(sourceId);
+        if (forSource != null) {
+            forSource.remove(partitionId);
+        }
+    }
+
+    @Override
+    public synchronized void clearCursors(String sourceId) {
+        cursors.remove(sourceId);
     }
 
     @Override
@@ -451,6 +507,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         stateGenerations.remove(sourceId);
         resolvedScopes.remove(sourceId);
         scopeSignatures.remove(sourceId);
+        // A cursor vouches for the state just purged: kept, the next run would resume a
+        // change feed over an empty source and never list what came before it.
+        cursors.remove(sourceId);
         return PurgeOutcome.PURGED;
     }
 
@@ -565,6 +624,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         documents.values().removeIf(state -> state.sourceId().equals(sourceId));
         runs.values().removeIf(run -> run.sourceId().equals(sourceId));
         storeFingerprints.remove(sourceId);
+        cursors.remove(sourceId);
         stateGenerations.remove(sourceId);
         resolvedScopes.remove(sourceId);
         scopeSignatures.remove(sourceId);

@@ -1,3 +1,2 @@
 # Lines of the default operator instructions that revision note 2026-12-19-feat-ingestion-multimodal-m1 added. Generated; see history.txt.
-e37a9dfb
-f4f6ab90
+688d93ef
