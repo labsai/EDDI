@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.documents.job;
 
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.cluster.NodeIdentity;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
@@ -101,6 +102,12 @@ public class DocumentJobSweeper {
         }
     }
 
+    /**
+     * A team's own settings, which may lower its concurrency; {@code null} outside
+     * CDI (tests).
+     */
+    @Inject
+    Instance<TeamLibraryPolicy> teamLibraryPolicy;
     @Inject
     public DocumentJobSweeper(IDocumentJobStore store, DocumentJobService service, DocumentSettings settings, DocumentJobMetrics metrics,
             NodeIdentity node, Instance<DocumentJobStage> stageBeans, DocumentJobRunner runner) {
@@ -203,8 +210,8 @@ public class DocumentJobSweeper {
             return;
         }
         String team = job.ownerScope() == OwnerScope.TEAM ? job.ownerKey() : null;
-        if (team != null && pass.runningPerTeam.computeIfAbsent(team, t -> store.countForTeam(t, State.RUNNING)) >= pass.limits
-                .maxConcurrentPerTeam()) {
+        if (team != null && pass.runningPerTeam.computeIfAbsent(team, t -> store.countForTeam(t, State.RUNNING)) >= maxConcurrentForTeam(team,
+                pass.limits.maxConcurrentPerTeam())) {
             return;
         }
         if (user != null && pass.pagesToday.computeIfAbsent(user, u -> store.pagesCharged(u, pass.today)) >= pass.runLimits
@@ -293,5 +300,18 @@ public class DocumentJobSweeper {
             }
         }
         return byStage;
+    }
+
+    /** The operator's per-team concurrency, lowered by the team's settings. */
+    private int maxConcurrentForTeam(String teamOwnerKey, int operatorMax) {
+        if (teamLibraryPolicy == null || !teamLibraryPolicy.isResolvable()) {
+            return operatorMax;
+        }
+        try {
+            return Math.min(operatorMax, teamLibraryPolicy.get().maxConcurrentJobs(teamOwnerKey, operatorMax));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not read a team's job limit; the operator's applies: %s", e.getClass().getSimpleName());
+            return operatorMax;
+        }
     }
 }

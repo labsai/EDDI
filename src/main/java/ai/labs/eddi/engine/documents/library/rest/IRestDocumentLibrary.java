@@ -4,12 +4,14 @@
  */
 package ai.labs.eddi.engine.documents.library.rest;
 
+import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
@@ -26,21 +28,31 @@ import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 /**
  * The caller's <b>personal document library</b> (WP-5a.5): the documents the
  * caller — or an agent in one of the caller's conversations — saved so that
- * they outlive their conversation.
+ * they outlive their conversation; and, with {@code team=<space>}, the <b>team
+ * libraries</b> the caller belongs to (WP-5b.1).
+ * <p>
+ * <b>Team libraries</b> exist only with authorization and enforced workspaces,
+ * and {@code eddi.documents.team-library.enabled=true}. Membership is the
+ * request token's team subjects. A member lists, reads and downloads; the
+ * contributor or an administrator removes, restores and moves a document to
+ * another team; only an administrator reads or changes a team's settings. A
+ * self-asserted identity never reaches a team library. Adding a file to a team
+ * library needs the user's confirmation and is not available in this version.
  * <p>
  * <b>Whose:</b> always the authenticated caller's own, derived from the
  * principal; no path takes a user id, and an administrator sees only their own
- * library here. With authorization disabled there is no verified caller, and
- * every path answers 404 — unless the operator set
+ * personal library here (a team library is reached by naming the team). With
+ * authorization disabled there is no verified caller, and every path answers
+ * 404 — unless the operator set
  * {@code eddi.documents.library.allow-self-asserted=true} and the request still
  * carries a named principal.
  * <p>
  * <b>Not yours and not there look the same:</b> a document of another user, an
  * unknown reference, a conversation that is not the caller's and a caller
- * without a library all answer 404 with one body; the resource never answers`n
- * * 403. The checks before it still apply: a request without credentials is`n *
- * answered 401 when authorization is on, and a caller with none of the roles`n
- * * below gets 403 from the role check.
+ * without a library all answer 404 with one body; the resource never answers
+ * 403. The checks before it still apply: a request without credentials is
+ * answered 401 when authorization is on, and a caller with none of the roles
+ * below gets 403 from the role check.
  * <p>
  * <b>Downloads</b> are served as attachments: every content response — 200, 206
  * and 416 — carries {@code Content-Disposition: attachment} and
@@ -81,7 +93,10 @@ public interface IRestDocumentLibrary {
                                       @Parameter(description = "Documents to skip.")
                                       @QueryParam("offset") Integer offset,
                                       @Parameter(description = "Page size; default 50.")
-                                      @QueryParam("limit") Integer limit);
+                                      @QueryParam("limit") Integer limit,
+                                      @Parameter(description = "A team space (`team:<path>`, as GET /workspaces lists it): act on that team's library "
+                                              + "instead of the caller's own. Only for members and administrators; anyone else gets 404.")
+                                      @QueryParam("team") String team);
 
     @POST
     @Path("/documents")
@@ -110,7 +125,10 @@ public interface IRestDocumentLibrary {
                  content = @Content(schema = @Schema(implementation = LibraryDocumentView.class)))
     @APIResponse(responseCode = "404", description = "Not a document of the caller's library.")
     LibraryDocumentView readDocument(@Parameter(description = "The document's reference.")
-    @PathParam("ref") String ref);
+    @PathParam("ref") String ref,
+                                     @Parameter(description = "A team space (`team:<path>`, as GET /workspaces lists it): act on that team's library "
+                                             + "instead of the caller's own. Only for members and administrators; anyone else gets 404.")
+                                     @QueryParam("team") String team);
 
     @DELETE
     @Path("/documents/{ref}")
@@ -122,7 +140,10 @@ public interface IRestDocumentLibrary {
                  content = @Content(schema = @Schema(implementation = LibraryDocumentView.class)))
     @APIResponse(responseCode = "404", description = "Not a document of the caller's library.")
     LibraryDocumentView removeDocument(@Parameter(description = "The document's reference.")
-    @PathParam("ref") String ref);
+    @PathParam("ref") String ref,
+                                       @Parameter(description = "A team space (`team:<path>`, as GET /workspaces lists it): act on that team's library "
+                                               + "instead of the caller's own. Only for members and administrators; anyone else gets 404.")
+                                       @QueryParam("team") String team);
 
     @POST
     @Path("/documents/{ref}/restore")
@@ -133,7 +154,10 @@ public interface IRestDocumentLibrary {
                  content = @Content(schema = @Schema(implementation = LibraryDocumentView.class)))
     @APIResponse(responseCode = "404", description = "Not a document of the caller's library.")
     LibraryDocumentView restoreDocument(@Parameter(description = "The document's reference.")
-    @PathParam("ref") String ref);
+    @PathParam("ref") String ref,
+                                        @Parameter(description = "A team space (`team:<path>`, as GET /workspaces lists it): act on that team's library "
+                                                + "instead of the caller's own. Only for members and administrators; anyone else gets 404.")
+                                        @QueryParam("team") String team);
 
     @GET
     @Path("/documents/{ref}/content")
@@ -150,5 +174,54 @@ public interface IRestDocumentLibrary {
     Response downloadDocument(@Parameter(description = "The document's reference.")
     @PathParam("ref") String ref,
                               @Parameter(description = "One byte range.")
-                              @HeaderParam("Range") String range);
+                              @HeaderParam("Range") String range,
+                              @Parameter(description = "A team space (`team:<path>`, as GET /workspaces lists it): act on that team's library "
+                                      + "instead of the caller's own. Only for members and administrators; anyone else gets 404.")
+                              @QueryParam("team") String team);
+
+    @PUT
+    @Path("/documents/{ref}/space")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(operationId = "moveLibraryDocument", summary = "Move a team document to another team",
+               description = "Moves a document of the team library `team` into the library of the team the body names; nothing is "
+                       + "copied, and the conversations that opened it keep reading it. Only a team document, only for its "
+                       + "contributor or an administrator, and only into a team the caller belongs to (an administrator: any team). "
+                       + "A removed document is restored first.")
+    @APIResponse(responseCode = "200", description = "The document, in its new team.",
+                 content = @Content(schema = @Schema(implementation = LibraryDocumentView.class)))
+    @APIResponse(responseCode = "400", description = "No source team, no target team, or the same team.")
+    @APIResponse(responseCode = "404", description = "Not a document the caller may move, or not a team the caller may move to.")
+    @APIResponse(responseCode = "409", description = "The document is removed, or the target team's library is full.")
+    LibraryDocumentView moveDocument(@Parameter(description = "The document's reference.")
+    @PathParam("ref") String ref,
+                                     @Parameter(description = "The team whose library holds it now.")
+                                     @QueryParam("team") String team, MoveLibraryDocumentRequest request);
+
+    @GET
+    @Path("/teams/{spaceId: .+}/settings")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(operationId = "readTeamLibrarySettings", summary = "Read a team library's settings (administrators)",
+               description = "What the team stored, what it runs with, and the operator's maximum for each value. "
+                       + "Administrators only; anyone else gets 404.")
+    @APIResponse(responseCode = "200", description = "The settings.",
+                 content = @Content(schema = @Schema(implementation = TeamLibrarySettingsView.class)))
+    @APIResponse(responseCode = "404", description = "Not an administrator, no team library, or not a team space.")
+    TeamLibrarySettingsView readTeamSettings(@Parameter(description = "The team space, `team:<path>` or the bare group path.")
+    @PathParam("spaceId") String spaceId);
+
+    @PUT
+    @Path("/teams/{spaceId: .+}/settings")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(operationId = "writeTeamLibrarySettings", summary = "Change a team library's settings (administrators)",
+               description = "Replaces the team's settings; an omitted value is the operator's. Each value may only tighten the "
+                       + "operator's: a value above the operator's maximum, or below 1, is refused with 400 naming the bound. "
+                       + "`allowExternalShare` takes effect only where the operator allows it too.")
+    @APIResponse(responseCode = "200", description = "The settings now.",
+                 content = @Content(schema = @Schema(implementation = TeamLibrarySettingsView.class)))
+    @APIResponse(responseCode = "400", description = "A value out of bounds, or a body naming another team.")
+    @APIResponse(responseCode = "404", description = "Not an administrator, no team library, or not a team space.")
+    TeamLibrarySettingsView writeTeamSettings(@Parameter(description = "The team space, `team:<path>` or the bare group path.")
+    @PathParam("spaceId") String spaceId, TeamLibrarySettings settings);
 }

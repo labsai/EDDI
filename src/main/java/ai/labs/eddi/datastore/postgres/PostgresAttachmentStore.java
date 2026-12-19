@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservation;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.attachments.blob.BlobBackend;
 import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.blob.BlobKeys;
@@ -361,6 +362,20 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     @ConfigProperty(name = "eddi.documents.library.max-grants-per-document",
                     defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT)
     int libraryMaxGrantsPerDocument = LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-per-team", defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_PER_TEAM)
+    long teamLibraryMaxPerTeam = LibraryStoreSupport.DEFAULT_MAX_PER_TEAM;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-total-bytes-per-team",
+                    defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM)
+    long teamLibraryMaxTotalBytesPerTeam = LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM;
+
+    /**
+     * A team's own settings, which tighten its quota; {@code null} outside CDI
+     * (tests).
+     */
+    @Inject
+    Instance<TeamLibraryPolicy> teamLibraryPolicy;
 
     /**
      * The longest a streamed upload may take: the reservation the store takes for
@@ -1973,14 +1988,24 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         String sha256 = DerivedBlobs.sha256Hex(bytes);
         Kind kind = derivation.kind();
         ensureSchema();
-        try (Connection conn = dataSourceInstance.get().getConnection()) {
+        try {
             // The owner is the root's at write time: when it changes between the read
             // and the lock (a promote), the write starts over with the new owner — its
             // buckets and locks — rather than failing.
             for (int attempt = 1;; attempt++) {
-                Lineage from = resolveSource(conn, derivation, requestingConversationId);
-                try {
-                    return storeDerivedOnce(conn, from, bytes, resolvedMime, filename, derivation, sha256);
+                Lineage from;
+                try (Connection conn = dataSourceInstance.get().getConnection()) {
+                    from = resolveSource(conn, derivation, requestingConversationId);
+                }
+                // A team's settings come from another store, on another connection: read
+                // them while this thread holds none, or a small pool deadlocks on itself.
+                // On every attempt, since a retry may have a different owner.
+                OwnerScope scope = OwnerScope.fromStored(from.ownerScope());
+                LibraryStoreSupport.Limits libraryLimits = DerivedCaps.countsTowardOwnerQuota(kind) && scope != OwnerScope.CONVERSATION
+                        ? libraryLimits(scope, from.ownerKey())
+                        : null;
+                try (Connection conn = dataSourceInstance.get().getConnection()) {
+                    return storeDerivedOnce(conn, from, bytes, resolvedMime, filename, derivation, sha256, libraryLimits);
                 } catch (OwnerChangedException e) {
                     if (attempt >= OWNER_CHANGE_ATTEMPTS) {
                         throw new AttachmentStoreException("The owner of this file changed while a view of it was being stored. Please retry.");
@@ -2000,7 +2025,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     private Attachment storeDerivedOnce(Connection conn, Lineage from, byte[] bytes, String resolvedMime, String filename, Derivation derivation,
-                                        String sha256)
+                                        String sha256, LibraryStoreSupport.Limits libraryLimits)
             throws SQLException, AttachmentStoreException {
         Kind kind = derivation.kind();
         String rootRef = from.lineageRoot();
@@ -2010,7 +2035,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         boolean library = scope != OwnerScope.CONVERSATION;
         boolean conversationQuota = media && !library && maxTotalBytesPerConversation > 0;
         boolean userQuota = media && !library && from.userId() != null && maxTotalBytesPerUser > 0;
-        boolean libraryQuota = media && library && libraryMaxTotalBytesPerUser > 0;
+        boolean libraryQuota = media && library;
+        // libraryLimits was read by the caller, before this connection was taken.
+
         String[] stored = new String[1];
         Attachment result = inTransaction(conn, () -> {
             // Lock order: conversation → user → team → source, as every writer takes
@@ -2063,7 +2090,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                         bytes.length, 0, maxTotalBytesPerUser);
             }
             if (libraryQuota) {
-                LibraryStoreSupport.checkQuota(0, libraryUsage(conn, scope, ownerKey)[1], 0, bytes.length, libraryLimits());
+                LibraryStoreSupport.checkQuota(0, libraryUsage(conn, scope, ownerKey)[1], 0, bytes.length, libraryLimits);
             }
             if (!evict.isEmpty()) {
                 try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attachments WHERE root_ref = ? AND storage_ref = ANY(?)")) {
@@ -2398,8 +2425,18 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     // ------------------------------------------------------------------ library
 
-    private LibraryStoreSupport.Limits libraryLimits() {
-        return new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument);
+    /**
+     * The limits of the library {@code ownerKey}: a personal library's are the
+     * per-user properties, a team library's the per-team ones, tightened by the
+     * team's settings.
+     */
+    private LibraryStoreSupport.Limits libraryLimits(OwnerScope scope, String ownerKey) {
+        TeamLibraryPolicy policy = teamLibraryPolicy != null && teamLibraryPolicy.isResolvable() ? teamLibraryPolicy.get() : null;
+        return LibraryStoreSupport.limitsFor(scope, ownerKey,
+                new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument),
+                new LibraryStoreSupport.Limits(teamLibraryMaxPerTeam, teamLibraryMaxTotalBytesPerTeam, libraryRetentionDays,
+                        libraryMaxGrantsPerDocument),
+                policy);
     }
 
     /**
@@ -2473,11 +2510,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     @Override
     public LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
             throws AttachmentStoreException {
-        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        LibraryStoreSupport.requirePromotionOwner(newOwner);
         if (meta == null) {
             throw new IllegalArgumentException("A library document needs its title and slug");
         }
         ensureSchema();
+        // Before the transaction, for the reason storeDerivedOnce gives.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         String[] oldOwnerKey = new String[1];
         LibraryEntry entry;
         try (Connection conn = dataSourceInstance.get().getConnection()) {
@@ -2508,7 +2547,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     }
                 }
                 long[] usage = libraryUsage(conn, newOwner.scope(), newOwner.ownerKey());
-                LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef), libraryLimits());
+                LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef),
+                        limits);
                 String slug = LibraryStoreSupport.uniqueSlug(meta.slug(), slugLookup(conn, newOwner.ownerKey()));
                 try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET owner_scope = ?, owner_key = ?, library_title = ?, "
                         + "library_slug = ?, agent_scope = ?, contributed_by = ?, retention_days = ?, saved_at = NOW(), last_accessed_at = NOW(), "
@@ -2559,6 +2599,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             throw new IllegalArgumentException("A document moves to another owner, not to its own");
         }
         ensureSchema();
+        // Before the transaction, for the reason storeDerivedOnce gives.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         LibraryEntry entry;
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             entry = inTransaction(conn, () -> {
@@ -2579,7 +2621,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     }
                 }
                 long[] usage = libraryUsage(conn, newOwner.scope(), newOwner.ownerKey());
-                LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef), libraryLimits());
+                LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef),
+                        limits);
                 String slug = LibraryStoreSupport.uniqueSlug(wantedSlug, slugLookup(conn, newOwner.ownerKey()));
                 try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET owner_scope = ?, owner_key = ?, library_slug = ?, "
                         + "saved_at = NOW() WHERE storage_ref = ?")) {
