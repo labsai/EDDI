@@ -12,7 +12,7 @@ Plan item 9 of the Discord / Teams / Microsoft 365 umbrella plan (§11.2 option 
 
 ### Design decisions
 
-- **No `readFile` tool.** The first idea was `/items/{id}/content` through attachment text extraction. Checked in `ApiCallExecutor`: a call with a resolved credential header (every `${connection:…}`) never follows redirects, Graph answers `/content` with a 302, httpcalls decodes bodies as text, and nothing routes a response into the attachment extraction pipeline (`AttachmentForwarder`, `modules/ingestion/extract`). A second call to the download URL would be an arbitrary-URL fetcher. `getFileInfo` returns `webUrl` instead; reading contents needs a Graph-client-based tool, not built here (`feat/sharepoint-s1` adds the client and extractors).
+- **No `readFile` tool.** The first idea was `/items/{id}/content` through attachment text extraction. Checked in `ApiCallExecutor`: a call with a resolved credential header (every `${connection:…}`) never follows redirects, Graph answers `/content` with a 302, httpcalls decodes bodies as text, and nothing routes a response into the attachment extraction pipeline (`AttachmentForwarder`, `modules/ingestion/extract`). A second call to the download URL would be an arbitrary-URL fetcher. `getFileInfo` returns `webUrl` instead; reading contents needs a Graph-client-based tool, not built here (the client and extractors are on `main` since #1716).
 - **Not run against live Graph**, which is stated on the docs page.
 
 ### Next

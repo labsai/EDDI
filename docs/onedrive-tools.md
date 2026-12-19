@@ -67,10 +67,13 @@ through EDDI's attachment text extraction. **httpcalls cannot do that today**, f
 A second call to the pre-authenticated `@microsoft.graph.downloadUrl` is not a fix either: it would have to be an
 arbitrary URL the model supplies, which turns the tool into a general URL fetcher. So the recipe finds files and
 returns their `webUrl`, and the user opens them. Reading contents needs a built-in tool over a Graph client
-that follows the redirect itself and extracts text. That is Java and is **not built on this branch**. The
-`feat/sharepoint-s1` branch adds a `GraphClient` with a redirect-safe `downloadContent` and the extractors, so such a
-tool becomes mostly composition once it lands; re-check this page then, and give the tool the safety rules in
-[Security](#security).
+that follows the redirect itself and extracts text. That tool is **not built**. The pieces are now on `main`
+(SharePoint S1, #1716): `GraphClient` (`integrations/microsoft/graph`) has `downloadContent`, which follows the one
+redirect Graph answers `/content` with, sends no `Authorization` header on that hop, allows https only, applies the
+outbound SSRF policy and caps the body; its `GraphCall` can carry a per-user credential; and the extractors under
+`modules/ingestion/extract` turn bytes into text. Today only the SharePoint ingestion source
+(`Microsoft365FilesSourceConnector`, service credentials) uses the client, so an LLM tool over a user's own OneDrive
+would be a new `@Tool` composing these, not a configuration. Give it the safety rules in [Security](#security).
 
 ---
 
