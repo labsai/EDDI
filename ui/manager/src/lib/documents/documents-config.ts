@@ -20,9 +20,9 @@ export const DOCUMENTS_BUILT_IN_DEFAULTS = {
 } as const;
 
 /**
- * Built-in defaults of number keys whose control the section already holds but
- * hides until the key is live (WP-2b.4 appends it to `live-keys.ts`). The
- * placeholder reads both maps, so the entry may stay here once it is live.
+ * Built-in defaults of number keys whose control was built before the key was
+ * live. The placeholder reads both maps, so an entry stays here once its key is
+ * live: `images.renderDpi` has been since WP-2b.4.
  */
 export const DOCUMENTS_PENDING_DEFAULTS = {
   "images.renderDpi": 110,
