@@ -119,7 +119,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     private static boolean pending(Work row) {
-        return row != null && (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED);
+        // A poisoned row is still retryable work: it counts as held.
+        return row != null && (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED
+                || row.state == WorkState.POISON);
     }
 
     private static boolean deletionPending(Work row) {
@@ -159,7 +161,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 continue;
             }
             Work row = work.get(documentKey);
-            boolean pending = row != null && (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED);
+            boolean pending = pending(row);
             if (state.tombstoned() && !pending) {
                 continue;
             }

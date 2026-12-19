@@ -345,7 +345,7 @@ A checkpoint proves nothing about entries written without an HMAC (no signing ke
   - **stop new checkpoints, loudly.** A row written by hand as the newest checkpoint is not chained onto. Every run then fails with a message naming the row, is counted in `eddi_audit_checkpoint_runs_total{outcome="failed"}` and is written to the schedule's fire log as failed, until the row is removed. Alert on that counter;
   - **break what verification reports**: remove or alter rows so that checkpoints read `CHAIN_BROKEN`, `ROOT_MISMATCH` or `ENTRIES_CHANGED`. That is detection working, not evidence forged.
 
-  Until roots are published outside the deployment (see [Next steps](#next-steps)), keep your own copy: export the checkpoints regularly and store them where a database administrator cannot reach.
+  [Publish the checkpoints](#publishing-checkpoints) outside the deployment, or at least export them regularly and store them where a database administrator cannot reach: a copy held elsewhere is what makes the deletion of the newest checkpoints visible.
 - The time in a checkpoint (`created`) is the signing node's clock. It is signed, so it cannot be changed afterwards, but nothing outside the deployment attests it. A copy you exported on a known date is what proves a checkpoint existed by then.
 - The private key is in the secrets vault. Someone who holds the vault master key can sign anything.
 
@@ -465,7 +465,7 @@ All endpoints require the `eddi-admin` role.
 
 ```
 GET  /auditstore/checkpoints?skip=0&limit=50          # newest first
-GET  /auditstore/checkpoints/status                   # enabled, interval, count, newest checkpoint, public keys
+GET  /auditstore/checkpoints/status                   # enabled, interval, count, newest checkpoint, public keys, publication sinks
 GET  /auditstore/checkpoints/keys                     # public keys, to pin
 GET  /auditstore/checkpoints/{number}                 # one checkpoint, its statement text and its hash
 GET  /auditstore/checkpoints/{number}/leaves?skip=0&limit=1000   # entry id, leaf hash and signature digest, in tree order
@@ -501,9 +501,55 @@ The report's `allValid` is true when every checkpoint in it is `VALID` and `stra
 
 What verification cannot see is the removal of the **newest** checkpoints: nothing after them names them. Compare `totalCheckpoints` and the newest checkpoint's hash with your exported copy.
 
+### Publishing checkpoints
+
+A database writer cannot forge a checkpoint, but can delete the newest ones: nothing after them names them. Sending each checkpoint somewhere the database's writers cannot reach closes that gap. Two sinks, both off by default:
+
+| Property | Default | Description |
+| --- | --- | --- |
+| `eddi.audit.checkpoints.publish.log.enabled` | `false` | Write one INFO line per checkpoint to the logger `eddi.audit.checkpoint.publication` |
+| `eddi.audit.checkpoints.publish.webhook.enabled` | `false` | POST each checkpoint to `webhook.url` |
+| `eddi.audit.checkpoints.publish.webhook.url` | *(empty)* | The receiver, an `https` URL. Called like an alert webhook: strict SSRF policy (no private, loopback or metadata addresses), no redirects |
+| `eddi.audit.checkpoints.publish.webhook.auth-header` | `Authorization` | Header that carries the value of `auth-secret` |
+| `eddi.audit.checkpoints.publish.webhook.auth-secret` | *(empty)* | The **name** of a [vault secret](secrets-vault.md) (`checkpoint-webhook-auth`, or `tenant/name`) whose value is sent in `auth-header`, for example `Bearer …`. The value is read from the vault at send time and is never in the configuration, a log or the status. Write the name, not `${vault:name}`: in `application.properties` or an environment variable, SmallRye Config reads an unescaped `${vault:name}` as an expression whose default is `name`, so it arrives as the bare name and works by accident; an escaped `$${vault:name}` arrives as a reference and is refused (a name contains no `$`, `{` or `}`). The secret's `allowedHosts` list is not consulted: the value goes to `webhook.url`, as with alert webhooks. Empty: no such header. A name that does not resolve sends nothing |
+| `eddi.audit.checkpoints.publish.webhook.timeout` | `PT10S` | Timeout of one call (1 to 60 seconds) |
+| `eddi.audit.checkpoints.publish.max-per-run` | `100` | Checkpoints delivered per sink and run at most (1 to 1000). A sink switched on for an existing chain starts at checkpoint 0 and catches up over several runs |
+
+**The log line** is one line of `name=value` pairs, without the 6 KB signature, so a pipeline that cuts long lines still keeps the hash:
+
+```
+audit-checkpoint format=eddi-audit-checkpoint-v1 number=41 hash=<64 hex> root=<64 hex> key-id=<64 hex> key-version=1 created=<ms> from=<ms> to=<ms> leaves=<n>
+```
+
+`hash` is the SHA-256 of the signed statement: what the next checkpoint names as `previous`, and what the offline verifier's `--head` takes. The line goes to the console (stdout) and the in-memory log buffer of the Manager's log view. It is not written to the `database_logs` table, which keeps `WARN` and above (`eddi.logs.db-persist-min-level`), and a copy there would be no copy outside the deployment anyway. It only helps if your log pipeline ships stdout somewhere a database administrator cannot change it: route the logger `eddi.audit.checkpoint.publication` (shown as `[edd.aud.che.publication]` in the default console format) to an append-only store. Its level is set to `INFO` in `application.properties`, so a root level raised to `WARN` does not silence it; do not lower it. The field names are chosen so EDDI's log redaction leaves the line as it is.
+
+**The webhook** receives one POST per checkpoint:
+
+```json
+{"format": "eddi-audit-checkpoint-v1", "number": 41, "hash": "<64 hex>", "statement": "eddi-audit-checkpoint-v1\nnumber=41\n…",
+ "signature": "<Base64 ML-DSA-87>", "algorithm": "ML-DSA-87", "keyId": "<64 hex>", "keyVersion": 1}
+```
+
+with `Idempotency-Key: eddi-audit-checkpoint-<number>-<hash>` (a checkpoint signed again under a deleted number has another hash, so it is another key) and `X-Eddi-Checkpoint-Number`. The body is not signed separately: the statement is signed with the checkpoint key, so a receiver that has pinned the public key can verify each POST on its own and store it. Any `2xx` answer counts as delivered; the answer body is never read.
+
+**What is sent, and when.** At the end of a checkpoint run (scheduled or `POST /auditstore/checkpoints`), after every run that starts: one that writes a checkpoint, finds nothing to do, loses the race to another node or fails. Not when checkpoints are switched off, and not for a run refused as `BUSY` because one is already running on this node (that one publishes), the checkpoints not yet delivered are read back from the store in number order. Each must verify now: its signature under this deployment's key and its chain to the one before. The first one that does not verify, or that a sink does not accept, stops that sink until the next run, which starts there again. Delivery is at least once: a receiver may see a number twice, and should keep the first copy and flag a second copy with another hash. A failed delivery never fails the run and never touches the ledger. A `POST /auditstore/checkpoints` answers after the pass, so with a webhook it can take up to `max-per-run` deliveries, about a minute plus one webhook timeout longer. The log sink counts a line as delivered only when its logger is enabled at `INFO`.
+
+**The delivery state is a queue, not evidence.** For each sink and number EDDI stores the hash it delivered (collection or table `audit_checkpoint_publications`). It is not part of any signed statement, it is never counted as coverage, and it lives in the same database a writer could change. Its one other use is an alarm: when a delivered number is gone from the checkpoint store, or holds a checkpoint with another hash (deleted and signed again), each run logs a warning naming the numbers and counts `eddi_audit_checkpoint_publications_total{outcome="superseded"}`, and the checkpoints now stored are delivered from there; the delivery records above that point are dropped, so a capped pass (`max-per-run`) continues after what it replayed instead of starting over. The alarm looks back from the newest delivery (at most 1,000 numbers) for one the store still holds unchanged: it covers the newest deliveries, and a checkpoint deleted from the middle of a chain below a later intact one is not reported here, only by an auditor's offline verification of the export. The delivery state is kept per sink, not per receiving archive: after pointing the webhook at a new receiver, delete that sink's rows in `audit_checkpoint_publications` so the whole chain is sent to it, and do not let old and new instances run side by side against the same database. Someone who can write to the database can also edit this state to stop deliveries; what they cannot change is what the receiver already holds. Compare the receiver's newest number and hash with the deployment (`--head` below).
+
+`GET /auditstore/checkpoints/status` lists, per sink, whether it is on, the newest number delivered and when, and the last problem this node saw. The metric `eddi_audit_checkpoint_publications_total{sink, outcome}` counts `delivered`, `failed` (the sink did not accept it), `refused` (a checkpoint that does not verify, a gap in the stored chain, or the vault unreachable so the signature could not be checked; the status names which) and `superseded`. Alert on anything but `delivered`.
+
 ### Verifying without EDDI
 
-Everything needed is served by the endpoints above and the ledger read endpoints: export the checkpoints, their leaves and the entries, then recompute each leaf from the entry, the root from the leaves, the statement from the checkpoint's fields, and check the ML-DSA-87 signature with the pinned public key, for example with OpenSSL 3.5 or later or any FIPS 204 library. EDDI does not ship a tool for this yet.
+[`tools/audit-checkpoint-verifier/VerifyAuditCheckpoints.java`](../tools/audit-checkpoint-verifier/README.md) is a single-file program that needs a JDK 25 or later and nothing else:
+
+```bash
+java VerifyAuditCheckpoints.java fetch  --url https://eddi.example.com --out export --ledger-conversation <id>
+java VerifyAuditCheckpoints.java verify --dir export --key checkpoint-key-v1.pem --head 41:<hash> --ledger
+```
+
+`fetch` downloads the checkpoints, their leaves and (optionally) ledger rows through the endpoints above, with a bearer token from `EDDI_TOKEN`. `verify` trusts only the public key file(s) you pinned and the `key-id` inside each statement, never the deployment's `/keys` answer. It checks every statement against its fields, the ML-DSA-87 signature, the `previous` chain from checkpoint 0 without gaps, the joining windows and the root over the exported leaves. `--head <number>:<hash>` (the newest checkpoint your log archive or webhook receiver holds) fails an export that does not contain it or ends before it; **without it, the removal of the newest checkpoints cannot be detected**. `--ledger` recomputes the leaves from exported ledger rows, accepting a GDPR erasure exactly as described above, and reports leaves whose row was not exported as not checked. An exported row inside a signed window that no checkpoint lists is reported as `UNCOVERED` and counted in the `RESULT` line, not failed, as `uncoveredEntries` is above: it arrived later than the look-back or was inserted afterwards (see [What the window means](#format-version-1)). Exit code `0` means every check passed.
+
+It proves that the entries' ids, chain positions, HMACs and agent signatures existed when each checkpoint was signed, under the pinned key. It does not prove the entries' content (that needs the HMAC key, `/auditstore/verify`) or when a checkpoint was really made (the receiver's own copy does). Any other FIPS 204 implementation (OpenSSL 3.5 or later, for example) can check the signatures with the format above.
 
 ### One writer in a cluster
 
@@ -517,6 +563,7 @@ The `audit-checkpoints` schedule is claimed by one node per fire, like every sch
 | --- | --- | --- |
 | Checkpoints | `audit_checkpoints`, `_id` = number | `audit_checkpoints`, primary key `number` |
 | Leaves | `audit_checkpoint_leaves`, one document per leaf | `audit_checkpoint_leaves`, primary key `(checkpoint_id, leaf_index)` |
+| Publication state | `audit_checkpoint_publications`, `_id` = `<sink>:<number>` | `audit_checkpoint_publications`, primary key `(sink, number)` |
 
 Both are created on first use. A committed checkpoint and its leaves are never updated or deleted. The one delete EDDI performs removes the leaves of an attempt that lost its commit to another node. Leaves of an attempt that never reached its commit, because the node died in between, stay in the table: they belong to no checkpoint, cover nothing, and nothing collects them yet. A leaf is about 200 bytes; a checkpoint about 6.5 KB, most of it the 4,627-byte signature. They are not part of a GDPR erasure or export: they hold entry ids and hashes, no personal data.
 
@@ -524,8 +571,7 @@ Both are created on first use. A committed checkpoint and its leaves are never u
 
 Not built yet:
 
-- **Publication outside the deployment**: sending each root to an operator-chosen sink or a transparency log, which is what removes the need to trust the deployment's own database and clock.
-- **An offline verification tool** that takes an export and a pinned public key.
+- **A transparency-log sink**: publishing each root to a public, append-only log, which would also attest *when* a checkpoint existed.
 - **Key lifecycle tooling** beyond the version number: scheduled rotation, an audited record of each rotation.
 
 ## Secret Redaction

@@ -645,7 +645,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                     Filters.eq(FIELD_SOURCE_ID, sourceId),
                     Filters.eq(FIELD_FOLDER_IDS, folderId),
                     Filters.or(Filters.ne(FIELD_TOMBSTONED, true),
-                            Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name()))));
+                            Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
+                                    WorkState.POISON.name()))));
             if (afterDocumentId != null) {
                 filters.add(Filters.gt(FIELD_DOCUMENT_ID, afterDocumentId));
             }
@@ -1734,7 +1735,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     private static boolean workPending(Document row) {
         WorkState state = WorkState.parse(row.getString(FIELD_WORK_STATE));
-        return state == WorkState.PENDING || state == WorkState.CLAIMED;
+        // A poisoned row is still retryable work: it counts as held.
+        return state == WorkState.PENDING || state == WorkState.CLAIMED || state == WorkState.POISON;
     }
 
     /** Whether a row's work is a queued deletion. */

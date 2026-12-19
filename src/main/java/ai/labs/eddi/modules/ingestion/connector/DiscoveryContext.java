@@ -97,6 +97,21 @@ public interface DiscoveryContext {
     }
 
     /**
+     * Whether the knowledge base holds anything this source ingested before,
+     * tombstoned documents included.
+     *
+     * <p>
+     * For a connector that can start a change feed "from now" instead of listing
+     * (Graph's {@code token=latest}). That is only safe for a source that never
+     * ingested anything. Once it has, a missing cursor means a reset, an expired
+     * token or a full resync, and starting from now would silently skip every
+     * change since the last good cursor.
+     */
+    default boolean hasIngestedDocuments() {
+        return true;
+    }
+
+    /**
      * Reports a document discovery found and deliberately did not hand over — a
      * format nothing can read, a name the source excludes, a file over the size
      * limit. Counted as skipped, not as failed: a drive full of images is not a
