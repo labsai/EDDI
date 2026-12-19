@@ -57,6 +57,7 @@ import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetContext;
@@ -90,6 +91,9 @@ import ai.labs.eddi.engine.internal.groups.PhaseExecutionEngine;
 import ai.labs.eddi.engine.internal.groups.PhaseOutcome;
 import ai.labs.eddi.engine.internal.groups.RunningDiscussionWrites;
 import ai.labs.eddi.engine.internal.groups.ServiceConvergenceJudge;
+import ai.labs.eddi.engine.internal.groups.DocumentSplitEstimator;
+import ai.labs.eddi.engine.internal.groups.DocumentSplitSource;
+import ai.labs.eddi.engine.internal.groups.StructureAvailability;
 import ai.labs.eddi.engine.internal.groups.TaskAttachmentResolver;
 import ai.labs.eddi.engine.internal.groups.TaskForceEngine;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -97,6 +101,8 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.internal.GracefulShutdownService;
 import ai.labs.eddi.engine.runtime.internal.handoff.DecisionHandoffs;
+import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.modules.llm.impl.AgentModelPrices;
 import ai.labs.eddi.modules.llm.impl.SummarizationService;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
@@ -359,6 +365,22 @@ public class GroupConversationService implements IGroupConversationService, User
     @ConfigProperty(name = "eddi.attachments.max-per-turn", defaultValue = "5")
     int attachmentsMaxPerTurn = 5;
 
+    /**
+     * The operator's document settings, for a group's {@code documentSplit} (WP
+     * 3.2). Same field-injection pattern as {@link #documentStructureService}:
+     * unresolvable in direct-construction tests, where the built-in defaults apply.
+     */
+    @Inject
+    Instance<DocumentSettings> documentSettings;
+
+    /**
+     * The members' model prices, for the {@code documentSplit} pre-flight estimate
+     * (WP 3.2). Unresolvable in direct-construction tests, where every member's
+     * estimate is unknown.
+     */
+    @Inject
+    Instance<AgentModelPrices> agentModelPrices;
+
     /** Whether every human group decision must carry the pause's plan hash. */
     public boolean planHashStrict() {
         return planHashStrict;
@@ -524,6 +546,15 @@ public class GroupConversationService implements IGroupConversationService, User
         this.taskForceEngine.setTaskAttachmentResolver(new TaskAttachmentResolver(
                 () -> documentStructureService != null && documentStructureService.isResolvable() ? documentStructureService.get() : null,
                 () -> attachmentsMaxPerTurn));
+        // WP 3.2: the documentSplit task source. Every dependency is read lazily —
+        // all of them are field-injected, after this constructor.
+        this.taskForceEngine.setDocumentSplitSource(new DocumentSplitSource(
+                () -> documentStructureService != null && documentStructureService.isResolvable() ? documentStructureService.get() : null,
+                () -> documentSettings != null && documentSettings.isResolvable() ? documentSettings.get() : null,
+                StructureAvailability.inline(
+                        () -> documentStructureService != null && documentStructureService.isResolvable() ? documentStructureService.get() : null),
+                (storageRef, conversationId) -> attachmentStore != null ? attachmentStore.ownerOf(storageRef, conversationId) : null,
+                this::memberModelPrice, templatingEngine));
         // Constructed last, same reasoning as memberTurnExecutor above: needs `this`
         // for the executeDiscussion/resolvePhases/cleanupEphemeralAgents callbacks
         // resumeDiscussion and cleanupAfterTerminalState make back into the facade.
@@ -534,6 +565,27 @@ public class GroupConversationService implements IGroupConversationService, User
         this.hitlCoordinator.setTieBreakPauses(new GroupTieBreakPauses(groupStore, conversationStore, auditLedgerService, discussionControls,
                 executorService, callerIdentityContext, this, hitlCoordinator, phaseExecutionEngine, meterRegistry, counterGroupHitlPause,
                 counterGroupHitlResume));
+    }
+
+    /**
+     * The prices of a member's model, for the {@code documentSplit} estimate: the
+     * first LLM task of the member agent's latest ready version. Empty when that
+     * cannot be known.
+     */
+    private Optional<DocumentSplitEstimator.MemberPrice> memberModelPrice(String memberId) {
+        if (agentModelPrices == null || !agentModelPrices.isResolvable() || agentFactory == null) {
+            return Optional.empty();
+        }
+        try {
+            var agent = agentFactory.getLatestReadyAgent(Environment.production, memberId);
+            if (agent == null) {
+                return Optional.empty();
+            }
+            return agentModelPrices.get().of(memberId, agent.getAgentVersion())
+                    .map(prices -> new DocumentSplitEstimator.MemberPrice(prices.override(), prices.pricingModel()));
+        } catch (Exception e) {
+            return Optional.empty();
+        }
     }
 
     @PreDestroy
@@ -2327,6 +2379,12 @@ public class GroupConversationService implements IGroupConversationService, User
         GroupConversation gc = lifecycleOps().readGroupConversation(groupConversationId);
         populateArtifacts(gc);
         return gc;
+    }
+
+    @Override
+    public GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return lifecycleOps().readGroupConversationFromPrimary(groupConversationId);
     }
 
     /**

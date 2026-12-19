@@ -15,7 +15,7 @@ When you receive an erasure request:
 ```bash
 # Via REST API
 curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId} \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 The response carries a count for every store the cascade touches, plus whether
@@ -479,7 +479,7 @@ each of their conversations, and every node drains its asynchronous writers — 
     job row the user acts as or requested — finished ones included — and returns their number. Jobs on
     the user's conversation files mostly go earlier: the cascade deletes the files, and with each file its
     jobs. It also deletes the user's daily page counts (`eddi.documents.processing.max-pages-per-user-per-day`),
-    which count in the same number. Nothing requests a job yet in this release. The export lists the
+    which count in the same number. The jobs go first, then the counts, and a running job checks after each charge that its own job still exists, taking the charge back (it never creates a row) when it does not, so an in-flight run cannot bring an erased user's count back; for the moment between its charge and the refund a row can exist. The counts carry their day and the sweeper prunes those older than 7 days; a rollback to a release without this ledger leaves the `document_job_pages` rows unpruned and outside erasure until they are dropped by hand. Nothing requests a job yet in this release. The export lists the
     user's daily page counts under `pagesProcessedPerDay`, and the user's jobs under `jobs` in the
     `documentJobs` section of `additionalData` — state, stages, pages done, cost, attempts, the reason a
     job ended and its timestamps, and the teams of jobs that act as the user — never a storage reference
@@ -523,7 +523,7 @@ How it holds:
    delete's to remove). A tombstone
    that cannot be written fails the step `erasureTombstone`. On MongoDB every read
    and write of these collections goes to the primary with majority read and write
-   concern, whatever the client's `nearest()` default: a lagging secondary must never
+   concern, named explicitly rather than left to the client default: a lagging secondary must never
    answer "not erased".
 2. **Guarded writes.** A writer asks before writing (`beforeWrite`) and does not store
    the row — an alert then fires without its value or excerpt — when the row's
@@ -814,7 +814,7 @@ bounded queue, rows with the plain user id that are deleted) through all of it.
 
 ```bash
 curl https://your-eddi-instance/admin/gdpr/{userId}/export \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -o user-data.json
 ```
 
@@ -953,17 +953,51 @@ freeze their processing without deleting data:
 ```bash
 # Restrict processing
 curl -X POST https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 
 # Check restriction status
 curl https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 # Returns: true/false
 
 # Remove restriction
 curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
+
+### User ids that cannot be put in a URL path
+
+Since Quarkus 4.0.2.1 the HTTP layer answers `400` to a path that, after
+percent-decoding (also twice), holds a backslash, a NUL or a `.`/`..` segment, or
+that combines `%2F` with a matrix parameter, before any EDDI code runs, and there
+is no setting to turn that off. A stored user id such as an AD-style
+`DOMAIN\user` (`%5C`) therefore cannot be erased, exported or restricted through
+the `{userId}` routes above. Every operation has a twin that takes the id in a
+JSON **body**, which the path check never inspects. Same role (`eddi-admin`),
+same validation and the same `200`/`207` statuses and result bodies. Audit
+records differ for the two reads: the administrative-action ledger records only
+mutating methods, so the path routes' `GET` export and `GET` restriction status
+leave no record, while their body twins are `POST`s and do (method, path, actor
+and outcome, with the subject pseudonymised; never the body or the raw id). The
+three mutating operations are recorded on both routes, the same way:
+
+| Operation | Path route | Body route (`{"userId": "DOMAIN\\user"}`) |
+|---|---|---|
+| Erase (Art. 17) | `DELETE /admin/gdpr/{userId}` | `POST /admin/gdpr-subject/erase` |
+| Export (Art. 15/20) | `GET /admin/gdpr/{userId}/export` | `POST /admin/gdpr-subject/export` (a read: it changes nothing) |
+| Restrict (Art. 18) | `POST /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/restrict` |
+| Lift the restriction | `DELETE /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/unrestrict` |
+| Restriction status | `GET /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/restriction` |
+
+```bash
+curl -X POST https://your-eddi-instance/admin/gdpr-subject/erase \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"userId": "DOMAIN\\user"}'
+```
+
+The Manager's GDPR page and the MCP large-export fallback message use the body
+routes automatically for such an id. The MCP tools already take the id as an
+argument and are unaffected.
 
 **What happens when restricted:**
 - New conversation creation is blocked → returns **403 Forbidden**

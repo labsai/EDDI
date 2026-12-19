@@ -114,10 +114,20 @@ public interface DocumentJobStage {
          * reached {@link DocumentJobRunLimits#maxPagesPerUserPerDay()} already. A job
          * that acts for no user is not counted.
          *
-         * @return false when the user has none left today: the stage throws
-         *         {@link Postponed}
+         * @return false when the user has none left today (the stage throws
+         *         {@link Postponed}), or when the run lost its claim while charging
+         *         (the user was erased, the job cancelled; the charge is taken back and
+         *         {@link #stopped()} is true: the stage returns and writes nothing)
          */
         boolean chargePages(int pages);
+
+        /**
+         * Whether the run may store a derived part of the root now: it still holds its
+         * claim and the root and job still have the owner the run started under. False
+         * also sets {@link #stopped()}: the stage returns and publishes nothing more.
+         * Called before every write of a part.
+         */
+        boolean mayPublish();
 
         /**
          * The largest derived file the attachment store accepts

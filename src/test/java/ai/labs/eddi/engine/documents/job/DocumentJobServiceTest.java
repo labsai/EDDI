@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -88,6 +89,19 @@ class DocumentJobServiceTest {
         return counter == null ? 0.0 : counter.count();
     }
 
+    @Test
+    @DisplayName("cancelFor acts on the QUEUED row it evaluated: a cancel and reopen for another actor in between is left running")
+    void cancelForDoesNotCancelASuccessor() {
+        DocumentJob snapshot = service.request(request(ROOT, USER)).job();
+        assertTrue(store.cancel(snapshot.id(), "by the owner"));
+        DocumentJob successor = store.reopen(snapshot.id(), new ActingAs("user-2", List.of(), null), "user-2", NOW.plusSeconds(5)).orElseThrow();
+
+        assertFalse(service.cancelFor(snapshot, DocumentJobService.Allowance.RESTRICTED));
+
+        assertEquals(State.QUEUED, store.read(successor.id()).orElseThrow().state());
+        assertTrue(service.cancelFor(store.read(successor.id()).orElseThrow(), DocumentJobService.Allowance.RESTRICTED));
+        assertEquals(DocumentJob.REASON_PROCESSING_RESTRICTED, store.read(successor.id()).orElseThrow().reason());
+    }
     @Nested
     @DisplayName("request")
     class Requests {
@@ -288,6 +302,58 @@ class DocumentJobServiceTest {
             when(gdpr.isProcessingRestricted(USER)).thenThrow(new ProcessingRestrictionUnavailableException("down", null));
             assertFalse(service.heartbeat(claimed, "node", Progress.NONE));
             assertEquals(State.RUNNING, store.read(claimed.id()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("a stalled run cannot cancel the job the sweeper re-queued and another node claimed")
+        void staleRunDoesNotCancelTheSuccessor() throws Exception {
+            // The first run stalled: the job was re-queued and claimed again.
+            store.requeueStale(NOW.plusSeconds(3600), 3);
+            DocumentJob successor = store.claim(claimed.id(), "node-b", NOW).orElseThrow();
+            assertEquals(2, successor.claims());
+            when(attachments.rootOf(ROOT, CONVERSATION)).thenThrow(new AttachmentNotFoundException("gone"));
+
+            assertFalse(service.heartbeat(claimed, "node", Progress.NONE), "the stalled run is told to stop");
+
+            assertEquals(State.RUNNING, store.read(claimed.id()).orElseThrow().state(), "the successor's claim is not cancelled");
+            // The successor itself, holding the current claim, is cancelled.
+            assertFalse(service.heartbeat(successor, "node-b", Progress.NONE));
+            assertEquals(State.CANCELLED, store.read(claimed.id()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("holdsClaim: true for the claim holder, false once the job is deleted, re-claimed or finished")
+        void holdsClaim() {
+            assertTrue(service.holdsClaim(claimed, "node"));
+            assertFalse(service.holdsClaim(claimed, "node-b"));
+            store.deleteByUser(USER);
+            assertFalse(service.holdsClaim(claimed, "node"), "an erased user's job is gone");
+        }
+
+        @Test
+        @DisplayName("mayPublish: false once the job was re-keyed to another owner or the root is owned by another")
+        void mayPublish() throws Exception {
+            when(attachments.ownerOf(ROOT, CONVERSATION)).thenReturn(new IAttachmentStore.OwnerRef(OwnerScope.CONVERSATION, CONVERSATION, USER));
+            assertTrue(service.mayPublish(claimed, "node"));
+
+            // The root was promoted to a library: the attachment store answers with its new
+            // owner.
+            when(attachments.ownerOf(ROOT, CONVERSATION)).thenReturn(new IAttachmentStore.OwnerRef(OwnerScope.USER, "library-user", USER));
+            assertFalse(service.mayPublish(claimed, "node"));
+
+            // ...and the listener re-keyed the job.
+            when(attachments.ownerOf(ROOT, CONVERSATION)).thenReturn(new IAttachmentStore.OwnerRef(OwnerScope.CONVERSATION, CONVERSATION, USER));
+            store.rekeyOwner(ROOT, "library-user", OwnerScope.USER);
+            assertFalse(service.mayPublish(claimed, "node"));
+        }
+
+        @Test
+        @DisplayName("mayPublish is false when the root is gone or its owner cannot be read")
+        void mayPublishWithoutAnOwner() throws Exception {
+            doThrow(new AttachmentNotFoundException("gone")).when(attachments).ownerOf(ROOT, CONVERSATION);
+            assertFalse(service.mayPublish(claimed, "node"));
+            doThrow(new AttachmentStoreException("down")).when(attachments).ownerOf(ROOT, CONVERSATION);
+            assertFalse(service.mayPublish(claimed, "node"));
         }
 
         @Test

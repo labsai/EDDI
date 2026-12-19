@@ -349,7 +349,7 @@ public class EgressGate {
 
         String conversationId = memory.getConversationId();
         ConversationListing listing = ConversationListing.of(conversationId, store,
-                AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), AttachmentContextExtractor.recordedDerived(memory));
+                AttachmentContextExtractor.withheldStorageRefs(memory, store), AttachmentContextExtractor.recordedDerived(memory));
         List<String> displayNames = listing.displayNames();
 
         List<ShareResult.Refused> refused = new ArrayList<>();

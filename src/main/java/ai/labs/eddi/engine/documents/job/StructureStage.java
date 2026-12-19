@@ -82,23 +82,30 @@ public class StructureStage implements DocumentJobStage {
         OutlinePart outline = outlineStage.ensure(context);
         int pages = outline.pageCount();
         int windowPages = context.windowPages();
-        double cost = context.progress().costUsd();
+        Progress prior = context.progress();
+        double cost = prior.costUsd();
         List<String> failed = new ArrayList<>();
         int windowsDone = 0;
         int pagesDone = 0;
         boolean beat = false;
-        for (int first = 1; first <= pages; first += windowPages) {
-            int last = Math.min(pages, first + windowPages - 1);
+        for (int first = 1; first <= pages;) {
+            int last = (int) Math.min(pages, (long) first + windowPages - 1);
             String unit = DocumentParts.windowUnit(first, last);
             Optional<WindowPart> stored = stored(store, root, conversation, unit);
             if (stored.isEmpty()) {
                 context.checkTime();
                 if (!context.chargePages(last - first + 1)) {
+                    if (context.stopped()) {
+                        return context.progress();
+                    }
                     throw new Postponed("its user has read the " + context.runLimits().maxPagesPerUserPerDay()
                             + " pages one user may have processed per day (eddi.documents.processing.max-pages-per-user-per-day); "
                             + "it continues tomorrow");
                 }
                 WindowPart window = fitting(read(context.pdf(), context, pages, first, last), context);
+                if (!context.mayPublish()) {
+                    return context.progress();
+                }
                 write(store, root, conversation, window);
                 stored = Optional.of(window);
             }
@@ -107,10 +114,12 @@ public class StructureStage implements DocumentJobStage {
             }
             windowsDone++;
             pagesDone += last - first + 1;
-            if (!context.heartbeat(new Progress(windowsDone, failed, pagesDone, pages, cost))) {
+            if (!context.heartbeat(
+                    new Progress(Math.max(windowsDone, prior.windowsDone()), failed, Math.max(pagesDone, prior.pagesDone()), pages, cost))) {
                 return context.progress();
             }
             beat = true;
+            first = last + 1;
         }
         if (!beat) {
             context.heartbeat(new Progress(windowsDone, failed, pagesDone, pages, cost));

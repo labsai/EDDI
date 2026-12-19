@@ -74,6 +74,9 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         }
         DocumentJob reopened = with(j, State.QUEUED, null, null, 0, Progress.NONE, null, actingAs == null ? ActingAs.NOBODY : actingAs,
                 requestedBy);
+        reopened = new DocumentJob(reopened.id(), reopened.ownerScope(), reopened.ownerKey(), reopened.rootRef(), reopened.stages(),
+                reopened.configHash(), reopened.state(), reopened.actingAs(), reopened.requestedBy(), reopened.claimedBy(), reopened.heartbeatAt(),
+                reopened.attempts(), reopened.claims(), reopened.progress(), reopened.reason(), reopened.createdAt(), now);
         jobs.put(jobId, reopened);
         return Optional.of(reopened);
     }
@@ -138,6 +141,16 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     @Override
     public synchronized boolean cancel(String jobId, String reason) {
         return updateWhere(j -> j.id().equals(jobId) && active(j), j -> cancelled(j, reason)) > 0;
+    }
+
+    @Override
+    public synchronized boolean cancelQueued(String jobId, Instant updatedAt, String reason) {
+        return updateWhere(j -> j.id().equals(jobId) && j.state() == State.QUEUED && j.updatedAt().equals(updatedAt), j -> cancelled(j, reason)) > 0;
+    }
+
+    @Override
+    public synchronized boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
+        return updateWhere(j -> j.id().equals(jobId) && held(j, instanceId, claim), j -> cancelled(j, reason)) > 0;
     }
 
     private static boolean stale(DocumentJob j, Instant staleBefore) {
@@ -211,6 +224,20 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         }
         days.put(day, now + count);
         return true;
+    }
+
+    @Override
+    public synchronized void refundPages(String userId, LocalDate day, int count) {
+        Map<LocalDate, Long> days = userId == null ? null : pages.get(userId);
+        if (days == null || day == null || count <= 0 || !days.containsKey(day)) {
+            return;
+        }
+        long left = days.get(day) - count;
+        if (left <= 0) {
+            days.remove(day);
+        } else {
+            days.put(day, left);
+        }
     }
 
     @Override

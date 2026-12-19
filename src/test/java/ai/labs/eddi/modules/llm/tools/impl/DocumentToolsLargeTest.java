@@ -148,9 +148,11 @@ class DocumentToolsLargeTest {
                 List.of(new TextBlock(3, 10f, 0, "Stored text of page three", false)), false);
         for (WindowPart window : List.of(readable, WindowPart.unreadable(5, 8))) {
             String unit = DocumentParts.windowUnit(window.firstPage(), window.lastPage());
-            store.storeDerived(DocumentParts.encodeText(window), DocumentParts.MIME, DocumentParts.textFileName(window.firstPage(), window.lastPage()),
+            store.storeDerived(DocumentParts.encodeText(window), DocumentParts.MIME,
+                    DocumentParts.textFileName(window.firstPage(), window.lastPage()),
                     Derivation.of(BOOK, Derivation.Kind.TEXT_PART, unit).withPage(window.firstPage()), CONV);
-            store.storeDerived(DocumentParts.encodeScan(window), DocumentParts.MIME, DocumentParts.scanFileName(window.firstPage(), window.lastPage()),
+            store.storeDerived(DocumentParts.encodeScan(window), DocumentParts.MIME,
+                    DocumentParts.scanFileName(window.firstPage(), window.lastPage()),
                     Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, unit).withPage(window.firstPage()), CONV);
         }
 

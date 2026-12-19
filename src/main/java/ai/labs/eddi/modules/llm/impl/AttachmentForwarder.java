@@ -345,12 +345,11 @@ public class AttachmentForwarder {
         List<String> errors = new ArrayList<>();
         long[] aggregate = {0L};
         int added = 0;
-        // Read only when a part is present or a whole file may expand, so a turn
-        // without either does exactly what it did before parts existed.
-        Set<String> withheld = attachments.stream().anyMatch(att -> DocumentForwardPlanner.isPart(AttachmentSelector.fromAttachment(att))
-                || expands(att, documents))
-                        ? AttachmentContextExtractor.withheldStorageRefs(memory)
-                        : Set.of();
+        // Read only when a stored file is present, whole or in part: only those can
+        // name a file an input guardrail withheld on an earlier turn.
+        Withheld withheld = new Withheld(attachments.stream().anyMatch(a -> a.getStorageRef() != null && !a.getStorageRef().isBlank())
+                ? AttachmentContextExtractor.withheldFiles(memory, attachmentStore)
+                : new AttachmentContextExtractor.WithheldFiles(Set.of(), false));
         BlocksRequest blocks = new BlocksRequest(documents, new ForwardBudget(maxForwardBytes, maxAggregateBytes, aggregate,
                 documentSettings != null ? documentSettings.maxImagesPerRequest(provider).orElse(0) : 0, maxImagesPerUnit(documents)),
                 capabilityService.supportsVision(provider, model, visionOverride), record);
@@ -643,6 +642,17 @@ public class AttachmentForwarder {
         if (earlier.isEmpty()) {
             return;
         }
+        // A file an input guardrail withheld stays withheld when a later, accepted
+        // turn attached it again: that turn's step still lists it, so without this
+        // it would be re-inlined or named here. A file accepted before the refused
+        // turn is not in the set and stays eligible.
+        Withheld withheld = new Withheld(AttachmentContextExtractor.withheldFiles(memory, attachmentStore));
+        if (!withheld.refs.isEmpty() || withheld.unresolved) {
+            earlier = earlier.stream().filter(att -> !isWithheld(att, withheld, memory.getConversationId())).toList();
+            if (earlier.isEmpty()) {
+                return;
+            }
+        }
         int lastUserIdx = lastUserMessageIndex(messages);
         if (lastUserIdx < 0) {
             return;
@@ -678,7 +688,7 @@ public class AttachmentForwarder {
             // image; a resolve failure degrades to the skip note, never a throw.
             List<Content> produced = process(att, memory.getConversationId(), provider, model, aggregate,
                     new ArrayList<>(), errors, visionOverride,
-                    ModelCapabilityService.Support.AUTO, ModelCapabilityService.Support.AUTO, Set.of(), null, null);
+                    ModelCapabilityService.Support.AUTO, ModelCapabilityService.Support.AUTO, withheld, null, null);
             contents.addAll(produced);
             // Only an actual image counts as re-inlined: a failed store load
             // or cap skip comes back as a TextContent note — the model is
@@ -748,7 +758,7 @@ public class AttachmentForwarder {
                                   ModelCapabilityService.Support visionOverride,
                                   ModelCapabilityService.Support documentsOverride,
                                   ModelCapabilityService.Support audioOverride,
-                                  Set<String> withheld, EffectiveDocumentsConfig documents, BlocksRequest blocks) {
+                                  Withheld withheld, EffectiveDocumentsConfig documents, BlocksRequest blocks) {
         String mime = att.getMimeType() == null ? "" : att.getMimeType().toLowerCase(Locale.ROOT);
         String name = safeName(att.getFileName());
 
@@ -807,6 +817,13 @@ public class AttachmentForwarder {
             }
         }
 
+        if (isWithheld(att, withheld, conversationId)) {
+            // The whole file, attached again after an input guardrail refused the turn
+            // it arrived with, is not released by being attached again.
+            errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
+            return List.of();
+        }
+
         // Everything else needs the bytes in hand. A skip (cap/load/fetch failure)
         // still leaves a note the LLM can relay, in addition to the error record.
         byte[] bytes;
@@ -858,10 +875,10 @@ public class AttachmentForwarder {
      */
     private List<Content> processPart(Attachment att, AttachmentSelector selector, String name, String conversationId,
                                       DocumentForwardPlanner.Capabilities capabilities, long[] aggregate,
-                                      List<String> extracts, List<String> errors, Set<String> withheld,
+                                      List<String> extracts, List<String> errors, Withheld withheld,
                                       EffectiveDocumentsConfig documents, BlocksRequest blocks) {
         String ref = att.getStorageRef();
-        if (withheld.contains(ref) || withheld.contains(rootRefOf(att))) {
+        if (isWithheld(att, withheld, conversationId)) {
             // An input guardrail refused this file on an earlier turn of this
             // conversation; naming part of it again does not release it.
             errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
@@ -972,9 +989,9 @@ public class AttachmentForwarder {
      */
     private List<Content> processExpandable(Attachment att, AttachmentSelector selector, String name, String conversationId,
                                             DocumentForwardPlanner.Capabilities capabilities, long[] aggregate, List<String> extracts,
-                                            List<String> errors, Set<String> withheld, BlocksRequest blocks) {
+                                            List<String> errors, Withheld withheld, BlocksRequest blocks) {
         String ref = att.getStorageRef();
-        if (withheld.contains(ref) || withheld.contains(rootRefOf(att))) {
+        if (isWithheld(att, withheld, conversationId)) {
             errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
             return List.of();
         }
@@ -1112,10 +1129,19 @@ public class AttachmentForwarder {
         }
         EffectiveDocumentsConfig documents = blocks.documents();
         EffectiveDocumentsConfig.Images images = DocumentForwardPlanner.withImages(documents) ? documents.images() : null;
+        EffectiveDocumentsConfig.Tables tables = null;
+        if (images != null && capabilities.vision()) {
+            tables = documents.tables();
+        } else if (images != null) {
+            // A model that cannot see images gets no renderings: rendering would cost a
+            // page program's run for a placeholder.
+            images = new EffectiveDocumentsConfig.Images(images.mode(), EffectiveDocumentsConfig.PageRender.NEVER, images.maxPerUnit(),
+                    images.maxEdgePx(), images.minEdgePx(), images.renderDpi());
+        }
         UnitBlocks read;
         try {
             read = documentStructureService.blocks(selector, conversationId,
-                    documents != null ? DocumentStructureService.splitConfig(documents.split()) : null, images,
+                    documents != null ? DocumentStructureService.splitConfig(documents.split()) : null, images, tables,
                     ExtractionLimits.defaults().withMaxCharacters(Math.max(1, maxChars)));
         } catch (RuntimeException e) {
             LOGGER.debugf("A PDF part could not be read as blocks for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
@@ -1251,8 +1277,15 @@ public class AttachmentForwarder {
         if (range.to() > pageCount) {
             return partNote(errors, part, "the file has only " + pageCount + " page(s)");
         }
+        // The extractor reads at most its page cap from the start page: the header
+        // names the pages actually read, never more than the model was given.
+        int maxPages = textExtractor.getMaxPages();
+        SelectorResolver.PageRange read = maxPages > 0 && (long) range.to() - range.from() + 1 > maxPages
+                ? new SelectorResolver.PageRange(range.from(), range.from() + maxPages - 1)
+                : range;
+        String shortened = read.equals(range) ? "" : " of the requested " + pagesText(range);
         try {
-            String text = textExtractor.extractPdfText(root, range.from(), range.to(), textExtractor.getDefaultMaxChars());
+            String text = textExtractor.extractPdfText(root, read.from(), read.to(), textExtractor.getDefaultMaxChars());
             if (text == null || text.isBlank()) {
                 return partNote(errors, part, "those pages have no extractable text");
             }
@@ -1263,8 +1296,20 @@ public class AttachmentForwarder {
             if (fellBack) {
                 errors.add("Attachment '" + part + "' was sent as text: " + reason + ".");
             }
-            return TextContent.from("[Attachment " + part + " (application/pdf) — text of pages " + pagesText(range)
-                    + " only" + (reason != null ? "; " + reason : "") + "]\n" + fenced);
+            if (!shortened.isEmpty()) {
+                errors.add("Attachment '" + part + "' was cut to pages " + pagesText(read) + ": at most " + maxPages
+                        + " pages are read as text.");
+            }
+            // The character cap can end the text anywhere in those pages, on the first
+            // one included: the header must not name pages the text never reached.
+            boolean cut = AttachmentTextExtractor.wasCut(text);
+            if (cut) {
+                errors.add("Attachment '" + part + "' was cut at the character limit before the end of pages "
+                        + pagesText(read) + ".");
+            }
+            return TextContent.from("[Attachment " + part + " (application/pdf) — text of pages " + pagesText(read)
+                    + shortened + " only" + (cut ? ", cut at the character limit before their end" : "")
+                    + (reason != null ? "; " + reason : "") + "]\n" + fenced);
         } catch (AttachmentExtractionException e) {
             return partNote(errors, part, "text extraction failed: " + e.getMessage());
         }
@@ -1299,6 +1344,76 @@ public class AttachmentForwarder {
     private static String sliceFileName(String name, SelectorResolver.PageRange range) {
         String base = name.toLowerCase(Locale.ROOT).endsWith(".pdf") ? name.substring(0, name.length() - 4) : name;
         return base + " (p" + range.text() + ").pdf";
+    }
+
+    /**
+     * Whether an input guardrail withheld this stored file, or the root it is a
+     * view of, on an earlier turn of the conversation.
+     * <p>
+     * The root is the one the store reports, not only the one recorded on the
+     * attachment: a client can name a derived blob (a slice, a split part) by its
+     * bare reference, without {@code doc.root}, and the store serves it through its
+     * root. Asked only when the conversation withholds something. A store that
+     * cannot say is taken as withheld: the file is not sent on a guess. That holds
+     * for both sides of the comparison: when the store could not resolve a refused
+     * reference of the history, no stored file is sent on a miss, whatever its own
+     * record says.
+     */
+    private boolean isWithheld(Attachment att, Withheld withheld, String conversationId) {
+        String ref = att.getStorageRef();
+        if (ref == null || ref.isBlank() || (withheld.refs.isEmpty() && !withheld.unresolved)) {
+            return false;
+        }
+        if (withheld.refs.contains(ref) || withheld.refs.contains(rootRefOf(att))) {
+            return true;
+        }
+        if (withheld.unresolved) {
+            // The store could not say what a refused reference is a view of, so a
+            // miss against the set proves nothing: this file's root, or a sibling
+            // view of it, may be what was refused.
+            return true;
+        }
+        AttachmentContextExtractor.StoredIdentity recorded = AttachmentContextExtractor.recordedIdentity(att);
+        if (recorded != null) {
+            // Intake asked the store when it took the file in.
+            return withheld.refs.contains(recorded.root());
+        }
+        if (attachmentStore == null) {
+            return false;
+        }
+        // Once per reference in one forwarding call: the pages of one file, and an
+        // image filtered and then re-inlined, ask the store once.
+        return withheld.byStoreRoot.computeIfAbsent(ref, r -> storeRootIsWithheld(r, withheld.refs, conversationId));
+    }
+
+    private boolean storeRootIsWithheld(String ref, Set<String> withheld, String conversationId) {
+        try {
+            String root = attachmentStore.rootOf(ref, conversationId);
+            return root != null && withheld.contains(root);
+        } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+            // Not readable by this conversation at all: the load refuses it.
+            return false;
+        } catch (Exception e) {
+            LOGGER.warnf("Could not establish the root of an attachment of conversation '%s' while files are withheld; "
+                    + "it is not sent (%s)", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+            return true;
+        }
+    }
+
+    /**
+     * The references one forwarding call must not send, and what the store said
+     * about the root of each reference asked so far.
+     */
+    private static final class Withheld {
+        final Set<String> refs;
+        /** The store could not resolve a refused reference the set was built from. */
+        final boolean unresolved;
+        final Map<String, Boolean> byStoreRoot = new HashMap<>();
+
+        Withheld(AttachmentContextExtractor.WithheldFiles files) {
+            this.refs = files.refs();
+            this.unresolved = files.unresolved();
+        }
     }
 
     private static String rootRefOf(Attachment att) {

@@ -311,8 +311,8 @@ public final class DocumentParts {
 
     /**
      * The page ranges, within {@code first..last}, of windows a job recorded as
-     * unread: windows that could not be read, whose text part is stored empty. Empty
-     * when there are none, or when the parts cannot be read.
+     * unread: windows that could not be read, whose text part is stored empty.
+     * Empty when there are none, or when the parts cannot be read.
      */
     public static List<int[]> unreadWindows(IAttachmentStore store, String rootRef, String conversationId, int first, int last) {
         List<int[]> unread = new ArrayList<>();

@@ -239,9 +239,11 @@ public class DocumentTools {
         SelectorResolver.PageRange range = SelectorResolver.parsePages(selector.pages());
         int maxChars = textExtractor.getDefaultMaxChars();
         String text = largeDocument ? storedText(root.rootRef(), range, maxChars) : null;
-        // Stored text covers a window the job could not read as an empty window: say so,
+        // Stored text covers a window the job could not read as an empty window: say
+        // so,
         // never report those pages as pages without text.
-        List<int[]> unread = text != null ? DocumentParts.unreadWindows(store, root.rootRef(), conversationId, range.from(), range.to())
+        List<int[]> unread = text != null
+                ? DocumentParts.unreadWindows(store, root.rootRef(), conversationId, range.from(), range.to())
                 : List.of();
         if (text == null && largeDocument && tooLargeToLoad(root)) {
             // Too large to load: only a background job's text parts can be read.
@@ -542,7 +544,7 @@ public class DocumentTools {
      */
     Lookup lookup(String file) {
         ConversationListing listing = ConversationListing.of(memory.getConversationId(), store,
-                AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), AttachmentContextExtractor.recordedDerived(memory));
+                AttachmentContextExtractor.withheldStorageRefs(memory, store), AttachmentContextExtractor.recordedDerived(memory));
         List<String> names = listing.displayNames();
         SelectorText.Parsed parsed = SelectorText.parse(file, names);
         String name = parsed.name();

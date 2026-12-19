@@ -79,7 +79,9 @@ public class OutlineStage implements DocumentJobStage {
         String root = context.job().rootRef();
         Optional<OutlinePart> stored = DocumentParts.outline(store, root, conversation);
         if (stored.isPresent()) {
-            return withinLimit(stored.get(), context);
+            OutlinePart reused = withinLimit(stored.get(), context);
+            recordPageCount(store, root, reused.pageCount(), context);
+            return reused;
         }
         context.checkTime();
         Path pdf = context.pdf();
@@ -90,6 +92,10 @@ public class OutlineStage implements DocumentJobStage {
             throw new Refused(e.getMessage());
         }
         withinLimit(outline, context);
+        if (!context.mayPublish()) {
+            // The run stopped (claim lost, owner changed): the runner writes nothing more.
+            throw new Postponed("the run no longer holds the document");
+        }
         try {
             store.storeDerived(DocumentParts.encodeOutline(outline), DocumentParts.MIME, DocumentParts.OUTLINE_FILE,
                     Derivation.of(root, Derivation.Kind.MANIFEST_PART, DocumentParts.OUTLINE_UNIT), conversation);
@@ -100,12 +106,23 @@ public class OutlineStage implements DocumentJobStage {
         } catch (AttachmentStoreException e) {
             throw new Postponed("the attachment store could not be written: " + sanitize(e.getMessage()), true);
         }
+        recordPageCount(store, root, outline.pageCount(), context);
+        return outline;
+    }
+
+    /**
+     * Records the root's page count; a reused outline repairs a count an earlier
+     * failed write left missing.
+     */
+    private static void recordPageCount(IAttachmentStore store, String root, int pageCount, Context context) {
+        if (!context.mayPublish()) {
+            return;
+        }
         try {
-            store.setPageCount(root, outline.pageCount());
+            store.setPageCount(root, pageCount);
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not record the page count of a document: %s", sanitize(e.getMessage()));
         }
-        return outline;
     }
 
     private static OutlinePart withinLimit(OutlinePart outline, Context context) {

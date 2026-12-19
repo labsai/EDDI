@@ -250,7 +250,7 @@ public class McpGdprTools {
                 map.put("truncated", true);
                 map.put("totalChars", json.length());
                 map.put("hint", "The bundle is too large to return here, so its sections are omitted and it is NOT a complete Art. 15 bundle. "
-                        + "Fetch it through the REST export (GET /admin/gdpr/{userId}/export).");
+                        + "Fetch it through the REST export (GET /admin/gdpr/{userId}/export, or POST /admin/gdpr-subject/export with {\"userId\": ...} in the body for a user id that cannot be put in a URL path).");
                 return jsonSerialization.serialize(map);
             } catch (Exception e) {
                 // As in delete_user_data: a reply that cannot be written leaves the

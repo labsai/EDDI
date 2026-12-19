@@ -375,7 +375,33 @@ public class DocumentJobRunner {
             if (user == null || pages <= 0) {
                 return true;
             }
-            return store.chargePages(user, LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC), pages, limits.maxPagesPerUserPerDay());
+            LocalDate day = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+            if (!store.chargePages(user, day, pages, limits.maxPagesPerUserPerDay())) {
+                return false;
+            }
+            // An erasure deletes the user's jobs and then the user's counts. A charge that
+            // lands after the counts were deleted therefore finds its job gone here, and
+            // is taken back (refundPages never creates a row), so an in-flight run cannot
+            // bring an erased user's count back. One that lands before is deleted by the
+            // erasure. The row may exist for the moment between charge and refund.
+            if (!service.holdsClaim(job, instanceId)) {
+                store.refundPages(user, day, pages);
+                stopped = true;
+                return false;
+            }
+            return true;
+        }
+
+        @Override
+        public boolean mayPublish() {
+            if (stopped) {
+                return false;
+            }
+            if (!service.mayPublish(job, instanceId)) {
+                stopped = true;
+                return false;
+            }
+            return true;
         }
 
         @Override

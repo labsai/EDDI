@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -302,6 +303,27 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public boolean cancelQueued(String jobId, Instant updatedAt, String reason) {
+        return update(
+                "UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE id = ? AND state = 'QUEUED' AND date_trunc('milliseconds', updated_at) = ?",
+                reason, now(), jobId, timestamp(updatedAt)) > 0;
+    }
+
+    @Override
+    public boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
+        ensureSchema();
+        String sql = "UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + CLAIM_HELD;
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, reason);
+            ps.setObject(2, now());
+            bindClaim(ps, 3, jobId, instanceId, claim);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not cancel a document job", e);
+        }
+    }
+
+    @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
         return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, updated_at = ? "
                 + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts < ?", now(), timestamp(staleBefore), maxAttempts);
@@ -478,6 +500,16 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public void refundPages(String userId, LocalDate day, int pages) {
+        if (userId == null || day == null || pages <= 0) {
+            return;
+        }
+        // Plain UPDATE, never an insert: a row an erasure deleted stays deleted.
+        update("UPDATE document_job_pages SET pages = pages - ? WHERE user_id = ? AND day = ?", (long) pages, userId, day);
+        update("DELETE FROM document_job_pages WHERE user_id = ? AND day = ? AND pages <= 0", userId, day);
+    }
+
+    @Override
     public long pagesCharged(String userId, LocalDate day) {
         if (userId == null || day == null) {
             return 0L;
@@ -629,7 +661,12 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     private static OffsetDateTime timestamp(Instant instant) {
-        return instant == null ? null : OffsetDateTime.ofInstant(instant, ZoneOffset.UTC);
+        // DocumentJob keeps its times at millisecond precision (as MongoDB stores
+        // them),
+        // so every time written here is truncated the same way: what the column holds
+        // then equals what a read returns, and an exact compare such as cancelQueued's
+        // matches the updatedAt the caller read.
+        return instant == null ? null : OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MILLIS), ZoneOffset.UTC);
     }
 
     private static OffsetDateTime now() {

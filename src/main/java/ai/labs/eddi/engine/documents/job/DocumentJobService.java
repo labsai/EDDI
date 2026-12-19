@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents.job;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
@@ -24,6 +25,7 @@ import org.jboss.logging.Logger;
 import java.time.Clock;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -332,8 +334,8 @@ public class DocumentJobService {
      */
     boolean cancelFor(DocumentJob job, Allowance allowance) {
         return switch (allowance) {
-            case ROOT_GONE -> store.cancel(job.id(), DocumentJob.REASON_ROOT_DELETED);
-            case RESTRICTED -> store.cancel(job.id(), DocumentJob.REASON_PROCESSING_RESTRICTED);
+            case ROOT_GONE -> store.cancelQueued(job.id(), job.updatedAt(), DocumentJob.REASON_ROOT_DELETED);
+            case RESTRICTED -> store.cancelQueued(job.id(), job.updatedAt(), DocumentJob.REASON_PROCESSING_RESTRICTED);
             default -> false;
         };
     }
@@ -345,7 +347,7 @@ public class DocumentJobService {
      * @return false when the runner must stop and write nothing more
      */
     public boolean heartbeat(DocumentJob claimed, String instanceId, Progress progress) {
-        if (!stillAllowed(claimed)) {
+        if (!stillAllowed(claimed, instanceId)) {
             return false;
         }
         return store.heartbeat(claimed.id(), instanceId, claimed.claims(), progress, clock.instant());
@@ -357,7 +359,7 @@ public class DocumentJobService {
      * @return false when the job was not finished by this call
      */
     public boolean finish(DocumentJob claimed, String instanceId, State terminal, Progress progress, String reason) {
-        if (!stillAllowed(claimed)) {
+        if (!stillAllowed(claimed, instanceId)) {
             return false;
         }
         return store.finish(claimed.id(), instanceId, claimed.claims(), terminal, progress, reason);
@@ -374,21 +376,80 @@ public class DocumentJobService {
      * @return false when the job was not put back by this call
      */
     public boolean postpone(DocumentJob claimed, String instanceId, Progress progress, boolean countsAsAttempt) {
-        if (!stillAllowed(claimed)) {
+        if (!stillAllowed(claimed, instanceId)) {
             return false;
         }
         return store.postpone(claimed.id(), instanceId, claimed.claims(), progress, countsAsAttempt);
     }
 
-    private boolean stillAllowed(DocumentJob job) {
+    private boolean stillAllowed(DocumentJob job, String instanceId) {
         Allowance allowance = allowance(job);
         if (allowance == Allowance.ALLOWED) {
             return true;
         }
-        if (cancelFor(job, allowance)) {
+        if (cancelClaimedFor(job, instanceId, allowance)) {
             LOGGER.infof("Cancelled document job %s: %s", sanitize(job.id()), allowance);
         }
         return false;
+    }
+
+    /**
+     * Cancels the job on a runner's behalf, but only while that runner still holds
+     * the claim it ran under: a stalled run whose job was re-queued, claimed again
+     * or re-opened by a request must not cancel the successor's run by id.
+     */
+    private boolean cancelClaimedFor(DocumentJob job, String instanceId, Allowance allowance) {
+        String reason = switch (allowance) {
+            case ROOT_GONE -> DocumentJob.REASON_ROOT_DELETED;
+            case RESTRICTED -> DocumentJob.REASON_PROCESSING_RESTRICTED;
+            default -> null;
+        };
+        return reason != null && store.cancelClaimed(job.id(), instanceId, job.claims(), reason);
+    }
+
+    /**
+     * Whether the runner still holds the claim it ran under: the job exists, is
+     * {@code RUNNING}, and was claimed by this instance with this claim counter. An
+     * erased user's jobs are deleted, so a runner that charged pages for an erased
+     * user finds its job gone here.
+     */
+    public boolean holdsClaim(DocumentJob claimed, String instanceId) {
+        try {
+            return store.read(claimed.id()).filter(current -> held(current, claimed, instanceId)).isPresent();
+        } catch (DocumentJobStoreException e) {
+            LOGGER.warnf("Could not check a document job's claim: %s", sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    private static boolean held(DocumentJob current, DocumentJob claimed, String instanceId) {
+        return current.state() == State.RUNNING && Objects.equals(current.claimedBy(), instanceId) && current.claims() == claimed.claims();
+    }
+
+    /**
+     * Whether a runner may store a derived part of the root now: it still holds its
+     * claim, the job still has the owner it was claimed under, and the root itself
+     * is still owned by that owner. Promoting a conversation document to a library
+     * moves the root's owner (and re-keys the job) while a run may be mid-window; a
+     * run that sees the owner change stops instead of publishing into the library.
+     * When the check cannot be made, nothing is published.
+     */
+    public boolean mayPublish(DocumentJob claimed, String instanceId) {
+        try {
+            Optional<DocumentJob> current = store.read(claimed.id());
+            if (current.isEmpty() || !held(current.get(), claimed, instanceId) || current.get().ownerScope() != claimed.ownerScope()
+                    || !Objects.equals(current.get().ownerKey(), claimed.ownerKey())) {
+                return false;
+            }
+            OwnerRef owner = attachmentStore.get().ownerOf(claimed.rootRef(), claimed.ownerKey());
+            OwnerScope scope = claimed.ownerScope() == null ? OwnerScope.CONVERSATION : claimed.ownerScope();
+            return owner.scope() == scope && Objects.equals(owner.ownerKey(), claimed.ownerKey());
+        } catch (AttachmentNotFoundException e) {
+            return false;
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not check who owns the document of a document job; nothing is published: %s", sanitize(e.getMessage()));
+            return false;
+        }
     }
 
     private Allowance restriction(String userId) {

@@ -60,13 +60,19 @@ public final class DocumentsConfigValidator {
             // --- WP-2b.3: ordered blocks, AUTO_EXPAND ---
             "structure=AUTO_EXPAND", "unitForm",
             // --- end WP-2b.3 ---
+            // --- WP-2b.4: page and region rendering ---
+            "images.pageRender", "images.renderDpi", "tables.image",
+            // --- end WP-2b.4 ---
             // --- WP-5a.2: the personal library and its four tools (scopes self and global)
             // ---
             "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
             // --- end WP-5a.2 ---
             // --- WP-4.4a: card-only forwarding; onReady CONTINUE is not live ---
-            "large.thresholdPages", "large.thresholdBytes", "large.processOnUpload", "large.onReady=NONE", "large.onReady=NOTE"
-    // --- end WP-4.4a ---
+            "large.thresholdPages", "large.thresholdBytes", "large.processOnUpload", "large.onReady=NONE", "large.onReady=NOTE",
+            // --- end WP-4.4a ---
+            // --- WP-5a.3: memory cards and their recall ---
+            "library.memoryCard", "library.maxCardsRecalled"
+    // --- end WP-5a.3 ---
     );
 
     /**

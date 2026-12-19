@@ -14,6 +14,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Set;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -70,6 +73,26 @@ class InputWithheldRoundTripTest {
         var earlier = AttachmentContextExtractor.attachmentsFromPreviousTurns(restored);
         assertEquals(List.of("ref-ok"), earlier.stream().map(Attachment::getStorageRef).toList());
         assertEquals(Set.of("ref-blocked"), AttachmentContextExtractor.withheldStorageRefs(restored));
+    }
+
+    @Test
+    @DisplayName("the lineage intake recorded survives the store, and a refused view still withholds its root")
+    void recordedLineageSurvivesTheStore() throws Exception {
+        var memory = new ConversationMemory("aabbccddeeff112233445566", "0123456789abcdef76543210", 1, "user-1");
+        memory.getCurrentStep().addConversationOutputString("input", INJECTION);
+        var slice = new Attachment("application/pdf", "slice.pdf", 40L, "ref-slice");
+        slice.setMetadata(new HashMap<>(Map.of(AttachmentSelector.META_STORE_ROOT, "ref-root", AttachmentSelector.META_STORE_VIEW, "true")));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(slice)));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "taskA", Boolean.TRUE));
+        memory.startNextStep();
+        memory.getCurrentStep().addConversationOutputString("input", "hi");
+
+        IConversationMemory restored = roundTrip(memory);
+
+        assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(restored));
+        restored.undoLastStep();
+        restored.redoLastStep();
+        assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(roundTrip(restored)));
     }
 
     @Test

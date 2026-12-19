@@ -76,7 +76,7 @@ class DocumentImageToolsTest {
                 TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + "t"), 10);
         var images = new EffectiveDocumentsConfig.Images(EffectiveDocumentsConfig.ImageMode.EMBEDDED, EffectiveDocumentsConfig.PageRender.NEVER,
                 maxPerUnit, 1568, 48, 110);
-        return new DocumentImageTools(memory, store, structure, documentTools, SPLIT, images,
+        return new DocumentImageTools(memory, store, structure, documentTools, SPLIT, images, null,
                 TurnCounter.onStep(memory, DocumentImageTools.KEY_EXTRACTIONS_PREFIX + "t"), maxPerTurn);
     }
 
