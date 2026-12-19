@@ -1156,7 +1156,7 @@
       "problemRole": "Nennen Sie die Rolle, die übergeben darf.",
       "problemRuleSubject": "Entscheidungsregel {{n}}: Der Betreff ist erforderlich.",
       "problemRuleTarget": "Entscheidungsregel {{n}}: Wählen Sie eines der oben aufgeführten Teams.",
-      "problemRuleTopN": "Entscheidungsregel {{n}}: Die Ranglisten-Übergabe braucht VOTE als Entscheidungstyp, eine Zahl von 1 bis 10 und {decision.candidate} im Betreff oder in der Beschreibung.",
+      "problemRuleTopN": "Entscheidungsregel {{n}}: Die Ranglisten-Übergabe braucht VOTE als Entscheidungstyp, eine Zahl von 1 bis 10 und {decision.candidate} in den ersten 100 Zeichen des Betreffs.",
       "problemRuleTypes": "Entscheidungsregel {{n}}: Wählen Sie mindestens einen Entscheidungstyp.",
       "problemSource": "Akzeptierte Quelle {{n}} muss agent:<id> oder group:<id> sein (exakte ID, kein Platzhalter).",
       "problemSourceTwice": "Akzeptierte Quelle {{n}} ist doppelt aufgeführt.",

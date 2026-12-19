@@ -55,7 +55,7 @@ function useProblemText() {
       case "ruleTopN":
         return t(
           "teamHandoff.config.problemRuleTopN",
-          "Decision rule {{n}}: ranked handoff needs VOTE among the decision types, a number from 1 to 10, and {decision.candidate} in the subject or description.",
+          "Decision rule {{n}}: ranked handoff needs VOTE among the decision types, a number from 1 to 10, and {decision.candidate} within the first 100 characters of the subject.",
           { n },
         );
     }

@@ -237,10 +237,22 @@ export function handoffProblems(config: GroupHandoffConfig | null | undefined): 
       rule.topN != null &&
       (!Number.isInteger(rule.topN) || rule.topN < 1 || rule.topN > HANDOFF_MAX_TOP_N ||
         !rule.decisionTypes.includes("VOTE") ||
-        !`${rule.subjectTemplate} ${rule.descriptionTemplate ?? ""}`.includes("{decision.candidate}"))
+        !candidateInSubject(rule.subjectTemplate))
     ) {
       problems.push({ code: "ruleTopN", n });
     }
   });
   return problems;
+}
+
+/**
+ * Mirrors HandoffConfigValidator: the receiving team dedupes open tasks by
+ * subject, so a ranked rule's subject must carry {decision.candidate} early
+ * enough to survive the 200-character cut.
+ */
+export const HANDOFF_MAX_CANDIDATE_OFFSET = 100;
+
+function candidateInSubject(subject: string): boolean {
+  const offset = subject.indexOf("{decision.candidate}");
+  return offset >= 0 && offset <= HANDOFF_MAX_CANDIDATE_OFFSET;
 }

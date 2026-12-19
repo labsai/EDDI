@@ -36,6 +36,15 @@ public final class HandoffConfigValidator {
      */
     static final String CANDIDATE_PLACEHOLDER = "{decision.candidate}";
 
+    /**
+     * How far into a ranked rule's {@code subjectTemplate} the candidate
+     * placeholder may start. The rendered subject is cut at 200 characters, and the
+     * receiving team refuses a second task whose subject matches an open one (case
+     * ignored), so a candidate pushed past the cut would collapse ranks 2..N into
+     * duplicates.
+     */
+    static final int MAX_CANDIDATE_OFFSET = 100;
+
     private HandoffConfigValidator() {
     }
 
@@ -138,15 +147,15 @@ public final class HandoffConfigValidator {
         if (!rule.decisionTypes().contains(DecisionType.VOTE.name())) {
             throw new IllegalArgumentException(at + ".topN ranks the options of a VOTE, but decisionTypes does not include VOTE");
         }
-        if (!mentionsCandidate(rule.subjectTemplate()) && !mentionsCandidate(rule.descriptionTemplate())) {
-            // Without it every ranked task would carry the same text.
-            throw new IllegalArgumentException(at + ".topN files one task per option, but neither subjectTemplate nor descriptionTemplate uses "
-                    + CANDIDATE_PLACEHOLDER + ", so every task would read the same");
+        int offset = rule.subjectTemplate() == null ? -1 : rule.subjectTemplate().indexOf(CANDIDATE_PLACEHOLDER);
+        if (offset < 0 || offset > MAX_CANDIDATE_OFFSET) {
+            // The receiving team dedupes open tasks by subject, so every ranked task needs
+            // a subject of its own: without the candidate in it, ranks 2..N file as
+            // duplicates of rank 1.
+            throw new IllegalArgumentException(at + ".topN files one task per option, so subjectTemplate must use " + CANDIDATE_PLACEHOLDER
+                    + " within its first " + MAX_CANDIDATE_OFFSET
+                    + " characters; the receiving team refuses a task whose subject matches an open one, so tasks with the same subject would be dropped as duplicates");
         }
-    }
-
-    private static boolean mentionsCandidate(String template) {
-        return template != null && template.contains(CANDIDATE_PLACEHOLDER);
     }
 
     private static boolean isDecisionType(String type) {

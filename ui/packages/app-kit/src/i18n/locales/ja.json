@@ -1156,7 +1156,7 @@
       "problemRole": "ハンドオフできるロールを指定してください。",
       "problemRuleSubject": "決定ルール {{n}}: 件名は必須です。",
       "problemRuleTarget": "決定ルール {{n}}: 上に挙げたチームから 1 つ選んでください。",
-      "problemRuleTopN": "決定ルール {{n}}: ランク付きハンドオフには、決定タイプに VOTE、1〜10 の数値、件名または説明に {decision.candidate} が必要です。",
+      "problemRuleTopN": "決定ルール {{n}}: ランク付きハンドオフには、決定タイプに VOTE、1〜10 の数値、件名の最初の 100 文字以内に {decision.candidate} が必要です。",
       "problemRuleTypes": "決定ルール {{n}}: 決定タイプを少なくとも 1 つ選んでください。",
       "problemSource": "受け入れる送信元 {{n}} は agent:<id> または group:<id> にしてください（正確な ID、ワイルドカード不可）。",
       "problemSourceTwice": "受け入れる送信元 {{n}} が重複しています。",

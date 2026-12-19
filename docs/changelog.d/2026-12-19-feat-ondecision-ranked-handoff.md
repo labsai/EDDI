@@ -11,7 +11,7 @@ optional `topN` (1 to 10). Without it, behaviour is unchanged, including the ded
   moderator or human tie-break may have chosen among tied options. The other options with a positive
   weighted total follow by total, highest first, with ties ordered by option text. The order is
   therefore the same however a store returned the tally map (the PostgreSQL store keeps documents as
-  JSONB, which does not preserve key order). Options nobody voted for are never filed. If fewer than N
+  JSONB, which does not preserve key order). Below rank 1, options nobody voted for are never filed. If fewer than N
   options were voted for, the rule files what exists. Only VOTE tallies are ranked; any other decision
   type a ranked rule matches files the same single task, under the same key, as without `topN`.
 - **A tie for first place files nothing** under the default `tiePolicy: NO_DECISION`: the tally is a
@@ -30,8 +30,9 @@ optional `topN` (1 to 10). Without it, behaviour is unchanged, including the ded
   `UNAVAILABLE`) ends the rule. That refusal is recorded and streamed, and the top ranks keep the
   remaining slots.
 - **Save-time validation** (`HandoffConfigValidator`): a 400 that names the field when `topN` is
-  outside 1 to 10, when the rule's `decisionTypes` lacks `VOTE`, or when neither template uses
-  `{decision.candidate}` (every ranked task would otherwise read the same). The record does not clamp `topN`, so the
+  outside 1 to 10, when the rule's `decisionTypes` lacks `VOTE`, or when `subjectTemplate` does not use
+  `{decision.candidate}` within its first 100 characters (the receiving team dedupes open tasks by subject,
+  so ranks 2..N would otherwise be dropped as duplicates). The record does not clamp `topN`, so the
   validator sees what the author wrote. The runtime clamps as a backstop for configs that bypassed the
   validator.
 

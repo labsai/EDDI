@@ -150,6 +150,10 @@ describe("handoffProblems", () => {
     expect(handoffProblems(rule(3, ["VERDICT"])).map((p) => p.code)).toEqual(["ruleTopN"]);
     const sameText = { targets: [{ alias: "desk", groupId: "g" }], onDecision: [{ target: "desk", decisionTypes: ["VOTE" as const], subjectTemplate: "Research {decision.winner}", topN: 3 }] };
     expect(handoffProblems(sameText).map((p) => p.code)).toEqual(["ruleTopN"]);
+    const inDescription = { targets: [{ alias: "desk", groupId: "g" }], onDecision: [{ target: "desk", decisionTypes: ["VOTE" as const], subjectTemplate: "Research", descriptionTemplate: "{decision.candidate}", topN: 3 }] };
+    expect(handoffProblems(inDescription).map((p) => p.code)).toEqual(["ruleTopN"]);
+    const late = { targets: [{ alias: "desk", groupId: "g" }], onDecision: [{ target: "desk", decisionTypes: ["VOTE" as const], subjectTemplate: "x".repeat(101) + "{decision.candidate}", topN: 3 }] };
+    expect(handoffProblems(late).map((p) => p.code)).toEqual(["ruleTopN"]);
   });
 
   it("does not check that a target group exists (an imported agent may name one this instance lacks)", () => {

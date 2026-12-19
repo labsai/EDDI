@@ -1165,7 +1165,7 @@
       "problemRole": "Informe a função que pode transferir.",
       "problemRuleSubject": "Regra de decisão {{n}}: o assunto é obrigatório.",
       "problemRuleTarget": "Regra de decisão {{n}}: escolha uma das equipes listadas acima.",
-      "problemRuleTopN": "Regra de decisão {{n}}: a transferência por ranking precisa de VOTE entre os tipos de decisão, um número de 1 a 10 e {decision.candidate} no assunto ou na descrição.",
+      "problemRuleTopN": "Regra de decisão {{n}}: a transferência por ranking precisa de VOTE entre os tipos de decisão, um número de 1 a 10 e {decision.candidate} nos primeiros 100 caracteres do assunto.",
       "problemRuleTypes": "Regra de decisão {{n}}: escolha pelo menos um tipo de decisão.",
       "problemSource": "A fonte aceita {{n}} deve ser agent:<id> ou group:<id> (id exato, sem curinga).",
       "problemSourceTwice": "A fonte aceita {{n}} está listada duas vezes.",

@@ -131,8 +131,17 @@ class HandoffConfigValidatorTest {
             var rule = new DecisionRule("desk", List.of("VOTE", "VERDICT"), true, "s {decision.candidate}", null, null, ok);
             assertDoesNotThrow(() -> HandoffConfigValidator.validate(group(withRules(targets, rule))));
         }
+        // The receiving team dedupes open tasks by subject, so the candidate must be in
+        // the subject.
         var inDescription = new DecisionRule("desk", List.of("VOTE"), true, "Research", "{decision.candidate}", null, 2);
-        assertDoesNotThrow(() -> HandoffConfigValidator.validate(group(withRules(targets, inDescription))));
+        msg = message(() -> HandoffConfigValidator.validate(group(withRules(targets, inDescription))));
+        assertTrue(msg.contains("onDecision[0].topN") && msg.contains("subjectTemplate"), msg);
+        // ...and early enough to survive the 200-character subject cut.
+        var lateCandidate = new DecisionRule("desk", List.of("VOTE"), true, "x".repeat(101) + "{decision.candidate}", null, null, 2);
+        msg = message(() -> HandoffConfigValidator.validate(group(withRules(targets, lateCandidate))));
+        assertTrue(msg.contains("first 100 characters"), msg);
+        var atLimit = new DecisionRule("desk", List.of("VOTE"), true, "x".repeat(100) + "{decision.candidate}", null, null, 2);
+        assertDoesNotThrow(() -> HandoffConfigValidator.validate(group(withRules(targets, atLimit))));
     }
 
     @Test
