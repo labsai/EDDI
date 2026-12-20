@@ -793,15 +793,15 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
 - No tool carries a mandatory approval in this version.
 - The manager edits it in the LLM task's "Documents (PDF)" section.
   Documentation: the \`document-handover\` page.
-- A group's \`documentSplit\` (off unless \`enabled\` is true) files one task per
-  chapter of the one stored PDF a TASK_FORCE discussion starts with; extra
-  chapters are merged to fit the team. Refused before any model call: an
-  estimate above \`protocol.maxCostPerDiscussion\` (both amounts given), or a
+- A group's \`documentSplit\` (off unless \`enabled\` is true) files, at PLAN or
+  EXECUTE, one task per chapter of the one stored PDF a discussion starts with;
+  extra chapters are merged to fit the team. "Document split refused" before
+  any model call: an estimate above \`protocol.maxCostPerDiscussion\`, or a
   library PDF with a HUMAN member who is not its owner.
   \`attachmentConfig.allowMemberSharing\` plus the member agent's
-  \`sharing.delegation\` give members shareWithGroup (same HUMAN rule). BID and
-  HIERARCHICAL: not yet. Group collaboration settings; docs
-  "group-conversations".`;
+  \`sharing.delegation\` give members shareWithGroup, which refuses any file a
+  HUMAN member does not own. BID, HIERARCHICAL: not yet. Group collaboration
+  settings; docs "group-conversations".`;
 
 const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
 - An agent version can ask the people chatting to rate conversations and

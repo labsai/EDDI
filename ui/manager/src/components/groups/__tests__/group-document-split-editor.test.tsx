@@ -156,6 +156,17 @@ describe("GroupDocumentSplitSection", () => {
     expect("documentSplit" in savedConfig()).toBe(false);
   });
 
+  it("brings every key back when switched off and on again", () => {
+    const config = makeConfig({
+      documentSplit: { enabled: true, split: { strategy: "PAGES" }, waitForStructure: false, maxUnitsPerMember: 3 },
+    });
+    render(config);
+    fireEvent.click(screen.getByTestId("split-enable"));
+    fireEvent.click(screen.getByTestId("split-enable"));
+    save();
+    expect(JSON.stringify(savedConfig())).toBe(JSON.stringify(config));
+  });
+
   it("restores a stored block that was not enabled when switched on and off again", () => {
     const stored = { enabled: false, split: { strategy: "OUTLINE" } };
     render(makeConfig({ documentSplit: stored }));
@@ -264,6 +275,15 @@ describe("GroupMemberSharingSection", () => {
     fireEvent.click(screen.getByTestId("sharing-enable"));
     save();
     expect("attachmentConfig" in savedConfig()).toBe(false);
+  });
+
+  it("brings the cap back when switched off and on again", () => {
+    const config = makeConfig({ attachmentConfig: { allowMemberSharing: true, maxSharedPerDiscussion: 3 } });
+    render(config);
+    fireEvent.click(screen.getByTestId("sharing-enable"));
+    fireEvent.click(screen.getByTestId("sharing-enable"));
+    save();
+    expect(JSON.stringify(savedConfig())).toBe(JSON.stringify(config));
   });
 
   it("restores a stored block that was off", () => {

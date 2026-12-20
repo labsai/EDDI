@@ -1464,9 +1464,12 @@ describe("PDF documents", () => {
       const flat = defaultOperatorPromptBody(scope).replace(/\s+/g, " ");
       expect(flat, scope).toContain("A group's `documentSplit` (off unless `enabled` is true)");
       expect(flat, scope).toContain("extra chapters are merged to fit the team");
-      expect(flat, scope).toContain("Refused before any model call: an estimate above `protocol.maxCostPerDiscussion`");
+      expect(flat, scope).toContain("at PLAN or EXECUTE");
+      expect(flat, scope).toContain('"Document split refused" before any model call: an estimate above `protocol.maxCostPerDiscussion`');
       expect(flat, scope).toContain("a library PDF with a HUMAN member who is not its owner");
       expect(flat, scope).toContain("`attachmentConfig.allowMemberSharing` plus the member agent's `sharing.delegation` give members shareWithGroup");
+      // Not the split's rule: sharing refuses ANY file a HUMAN member does not own.
+      expect(flat, scope).toContain("which refuses any file a HUMAN member does not own");
       expect(flat, scope).toContain('docs "group-conversations"');
     }
   });

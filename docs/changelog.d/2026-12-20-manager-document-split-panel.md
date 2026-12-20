@@ -22,9 +22,15 @@
 - Strings are under `groups.documentSplit.*` and `groups.attachmentConfig.*` in all eleven app-kit locales.
 - [`docs/group-conversations.md`](../group-conversations.md) has an "In the Manager" paragraph for each feature.
 
-**Platform Operator:** `BODY_DOCUMENTS` gains a paragraph on what `documentSplit` does, chapters merged to fit the team, the two refusals (the cost estimate, and a library PDF with a HUMAN non-owner) and `shareWithGroup` with its two gates. It points at the `group-conversations` page. The allow-list is unchanged.
+**Platform Operator:** `BODY_DOCUMENTS` gains a paragraph covering:
 
-The read_write prompt had 6 characters left under its 125,000 cost budget. To make room, these paragraphs were tightened without dropping a rule:
+- what `documentSplit` does at a PLAN or EXECUTE phase, with chapters merged to fit the team;
+- its two "Document split refused" cases: the cost estimate, and a library PDF with a HUMAN non-owner;
+- `shareWithGroup` with its two gates. It refuses any file a HUMAN member does not own, a conversation upload included, which is broader than the split's rule.
+
+The paragraph points at the `group-conversations` page. The allow-list is unchanged.
+
+The read_write prompt had 6 characters left under its 125,000 cost budget. To make room, these paragraphs were tightened. No rule was dropped, but some wording was: the "designer cannot switch off" clause of the mandatory-approval line, "not tasksVerified", and the unparseable-verdict metric name, which `docs/metrics.md` and the group page carry. The tightened paragraphs:
 
 - rejected rule pauses (`onRejection` REVISE);
 - TASK_FORCE `maxReworks` and unparseable verdicts (the metric name was dropped; the docs page carries it);
@@ -35,13 +41,13 @@ The read_write prompt had 6 characters left under its 125,000 cost budget. To ma
 - the `mcpcalls` `maxResponseSizeInBytes` sentence;
 - the mandatory-approval line.
 
-The prompt now has 91 characters of headroom. Revision note: `revisions/2026-12-20-manager-document-split-panel.txt`, with its lineage fragment.
+The prompt now has 54 characters of headroom. Revision note: `revisions/2026-12-20-manager-document-split-panel.txt`, with its lineage fragment.
 
 **Design decisions:**
 
 - **Location.** The plan put the panel under `ui/manager/src/components/groups/` and the key list under `ui/manager/src/lib/documents/`. The group editor moved to `@eddi/app-kit` in phase 5, and a package cannot import an app, so both live in app-kit: `components/groups/` and the flat `lib/`, which its `exports` map already covers. Tests stay in the Manager's suite, which also covers app-kit.
 - **Untouched means absent, and untouched blocks are written back as loaded.** The editor holds each block as the stored object and replaces it only on an edit, so a save of another field writes it back byte-identical, an explicit `null` included. A field left empty is never written; its placeholder shows the default. Keys without a control (`split.*`, `waitForStructure`, `retryOnOtherMember`) ride along.
-- **Switching off.** Switching off removes the block. The one exception is a stored block that was not enabled to begin with: it comes back exactly as stored, because a stored `split` still decides how configured tasks' file parts resolve. The member-sharing switch works the same way.
+- **Switching off.** Switching off removes the block. The one exception is a stored block that was not enabled to begin with: it comes back exactly as stored, because a stored `split` still decides how configured tasks' file parts resolve. Switching back on in the same session restores every key the switch dropped, the ones without a control included. The member-sharing switch works the same way.
 - **Stored values not offered.** A stored value the form does not offer, such as `assign: BID`, `merge.strategy: HIERARCHICAL` or a role no member has any more, is shown as stored and kept, never coerced.
 - **Client-side checks.** These mirror `DocumentSplitConfigValidator` for the rendered keys and block the save: counts of at least 1 and at most 50 or 100; a cost above 0; only the three placeholders in the instruction; a role for "By role"; a member that can take a chapter.
 - **Where the panel shows.** It shows only for TASK_FORCE and CUSTOM groups, the styles with a PLAN or EXECUTE phase, or wherever a block is already stored, so that the block can be removed. Member sharing shows for every style.
@@ -49,7 +55,7 @@ The prompt now has 91 characters of headroom. Revision note: `revisions/2026-12-
 
 **Tests:**
 
-- `group-document-split-editor.test.tsx` (22) covers minimal writes, byte-identical untouched saves, switching off, live options, stored values, roles, the capacity line, placeholders and the bounds. It was mutation-checked with 15 mutants, all killed.
+- `group-document-split-editor.test.tsx` (24) covers minimal writes, byte-identical untouched saves, switching off and back on, live options, stored values, roles, the capacity line, placeholders and the bounds. It was mutation-checked with 16 mutants, all killed.
 - `group-live-keys.test.ts` (4).
 - One new case each in `group-config-panel.test.tsx` and `system-prompt.test.ts`.
 

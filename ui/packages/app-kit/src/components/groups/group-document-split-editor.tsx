@@ -51,9 +51,15 @@ export function GroupDocumentSplitSection({
 
   const set = (path: string, next: unknown) => onChange(withSplitValue(value, path, next));
 
+  // What switching off dropped, so switching back on brings back every key —
+  // including those without a control, which the designer could not re-enter.
+  const droppedRef = useRef<DocumentSplitConfig | null | undefined>(undefined);
   const toggle = (on: boolean) => {
-    if (on) onChange({ ...(value ?? {}), enabled: true });
-    else onChange(stored?.enabled === true ? undefined : stored);
+    if (on) onChange({ ...(value ?? droppedRef.current ?? {}), enabled: true });
+    else {
+      droppedRef.current = value;
+      onChange(stored?.enabled === true ? undefined : stored);
+    }
   };
 
   const problemText = (p: SplitProblem) => t(p.key, { defaultValue: p.fallback, ...(p.values ?? {}) });
@@ -345,9 +351,13 @@ export function GroupMemberSharingSection({
   const enabled = value?.allowMemberSharing === true;
   const problems = memberSharingProblems(value);
 
+  const droppedRef = useRef<GroupAttachmentConfig | null | undefined>(undefined);
   const toggle = (on: boolean) => {
-    if (on) onChange({ ...(value ?? {}), allowMemberSharing: true });
-    else onChange(stored?.allowMemberSharing === true ? undefined : stored);
+    if (on) onChange({ ...(value ?? droppedRef.current ?? {}), allowMemberSharing: true });
+    else {
+      droppedRef.current = value;
+      onChange(stored?.allowMemberSharing === true ? undefined : stored);
+    }
   };
 
   const setMax = (v: number | undefined) => {
