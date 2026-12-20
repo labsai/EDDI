@@ -36,6 +36,7 @@ Findings of the pre-release live test of the email channel (rt681, area `email`:
   text. `StrictConfigurationParser.expected` renders an enum with a `@JsonValue` in that spelling, so
   `emailControl.smime.sign` now lists `[true, "required", false]` instead of `[FALSE, REQUIRED, TRUE]`. "…, but The
   signing certificate…" is lower-cased.
+- **F1 follow-up — a failed read no longer suppresses a continuation.** On a RESUME retry that pauses again, `EmailReplySender.senderOutputs` fell back to text without the paused step when the stored conversation could not be read; the rebuilt text then differed from the queued row and the retry marked it `SUPPRESSED` for good. The retry now reads strictly: a failed read throws and the row stays retryable (test `resumeRetryStoreFailure`). The unrecognised-pending-message sentence in email-integration.md now says only the paused step's output is left out.
 - **L3** — the self-test's rate-limit slot rows (`kind SELF_TEST`, `sourceRef slot`) showed in the mail log as if they
   were mail. They are now bookkeeping like the signature markers (`IEmailMessageLedger.isBookkeeping`): left out of the
   listing (both stores, in the query, so pages stay full) and of the Message-ID lookup. `SELF_TEST` is documented as a
