@@ -26,13 +26,15 @@ same shutdown signal on every attempt (three each, 2026-12-19/20), each time in 
 ### What changed
 
 - `pom.xml`: a new `surefire.heapArgs` property, empty by default, is added to surefire's `argLine` after
-  JaCoCo's agent. `ci.yml`, `Build & Test`, passes `-Dsurefire.heapArgs=-XX:MaxRAMPercentage=15`, which caps
-  each fork at about 2.4 GB of heap. Local runs keep the default heap. A first attempt passed
+  JaCoCo's agent. `ci.yml`, `Build & Test`, now runs two forks (`-Dsurefire.forkCount=2`, was 3) and passes
+  `-Dsurefire.heapArgs=-XX:MaxRAMPercentage=22`, about 3.5 GB of heap each. Three forks at 15% (2.4 GB)
+  passed once, then one fork ran out of heap under the Jazzer fuzz agent while the runner was down to
+  868 MB available: three forks do not fit with a heap any of them can live in. Local runs keep the default heap. A first attempt passed
   `-DargLine=-XX:MaxRAMPercentage=18` on the command line; it never reached the forks, because
   `jacoco:prepare-agent` rebuilds `argLine` from the project's own value. The sampler showed the forks at
   3.5-4.4 GB RSS and 278 MB available memory just before the runner was killed. That
-  is strong evidence for memory pressure, not proof of why the runner stopped. With the cap in place, the
-  next run passed with at least 1.7 GB available and no swap in use.
+  is strong evidence for memory pressure, not proof of why the runner stopped. With three capped forks one
+  run passed with at least 1.7 GB available and no swap in use, the next did not (above).
 - Same step: a background sampler prints a `RUNNER-MON` line every 10 s (available memory, swap, free disk,
   the largest processes by RSS). It is in the step's own output because a killed step leaves no later step
   to print anything.

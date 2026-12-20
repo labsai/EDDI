@@ -48,14 +48,14 @@
         <skipUTs>${skipTests}</skipUTs>
         <!-- How many JVMs run the unit tests in parallel. 1 locally, where other
              worktrees' builds share the machine; CI's Build & Test passes
-             -Dsurefire.forkCount=3 on its 4-vCPU runner. A dedicated property, not
+             -Dsurefire.forkCount=2 on its 4-vCPU runner. A dedicated property, not
              surefire's own `forkCount`, because failsafe reads that one too and the
              integration tests must stay in one JVM (fixed Quarkus test ports).
              Tests that share <working dir>/tmp are serialised across forks by
              @SharedWorkingDirTmp (src/test/java/ai/labs/eddi/backup/impl). -->
         <surefire.forkCount>1</surefire.forkCount>
         <!-- Extra heap flags for the unit-test forks, empty locally. CI's Build & Test
-             passes -Dsurefire.heapArgs=-XX:MaxRAMPercentage=15 so three forks fit on its
+             passes -Dsurefire.heapArgs=-XX:MaxRAMPercentage=22 so two forks fit on its
              16 GB runner next to Maven, Docker and the Testcontainers databases. Not
              -DargLine: jacoco:prepare-agent rebuilds that property from the project's own
              value, and a command-line argLine never reached the forks. -->
