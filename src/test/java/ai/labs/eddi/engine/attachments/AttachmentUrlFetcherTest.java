@@ -128,6 +128,8 @@ class AttachmentUrlFetcherTest {
             assertEquals(Profile.DEFAULT, sent.profile(), "STRICT on the URL and every redirect hop comes with the DEFAULT profile");
             assertNull(sent.ssrfOverride(), "the policy is never weakened");
             assertNull(sent.hopValidator(), "the hop check is never replaced");
+            assertNull(sent.redirectOverride(), "redirects follow the profile's policy, every hop checked");
+            assertNull(sent.additionalHopCheck());
             assertEquals("GET", sent.method());
             assertEquals(Duration.ofSeconds(150), sent.timeoutOverride());
             assertEquals(LARGE_MAX, mode.getValue().maxBytes(), "the body is capped at the large limit");

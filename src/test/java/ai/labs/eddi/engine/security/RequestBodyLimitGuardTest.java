@@ -339,6 +339,20 @@ class RequestBodyLimitGuardTest {
         }
 
         @Test
+        @DisplayName("off: the large framing allowance does not apply either, even where it would exceed the ordinary limit")
+        void offAddsNoFramingAllowance() {
+            RequestBodyLimitGuard guard = largeGuard(0);
+            guard.defaultMaxBodySize = new MemorySize(BigInteger.valueOf(512 * 1024));
+            guard.attachmentMaxBytes = 0;
+            RoutingContext context = request("POST", UPLOAD, 800L * 1024);
+
+            guard.handle(context);
+
+            verify(context.response()).setStatusCode(413);
+            verify(context, never()).next();
+        }
+
+        @Test
         @DisplayName("off, unsized: a chunked body is refused with 411, as on main")
         void offUnsizedIsRefused() {
             RoutingContext context = request("POST", UPLOAD, null, "chunked", HttpVersion.HTTP_1_1, false);

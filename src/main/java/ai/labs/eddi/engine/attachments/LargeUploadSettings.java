@@ -8,6 +8,7 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.ConfigProvider;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
@@ -76,6 +77,11 @@ public class LargeUploadSettings {
         if (enabled()) {
             LOGGER.infof("Large uploads are on: up to %d bytes (%s), at most %d concurrent URL fetch(es) per user.", maxSizeBytes,
                     String.join(", ", mimeTypes), maxConcurrentUrlFetchesPerUser);
+            String conflict = workDirConflict(ConfigProvider.getConfig()
+                    .getOptionalValue("eddi.attachments.large.work-dir-max-bytes", Long.class).orElse(4_294_967_296L));
+            if (conflict != null) {
+                LOGGER.warn(conflict);
+            }
         }
     }
 
@@ -112,6 +118,20 @@ public class LargeUploadSettings {
             throw new IllegalStateException(
                     "eddi.attachments.large.url-fetch-timeout-seconds must be at least 1, was " + urlFetchTimeoutSeconds);
         }
+    }
+
+    /**
+     * Why a large file at the limit could not be fetched by URL or read in the
+     * background, or null when it can: both copy it into the work directory, whose
+     * budget must hold it.
+     */
+    String workDirConflict(long workDirMaxBytes) {
+        if (!enabled() || maxSizeBytes <= workDirMaxBytes) {
+            return null;
+        }
+        return "eddi.attachments.large.max-size-bytes=" + maxSizeBytes + " is larger than eddi.attachments.large.work-dir-max-bytes="
+                + workDirMaxBytes + ": a file that large cannot be fetched by URL (503) or read in the background. "
+                + "Raise eddi.attachments.large.work-dir-max-bytes, or lower the large limit.";
     }
 
     /** Whether large uploads are on. */

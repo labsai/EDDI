@@ -192,7 +192,7 @@ Off by default. With `eddi.attachments.large.max-size-bytes` above `eddi.attachm
 | `eddi.attachments.large.max-size-bytes` | The largest file you accept, above `eddi.attachments.max-size-bytes` | The switch |
 | `quarkus.http.limits.max-body-size` (60M) | The large limit plus 1 MB | The HTTP layer refuses a larger body with a bare `413` first; a WARN at startup names both settings when it is too small. `RequestBodyLimitGuard` raises the attachment route's own limit to the large limit plus 1 MB of multipart framing, for `POST` on that route only |
 | `eddi.attachments.max-total-bytes-per-user` (1 GiB) | A few large files | Large files count here |
-| `eddi.attachments.large.work-dir-max-bytes` (4 GiB) and the disk behind `eddi.attachments.large.work-dir` | Several large files | Downloads by URL and processing copy files here |
+| `eddi.attachments.large.work-dir-max-bytes` (4 GiB) and the disk behind `eddi.attachments.large.work-dir` | Several large files, never less than one | Downloads by URL and processing copy files here; a WARN at startup says so when it is below the large limit |
 | The disk behind `quarkus.http.body.uploads-directory` | The large limit × concurrent uploads | The HTTP layer spools every multipart body there **before** EDDI sees it — and before the conversation's owner is checked — outside the work directory's budget. In Kubernetes, size the pod's ephemeral storage for it |
 
 ```properties

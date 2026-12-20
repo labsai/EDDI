@@ -63,6 +63,20 @@ class LargeUploadSettingsTest {
     }
 
     @Test
+    void theStartupObserverFailsOnABadConfiguration() {
+        assertThrows(IllegalStateException.class, () -> settings(20 * MB, 20 * MB).onStart(null));
+        assertDoesNotThrow(() -> settings(512 * MB, 20 * MB).onStart(null));
+    }
+
+    @Test
+    void aLargeLimitAboveTheWorkDirectoryBudgetIsReported() {
+        String conflict = settings(512 * MB, 20 * MB).workDirConflict(256 * MB);
+        assertTrue(conflict != null && conflict.contains("eddi.attachments.large.work-dir-max-bytes"), conflict);
+        assertEquals(null, settings(512 * MB, 20 * MB).workDirConflict(4096 * MB));
+        assertEquals(null, LargeUploadSettings.off().workDirConflict(1));
+    }
+
+    @Test
     void offIgnoresTheOtherSettings() {
         assertDoesNotThrow(() -> new LargeUploadSettings(0, List.of(), 0, 0, 20 * MB).validate());
     }

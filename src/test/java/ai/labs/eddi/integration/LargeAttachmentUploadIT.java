@@ -101,7 +101,7 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
             mongo.start();
             try (GenericContainer<?> eddi = eddi(network).withEnv("MONGODB_CONNECTIONSTRING", "mongodb://mongodb:27017/eddi")) {
                 eddi.start();
-                scenario(eddi);
+                scenario(eddi, "mongodb");
             }
         }
     }
@@ -119,7 +119,7 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
                     .withEnv("QUARKUS_DATASOURCE_USERNAME", "eddi").withEnv("QUARKUS_DATASOURCE_PASSWORD", "eddi")
                     .withEnv("QUARKUS_MONGODB_DEVSERVICES_ENABLED", "false").withEnv("QUARKUS_MONGODB_HEALTH_ENABLED", "false")) {
                 eddi.start();
-                scenario(eddi);
+                scenario(eddi, "postgres");
             }
         }
     }
@@ -140,7 +140,8 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
                 .waitingFor(Wait.forHttp("/q/health/ready").forPort(7070).withStartupTimeout(Duration.ofSeconds(180)));
     }
 
-    private void scenario(GenericContainer<?> eddi) throws Exception {
+    private void scenario(GenericContainer<?> eddi, String databaseHost) throws Exception {
+        assertEquals("-Xmx384m", lastXmx(eddi), "the server runs on the small heap");
         RestAssured.baseURI = "http://localhost";
         RestAssured.port = eddi.getMappedPort(7070);
         RestAssured.config = RestAssuredConfig.config()
@@ -172,11 +173,14 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
 
         // 3. By URL: metadata, loopback and an address inside the network are refused.
         for (String url : List.of("http://169.254.169.254/latest/meta-data/", "http://localhost:7070/q/health",
-                "http://mongodb:27017/", "http://postgres:5432/", "file:///etc/passwd")) {
+                "http://" + databaseHost + ":5432/", "file:///etc/passwd")) {
             Response refused = given().contentType(ContentType.JSON).body(Map.of("url", url))
                     .post("/conversations/" + conversationId + "/attachments/from-url");
             assertEquals(400, refused.statusCode(), url + " → " + refused.asString());
             assertEquals("URL_UPLOAD_REFUSED", refused.jsonPath().getString("code"), url);
+            // refused by the policy, not a download that failed
+            String expected = url.startsWith("file:") ? "Only http and https" : "not allowed";
+            assertTrue(refused.jsonPath().getString("error").contains(expected), url + " → " + refused.asString());
         }
         assertEquals(before, attachmentCount(conversationId));
 
@@ -201,6 +205,21 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    /** The last {@code -Xmx} on the command line of the server's JVM. */
+    private static String lastXmx(GenericContainer<?> eddi) throws Exception {
+        var result = eddi.execInContainer("sh", "-c",
+                "for p in /proc/[0-9]*; do tr '\\000' ' ' < \"$p/cmdline\" 2>/dev/null; echo; done | grep quarkus-run.jar | grep -v grep");
+        String line = result.getStdout().lines().filter(l -> l.contains("java")).findFirst()
+                .orElseThrow(() -> new AssertionError("no java process: " + result.getStdout() + result.getStderr()));
+        String last = null;
+        for (String argument : line.split(" ")) {
+            if (argument.startsWith("-Xmx")) {
+                last = argument;
+            }
+        }
+        return last;
     }
 
     private static Response upload(String conversationId, Path file, String name, String type) {
