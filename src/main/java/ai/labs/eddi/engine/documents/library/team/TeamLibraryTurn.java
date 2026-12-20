@@ -4,16 +4,21 @@
  */
 package ai.labs.eddi.engine.documents.library.team;
 
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.documents.library.LibraryAccessCheck;
 import ai.labs.eddi.engine.documents.library.team.TeamAdmission.Action;
 import ai.labs.eddi.engine.documents.library.team.TeamAdmission.Situation;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.engine.security.spaces.CallerSpaces;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The team libraries one turn of one conversation may use, and how: decided
@@ -132,19 +137,34 @@ public final class TeamLibraryTurn {
         List<Team> decided = new ArrayList<>();
         Optional<TeamSpace> agentTeam = agentTeam(facts.agentSpaceId());
         List<TeamSpace> named = candidates(facts.configuredTeams(), null);
+        // The user as LibraryAccessCheck sees them: verified or not, in the teams the
+        // token (or the turn's snapshot) names. Never an administrator here - inside a
+        // conversation an administrator is a user like any other.
+        CallerSpaces caller = CallerSpaces.of(facts.userId(), groupPaths(facts.memberSpaceIds()));
         for (TeamSpace team : candidates(facts.configuredTeams(), facts.agentSpaceId())) {
             boolean agentNames = named.stream().anyMatch(t -> t.ownerKey().equals(team.ownerKey()));
             boolean agentFiled = agentTeam.isPresent() && agentTeam.get().ownerKey().equals(team.ownerKey());
-            boolean member = TeamSpace.memberTeamFor(facts.memberSpaceIds(), team.ownerKey()).isPresent();
+            AccessLevel level = LibraryAccessCheck.levelForTeam(caller, facts.provenance(), false, team.ownerKey());
+            boolean member = LibraryAccessCheck.allows(level, AccessLevel.VIEW);
             Situation situation = situation(facts, team, member);
             boolean readable = TeamAdmission.admit(situation).admitted() && TeamAdmission.agentMay(Action.READ, agentNames, agentFiled);
-            boolean addable = readable && facts.group() == null && facts.teamScopeOffered()
+            boolean addable = readable && facts.group() == null && facts.teamScopeOffered() && LibraryAccessCheck.allows(level, AccessLevel.EDIT)
                     && TeamAdmission.agentMay(Action.ADD, agentNames, agentFiled);
             if (readable) {
                 decided.add(new Team(team, true, addable));
             }
         }
         return decided.isEmpty() ? NONE : new TeamLibraryTurn(decided);
+    }
+
+    private static Set<String> groupPaths(Collection<String> spaceIds) {
+        Set<String> paths = new LinkedHashSet<>();
+        if (spaceIds != null) {
+            for (String spaceId : spaceIds) {
+                TeamSpace.parse(spaceId).ifPresent(team -> paths.add(team.path()));
+            }
+        }
+        return paths;
     }
 
     private static Situation situation(Facts facts, TeamSpace team, boolean member) {

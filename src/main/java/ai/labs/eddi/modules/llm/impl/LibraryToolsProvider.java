@@ -195,11 +195,10 @@ class LibraryToolsProvider implements ToolSourceProvider {
                     Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(offer.memory());
                     ConversationListing listing = ConversationListing.of(offer.memory().getConversationId(), attachmentStore, withheld,
                             AttachmentContextExtractor.recordedDerived(offer.memory()));
-                    String name = file.asText().strip();
-                    Optional<ConversationListing.Entry> entry = listing.entries().stream().filter(e -> e.displayName().equals(name))
-                            .findFirst();
-                    if (entry.isPresent()) {
-                        fileText = "the file '" + bounded(entry.get().displayName()) + "'";
+                    // The tool's own lookup, so the approver confirms the file that is added.
+                    LibrarySaveTool.Lookup lookup = LibrarySaveTool.lookup(null, file.asText(), listing, "Not added");
+                    if (lookup.root() != null) {
+                        fileText = "the file '" + bounded(lookup.root().displayName()) + "'";
                     }
                 }
             }

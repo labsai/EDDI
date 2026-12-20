@@ -402,7 +402,7 @@ public class DocumentLibraryService {
         if (QualifiedName.isQualified(text)) {
             Optional<QualifiedName> parsed = QualifiedName.parse(text);
             if (parsed.isPresent() && parsed.get().kind() == QualifiedName.Kind.TEAM) {
-                throw refuse(Reason.NOT_FOUND, "Team libraries are not available in this version.");
+                throw refuse(Reason.NOT_FOUND, "That names a team document, not one of your personal library.");
             }
             String slug = parsed.map(QualifiedName::slug).orElse(null);
             for (LibraryEntry entry : visible) {

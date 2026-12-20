@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn;
@@ -29,7 +30,13 @@ import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution.ActingAs;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproverCheck;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
@@ -49,15 +56,18 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
@@ -299,6 +309,8 @@ class TeamLibraryToolsTest {
             AuditEntry added = audited().get(0);
             assertEquals("ADMIN_ON_BEHALF", added.output().get("actingAs"));
             assertEquals("pseudo-5", added.output().get("onBehalfOf"), "the user approved for, pseudonymised");
+            assertEquals("pseudo-10", added.output().get("approvedBy"), "the administrator, pseudonymised");
+            assertEquals("alice", added.userId(), "the actor is the user who added it");
         }
 
         @Test
@@ -335,6 +347,28 @@ class TeamLibraryToolsTest {
             String result = approvedRun(contribution, addCall("handbook.pdf", "team:finance"),
                     new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true);
             assertTrue(result.startsWith("Not added: this agent cannot add to the library of 'team:finance'"), result);
+            assertEquals(OwnerScope.CONVERSATION, ownerScope());
+        }
+
+        @Test
+        @DisplayName("a team the turn may read but not add to (the agent is only filed in its space) is refused")
+        void readableButNotAddableRefused() {
+            env.agentSpace = "team:ops";
+            env.identity = identity("alice", TEAM, "team:ops");
+            ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
+            String result = approvedRun(contribution, addCall("handbook.pdf", "team:ops"),
+                    new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true);
+            assertTrue(result.startsWith("Not added: this agent cannot add to the library of 'team:ops'"), result);
+            assertEquals(OwnerScope.CONVERSATION, ownerScope());
+        }
+
+        @Test
+        @DisplayName("the service refuses a withheld root itself, whatever the surface passed (I3b)")
+        void serviceRefusesWithheld() {
+            var caller = new DocumentLibraryService.Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
+            var refusal = assertThrows(DocumentLibraryService.LibraryRefusal.class,
+                    () -> library.saveToTeam(caller, ENG, FILE, Set.of(FILE), null, "handbook.pdf", null, DocumentLibraryAudit.Surface.REST));
+            assertEquals(DocumentLibraryService.Reason.WITHHELD, refusal.reason());
             assertEquals(OwnerScope.CONVERSATION, ownerScope());
         }
 
@@ -389,6 +423,66 @@ class TeamLibraryToolsTest {
             assertTrue(names(resumed).contains(LibraryTeamAddTool.TOOL_NAME), "the user's membership, from the snapshot");
             assertTrue(approvedRun(resumed, addCall("handbook.pdf", TEAM),
                     new MandatoryApprovalAttribution("root-admin", "alice", ActingAs.ADMIN_ON_BEHALF), true).startsWith("Added"));
+        }
+
+        @Test
+        @DisplayName("through persistence: the snapshot survives a store round-trip, and an attribution MandatoryApproverCheck produced adds")
+        void throughPersistenceAndTheRealApproverCheck() {
+            LibraryToolsProvider provider = provider();
+            ToolAssemblyContext ctx = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
+            ToolContribution paused = provider.contribute(ctx);
+            ToolExecutionRequest call = addCall("handbook.pdf", TEAM);
+            var gated = new ToolApprovalGate().classify(List.of(call), paused.toolSources(), Map.of(), null, ClearedToolCalls.none(),
+                    provider.mandatoryApprovals(ctx));
+            MandatoryApproval approval = gated.mandatoryOf(gated.gated().get(0));
+
+            // The pause is stored and loaded again, as the resume does.
+            IConversationMemory restored = ConversationMemoryUtilities
+                    .convertConversationMemorySnapshot(ConversationMemoryUtilities.convertConversationMemory(memory));
+            assertEquals(List.of(TEAM), restored.getCurrentStep().getData(TeamLibraryTurn.KEY_MEMBERSHIP).getResult());
+            assertEquals(Provenance.VERIFIED, restored.getResolutionProvenance());
+
+            var pending = new PendingToolCallBatch.PendingToolCall();
+            pending.setCallId(call.id());
+            pending.setToolName(call.name());
+            pending.setSource("builtin");
+            pending.setArgumentsRaw(call.arguments());
+            pending.setMandatoryReasonCode(approval.reasonCode());
+            pending.setMandatoryApprover(approval.approver().name());
+            pending.setMandatorySummary(approval.summaryForApprover());
+            var batch = new PendingToolCallBatch();
+            batch.setPauseEpoch("epoch-1");
+            batch.setCalls(new ArrayList<>(List.of(pending)));
+            var decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.setDecidedBy("root-admin");
+            decision.setNote("alice asked on the phone");
+            MandatoryApprovalAttribution attribution = MandatoryApproverCheck.enforce(batch, decision,
+                    new CallerIdentity("token", "root-admin", "test", Map.of(), true), "alice", restored.getResolutionProvenance());
+
+            // The administrator's resume: no caller identity of the user's, the approver
+            // bound.
+            env.identity = null;
+            env.approverBound = true;
+            LibraryToolsProvider resumedProvider = provider();
+            ToolContribution resumed = resumedProvider
+                    .contribute(new ToolAssemblyContext(restored, teamTask(), null, null, "alice", AGENT, null));
+            String result = ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV, attribution, true, () -> run(resumed, call));
+            assertTrue(result.startsWith("Added"), result);
+            LibraryEntry entry = store.getLibraryEntry(ENG.ownerKey(), FILE).orElseThrow();
+            assertEquals("root-admin", entry.approvedBy());
+            assertEquals("alice", entry.onBehalfOf());
+        }
+
+        @Test
+        @DisplayName("with an approver bound, even an identity of the user's own is not read: the snapshot of the user's turn decides")
+        void approverBoundReadsTheSnapshotOnly() {
+            env.identity = identity("alice"); // the user's own turn: in no team
+            assertFalse(names(contribute(provider(), memory, teamTask(), null)).contains(LibraryTeamAddTool.TOOL_NAME));
+            env.identity = identity("alice", TEAM);
+            env.approverBound = true;
+            assertFalse(names(contribute(provider(), memory, teamTask(), null)).contains(LibraryTeamAddTool.TOOL_NAME),
+                    "a resume never refreshes membership from whatever identity is bound");
         }
 
         @Test

@@ -38,8 +38,8 @@ import java.util.UUID;
  * <li>The <b>actor</b> goes into the entry's {@code userId}, so a GDPR erasure
  * pseudonymises it like every other record of that person. The actor is passed
  * in explicitly: a tool runs on a thread with no request identity.</li>
- * <li>Any <b>other person</b> (the user an administrator approved on behalf of)
- * is written as the ledger's keyed pseudonym
+ * <li>Any <b>other person</b> (the administrator who approved an add, the user
+ * they approved it for) is written as the ledger's keyed pseudonym
  * ({@link AuditLedgerService#pseudonymOf}), never raw.</li>
  * <li>The team as its space id ({@code team:<path>}) — a group name, not a
  * person.</li>
@@ -101,7 +101,12 @@ public class DocumentLibraryAudit {
         if (approval != null) {
             output.put("actingAs", approval.actingAs().name());
             AuditLedgerService ledger = ledger();
-            if (approval.onBehalfOf() != null && ledger != null) {
+            if (ledger != null && approval.approvedBy() != null && !approval.approvedBy().equals(actor)) {
+                // The administrator who confirmed for the user: a person who is not the
+                // record's actor, so as the ledger's keyed pseudonym.
+                output.put("approvedBy", ledger.pseudonymOf(approval.approvedBy()));
+            }
+            if (ledger != null && approval.onBehalfOf() != null) {
                 output.put("onBehalfOf", ledger.pseudonymOf(approval.onBehalfOf()));
             }
         }

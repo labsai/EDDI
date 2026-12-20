@@ -244,7 +244,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         if (!isBlank(request.team())) {
             teamCaller = teamCaller();
             team = teamOf(request.team());
-            if (!teamCaller.isMember(team)) {
+            // EDIT as a member, never through the administrator override: the add is the
+            // member's own, and an administrator outside the team confirms nothing here.
+            if (!LibraryAccessCheck.allows(LibraryAccessCheck.levelForTeam(teamCaller.spaces(), Provenance.VERIFIED, false, team.ownerKey()),
+                    AccessLevel.EDIT)) {
                 throw notFound();
             }
             if (!settings.libraryAllowedScopes().contains(TEAM_SCOPE)) {

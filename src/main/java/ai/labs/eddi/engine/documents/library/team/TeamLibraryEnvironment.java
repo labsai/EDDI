@@ -6,7 +6,11 @@ package ai.labs.eddi.engine.documents.library.team;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.security.CallerIdentity;
@@ -16,7 +20,10 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Optional;
 
 /**
@@ -38,20 +45,29 @@ public class TeamLibraryEnvironment {
     private final Instance<TeamLibrarySettingsService> settings;
     private final Instance<IDocumentDescriptorStore> descriptors;
     private final Instance<IGroupConversationStore> groupConversations;
+    private final Instance<IAgentGroupStore> groups;
     private final Instance<CallerIdentityContext> identities;
+
+    /**
+     * A HUMAN member id that stands for "could not be read": never the starter, so
+     * the discussion counts as having an outside member.
+     */
+    static final String UNVERIFIABLE_MEMBER = "unverifiable";
 
     @Inject
     public TeamLibraryEnvironment(Instance<TeamLibrarySettingsService> settings, Instance<IDocumentDescriptorStore> descriptors,
-            Instance<IGroupConversationStore> groupConversations, Instance<CallerIdentityContext> identities) {
+            Instance<IGroupConversationStore> groupConversations, Instance<IAgentGroupStore> groups,
+            Instance<CallerIdentityContext> identities) {
         this.settings = settings;
         this.descriptors = descriptors;
         this.groupConversations = groupConversations;
+        this.groups = groups;
         this.identities = identities;
     }
 
     /** For tests: no CDI. Subclasses override what they need. */
     protected TeamLibraryEnvironment() {
-        this(null, null, null, null);
+        this(null, null, null, null, null);
     }
 
     /** Whether team libraries exist on this deployment. */
@@ -92,12 +108,54 @@ public class TeamLibraryEnvironment {
             if (discussion == null) {
                 return Optional.empty();
             }
-            List<String> humans = discussion.getHumanMemberIds() == null ? List.of() : List.copyOf(discussion.getHumanMemberIds());
-            return Optional.of(new GroupFacts(discussion.getUserId(), spaceOf(discussion.getGroupId()).orElse(null), humans,
+            return Optional.of(new GroupFacts(discussion.getUserId(), spaceOf(discussion.getGroupId()).orElse(null), humanMembers(discussion),
                     discussion.isRequiresGroupLease()));
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group discussion for the team library check: %s", e.getClass().getSimpleName());
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Every HUMAN member of the discussion: those its group configuration declares
+     * (the principal ids in {@code agentId}), those recruited into it at runtime,
+     * and those recorded as having been asked for a turn. A configuration that
+     * cannot be read adds {@value #UNVERIFIABLE_MEMBER}: the discussion is then
+     * treated as having a member outside the team.
+     */
+    private List<String> humanMembers(GroupConversation discussion) {
+        Set<String> humans = new LinkedHashSet<>();
+        try {
+            AgentGroupConfiguration config = null;
+            if (groups != null && groups.isResolvable() && discussion.getGroupId() != null) {
+                IAgentGroupStore store = groups.get();
+                var current = store.getCurrentResourceId(discussion.getGroupId());
+                config = current == null ? null : store.read(current.getId(), current.getVersion());
+            }
+            if (config == null) {
+                humans.add(UNVERIFIABLE_MEMBER);
+            } else {
+                addHumans(humans, config.getMembers());
+            }
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read a group configuration for the team library check: %s", e.getClass().getSimpleName());
+            humans.add(UNVERIFIABLE_MEMBER);
+        }
+        addHumans(humans, discussion.getDynamicMembers());
+        if (discussion.getHumanMemberIds() != null) {
+            humans.addAll(discussion.getHumanMemberIds());
+        }
+        return new ArrayList<>(humans);
+    }
+
+    private static void addHumans(Set<String> humans, List<GroupMember> members) {
+        if (members == null) {
+            return;
+        }
+        for (GroupMember member : members) {
+            if (member != null && member.memberType() == MemberType.HUMAN) {
+                humans.add(member.agentId());
+            }
         }
     }
 

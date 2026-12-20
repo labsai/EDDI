@@ -80,10 +80,12 @@ class DocumentLibraryAuditTest {
 
     @Test
     void added_byAnAdminOnBehalf_pseudonymisesTheUser() {
-        audit.added("root-admin", Surface.TOOL, TEAM, REF, new MandatoryApprovalAttribution("root-admin", "alice", ActingAs.ADMIN_ON_BEHALF));
+        audit.added("alice", Surface.TOOL, TEAM, REF, new MandatoryApprovalAttribution("root-admin", "alice", ActingAs.ADMIN_ON_BEHALF));
         AuditEntry entry = recorded();
-        assertConversationless(entry, "root-admin", Event.ADDED);
+        assertConversationless(entry, "alice", Event.ADDED);
         assertEquals("ADMIN_ON_BEHALF", entry.output().get("actingAs"));
+        assertEquals(ledger.pseudonymOf("root-admin"), entry.output().get("approvedBy"), "the administrator is on record");
+        assertFalse(String.valueOf(entry.output()).contains("root-admin"), "as a pseudonym");
         assertEquals(ledger.pseudonymOf("alice"), entry.output().get("onBehalfOf"));
         assertFalse(String.valueOf(entry.output()).contains("alice"), "the user approved for never appears raw");
     }

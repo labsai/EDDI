@@ -151,7 +151,7 @@ public class LibrarySaveTool {
     }
 
     /** A file the model named: its root entry, or a refusal for the model. */
-    record Lookup(ConversationListing.Entry root, String refusal) {
+    public record Lookup(ConversationListing.Entry root, String refusal) {
     }
 
     /**
@@ -160,7 +160,7 @@ public class LibrarySaveTool {
      * recorded view names its root file. Anything else is "not found" — the same
      * answer whether the file exists elsewhere or nowhere.
      */
-    static Lookup lookup(DocumentLibraryService library, String file, ConversationListing listing, String refusedPrefix) {
+    public static Lookup lookup(DocumentLibraryService library, String file, ConversationListing listing, String refusedPrefix) {
         String name = SelectorText.parse(file, listing.displayNames()).name();
         Optional<ConversationListing.Entry> entry = Optional.empty();
         if (!name.isEmpty()) {
@@ -183,7 +183,9 @@ public class LibrarySaveTool {
         Optional<ConversationListing.Entry> root = entry
                 .flatMap(found -> found.derived() ? listing.entryForRoot(found.rootRef()) : Optional.of(found));
         if (root.isEmpty()) {
-            library.countRefusal(Reason.NOT_FOUND);
+            if (library != null) {
+                library.countRefusal(Reason.NOT_FOUND);
+            }
             return new Lookup(null, refusedPrefix + ": no file named '" + LibraryTools.echo(file) + "' was found in this conversation. "
                     + "Call listAttachments to see what is available.");
         }
