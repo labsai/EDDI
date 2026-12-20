@@ -121,6 +121,47 @@ export interface AgentGroupConfiguration {
    * spreads the loaded config sends it back unchanged; only an administrator can change it.
    */
   teamBudget?: TeamBudgetConfig | null;
+  /**
+   * One task per chapter of the PDF a discussion starts with (WP-3.2/3.3). A
+   * SWITCH: absent, or `enabled` anything but `true`, and the split does not run.
+   * Every field is optional; an unset one takes the default. Which keys the
+   * Manager renders is `lib/group-live-keys.ts`.
+   */
+  documentSplit?: DocumentSplitConfig | null;
+  /**
+   * Members sharing files with the discussion (`shareWithGroup`, WP-3.4). A
+   * SWITCH: absent, or `allowMemberSharing` anything but `true`, and the tool is
+   * never assembled.
+   */
+  attachmentConfig?: GroupAttachmentConfig | null;
+}
+
+/** Backend `AgentGroupConfiguration.DocumentSplitConfig`; every field boxed and nullable. */
+export interface DocumentSplitConfig {
+  enabled?: boolean | null;
+  split?: {
+    strategy?: string | null;
+    pagesPerUnit?: number | null;
+    maxUnitTokens?: number | null;
+    minUnitTokens?: number | null;
+    maxUnits?: number | null;
+  } | null;
+  perUnitInstruction?: string | null;
+  /** `ROUND_ROBIN` or `ROLE:<name>`; `BID` is not available yet. */
+  assign?: string | null;
+  maxUnitsPerMember?: number | null;
+  maxParallelUnits?: number | null;
+  waitForStructure?: boolean | null;
+  merge?: { strategy?: string | null; maxInputTokens?: number | null } | null;
+  maxCostPerUnit?: number | null;
+  onUnitFailure?: string | null;
+  retryOnOtherMember?: boolean | null;
+}
+
+/** Backend `AgentGroupConfiguration.AttachmentConfig`. */
+export interface GroupAttachmentConfig {
+  allowMemberSharing?: boolean | null;
+  maxSharedPerDiscussion?: number | null;
 }
 
 /** Backend `TeamBudgetConfig`. */

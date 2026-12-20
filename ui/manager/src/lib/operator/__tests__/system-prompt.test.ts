@@ -1458,4 +1458,16 @@ describe("PDF documents", () => {
     // Keys that ship now are no longer named as unavailable.
     expect(flat).not.toMatch(/not ship yet \([^)]*AUTO_EXPAND/);
   });
+
+  it("explains a group's documentSplit, its refusals and shareWithGroup with its HUMAN rule in both scopes", () => {
+    for (const scope of ["read_only", "read_write"] as const) {
+      const flat = defaultOperatorPromptBody(scope).replace(/\s+/g, " ");
+      expect(flat, scope).toContain("A group's `documentSplit` (off unless `enabled` is true)");
+      expect(flat, scope).toContain("extra chapters are merged to fit the team");
+      expect(flat, scope).toContain("Refused before any model call: an estimate above `protocol.maxCostPerDiscussion`");
+      expect(flat, scope).toContain("a library PDF with a HUMAN member who is not its owner");
+      expect(flat, scope).toContain("`attachmentConfig.allowMemberSharing` plus the member agent's `sharing.delegation` give members shareWithGroup");
+      expect(flat, scope).toContain('docs "group-conversations"');
+    }
+  });
 });

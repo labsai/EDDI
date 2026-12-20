@@ -1,0 +1,3 @@
+Knows a group's documentSplit task source (chapters merged to fit the team, the
+cost-estimate and HUMAN-owner refusals) and shareWithGroup with attachmentConfig;
+some group and HITL paragraphs are worded more tightly.

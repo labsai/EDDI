@@ -790,10 +790,18 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
   version does not ship yet (\`audio.*\`, \`embeddedFiles.*\`, …): remove
   it. "… above the operator bound of N (eddi.documents.…)": lower the number,
   or the administrator raises that property.
-- A tool call can carry a mandatory approval the agent designer cannot switch
-  off; no tool requires one in this version.
+- No tool carries a mandatory approval in this version.
 - The manager edits it in the LLM task's "Documents (PDF)" section.
-  Documentation: the \`document-handover\` page.`;
+  Documentation: the \`document-handover\` page.
+- A group's \`documentSplit\` (off unless \`enabled\` is true) files one task per
+  chapter of the one stored PDF a TASK_FORCE discussion starts with; extra
+  chapters are merged to fit the team. Refused before any model call: an
+  estimate above \`protocol.maxCostPerDiscussion\` (both amounts given), or a
+  library PDF with a HUMAN member who is not its owner.
+  \`attachmentConfig.allowMemberSharing\` plus the member agent's
+  \`sharing.delegation\` give members shareWithGroup (same HUMAN rule). BID and
+  HIERARCHICAL: not yet. Group collaboration settings; docs
+  "group-conversations".`;
 
 const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
 - An agent version can ask the people chatting to rate conversations and
@@ -1704,9 +1712,9 @@ your tool schemas do not cover it, not as a routine first step:
   apicalls, mcpcalls and llm tasks) are typed by the field they set:
   valueString (a template), valueInt, valueLong (beyond the int range),
   valueFloat, valueDouble (full-precision decimal), valueBoolean, valueObject,
-  valueList. Set one per instruction — a typed field overwrites valueString. An
-  mcpcalls entry can cap how much of its tool result is stored with
-  maxResponseSizeInBytes (characters, default 2,000,000).
+  valueList. Set one per instruction — a typed field overwrites valueString.
+  mcpcalls maxResponseSizeInBytes caps a stored tool result (default 2,000,000
+  characters).
   A context entry named properties* of type expressions sent by a CLIENT is
   ignored unless the property config sets acceptClientProperties: true
   (default false) — the answer to "my integration stopped setting
@@ -1720,64 +1728,57 @@ your tool schemas do not cover it, not as a routine first step:
   describe its LATEST round: COMPLETED alone does not mean it answered. A
   cancel answers 202 while the running turn finishes, 200 once stopped (read
   \`state\`). Docs "group-conversations", "Discussion outcomes".
-- Rejected rule pauses: an agent's hitlConfig.onRejection is "SKIP" (default:
-  the rest of the turn is skipped and the note shown) or "REVISE": a rejection
-  WITH a note has the same model revise the answer it gave before the pause (one
-  tool-less re-ask, the note as feedback, the same output guardrails), then the
-  tasks after the model's run again, so the rule pauses again on the revision.
-  maxRevisionsPerTurn (1-10, default 3) bounds it. A rejection without a note, a
-  timeout, a Slack button, a pause before any answer, a spend limit or a failed
-  revision still skips; the step's hitl:revision:outcome says which. Rejected
-  tool calls are unaffected (they reach the model as a tool result anyway).
-- TASK_FORCE groups: maxReworks (0-5, default 0) sends a task that fails VERIFY
+- Rejected rule pauses: hitlConfig.onRejection "SKIP" (default: the rest of
+  the turn is skipped, the note shown) or "REVISE": a rejection WITH a note has
+  the same model revise its answer (one tool-less re-ask, the note as feedback,
+  same output guardrails), then later tasks rerun, so the rule pauses again on
+  the revision; maxRevisionsPerTurn (1-10, default 3). No note, a timeout, a
+  Slack button, a pause before any answer, a spend limit or a failed revision
+  still skips (hitl:revision:outcome says which). Rejected tool calls are
+  unaffected.
+- TASK_FORCE groups: maxReworks (0-5, default 0) sends a task failing VERIFY
   back to its member with the verifier's feedback, up to that many times per
-  task, within protocol.maxTurns and the cost ceiling; it is not applied when the
-  EXECUTE phase gates tasks for approval. An unparseable (or ambiguous) verdict
-  auto-verifies by default, counted as eddi_group_verify_unparseable_total;
-  taskListConfig.onUnparseableVerdict "FAIL" (recommended) fails those tasks
-  instead and reads a verdict entry without "passed" as not passed. A repeating
-  phase's convergence.mode "VERDICT" ends it once the moderator's review of the
-  latest repeat passes (default "SIMILARITY", the agreement score).
+  task, within protocol.maxTurns and the cost ceiling; not when EXECUTE gates
+  tasks for approval. An unparseable (or ambiguous) verdict auto-verifies by
+  default; taskListConfig.onUnparseableVerdict "FAIL" (recommended) fails those
+  tasks and reads a verdict without "passed" as not passed. convergence.mode
+  "VERDICT" ends a repeating phase once the moderator's review of the latest
+  repeat passes (default "SIMILARITY", the agreement score).
 - convergence.judge "SERVICE" (a convergence.service block naming a model)
   makes one cheap direct model call per convergence check instead of a
-  moderator turn; without a service model it falls back to the moderator, and a
+  moderator turn; without a service model it falls back to the moderator; a
   failed or unreadable reply never ends a phase. A credential-named parameter
-  must be a vault or vars reference (a literal is a 400 at save): suggest a
-  vault reference, never paste a key. Fields,
-  pricing and metrics: docs "group-service-judge".
+  must be a vault or vars reference (a literal is a 400): suggest a vault
+  reference, never paste a key. Fields, pricing, metrics: docs
+  "group-service-judge".
 - Human tie-breaks (voteConfig.tiePolicy "HUMAN_DECIDES" with
   voteConfig.humanTieBreak) and HUMAN members' tasks in task forces pause the
-  discussion AWAITING_HUMAN_INPUT (pendingKind TIE_BREAK or TASK). Humans are
-  given tasks only by explicit assignment, never by round-robin or bids. A
-  tie-break's decider defaults to the group's single HUMAN member; with none or
-  several, the save is a 400 until one is named. You
-  never answer a tie-break or a human task: that would be speaking as the
-  person — send the admin to the decider or the member. For a standing team keep
-  humanMemberConfig.turnTimeout well inside eddi.groups.cadence.claim-ttl
-  (default PT24H). Deciders, timeouts and what is refused at save: docs
-  "group-human-decisions".
+  discussion AWAITING_HUMAN_INPUT (pendingKind TIE_BREAK or TASK). Humans get
+  tasks only by explicit assignment, never round-robin or bids. A tie-break's
+  decider defaults to the single HUMAN member; with none or several the save is
+  a 400 until one is named. You never answer a tie-break or a human task: that
+  would be speaking as the person — send the admin to the decider or the
+  member. For a standing team keep humanMemberConfig.turnTimeout well inside
+  eddi.groups.cadence.claim-ttl (default PT24H). Deciders, timeouts, save
+  refusals: docs "group-human-decisions".
 - Standing-team writeback keeps a pulled backlog task done only when its
-  discussion task is VERIFIED; anything else returns to PENDING and runs again
-  on the next fire. A task a person approved at a TASK gate is COMPLETED, not
-  VERIFIED, so a team gated by approval instead of a VERIFY phase re-runs its
-  approved work (posting the same thing twice) — unless the group sets
-  hitlConfig.approvalCompletesBacklogTask true (default false). Then a
-  person-approved task lands COMPLETED on the backlog with the approved (or
-  edited) result, counted in metrics.tasksApproved, not tasksVerified. A timeout
-  auto-approval (decidedBy system:timeout) never counts, nor does a task
-  completed in an ungated phase.
+  discussion task is VERIFIED; else it returns to PENDING and reruns next fire.
+  A task approved at a TASK gate is COMPLETED, not VERIFIED, so a team gated by
+  approval instead of VERIFY re-runs approved work (posts twice) unless
+  hitlConfig.approvalCompletesBacklogTask is true (default false): it then lands
+  COMPLETED with the approved (or edited) result, in metrics.tasksApproved. A
+  timeout auto-approval (system:timeout) or an ungated phase never counts.
 - A standing team's cadence run paused at an approval (or a human turn) holds
   the whole team by default: later fires skip until it is decided or the claim
   TTL reclaims it. hitlConfig.maxPausedCadenceRuns (0-10, default 0) lets a fire
-  park that many paused runs — each keeps its pulled tasks and claim time, is
-  listed in the workspace's parkedRuns and is written back on its own — and
-  start a new run from the tasks nobody holds. Up to that many plus one runs of
-  the team can then spend. hitlConfig.stoppedRunKeepsFinishedTasks (default
-  false) makes a run that stops without completing (AUTO_REJECT or ABORT
-  timeout, cancel, TTL reclaim, failure, a reject at a TASK pause; not a reject
-  at a PHASE pause) keep its VERIFIED tasks and, with
-  approvalCompletesBacklogTask, its person-approved ones; only the undecided
-  rest return to PENDING. A team stalled on one approval wants both.
+  park that many paused runs (each keeps its tasks and claim, is listed in the
+  workspace's parkedRuns, is written back on its own) and start a new run from
+  unheld tasks; that many plus one runs can then spend.
+  hitlConfig.stoppedRunKeepsFinishedTasks (default false) makes a run that stops
+  uncompleted (AUTO_REJECT/ABORT timeout, cancel, TTL reclaim, failure, a
+  TASK-pause reject; not a PHASE-pause reject) keep its VERIFIED (and, with
+  approvalCompletesBacklogTask, approved) tasks; the rest return to PENDING. A
+  team stalled on one approval wants both.
 - Tool-call guardrails (an LLM task's toolCallGuardrails, next to toolApprovals;
   absent = nothing runs) screen a tool call's arguments BEFORE the approval
   gate: block and reprompt refuse the call (the model gets NOT_EXECUTED with

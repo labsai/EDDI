@@ -924,6 +924,8 @@ A member can hand a file of its **own** conversation to the discussion with the 
 
 The shared files are recorded on the group conversation document (`memberShares`, with the member conversations each has reached, and in `attachmentSelectors`), so a resumed discussion keeps them. The tool works only while the discussion runs on this node, like the task and artifact tools.
 
+In the Manager, the switch "Members may share files" in a group's collaboration settings writes this block; an empty cap is left out, so the default of 20 applies.
+
 ## Nested Groups (Group-of-Groups)
 
 Members can be other groups. The sub-group runs its own discussion and its synthesized answer becomes the member's response.
@@ -1410,6 +1412,14 @@ of its configured `tasks` are resolved under; otherwise they keep the deployment
 Not available yet, and refused at save: `assign: "BID"`, `merge.strategy: "HIERARCHICAL"` and
 `merge.maxInputTokens` (reducing along the document's outline when the results are too long for one turn).
 The model accepts the keys, so a client may send the full shape.
+
+**In the Manager.** A TASK_FORCE or CUSTOM group's collaboration settings (the group page, **Edit**) hold the panel
+"Split a document across the team": the switch, the instruction with its three placeholders as buttons, assignment,
+merge, chapters per member, parallel chapters, the cost ceiling per chapter and the failure policy, plus the
+capacity rule for the group's members. A field left empty is not written, so the default applies; `split.*`,
+`waitForStructure` and `retryOnOtherMember` have no control and are kept as stored. Turning the switch off removes
+the block. The estimate is not shown there: there is no endpoint for it, and a run above the ceiling is refused when
+it starts.
 
 **How it runs.** At the PLAN phase (or an EXECUTE phase with no PLAN before it), after the configured `tasks`:
 
