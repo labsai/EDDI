@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ConversationRecallTool;
+import ai.labs.eddi.modules.llm.tools.FileHandOn;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.UserMemoryTool;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
@@ -380,6 +381,15 @@ class ContextualToolsProvider implements ToolSourceProvider {
      * would answer that no file had ever been shared.
      */
     void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory) {
+        addReadAttachmentToolIfEnabled(tools, memory, null);
+    }
+
+    /**
+     * As above, for LLM task {@code taskId}: {@code listAttachments} offers handing
+     * a file on only when the task's {@code converseWithAgent} can take files
+     * ({@code FileHandOn}).
+     */
+    void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, String taskId) {
         if (attachmentStore == null || attachmentTextExtractor == null) {
             return;
         }
@@ -414,7 +424,8 @@ class ContextualToolsProvider implements ToolSourceProvider {
         // Built per listAttachments call: a part readDocumentUnit records later in
         // this turn is listed too.
         var tool = new ReadAttachmentTool(store, attachmentTextExtractor, conversationId, withheld,
-                () -> ConversationListing.of(conversationId, store, withheld, AttachmentContextExtractor.recordedDerived(memory)));
+                () -> ConversationListing.of(conversationId, store, withheld, AttachmentContextExtractor.recordedDerived(memory)))
+                .withFileHandOn(FileHandOn.of(memory, taskId));
         tools.add(tool);
         LOGGER.debugf(
                 "[ATTACHMENTS] ReadAttachmentTool enabled for conversation='%s' (%d this turn, %d from earlier turns)",

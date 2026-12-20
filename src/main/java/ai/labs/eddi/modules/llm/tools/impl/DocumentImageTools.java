@@ -27,6 +27,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -154,8 +155,8 @@ public class DocumentImageTools {
             selector = structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split);
             read = structure.blocks(selector, conversationId, split, images, tables, ExtractionLimits.defaults());
         } catch (SelectorException e) {
-            return "Could not extract images from " + DocumentTools.echo(requested) + " of '" + root.displayName() + "': " + e.getMessage()
-                    + ".";
+            return "Could not extract images from " + DocumentTools.echo(requested) + " of '" + root.displayName() + "': "
+                    + StringUtilities.endSentence(e.getMessage());
         } catch (RuntimeException e) {
             LOGGER.warnf("extractDocumentImages failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());

@@ -71,4 +71,19 @@ class LlmTaskDocumentsConfigTest {
         assertEquals(1, logged.size(), logged.toString());
         assertTrue(logged.get(0).contains("'plain'") && logged.get(0).contains("eddi.documents.defaults.sharing.handoff"), logged.get(0));
     }
+
+    @Test
+    @DisplayName("at deploy, each warning names the LLM configuration — id and version — in front of the task id")
+    void deployWarningNamesTheConfiguration() throws Exception {
+        var config = MAPPER.readValue("""
+                {"tasks":[{"actions":["help"],"id":"openai","type":"openai",
+                  "documents":{"sharing":{"handoff":true}}}]}
+                """, LlmConfiguration.class);
+
+        List<String> logged = LlmTask.warnOnDocumentsConfig(config, null, "eddi://ai.labs.llm/llmstore/llms/6560a1b2c3d4e5f6a7b8c9d0?version=3");
+
+        assertEquals(1, logged.size(), logged.toString());
+        assertTrue(logged.get(0).startsWith("LLM config eddi://ai.labs.llm/llmstore/llms/6560a1b2c3d4e5f6a7b8c9d0?version=3, task 'openai': "),
+                logged.get(0));
+    }
 }
