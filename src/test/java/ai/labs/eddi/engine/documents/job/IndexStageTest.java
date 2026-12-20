@@ -204,6 +204,15 @@ class IndexStageTest {
     }
 
     @Test
+    @DisplayName("the whole document is admitted once before the first window, then each window")
+    void wholeDocumentAdmittedFirst() throws Exception {
+        stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE));
+
+        // the document, then its two windows
+        verify(spendGate, times(3)).admit(any(), anyDouble());
+    }
+
+    @Test
     @DisplayName("a ceiling reached before anything was embedded postpones without using an attempt")
     void upFrontCeilingIsNotAnAttempt() {
         when(spendGate.admit(any(), anyDouble())).thenReturn(new Admission(false, DocumentSpendGate.Refusal.USER_DAILY_CEILING, 5.0, 5.0, 9.0,
