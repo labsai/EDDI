@@ -54,6 +54,12 @@
              Tests that share <working dir>/tmp are serialised across forks by
              @SharedWorkingDirTmp (src/test/java/ai/labs/eddi/backup/impl). -->
         <surefire.forkCount>1</surefire.forkCount>
+        <!-- Extra heap flags for the unit-test forks, empty locally. CI's Build & Test
+             passes -Dsurefire.heapArgs=-XX:MaxRAMPercentage=15 so three forks fit on its
+             16 GB runner next to Maven, Docker and the Testcontainers databases. Not
+             -DargLine: jacoco:prepare-agent rebuilds that property from the project's own
+             value, and a command-line argLine never reached the forks. -->
+        <surefire.heapArgs></surefire.heapArgs>
         <!-- The three UIs (ui/manager, ui/workforce, ui/chat) are built by Maven in
              prepare-package and copied into target/classes just before the jar is
              assembled. compile, test and quarkus:dev therefore never run npm, while
@@ -873,7 +879,7 @@
                          the Vector API is actually reachable here, so dropping the flag
                          fails the build rather than silently un-testing Jlama's SIMD
                          path. -->
-                    <argLine>@{argLine} -ea -XX:+EnableDynamicAgentLoading -Xshare:off --enable-native-access=ALL-UNNAMED --add-modules=jdk.incubator.vector</argLine>
+                    <argLine>@{argLine} ${surefire.heapArgs} -ea -XX:+EnableDynamicAgentLoading -Xshare:off --enable-native-access=ALL-UNNAMED --add-modules=jdk.incubator.vector</argLine>
                     <!-- **/*$* restores surefire's default exclude, which declaring
                          <excludes> at all replaces. Without it every @Nested class whose
                          name matches an include pattern (…$ReplayTests) is also scanned

@@ -25,9 +25,13 @@ same shutdown signal on every attempt (three each, 2026-12-19/20), each time in 
 
 ### What changed
 
-- `ci.yml`, `Build & Test`: `-DargLine=-XX:MaxRAMPercentage=18` caps each fork at about 2.9 GB (8.6 GB for
-  three). JaCoCo prepends its agent to the `argLine` property and surefire's `@{argLine}` keeps it, so
-  coverage is unaffected. `pom.xml` is unchanged; local runs keep the default heap.
+- `pom.xml`: a new `surefire.heapArgs` property, empty by default, is added to surefire's `argLine` after
+  JaCoCo's agent. `ci.yml`, `Build & Test`, passes `-Dsurefire.heapArgs=-XX:MaxRAMPercentage=15`, which caps
+  each fork at about 2.4 GB of heap. Local runs keep the default heap. A first attempt passed
+  `-DargLine=-XX:MaxRAMPercentage=18` on the command line; it never reached the forks, because
+  `jacoco:prepare-agent` rebuilds `argLine` from the project's own value. The sampler showed the forks at
+  3.5-4.4 GB RSS and 278 MB available memory just before the runner was killed, which confirmed memory as
+  the cause.
 - Same step: a background sampler prints a `RUNNER-MON` line every 10 s (available memory, swap, free disk,
   the largest processes by RSS). It is in the step's own output because a killed step leaves no later step
   to print anything.
