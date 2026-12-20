@@ -136,7 +136,7 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
                 .withEnv("EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES", String.valueOf(200 * MB))
                 .withEnv("QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE", "201M")
                 // room for the fixture once, not twice: the parallel pair must split
-                .withEnv("EDDI_ATTACHMENTS_MAX_TOTAL_BYTES_PER_USER", String.valueOf(330 * MB))
+                .withEnv("EDDI_ATTACHMENTS_MAX_TOTAL_BYTES_PER_USER", String.valueOf(260 * MB))
                 .waitingFor(Wait.forHttp("/q/health/ready").forPort(7070).withStartupTimeout(Duration.ofSeconds(180)));
     }
 
@@ -181,7 +181,7 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
         assertEquals(before, attachmentCount(conversationId));
 
         // 4. Two large uploads at once into a fresh conversation of the same user: the
-        // quota (330 MB, 105 MB already used) holds one more, not two.
+        // quota (260 MiB, 105 MiB already used) holds one more 105 MiB file, not two.
         String other = conversationWithProcessingOnUpload();
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
