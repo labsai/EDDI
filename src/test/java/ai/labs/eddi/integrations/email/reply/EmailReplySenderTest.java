@@ -1075,6 +1075,32 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("a store that cannot be read on a resume retry leaves the continuation retryable, not suppressed")
+        void resumeRetryStoreFailure() throws Exception {
+            ledger.put(inbound(State.DONE));
+            var configured = new ToolApprovalsConfig();
+            configured.setPendingMessage("Running {toolNames} for you, one moment.");
+            var batch = gatedBatch(configured, NARRATION);
+            storedToolPause(ConversationState.AWAITING_HUMAN, batch, "The total is 5.", NARRATION, Conversation.resolvePendingMessage(batch, null));
+            transport.failures.add(new MailSendException(MailSendException.Category.CONNECT, false, "down", null));
+            var row = sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).orElseThrow();
+            Instant due = ledger.findById(row.id()).orElseThrow().nextAttemptAt();
+            var stored = conversations.getConversationMemorySnapshot(CONVERSATION);
+            doThrow(new IResourceStore.ResourceStoreException("db down")).when(conversations).getConversationMemorySnapshot(CONVERSATION);
+
+            sender.sweep(due.plusSeconds(1));
+
+            assertNotEquals(State.SUPPRESSED, ledger.findById(row.id()).orElseThrow().state(), "a read failure is not a changed continuation");
+            assertTrue(transport.recipients.isEmpty());
+
+            doReturn(stored).when(conversations).getConversationMemorySnapshot(CONVERSATION);
+            sender.sweep(due.plus(EmailReplySender.LEASE).plusSeconds(2));
+
+            assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+            assertTrue(parse(transport.messages.get(0)).getContent().toString().contains("The total is 5."));
+        }
+
+        @Test
         @DisplayName("a long thread: the notice answers the latest mail, however many ledger rows came before it")
         void pauseNoticeInLongThread() throws Exception {
             for (int i = 0; i < 600; i++) {

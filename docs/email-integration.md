@@ -1737,7 +1737,7 @@ the turn wrote before the model's gated message, the fixed sentence, and the rea
 (`toolApprovals.pauseReason` or a rule's) without `{toolNames}` — otherwise no reason line. Left out: the pending
 message ("I need your approval before I can run …", or a `pendingMessage` you configured) and the model's own text in
 the gated message ("I'll call refund_order for order 4711"). If EDDI cannot tell which output is the pending message,
-it leaves out everything that turn wrote. The resume notice of an approval whose continuation pauses again on another
+it leaves out the paused step's output; earlier output of that turn can still be included. The resume notice of an approval whose continuation pauses again on another
 tool call is built the same way.
 When the pause is decided, the sender gets the
 continuation after an approval, or a plain notice after a rejection, a cancellation or a timeout; the approver is

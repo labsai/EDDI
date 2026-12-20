@@ -1122,10 +1122,15 @@ public class EmailReplySender {
     }
 
     private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict, String decisionKey) {
+        return resumeRequest(located, snapshot, verdict, decisionKey, false);
+    }
+
+    private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict, String decisionKey,
+                                            boolean strictRead) {
         LedgerEntry inbound = located.inbound();
         // A continuation that paused again on another tool call ends in that pause's
         // pending message, which names the tool: never mailed.
-        var outputs = senderOutputs(snapshot);
+        var outputs = senderOutputs(snapshot, strictRead);
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
         if (step < 0) {
             return Optional.empty();
@@ -1765,7 +1770,8 @@ public class EmailReplySender {
             case RESUME -> {
                 // <verdict>[.<decision>].<text hash>, as resumeDiscriminator wrote it
                 String[] parts = ref[2].split("\\.");
-                yield resumeRequest(located, snapshot, parts[0], parts.length == 3 ? parts[1] : null);
+                // strict: a read that failed once must leave the row retryable, not suppress it
+                yield resumeRequest(located, snapshot, parts[0], parts.length == 3 ? parts[1] : null, true);
             }
             default -> Optional.empty();
         };
@@ -2006,6 +2012,17 @@ public class EmailReplySender {
      * out.
      */
     List<ConversationOutput> senderOutputs(SimpleConversationMemorySnapshot snapshot) {
+        return senderOutputs(snapshot, false);
+    }
+
+    /**
+     * As {@link #senderOutputs(SimpleConversationMemorySnapshot)}; with
+     * {@code strict} a failed read of the stored conversation is thrown instead of
+     * answered with the fallback, for a retry that compares the rebuilt text with a
+     * queued row: the fallback text differs from the one queued, so the row would
+     * be suppressed for good by a read that only failed once.
+     */
+    List<ConversationOutput> senderOutputs(SimpleConversationMemorySnapshot snapshot, boolean strict) {
         var outputs = snapshot.getConversationOutputs();
         if (!EmailPauseNotice.isToolPause(snapshot.getHitlPauseType())) {
             return outputs;
@@ -2022,6 +2039,9 @@ public class EmailReplySender {
             return EmailPauseNotice.withoutPauseText(outputs, snapshot.getHitlPauseType(), batch, agentToolApprovals);
         } catch (Exception e) {
             LOGGER.debugf("Conversation %s could not be read for its pause: %s", sanitize(snapshot.getConversationId()), e.getMessage());
+            if (strict) {
+                throw new IllegalStateException("Conversation " + snapshot.getConversationId() + " could not be read to rebuild its reply", e);
+            }
             return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
         }
     }
