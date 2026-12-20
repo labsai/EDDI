@@ -446,7 +446,7 @@ Dream Consolidation is a specialized schedule that performs **background memory 
 ### What It Does
 
 1. **Stale entry pruning** — Removes outdated facts that are no longer relevant
-2. **Contradiction detection** — Identifies conflicting memories (e.g., "user likes coffee" vs "user hates coffee") and logs them. What happens to them is `contradictionResolution`: `keep_newest` (the default) only counts and logs, `mark_contested` flags both sides `CONTESTED`, `supersede_older` retires the older side as `SUPERSEDED`; no value deletes an entry. See [User Memory → Contradiction resolution](user-memory.md#contradiction-resolution).
+2. **Contradiction detection** — Identifies conflicting memories (e.g., "user likes coffee" vs "user hates coffee") and logs them. What happens to them is `contradictionResolution`: `keep_newest` (the default) only counts and logs, `mark_contested` flags both sides `CONTESTED`, `supersede_older` retires the older side as `SUPERSEDED` only when the newest entry reaches every reader of the older one (otherwise the disagreement stays contested); no value deletes an entry. See [User Memory → Contradiction resolution](user-memory.md#contradiction-resolution).
 3. **Fact summarization** — Consolidates verbose entries into concise summaries
 
 ### Configuration

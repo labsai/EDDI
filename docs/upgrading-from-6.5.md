@@ -635,7 +635,7 @@ Under `eddi.vault.grant-enforcement=enforce`, the default, a deployment that wor
   base ingestion …`. The same rule now covers the other work that runs without an agent: re-embedding, the
   MCP discovery probe of the configuration editor, and group-level models such as team lesson consolidation
   and group window and stance summaries (the SERVICE convergence judge already required it). Grant such a key
-  to every agent (`PUT /secretstore/secrets/{tenantId}/{keyName}/grant` with `{"allowedAgents": ["*"]}`) and
+  to every agent (`PUT /secretstore/secrets/{tenantId}/{keyName}/grant` with `{"allowedAgents": ["*"], "allowedHosts": ["api.example.com"]}`, both fields in one request so the key is never open to every host) and
   restrict where it may be sent with [`allowedHosts`](secrets-vault.md#destination-allow-list-allowedhosts)
   instead. Retrieval inside a conversation runs for the agent and still needs only that agent on the grant.
 - **A narrowed grant cuts off agents that are already deployed.** On 6.7 an agent kept resolving a secret

@@ -2118,8 +2118,8 @@ turn 5 · 2026-11-24T20:05Z · get_api_parents_parentId_items {"search":"Onboard
 ```
 
 The id (`3f9c2a7d41e0` here) is a keyed hash of the block under a per-process secret key, as for any
-retrieved context, so the whole block, id included, is the same on every build from the same stored traces
-within one process; a restart draws a new key and so new ids.
+retrieved context, so the id is the same on every build from the same stored traces within one process (the block
+itself also carries the current turn number, so it is identical only while that number and the traces are unchanged); a restart draws a new key and so new ids.
 
 **Shape: off by absence.** Without `toolContext` the block is absent and nothing it adds changes the prompt, byte for byte (the one other prompt change in this release is the recall-advert fix below: a task with a rolling summary that is not offered `conversationRecall` no longer carries the advert line, with or without `toolContext`). A present object is
 on unless `"enabled": false`, and every field in it is a default: `"toolContext": {}` turns it on with
