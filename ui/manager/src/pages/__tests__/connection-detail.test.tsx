@@ -896,7 +896,7 @@ describe("ConnectionDetailPage", () => {
   it("refuses a timeout outside the backend's bounds before it leaves the page", async () => {
     const user = userEvent.setup();
     const sent = captureSave();
-    renderDetail("conn3");
+    renderDetail("conn4");
     await screen.findByTestId("connection-name-input");
 
     await user.type(screen.getByTestId("connection-timeout"), "600000");
