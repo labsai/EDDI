@@ -24,3 +24,5 @@
 - **`summary.images: KEY|ALL` is not enabled.** The plan says the bridge enables it, but the summary stage (WP-4b.2) is not built and no `large.summary.*` key is live; that WP makes it live.
 
 **What's next:** the Manager controls for `documents.bridge` and the Platform Operator text follow with the documents UI package, as for the audio keys; no operator revision bump here. Indexing descriptions and transcripts (WP-6.2) and `summary.images: KEY|ALL` (WP-4b.2) can read the cached `DESCRIPTION` blobs.
+
+- **CI fix.** The bridge's worker hand-off now carries the org binding (`OrgPropagation.wrap`), as `OrgHandOffGuardTest` requires since main added the guard.

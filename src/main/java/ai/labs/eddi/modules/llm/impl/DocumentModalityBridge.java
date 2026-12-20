@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.model.Data;
@@ -398,7 +399,7 @@ public class DocumentModalityBridge {
                                 rootCause(e).getClass().getSimpleName());
                         return Bridged.refused("the bridge model failed");
                     }
-                    double usd = charge(image, model, key, answer, estimate, seconds);
+                    double usd = charge(image, model, key, answer, seconds);
                     addSpent(usd);
                     String text = answer.text() == null ? "" : answer.text().strip();
                     if (text.isEmpty()) {
@@ -409,12 +410,12 @@ public class DocumentModalityBridge {
                 }
 
                 private double charge(boolean image, EffectiveDocumentsConfig.Bridge.Model model, String key, ModelAnswer answer,
-                                      double estimate, double seconds) {
+                                      double seconds) {
                     String detail = image ? "document bridge: figure description" : "document bridge: audio transcript";
                     if (image) {
                         Map<String, Object> usage = answer.usage() != null && !answer.usage().isEmpty()
                                 ? new HashMap<>(answer.usage())
-                                : imageUsage(model, settingsTokensPerImage() + 100, maxOutputTokens(model));
+                                : imageUsage(settingsTokensPerImage() + 100, maxOutputTokens(model));
                         putPricingModel(usage, model);
                         return SystemSpendMeter.charge(owner, key, PriceOverride.of(model.inputPricePer1M(), model.outputPricePer1M()), usage,
                                 detail);
@@ -582,7 +583,8 @@ public class DocumentModalityBridge {
     }
 
     private static <T> T call(Callable<T> call, long timeoutNanos) throws Exception {
-        Future<T> future = CALLS.submit(call);
+        // The pass runs on another thread: carry the org binding across (plan 6.3).
+        Future<T> future = CALLS.submit(OrgPropagation.wrap(call));
         try {
             return future.get(timeoutNanos, TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
@@ -606,7 +608,7 @@ public class DocumentModalityBridge {
     }
 
     private double imageEstimate(EffectiveDocumentsConfig.Bridge.Model model) {
-        Map<String, Object> usage = imageUsage(model, settingsTokensPerImage() + 100, maxOutputTokens(model));
+        Map<String, Object> usage = imageUsage(settingsTokensPerImage() + 100, maxOutputTokens(model));
         putPricingModel(usage, model);
         return ModelPriceResolver.price(PriceOverride.of(model.inputPricePer1M(), model.outputPricePer1M()), usage).usd();
     }
@@ -619,7 +621,7 @@ public class DocumentModalityBridge {
         }
     }
 
-    private static Map<String, Object> imageUsage(EffectiveDocumentsConfig.Bridge.Model model, long inputTokens, long outputTokens) {
+    private static Map<String, Object> imageUsage(long inputTokens, long outputTokens) {
         Map<String, Object> usage = new HashMap<>();
         usage.put("inputTokens", inputTokens);
         usage.put("outputTokens", outputTokens);
