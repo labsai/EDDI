@@ -29,3 +29,5 @@
 **Manager / operator (later):** the Manager's `live-keys.ts` does not need the two keys for its mirror test (the backend may list more); controls for `tables.format` and `tables.maxInlineRows`, and the operator prompt text for tables and `exportTable`, belong to a Manager package. Neither is changed here.
 
 **What's next:** Manager controls and operator text for tables; table detection on parts read from a background job's stored text.
+
+- **Review fixes.** The stored table file's key now carries the table's last page and row count (`table:<id>:<FORMAT>@<lastPage>.<rows>`), so a read of one page no longer decides the file a later read over more pages gets. A CSV field starting with `-` is left as is only when the whole value is a number (`-1+1` is defused). A grid with a merged component that is not a rectangle is no longer detected as a table (its cells would have shifted columns).

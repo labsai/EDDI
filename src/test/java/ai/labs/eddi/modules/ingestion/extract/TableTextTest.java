@@ -70,6 +70,9 @@ class TableTextTest {
         assertEquals("'-x", TableText.csvField("-x"));
         assertEquals("-5", TableText.csvField("-5"));
         assertEquals("-.5", TableText.csvField("-.5"));
+        assertEquals("'-1+1", TableText.csvField("-1+1"));
+        assertEquals("\"'-1+SUM(1,1)\"", TableText.csvField("-1+SUM(1,1)"));
+        assertEquals("-1.25", TableText.csvField("-1.25"));
         assertEquals("Region,,Total\r\nNorth,Q1,10\r\n,Q2,20\r\n", TableText.write(merged(), Format.CSV, 10, 10_000));
     }
 

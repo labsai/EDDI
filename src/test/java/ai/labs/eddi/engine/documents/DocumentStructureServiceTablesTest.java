@@ -120,7 +120,7 @@ class DocumentStructureServiceTablesTest {
         assertNotNull(ref, longRead.toString());
         Derivation derivation = store.getDerivation(ref, OWNER).orElseThrow();
         assertEquals(Derivation.Kind.TABLE, derivation.kind());
-        assertEquals("table:t1.1:CSV", derivation.unitId());
+        assertEquals("table:t1.1:CSV@1.3", derivation.unitId());
         assertEquals(1, derivation.page());
         assertEquals("text/csv", store.getMetadata(ref, OWNER).mimeType());
         String csv = new String(store.load(ref, OWNER), StandardCharsets.UTF_8);
@@ -147,6 +147,20 @@ class DocumentStructureServiceTablesTest {
     }
 
     @Test
+    @DisplayName("the same table id with more rows (a read over more pages) is a different file, not the earlier partial one")
+    void sameIdDifferentRowsIsAnotherFile() throws Exception {
+        open(RenderFixtures.ruledTable());
+        TableBlock partial = new TableBlock(1, 0, 0, "t1.1", List.of(List.of(Cell.of("a")), List.of(Cell.of("b"))), 1f, 1, 1);
+        TableBlock joined = new TableBlock(1, 0, 0, "t1.1", List.of(List.of(Cell.of("a")), List.of(Cell.of("b")), List.of(Cell.of("c"))), 1f, 1,
+                2);
+        var first = service.storeTable(PDF, OWNER, partial, TableText.Format.CSV);
+        var second = service.storeTable(PDF, OWNER, joined, TableText.Format.CSV);
+        assertTrue(!first.storageRef().equals(second.storageRef()));
+        assertTrue(new String(store.load(second.storageRef(), OWNER), StandardCharsets.UTF_8).contains("c"));
+        assertEquals(first.storageRef(), service.storeTable(PDF, OWNER, partial, TableText.Format.CSV).storageRef());
+    }
+
+    @Test
     @DisplayName("storeTable writes the format asked for, keyed by it; a huge table is cut at the file cap and says so")
     void storeTableFormats() throws Exception {
         open(RenderFixtures.ruledTable());
@@ -155,7 +169,7 @@ class DocumentStructureServiceTablesTest {
         var json = service.storeTable(PDF, OWNER, table, TableText.Format.JSON);
         assertEquals("application/json", json.mimeType());
         assertEquals("table-t1.1.json", json.fileName());
-        assertEquals("table:t1.1:JSON", store.getDerivation(json.storageRef(), OWNER).orElseThrow().unitId());
+        assertEquals("table:t1.1:JSON@1.2", store.getDerivation(json.storageRef(), OWNER).orElseThrow().unitId());
         assertTrue(new String(store.load(json.storageRef(), OWNER), StandardCharsets.UTF_8).contains("\"colSpan\":2"));
 
         List<List<Cell>> rows = new ArrayList<>();

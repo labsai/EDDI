@@ -256,8 +256,10 @@ public final class TableDetector {
                 irregular++;
             }
         }
-        if (irregular > 0 && irregular * 2 >= countRoots(size)) {
-            return null; // more broken than whole: not a grid at all
+        if (irregular > 0) {
+            // A merged component that is not a rectangle cannot be written as spans: its
+            // covered slots would be dropped and later cells would shift columns.
+            return null;
         }
         // Glyphs to cells.
         List<List<Glyph>> inCell = new ArrayList<>(parent.length);
@@ -313,9 +315,6 @@ public final class TableDetector {
             out.add(row);
         }
         float confidence = 1f;
-        if (irregular > 0) {
-            confidence -= 0.4f;
-        }
         int internal = rows * Math.max(0, cols - 1) + Math.max(0, rows - 1) * cols;
         if (internal > 0 && partial * 10 > internal) {
             confidence -= 0.2f;
@@ -436,16 +435,6 @@ public final class TableDetector {
         int i = Arrays.binarySearch(edges, v);
         int slot = i >= 0 ? i : -i - 2;
         return Math.max(0, Math.min(edges.length - 2, slot));
-    }
-
-    private static int countRoots(int[] size) {
-        int n = 0;
-        for (int s : size) {
-            if (s > 0) {
-                n++;
-            }
-        }
-        return n;
     }
 
     // --- stream ---

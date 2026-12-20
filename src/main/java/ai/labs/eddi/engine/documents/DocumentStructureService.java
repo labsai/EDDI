@@ -511,7 +511,7 @@ public class DocumentStructureService {
 
     /**
      * The {@code unitId} prefix of a stored table:
-     * {@code table:<tableId>:<FORMAT>}.
+     * {@code table:<tableId>:<FORMAT>@<lastPage>.<rows>}.
      */
     public static final String TABLE_UNIT_PREFIX = "table:";
 
@@ -578,9 +578,9 @@ public class DocumentStructureService {
     /**
      * Stores {@code table} of the stored PDF {@code storageRef} as a derived
      * {@link Derivation.Kind#TABLE} file in {@code format}, keyed
-     * {@code table:<tableId>:<FORMAT>}: found again rather than stored twice,
-     * counted against the file's per-source caps and charged to its owner, like an
-     * extracted image.
+     * {@code table:<tableId>:<FORMAT>@<lastPage>.<rows>}: found again rather than
+     * stored twice, counted against the file's per-source caps and charged to its
+     * owner, like an extracted image.
      *
      * @throws SelectorException
      *             {@link Reason#NOT_FOUND} when the conversation cannot read the
@@ -595,7 +595,10 @@ public class DocumentStructureService {
     private StoredTable storeTable(IAttachmentStore store, String root, String conversationId, String documentName, TableBlock table,
                                    TableText.Format format) {
         TableText.Format chosen = format != null ? format : TableText.Format.CSV;
-        String key = TABLE_UNIT_PREFIX + table.tableId() + ":" + chosen.name();
+        // The id alone does not identify the file: a read of one page and a read of
+        // the pages a table continues over give the same id and different rows, so the
+        // key carries the table's last page and row count too.
+        String key = TABLE_UNIT_PREFIX + table.tableId() + ":" + chosen.name() + "@" + table.lastPage() + "." + table.rows().size();
         String name = TABLE_FILE_PREFIX + table.tableId() + chosen.extension();
         try {
             Optional<IAttachmentStore.Attachment> existing = store.findDerived(root, Derivation.Kind.TABLE, key, conversationId);

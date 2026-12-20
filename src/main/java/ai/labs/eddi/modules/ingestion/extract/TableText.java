@@ -16,6 +16,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * A {@link TableBlock} written out as Markdown, CSV or JSON.
@@ -236,13 +237,16 @@ public final class TableText {
         return text;
     }
 
+    private static final Pattern NEGATIVE_NUMBER = Pattern.compile("-(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)");
+
     private static boolean formulaLike(String text) {
         char first = text.charAt(0);
         if (first == '=' || first == '+' || first == '@' || first == '\t' || first == '\r') {
             return true;
         }
         if (first == '-') {
-            return text.length() == 1 || !(Character.isDigit(text.charAt(1)) || text.charAt(1) == '.');
+            // Only a complete numeric literal stays a number; "-1+1" is a formula.
+            return !NEGATIVE_NUMBER.matcher(text).matches();
         }
         return false;
     }
