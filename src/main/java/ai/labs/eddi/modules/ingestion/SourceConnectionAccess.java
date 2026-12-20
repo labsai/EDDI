@@ -23,12 +23,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * Whether the caller may point an ingestion source at a connection.
  *
  * <p>
- * A {@code googleDrive} source names a {@code SERVICE} connection, and a run
- * copies whatever that connection's account can read into the knowledge base —
- * an audience that need not be the Drive's. EDIT on the knowledge base does not
- * by itself say the editor may use somebody else's connection, so naming one
- * needs {@code USE} on it: the rule a connection-backed channel integration
- * applies to its {@code platformConfig.connection}
+ * A {@code googleDrive} or {@code microsoft365Files} source names a
+ * {@code SERVICE} connection, and a run copies whatever that connection's
+ * account (or app) can read into the knowledge base — an audience that need not
+ * be the Drive's or the library's. EDIT on the knowledge base does not by
+ * itself say the editor may use somebody else's connection, so naming one needs
+ * {@code USE} on it: the rule a connection-backed channel integration applies
+ * to its {@code platformConfig.connection}
  * ({@code ChannelConnectionCredentials}), checked the same way
  * ({@link ResourceAccessGuard#requireUseAccess}).
  *
@@ -76,11 +77,12 @@ public class SourceConnectionAccess {
      * The refusal for {@code source}'s connection, if the caller may not use it.
      */
     public Optional<String> refusalFor(IngestionSource source) {
-        String name = connectionOf(source);
-        if (name == null || accessGuard.seesEverything()) {
+        NamedConnection named = connectionOf(source);
+        if (named == null || accessGuard.seesEverything()) {
             return Optional.empty();
         }
-        String uniform = "googleDrive.connection of source '" + source.getName() + "': no usable connection '" + name
+        String name = named.name();
+        String uniform = named.field() + " of source '" + source.getName() + "': no usable connection '" + name
                 + "' — it does not exist, or you may not use it. Ask its owner to share it with you, or ask an "
                 + "administrator to set up this source.";
         String id;
@@ -89,7 +91,7 @@ public class SourceConnectionAccess {
         } catch (IResourceStore.ResourceStoreException e) {
             LOGGER.warnf("Could not look up connection '%s' for an ingestion source: %s", sanitize(name),
                     sanitize(e.getMessage()));
-            return Optional.of("googleDrive.connection of source '" + source.getName()
+            return Optional.of(named.field() + " of source '" + source.getName()
                     + "' could not be checked right now. Please retry.");
         }
         if (id == null) {
@@ -141,15 +143,31 @@ public class SourceConnectionAccess {
         }
     }
 
-    /** The connection a source names, or null for a source that names none. */
-    static String connectionOf(IngestionSource source) {
-        // A source switched from Drive to another type keeps its googleDrive block; it
-        // never reads it, so it must not need that connection.
-        if (source == null || !IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.typeOrDefault())
-                || source.getGoogleDrive() == null) {
+    /** A connection a source names, and the field that names it. */
+    record NamedConnection(String field, String name) {
+    }
+
+    /**
+     * The connection a source of its own type names, or null for a source that
+     * names none. A source switched to another type keeps its old block; it never
+     * reads it, so it must not need that connection.
+     */
+    static NamedConnection connectionOf(IngestionSource source) {
+        if (source == null) {
             return null;
         }
-        String name = source.getGoogleDrive().getConnection();
-        return name == null || name.isBlank() ? null : name.trim();
+        String type = source.typeOrDefault();
+        String name;
+        String field;
+        if (IngestionSource.TYPE_GOOGLE_DRIVE.equals(type) && source.getGoogleDrive() != null) {
+            name = source.getGoogleDrive().getConnection();
+            field = "googleDrive.connection";
+        } else if (IngestionSource.TYPE_MICROSOFT_365_FILES.equals(type) && source.getMicrosoft365Files() != null) {
+            name = source.getMicrosoft365Files().getConnection();
+            field = "microsoft365Files.connection";
+        } else {
+            return null;
+        }
+        return name == null || name.isBlank() ? null : new NamedConnection(field, name.trim());
     }
 }

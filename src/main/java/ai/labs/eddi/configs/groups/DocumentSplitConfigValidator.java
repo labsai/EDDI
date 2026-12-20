@@ -58,8 +58,13 @@ public final class DocumentSplitConfigValidator {
     public static final Set<String> LIVE_KEYS = Set.of(
             // --- WP-3.2: the task source, assignment, the pre-flight estimate ---
             "enabled", "split.strategy", "split.pagesPerUnit", "split.maxUnitTokens", "split.minUnitTokens", "split.maxUnits",
-            "perUnitInstruction", "assign=ROUND_ROBIN", "assign=ROLE:", "maxUnitsPerMember", "maxParallelUnits", "waitForStructure"
-    // --- end WP-3.2 ---
+            "perUnitInstruction", "assign=ROUND_ROBIN", "assign=ROLE:", "maxUnitsPerMember", "maxParallelUnits", "waitForStructure",
+            // --- end WP-3.2 ---
+            // --- WP-3.3: ordered merge, unit failure policy, maxCostPerUnit
+            // (merge.strategy=HIERARCHICAL and merge.maxInputTokens wait for their
+            // follow-up) ---
+            "merge.strategy=MODERATOR_SYNTHESIS", "merge.strategy=CONCATENATE", "maxCostPerUnit", "onUnitFailure", "retryOnOtherMember"
+    // --- end WP-3.3 ---
     );
 
     /** The prefix of an assignment to the members of one role. */
@@ -78,6 +83,12 @@ public final class DocumentSplitConfigValidator {
     /** Counts that must be at least one when set. */
     static final Set<String> AT_LEAST_ONE = Set.of("split.pagesPerUnit", "split.maxUnitTokens", "split.maxUnits", "maxUnitsPerMember",
             "maxParallelUnits", "merge.maxInputTokens");
+
+    /**
+     * Amounts that must be above zero when set: a cost bound of zero would stop
+     * every priced chapter before it is merged.
+     */
+    static final Set<String> ABOVE_ZERO = Set.of("maxCostPerUnit");
 
     /** Save-time ceiling on {@code maxUnitsPerMember}. */
     public static final int MAX_UNITS_PER_MEMBER = 50;
@@ -226,6 +237,9 @@ public final class DocumentSplitConfigValidator {
             return field + " must not be negative (was " + value.asText() + ")";
         }
         BigDecimal number = value.decimalValue();
+        if (ABOVE_ZERO.contains(path) && number.signum() == 0) {
+            return field + " must be above 0 (leave it out for the default)";
+        }
         if (AT_LEAST_ONE.contains(path) && number.compareTo(BigDecimal.ONE) < 0) {
             return field + " must be at least 1 (was " + value.asText() + ")";
         }
