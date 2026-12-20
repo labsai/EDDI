@@ -30,15 +30,17 @@ same shutdown signal on every attempt (three each, 2026-12-19/20), each time in 
   each fork at about 2.4 GB of heap. Local runs keep the default heap. A first attempt passed
   `-DargLine=-XX:MaxRAMPercentage=18` on the command line; it never reached the forks, because
   `jacoco:prepare-agent` rebuilds `argLine` from the project's own value. The sampler showed the forks at
-  3.5-4.4 GB RSS and 278 MB available memory just before the runner was killed, which confirmed memory as
-  the cause.
+  3.5-4.4 GB RSS and 278 MB available memory just before the runner was killed. That
+  is strong evidence for memory pressure, not proof of why the runner stopped. With the cap in place, the
+  next run passed with at least 1.7 GB available and no swap in use.
 - Same step: a background sampler prints a `RUNNER-MON` line every 10 s (available memory, swap, free disk,
   the largest processes by RSS). It is in the step's own output because a killed step leaves no later step
   to print anything.
 
 ### What's next
 
-If a shutdown signal still appears, read its last `RUNNER-MON` line: low `mem_avail` confirms memory (lower
-the percentage or `forkCount`, or move the Testcontainers-backed tests to the integration job), a small
-`disk_avail` points to disk (free space before the build), and healthy numbers point at the runner host, not
-at this repository. Remove the sampler once the cause is settled.
+If a shutdown signal still appears, treat the `RUNNER-MON` lines as clues, not a diagnosis: a spike can come
+and kill the runner between two 10-second samples. Falling `mem_avail` suggests memory (lower the percentage
+or `forkCount`, or move the Testcontainers-backed tests to the integration job), a small `disk_avail`
+suggests disk, and healthy figures right up to the kill make the runner host more likely, without ruling
+out a short spike from this repository. Remove the sampler once the cause is settled.
