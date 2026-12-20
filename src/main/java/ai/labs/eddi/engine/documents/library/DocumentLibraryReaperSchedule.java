@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents.library;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import io.quarkus.runtime.StartupEvent;
+import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
@@ -19,9 +20,9 @@ import java.util.Optional;
 /**
  * Makes sure the {@value DocumentLibrarySchedules#SCHEDULE_NAME} system
  * schedule exists, at every startup. REST refuses to change or delete a system
- * schedule, so startup is enough to bring back one lost otherwise. Two nodes
- * starting together may both create one; a duplicate only runs the same
- * idempotent pass twice.
+ * schedule, so a startup check, repeated every 15 minutes, is enough to bring
+ * back one lost otherwise. Two nodes starting together may both create one; a
+ * duplicate only runs the same idempotent pass twice.
  *
  * @since 6.8.0
  */
@@ -40,6 +41,16 @@ public class DocumentLibraryReaperSchedule {
     }
 
     void onStart(@Observes StartupEvent event) {
+        ensure();
+    }
+
+    /**
+     * Tries again when the startup attempt failed (a transient store error): the
+     * reaper must not stay absent until the next restart. A no-op once the schedule
+     * exists.
+     */
+    @Scheduled(every = "15m", delayed = "15m", identity = "document-library-reaper-install", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    void recheck() {
         ensure();
     }
 

@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -175,5 +176,26 @@ class ConverseWithAgentToolDepthPropagationTest {
                 .converseWithAgent("agent-b", "hello", null);
 
         assertTrue(refused.contains("Maximum delegation depth (1)"), refused);
+    }
+
+    @Test
+    @DisplayName("a delegation from an A2A peer's conversation marks the child as a peer on the start and the turn")
+    void peerMarkRidesOnStartAndTurn() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(true)
+                .converseWithAgent("agent-b", "hi", null);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(eq(Environment.production), eq("agent-b"), eq("user-1"), captor.capture());
+        assertTrue(A2AConversations.isPeerContext(captor.getValue()));
+        assertTrue(A2AConversations.isPeerContext(capturedInputData().getContext()));
+    }
+
+    @Test
+    @DisplayName("a delegation from an ordinary conversation carries no peer mark")
+    void noPeerMarkWithoutAPeer() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "hi", null);
+
+        assertTrue(!A2AConversations.isPeerContext(capturedInputData().getContext()));
     }
 }

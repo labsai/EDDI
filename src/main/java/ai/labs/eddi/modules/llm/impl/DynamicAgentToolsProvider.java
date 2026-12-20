@@ -530,7 +530,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             TurnCounter delegations = TurnCounter.onStep(memory, KEY_DELEGATIONS_PREFIX + (taskId != null ? taskId : "default"));
             AttachmentShareBinding shareBinding = shareBinding(memory, documents, maxContextTokens);
             var converse = new ConverseWithAgentTool(conversationService, userId, dynamicConfig, delegationDepth, delegationUseCheck,
-                    resolveDelegationCeiling(memory), delegations, delegationBudget, shareBinding);
+                    resolveDelegationCeiling(memory), delegations, delegationBudget, shareBinding).markPeerOrigin(memory.isA2aPeer());
             // Exactly one of the two classes (I8): the files argument exists only when
             // delegation may hand files on and memory shows a stored file to hand on.
             if (shareBinding != null && dynamicConfig.isEnabled() && dynamicConfig.isAllowDelegation() && hasStoredFile(memory)) {

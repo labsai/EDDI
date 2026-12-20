@@ -91,4 +91,13 @@ class LibraryRetentionTest {
         assertEquals(30, resolve(30, DocumentSettings.none()).library().retentionDays());
         assertNull(resolve(null, DocumentSettings.none()).library().retentionDays());
     }
+
+    @Test
+    @DisplayName("deploy: a positive retention clamped to a bound below one day never becomes unlimited")
+    void resolveNeverTurnsFiniteIntoUnlimited() {
+        EffectiveDocumentsConfig e = resolve(7,
+                DocumentSettings.of(Map.of(), DocumentBounds.of(Map.of("library.retentionDays", 0))).withUnlimitedRetention());
+        assertNull(e.library().retentionDays());
+        assertTrue(e.clampWarnings().stream().anyMatch(w -> w.contains("no whole day")), e.clampWarnings().toString());
+    }
 }

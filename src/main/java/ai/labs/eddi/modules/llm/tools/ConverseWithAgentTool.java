@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService.Refusal;
 import ai.labs.eddi.engine.attachments.ShareResult;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
@@ -154,6 +155,18 @@ public class ConverseWithAgentTool {
     private final DelegationBudget budget;
     /** The files side of the turn, or {@code null} — see the widest constructor. */
     private final AttachmentShareBinding shareBinding;
+    /**
+     * Whether the delegating conversation is one an A2A peer reached: the peer mark
+     * rides on every delegated start and turn, so a child conversation gets no
+     * document library either (the peer's principal is not a verified user).
+     */
+    private volatile boolean peerOrigin;
+
+    /** Marks this tool as acting for a conversation an A2A peer reached. */
+    public ConverseWithAgentTool markPeerOrigin(boolean peerOrigin) {
+        this.peerOrigin = peerOrigin;
+        return this;
+    }
 
     public ConverseWithAgentTool(IConversationService conversationService, String userId) {
         this(conversationService, userId, permissiveDefault(), 0);
@@ -415,6 +428,9 @@ public class ConverseWithAgentTool {
             // The caller's remaining allowance rides the same way, on both the start and
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
+            if (peerOrigin) {
+                delegationContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
+            }
 
             // --- Start new conversation if no conversationId provided ---
             boolean startedHere = false;

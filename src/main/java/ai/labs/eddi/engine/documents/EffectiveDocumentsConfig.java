@@ -348,15 +348,16 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
         }
 
         Integer nullableIntValue(String path, Integer designer) {
-            Integer v = pick(path, designer, null, Resolver::parseInteger);
-            if (v == null) {
-                return null;
-            }
-            if (v < 0) {
+            Integer v = nonNegative(path, pick(path, designer, null, Resolver::parseInteger));
+            return v == null ? null : clampInt(path, v, 0);
+        }
+
+        private Integer nonNegative(String path, Integer v) {
+            if (v != null && v < 0) {
                 warnings.add("documents." + path + " must not be negative; the default applies");
                 return null;
             }
-            return clampInt(path, v, 0);
+            return v;
         }
 
         // --- WP-5a.4: library retention ---
@@ -367,7 +368,15 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
          * deployment's retention, with a warning, and is never un-deployed.
          */
         Integer libraryRetentionDays(Integer designer) {
-            Integer days = nullableIntValue("library.retentionDays", designer);
+            Integer requested = nonNegative("library.retentionDays", pick("library.retentionDays", designer, null, Resolver::parseInteger));
+            Integer days = requested == null ? null : clampInt("library.retentionDays", requested, 0);
+            if (days != null && days == 0 && requested > 0) {
+                // The operator bound is below one day: clamping must not turn a finite
+                // retention into the "keep until removed" sentinel.
+                warnings.add("documents.library.retentionDays is " + requested
+                        + ", but the operator bound leaves no whole day; the deployment's retention applies");
+                return null;
+            }
             if (days != null && days == 0 && !unlimitedRetentionAllowed()) {
                 warnings.add("documents.library.retentionDays is 0 (keep until removed), which this deployment does not allow ("
                         + LibraryRetention.ALLOW_UNLIMITED_PROPERTY + "); the deployment's retention applies");
