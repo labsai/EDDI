@@ -1,0 +1,218 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.library.audit;
+
+import ai.labs.eddi.engine.audit.AuditLedgerService;
+import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
+import ai.labs.eddi.utils.LogSanitizer;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Writes the audit-ledger records of a team library (D§12.7): added, opened,
+ * searched, shared onward, downloaded, removed, restored, moved, expired and
+ * settings changed.
+ * <p>
+ * Modelled on {@code AdminActionRecorder} and {@code TeamBudgetAudit}: a record
+ * needs no conversation (it takes no chain position), is HMAC-signed like every
+ * other entry, and never fails the operation it describes.
+ * <p>
+ * <b>What a record holds, and what it never does.</b>
+ * <ul>
+ * <li>The <b>actor</b> goes into the entry's {@code userId}, so a GDPR erasure
+ * pseudonymises it like every other record of that person. The actor is passed
+ * in explicitly: a tool runs on a thread with no request identity.</li>
+ * <li>Any <b>other person</b> (the user an administrator approved on behalf of)
+ * is written as the ledger's keyed pseudonym
+ * ({@link AuditLedgerService#pseudonymOf}), never raw.</li>
+ * <li>The team as its space id ({@code team:<path>}) — a group name, not a
+ * person.</li>
+ * <li>The document as {@code documentId}: a SHA-256 digest of its storage
+ * reference (16 bytes, hex) — an administrator holding the reference can find
+ * its records; the record itself is no capability.</li>
+ * <li><b>Never</b> a search query, a title, a file name or document text.</li>
+ * </ul>
+ *
+ * @since 6.8.0
+ */
+@ApplicationScoped
+public class DocumentLibraryAudit {
+
+    private static final Logger LOGGER = Logger.getLogger(DocumentLibraryAudit.class);
+
+    /** Task id of a team library record. */
+    public static final String TASK_ID = "ai.labs.documents.library";
+    /** Task type of a team library record. */
+    public static final String TASK_TYPE = "documentlibrary";
+
+    /** The events of D§12.7, as the record's single action. */
+    public enum Event {
+        ADDED, OPENED, SEARCHED, SHARED_ONWARD, DOWNLOADED, REMOVED, RESTORED, MOVED, EXPIRED, SETTINGS_CHANGED;
+
+        /** The action written into the record, e.g. {@code TEAM_LIBRARY_ADDED}. */
+        public String action() {
+            return "TEAM_LIBRARY_" + name();
+        }
+    }
+
+    /** Through which surface the event happened. */
+    public enum Surface {
+        TOOL, REST, MCP, SYSTEM;
+
+        String wire() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    private final Instance<AuditLedgerService> ledgerInstance;
+    private final AuditLedgerService directLedger;
+
+    @Inject
+    public DocumentLibraryAudit(Instance<AuditLedgerService> ledger) {
+        this.ledgerInstance = ledger;
+        this.directLedger = null;
+    }
+
+    /** For tests: a ledger, or {@code null} for none. */
+    public DocumentLibraryAudit(AuditLedgerService ledger) {
+        this.ledgerInstance = null;
+        this.directLedger = ledger;
+    }
+
+    /** A team document was added. */
+    public void added(String actor, Surface surface, String teamSpaceId, String storageRef, MandatoryApprovalAttribution approval) {
+        Map<String, Object> output = base(surface, teamSpaceId, storageRef);
+        if (approval != null) {
+            output.put("actingAs", approval.actingAs().name());
+            AuditLedgerService ledger = ledger();
+            if (approval.onBehalfOf() != null && ledger != null) {
+                output.put("onBehalfOf", ledger.pseudonymOf(approval.onBehalfOf()));
+            }
+        }
+        submit(actor, Event.ADDED, output);
+    }
+
+    /** A team document was opened in a conversation (or read over REST). */
+    public void opened(String actor, Surface surface, String teamSpaceId, String storageRef) {
+        submit(actor, Event.OPENED, base(surface, teamSpaceId, storageRef));
+    }
+
+    /**
+     * A team library was searched or listed with a filter. The query is
+     * deliberately not a parameter: it never reaches the ledger.
+     */
+    public void searched(String actor, Surface surface, String teamSpaceId, int matched) {
+        Map<String, Object> output = base(surface, teamSpaceId, null);
+        output.put("matched", matched);
+        submit(actor, Event.SEARCHED, output);
+    }
+
+    /** A team document was handed on to another agent, group or peer. */
+    public void sharedOnward(String actor, Surface surface, String teamSpaceId, String storageRef, String target) {
+        Map<String, Object> output = base(surface, teamSpaceId, storageRef);
+        if (target != null && !target.isBlank()) {
+            output.put("target", bounded(target));
+        }
+        submit(actor, Event.SHARED_ONWARD, output);
+    }
+
+    /** A team document's bytes were downloaded. */
+    public void downloaded(String actor, Surface surface, String teamSpaceId, String storageRef) {
+        submit(actor, Event.DOWNLOADED, base(surface, teamSpaceId, storageRef));
+    }
+
+    /** A team document was soft-removed. */
+    public void removed(String actor, Surface surface, String teamSpaceId, String storageRef) {
+        submit(actor, Event.REMOVED, base(surface, teamSpaceId, storageRef));
+    }
+
+    /** A soft-removed team document was restored. */
+    public void restored(String actor, Surface surface, String teamSpaceId, String storageRef) {
+        submit(actor, Event.RESTORED, base(surface, teamSpaceId, storageRef));
+    }
+
+    /** A team document moved from one team to another. */
+    public void moved(String actor, Surface surface, String fromSpaceId, String toSpaceId, String storageRef) {
+        Map<String, Object> output = base(surface, fromSpaceId, storageRef);
+        output.put("toTeam", toSpaceId);
+        submit(actor, Event.MOVED, output);
+    }
+
+    /** A team document expired (retention); the actor is the system. */
+    public void expired(String teamSpaceId, String storageRef) {
+        submit("system:document-library", Event.EXPIRED, base(Surface.SYSTEM, teamSpaceId, storageRef));
+    }
+
+    /** A team's library settings were changed. */
+    public void settingsChanged(String actor, Surface surface, String teamSpaceId) {
+        submit(actor, Event.SETTINGS_CHANGED, base(surface, teamSpaceId, null));
+    }
+
+    private static Map<String, Object> base(Surface surface, String teamSpaceId, String storageRef) {
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("surface", surface == null ? Surface.SYSTEM.wire() : surface.wire());
+        if (teamSpaceId != null) {
+            output.put("team", bounded(teamSpaceId));
+        }
+        if (storageRef != null && !storageRef.isBlank()) {
+            output.put("documentId", documentId(storageRef));
+        }
+        return output;
+    }
+
+    /**
+     * The {@code documentId} a record carries for {@code storageRef}: the first 16
+     * bytes of its SHA-256, hex.
+     */
+    public static String documentId(String storageRef) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(storageRef.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    private static String bounded(String value) {
+        String cleaned = value.replaceAll("\\p{Cntrl}", "?");
+        return cleaned.length() > 256 ? cleaned.substring(0, 256) : cleaned;
+    }
+
+    private AuditLedgerService ledger() {
+        if (ledgerInstance != null) {
+            return ledgerInstance.isResolvable() ? ledgerInstance.get() : null;
+        }
+        return directLedger;
+    }
+
+    private void submit(String actor, Event event, Map<String, Object> output) {
+        try {
+            AuditLedgerService ledger = ledger();
+            if (ledger == null || !ledger.isEnabled()) {
+                return;
+            }
+            String who = actor == null || actor.isBlank() ? "anonymous" : actor;
+            ledger.submit(new AuditEntry(UUID.randomUUID().toString(), null, null, null, who, null, 0, TASK_ID, TASK_TYPE, 0, 0,
+                    Map.of("action", event.action()), output, null, null, List.of(event.action()), 0.0, Instant.now(), null, null));
+        } catch (Exception e) {
+            // Recording must never change the outcome of what it records.
+            LOGGER.warnf("Could not write the %s audit entry: %s", event.action(), LogSanitizer.sanitize(e.getClass().getSimpleName()));
+        }
+    }
+}
