@@ -239,6 +239,19 @@ public interface IngestionChangeFeedContract {
                 "a retry re-arms a poisoned deletion unchanged, so it must not read as nothing queued");
     }
     @Test
+    @DisplayName("a poisoned upsert of a never-ingested document is still held work: found under its folder and not absent")
+    default void poisonedUpsertStaysHeld() {
+        String run = openRun(FEED_SOURCE);
+        Instant at = now();
+        store().enqueueWork(FEED_SOURCE, run, List.of(upsert("doc-p", "v1", "/1sales/")), at);
+        var claim = store().claimWork(FEED_SOURCE, run, 10, at, at.plus(Duration.ofMinutes(5))).get(0);
+        store().failWork(FEED_SOURCE, "doc-p", run, claim.workVersion(), "boom", at, 1);
+
+        assertTrue(store().lookup(FEED_SOURCE, "doc-p").orElseThrow().holdsAnything(),
+                "retryable work: the feed must be able to replace it with a deletion");
+        assertEquals(1, store().documentsUnderFolder(FEED_SOURCE, "1sales", null, 10).size());
+    }
+    @Test
     @DisplayName("a tombstoned row with nothing queued holds nothing to delete")
     default void tombstonedRowHoldsNothing() {
         String run = openRun(FEED_SOURCE);

@@ -794,7 +794,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         String sql = """
                 SELECT document_id, folder_chain, work_state, work_token FROM rag_ingestion_documents
                  WHERE folder_ids @> ARRAY[?]::text[] AND source_id = ?
-                   AND (tombstoned = FALSE OR work_state IN ('PENDING', 'CLAIMED'))
+                   AND (tombstoned = FALSE OR work_state IN ('PENDING', 'CLAIMED', 'POISON'))
                    AND document_id > ?
                  ORDER BY document_id
                  LIMIT ?
@@ -1912,8 +1912,10 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 resultSet.getBoolean("tombstoned"),
                 resultSet.getString("citation_hash"),
                 resultSet.getString("folder_chain"),
+                // A poisoned upsert is still retryable work: the row is held, not absent.
                 "PENDING".equals(resultSet.getString("work_state"))
-                        || "CLAIMED".equals(resultSet.getString("work_state")),
+                        || "CLAIMED".equals(resultSet.getString("work_state"))
+                        || "POISON".equals(resultSet.getString("work_state")),
                 deletionPending(resultSet.getString("work_state"), resultSet.getString("work_token")));
     }
 

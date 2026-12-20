@@ -2515,6 +2515,11 @@ public class IngestionPipeline {
          */
         private boolean acceptUnsettled;
         /**
+         * A cursor was cleared because it was too long to store; none is stored after
+         * it this run.
+         */
+        private boolean sizeCleared;
+        /**
          * A real run whose documents go to the work table: only then may a connector
          * that reads a change feed move its cursor past them ({@link #commitCursor}).
          */
@@ -2558,7 +2563,9 @@ public class IngestionPipeline {
          * processed inline and left unsettled holds it back.
          */
         void storeFinal(String next, boolean changeFeed) {
-            if (changeFeed && acceptUnsettled) {
+            if (sizeCleared || (changeFeed && acceptUnsettled)) {
+                // A cursor cleared for its size must not come back at the end of the run: the
+                // next run would read the same oversized page again, for ever.
                 return;
             }
             store(next, !changeFeed);
@@ -2588,6 +2595,7 @@ public class IngestionPipeline {
             }
             if (next.length() > IIngestionStateStore.MAX_CURSOR_LENGTH) {
                 held = true;
+                sizeCleared = true;
                 // Cleared, so the log tells the truth: left in place, the next run would
                 // resume from an older checkpoint and stall there every time.
                 stateStore.clearCursor(context.sourceKey(), partition.id());

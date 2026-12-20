@@ -49,7 +49,7 @@ from the stored token and queue only what changed.
   nothing.
 - **Run history.** `IngestionRun.changeFeed` (`STARTED`, `APPLIED`, `APPLIED_THEN_LISTED`, `RESET`,
   `STOPPED`) and `changesSeen` on both stores; the Manager's run details say it in 11 locales. The
-  Platform Operator learns the feed (revision 133, after the rebase onto main at 130).
+  The Platform Operator's prompt is unchanged: it is at its size budget, so the feed is described in docs/rag.md, which the operator reads on demand.
 - **Docs:** `docs/rag.md` → "The change feed", the two new fields, the run record and the connector SPI.
 
 ### After review
@@ -115,3 +115,4 @@ file inside it that moves is judged by its real ancestry.
 - *Review round.* A poisoned deletion still reads as a queued deletion, so a restored file is queued over it instead of judged unchanged. A change whose parent folder cannot be read keeps a known file and owes a full listing, rather than deleting it. A folder move reads the folder afresh from Drive, not from the run's cache. A start-page-token request that keeps failing now costs only the cursor: the source is still listed in full.
 - *Two more.* A file moved into scope is no longer removed when the folder it left is trashed later on the same change page, and a queued deletion reads run ownership again after acquiring the vector store, just before it removes anything.
 - *Merged onto the phase F cursors.* The Drive feed now stores its cursor through the per-partition cursor store (`checkpoint`/`commitCursor` write the fenced partition cursor), no longer through its own single change cursor. A change feed's final cursor that owes a listing is stored even when a document of the run was reported failed. A state-store outage while a queued deletion clears the indexed version no longer counts as a failed attempt, and a cooling-down drain checks the run's deadline between deletions.
+- *Second merge round.* A poisoned upsert still counts as held work for folder membership, so a folder that leaves the scope replaces it with a deletion. A cursor cleared for its size is not stored again at the end of the run.
