@@ -1,6 +1,6 @@
 {
   "//": "Generated. Do not edit by hand — run: node scripts/refresh-openapi-operations.mjs",
-  "eddiVersion": "6.7.0",
+  "eddiVersion": "6.8.0",
   "operations": [
     "DELETE /AgentTriggerStore/agenttriggers/{intent}",
     "DELETE /admin/gdpr/{userId}",
@@ -496,6 +496,7 @@
     "POST /ragstore/rags/{id}/search",
     "POST /ragstore/rags/{id}/sources/{sourceId}/files",
     "POST /ragstore/rags/{id}/sources/{sourceId}/preview",
+    "POST /ragstore/rags/{id}/sources/{sourceId}/reset-cursor",
     "POST /ragstore/rags/{id}/sources/{sourceId}/retry-failed",
     "POST /ragstore/rags/{id}/sources/{sourceId}/run",
     "POST /ratings/review",

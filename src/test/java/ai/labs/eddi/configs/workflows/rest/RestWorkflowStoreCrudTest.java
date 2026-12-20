@@ -25,6 +25,7 @@ import java.net.URI;
 import java.util.*;
 
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -585,6 +586,26 @@ class RestWorkflowStoreCrudTest {
 
             assertEquals(201, response.getStatus());
             verify(resourceClientLibrary, never()).duplicateResource(any());
+        }
+
+        /**
+         * Duplicating a caller-token configuration is refused with 403 for a non-author
+         * (CallerTokenAuthorPolicy); a deep copy wrapped that refusal into a
+         * ServiceException, so the editor saw 500 where the shallow copy said 403.
+         */
+        @Test
+        @DisplayName("a deep copy keeps a sub-resource's 403 instead of answering 500")
+        void deepCopyKeepsARefusal() throws Exception {
+            var config = new WorkflowConfiguration();
+            var step = new WorkflowStep();
+            step.setType(URI.create("eddi://ai.labs.httpcalls"));
+            step.setConfig(new HashMap<>(Map.of("uri", "eddi://ai.labs.httpcalls/httpcallsstore/httpcalls/333333333333333333333333?version=1")));
+            config.getWorkflowSteps().add(step);
+            when(workflowStore.read(WORKFLOW_ID, 1)).thenReturn(config);
+            when(resourceClientLibrary.duplicateResource(any())).thenThrow(new ForbiddenException("caller-token author policy"));
+
+            var refused = assertThrows(ForbiddenException.class, () -> sut.duplicateWorkflow(WORKFLOW_ID, 1, true));
+            assertEquals(403, refused.getResponse().getStatus());
         }
 
         /**
