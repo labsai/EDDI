@@ -105,18 +105,41 @@ class EffectiveDocumentSplitTest {
     @Test
     @DisplayName("a stored value whose key is not available resolves to its default, with a warning")
     void nonLiveKeys_resolveToTheirDefaults() {
-        var block = new DocumentSplitConfig(true, null, null, "BID", null, null, null, new DocumentSplitConfig.Merge("CONCATENATE", 1_000), 9.0,
-                "FAIL", false);
+        var block = new DocumentSplitConfig(true, null, null, "BID", null, null, null, new DocumentSplitConfig.Merge("HIERARCHICAL", 1_000), null,
+                null, null);
 
         EffectiveDocumentSplit split = EffectiveDocumentSplit.resolve(block, DocumentSettings.none());
 
         assertEquals(AssignmentKind.ROUND_ROBIN, split.assignment().kind());
         assertEquals(MergeStrategy.MODERATOR_SYNTHESIS, split.mergeStrategy());
         assertEquals(60_000, split.mergeMaxInputTokens());
-        assertEquals(0.40, split.maxCostPerUnit());
-        assertEquals(UnitFailure.NOTE_GAP, split.onUnitFailure());
-        assertTrue(split.retryOnOtherMember());
-        assertEquals(6, split.warnings().size(), split.warnings().toString());
+        assertEquals(3, split.warnings().size(), split.warnings().toString());
+    }
+
+    @Test
+    @DisplayName("WP 3.3's keys are read from the stored block")
+    void wp33Keys_areRead() {
+        var block = new DocumentSplitConfig(true, null, null, null, null, null, null, new DocumentSplitConfig.Merge("CONCATENATE", null), 9.0,
+                "FAIL", false);
+
+        EffectiveDocumentSplit split = EffectiveDocumentSplit.resolve(block, DocumentSettings.none());
+
+        assertEquals(MergeStrategy.CONCATENATE, split.mergeStrategy());
+        assertEquals(9.0, split.maxCostPerUnit());
+        assertEquals(UnitFailure.FAIL, split.onUnitFailure());
+        assertFalse(split.retryOnOtherMember());
+        assertTrue(split.warnings().isEmpty(), split.warnings().toString());
+    }
+
+    @Test
+    @DisplayName("a stored maxCostPerUnit of zero or less resolves to the default, with a warning")
+    void nonPositiveCost_default() {
+        var block = new DocumentSplitConfig(true, null, null, null, null, null, null, null, 0.0, null, null);
+
+        EffectiveDocumentSplit split = EffectiveDocumentSplit.resolve(block, DocumentSettings.none());
+
+        assertEquals(EffectiveDocumentSplit.DEFAULT_MAX_COST_PER_UNIT, split.maxCostPerUnit());
+        assertTrue(split.warnings().stream().anyMatch(w -> w.contains("maxCostPerUnit must be above 0")), split.warnings().toString());
     }
 
     @Test

@@ -503,6 +503,13 @@ but redacts their content (`eddi.audit.erasure-mode`).
 | `eddi.audit.checkpoints.lookback` | `PT6H` | How far before the previous window's end each run looks for entries that arrived after their window had closed; a later arrival is reported as uncovered by `GET /auditstore/checkpoints/verify` |
 | `eddi.audit.checkpoints.max-entries` | `10000` | Target number of entries per checkpoint (1 to 100000); a backlog is cut into several checkpoints |
 | `eddi.audit.checkpoints.key-version` | `1` | Version of the checkpoint key new checkpoints are signed with. Raise it by one, on every node, to sign with a new key pair; earlier versions keep verifying. See [audit-ledger.md](audit-ledger.md#checkpoint-key) |
+| `eddi.audit.checkpoints.publish.log.enabled` | `false` | [Publish](audit-ledger.md#publishing-checkpoints) each checkpoint as one INFO line (number, statement hash, root, key id, window; no signature) on a logger category of its own (named in audit-ledger.md), for a log pipeline that ships it out of the deployment. Not written to `database_logs` |
+| `eddi.audit.checkpoints.publish.webhook.enabled` | `false` | POST each checkpoint (signed statement, hash, signature, key id) to `webhook.url`. At least once, in number order, only checkpoints that verify |
+| `eddi.audit.checkpoints.publish.webhook.url` | *(empty)* | The receiver: an `https` URL, called with the strict SSRF policy and no redirects |
+| `eddi.audit.checkpoints.publish.webhook.auth-header` | `Authorization` | Header that carries the value of `auth-secret` |
+| `eddi.audit.checkpoints.publish.webhook.auth-secret` | *(empty)* | The **name** of a vault secret whose value is sent in `auth-header` (for example `Bearer …`), read from the vault at send time; nothing is sent when it does not resolve. Write the name, not `${vault:name}`: in `application.properties` or an environment variable, SmallRye Config reads an unescaped `${vault:name}` as an expression whose default is `name`, so it arrives as the bare name and works by accident; an escaped `$${vault:name}` arrives as a reference and is refused (a name contains no `$`, `{` or `}`). The secret's `allowedHosts` is not consulted |
+| `eddi.audit.checkpoints.publish.webhook.timeout` | `PT10S` | Timeout of one webhook call (1 to 60 seconds) |
+| `eddi.audit.checkpoints.publish.max-per-run` | `100` | Checkpoints delivered per sink and checkpoint run at most (1 to 1000) |
 
 ---
 
@@ -914,6 +921,11 @@ Details:
 | `eddi.email.smime.check-interval` | `24h` | How often each instance checks the S/MIME signing certificate of every email integration that names one (`emailControl.smime.connection`): sets `eddi_email_smime_certificate_days_left` and tells the owners once a day when it expires within 30 days or can no longer sign |
 | `eddi.email.reply.sweep-interval` | `30s` | Conversation mode: how often each instance claims due reply retries (`eddi.email.outbound.max-attempts`, `eddi.email.outbound.retry-backoff`). Claims are conditional updates, so two instances never work the same reply at once; a node that dies after the relay accepted a reply but before its row was completed leaves it to be sent again (same Message-ID) when the lease runs out |
 | `eddi.email.approval-gate.expiry` | `PT72H` | How long a pause caused by the email approval gate waits before it is rejected automatically (ISO-8601 duration). A value that is not a positive duration falls back to the default |
+| `eddi.microsoft.graph.base-url` | `https://graph.microsoft.com/v1.0` | The Microsoft Graph endpoint every Graph call goes to (the email channel's `transport: graph` and the `microsoft365Files` knowledge source). Change it for a national cloud, e.g. `https://graph.microsoft.us/v1.0`; it must be https. A link Graph returns is followed only on this host under this path |
+| `eddi.microsoft.graph.user-agent-company` | `LabsAI` | The company in the decorated `User-Agent: ISV\|<company>\|EDDI/<version>` sent on every Graph call (SharePoint deprioritises undecorated traffic) |
+| `eddi.microsoft.graph.max-retries` | `2` | How often one Graph call is retried after a `429` or `503`, each time after the `Retry-After` Graph asked for |
+| `eddi.microsoft.graph.max-retry-wait` | `30s` | The longest one Graph call waits out throttling in total; a longer `Retry-After` fails the call at once (the mail poll then backs off; an ingestion run stops as throttled and resumes from its cursor) |
+| `eddi.microsoft.graph.max-concurrent-per-key` | `3` | Graph calls for one mailbox or one document library (drive) that run at once on one node (Graph allows 4 per app per mailbox). A call that waits more than 30 s for a slot fails as throttled |
 | `eddi.email.dns.max-lookups-per-message` | `10` | Network lookups one message may cause (cache hits are free): one per DKIM signature, at most 5 of which are evaluated, plus up to two for DMARC. Past it, the remaining checks are temporary failures |
 
 ### OpenAI-compatible API

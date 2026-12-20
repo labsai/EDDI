@@ -332,6 +332,11 @@ eddi_group_continue_count_total             # Continuation rounds
 eddi_group_followup_count_total             # Member follow-ups
 eddi_group_close_count_total                # Conversations closed to further rounds
 eddi_group_task_reworks_total               # Tasks VERIFY sent back for rework (maxReworks)
+eddi_group_chapter_cache_hit_total          # Document chapters completed from the SUMMARY cache (no member turn)
+eddi_group_chapter_cache_miss_total         # Document chapters looked up in the SUMMARY cache and not found
+eddi_group_chapter_retried_total            # Document chapters retried once on another member
+eddi_group_chapter_capped_total             # Document chapters stopped at maxCostPerUnit
+eddi_group_chapter_gap_total                # Document chapters named as a gap in the merge
 eddi_group_approved_action_total{outcome}   # phase.onApproved calls: succeeded|failed|outcome_unknown|skipped
 eddi_group_verify_unparseable_total         # VERIFY verdicts that could not be parsed (tasks auto-verified)
 eddi_group_verify_unanswered_total          # VERIFY passes whose verifier did not answer (tasks failed, not verified)
@@ -1137,6 +1142,18 @@ integration switched to trigger mode while a retry was pending), `bounced` a sen
 `no_output` a turn that had nothing to say. `eddi_email_suppressions_total` rises with every permanent bounce; the
 list is read and cleared through `GET`/`POST /channelstore/channels/{id}/email-suppressions[/clear]`.
 
+**Microsoft Graph** (the shared Graph client: every call it makes, whichever feature makes it):
+
+```text
+eddi_microsoft_graph_requests_total         # Graph calls by outcome; tags: operation (mail.delta|mail.mime|mail.move|mail.send|mail.folder|mail.folder.create|mail.find|mail.canary), outcome (success|throttled|unauthorized|forbidden|not_found|cursor_invalid|bad_request|server|credential|policy|too_large|timeout|transport)
+eddi_microsoft_graph_throttled_total        # 429/503 answers and calls refused for want of a per-mailbox slot; tag: operation
+```
+
+A call retried after throttling counts once as `success` (or `throttled` when the budget ran out) and once per throttled
+answer in `eddi_microsoft_graph_throttled_total`. A steady `forbidden` on `mail.delta` or `mail.mime` is a mailbox the
+app may no longer read (an Exchange role removed); `cursor_invalid` on `mail.delta` is a delta token Graph gave up,
+which restarts the scan (`eddi_email_poll_cursor_resets_total`).
+
 ### Platform Operator Metrics
 
 ```text
@@ -1494,6 +1511,7 @@ eddi_audit_checkpoint_runs_total            # Audit checkpoint runs; tag: outcom
 eddi_audit_checkpoint_entries_total         # Ledger entries covered by checkpoints written on this node
 eddi_audit_checkpoint_run_duration_seconds  # Duration of a checkpoint run (timer)
 eddi_audit_checkpoint_last_created_seconds  # Signing time of the newest checkpoint this node has seen, epoch seconds (gauge; 0 until its first run)
+eddi_audit_checkpoint_publications_total    # Checkpoint publications; tags: sink (log|webhook), outcome (delivered|failed|refused|superseded)
 ```
 
 The drop counter moves only once the queue is already full. Depth against
@@ -1502,6 +1520,12 @@ capacity is the warning before it — `EddiAuditQueueFilling` fires at half.
 The checkpoint meters exist only to be alerted on: `outcome="failed"` rising, or `eddi_audit_checkpoint_last_created_seconds`
 falling more than a few intervals behind the clock while the ledger is being written, means entries are accumulating
 without a [checkpoint](audit-ledger.md#checkpoints). A failed run never affects ledger writes.
+
+With a [publication sink](audit-ledger.md#publishing-checkpoints) switched on, alert on every
+`eddi_audit_checkpoint_publications_total` outcome other than `delivered`: `failed` means the sink did not
+accept a checkpoint (retried by the next run), `refused` a stored checkpoint that does not verify, a gap
+in the stored chain or an unreachable vault (the signature could not be checked), and `superseded` a checkpoint that was delivered and is now gone from the store or
+replaced: someone deleted checkpoints.
 
 `eddi_audit_sequence_collisions_total` is non-zero only on a multi-replica deployment
 without conversation affinity, where two nodes allocate the same per-conversation chain
