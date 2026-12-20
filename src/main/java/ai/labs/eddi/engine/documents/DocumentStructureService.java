@@ -501,7 +501,8 @@ public class DocumentStructureService {
         }
         Map<String, String> tableRefs = tableOptions == null
                 ? Map.of()
-                : storeLongTables(store, root, conversationId, blocks, tables.maxInlineRows() > 0 ? tables.maxInlineRows() : 60, errors);
+                : storeLongTables(store, root, conversationId, blocks, tables != null && tables.maxInlineRows() > 0 ? tables.maxInlineRows() : 60,
+                        errors);
         return new UnitBlocks(blocks, sink != null ? sink.refs : Map.of(), audioSink != null ? audioSink.refs : Map.of(), errors,
                 tableRefs);
     }
