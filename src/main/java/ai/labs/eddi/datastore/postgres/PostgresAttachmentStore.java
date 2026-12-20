@@ -217,7 +217,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS contributed_by TEXT",
             "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS saved_at TIMESTAMPTZ",
             "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ",
-            "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS retention_days INT");
+            "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS retention_days INT",
+            "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS approved_by TEXT",
+            "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS on_behalf_of TEXT");
     /**
      * The library listings, the reaper's scans and the slug check, for library
      * roots only; built CONCURRENTLY with the lineage indexes.
@@ -232,7 +234,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     /** A library root: owned by a library, not a conversation. */
     private static final String LIBRARY_ROOT = "owner_scope <> 'CONVERSATION' AND root_ref IS NULL";
     private static final String ENTRY_COLUMNS = "storage_ref, library_title, library_slug, owner_scope, owner_key, agent_scope, "
-            + "contributed_by, filename, mime_type, size_bytes, page_count, saved_at, last_accessed_at, removed_at, retention_days";
+            + "contributed_by, filename, mime_type, size_bytes, page_count, saved_at, last_accessed_at, removed_at, retention_days, approved_by, "
+            + "on_behalf_of";
     private static final String LIBRARY_DELETE_DENIED = "Delete denied: this is a library document; library documents are removed through the library";
     /**
      * How often a derived write starts over when its root changed owner meanwhile.
@@ -2551,7 +2554,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                         limits);
                 String slug = LibraryStoreSupport.uniqueSlug(meta.slug(), slugLookup(conn, newOwner.ownerKey()));
                 try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET owner_scope = ?, owner_key = ?, library_title = ?, "
-                        + "library_slug = ?, agent_scope = ?, contributed_by = ?, retention_days = ?, saved_at = NOW(), last_accessed_at = NOW(), "
+                        + "library_slug = ?, agent_scope = ?, contributed_by = ?, retention_days = ?, approved_by = ?, on_behalf_of = ?, saved_at = NOW(), "
+                        + "last_accessed_at = NOW(), "
                         + "removed_at = NULL WHERE storage_ref = ?")) {
                     ps.setString(1, newOwner.scope().name());
                     ps.setString(2, newOwner.ownerKey());
@@ -2560,7 +2564,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     ps.setString(5, meta.agentScope());
                     ps.setString(6, newOwner.ownerUserId());
                     ps.setObject(7, meta.retentionDays(), Types.INTEGER);
-                    ps.setString(8, storageRef);
+                    ps.setString(8, meta.approvedBy());
+                    ps.setString(9, meta.onBehalfOf());
+                    ps.setString(10, storageRef);
                     ps.executeUpdate();
                 }
                 rekeyLineage(conn, storageRef, newOwner);
@@ -2659,7 +2665,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 OwnerScope.fromStored(rs.getString("owner_scope")), rs.getString("owner_key"), rs.getString("agent_scope"),
                 rs.getString("contributed_by"), rs.getString("filename"), rs.getString("mime_type"), rs.getLong("size_bytes"),
                 (Integer) rs.getObject("page_count"), instant(rs, "saved_at"), instant(rs, "last_accessed_at"), instant(rs, "removed_at"),
-                (Integer) rs.getObject("retention_days"));
+                (Integer) rs.getObject("retention_days"), rs.getString("approved_by"), rs.getString("on_behalf_of"));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

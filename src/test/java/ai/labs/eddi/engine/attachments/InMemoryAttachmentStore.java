@@ -342,7 +342,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         Instant now = tick();
         LibraryEntry entry = new LibraryEntry(storageRef, meta.title(), slug, newOwner.scope(), newOwner.ownerKey(), meta.agentScope(),
                 newOwner.ownerUserId(), root.filename(), root.mimeType(), root.sizeBytes(), pageCounts.get(storageRef), now, now, null,
-                meta.retentionDays());
+                meta.retentionDays(), meta.approvedBy(), meta.onBehalfOf());
         library.put(storageRef, entry);
         grants.computeIfAbsent(storageRef, k -> new HashSet<>()).add(owningConversationId);
         return entry;
@@ -367,7 +367,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
                 candidate -> library.values().stream().anyMatch(x -> x.ownerKey().equals(newOwner.ownerKey()) && x.slug().equals(candidate)));
         LibraryEntry moved = new LibraryEntry(e.storageRef(), e.title(), slug, newOwner.scope(), newOwner.ownerKey(), e.agentScope(),
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), tick(), e.lastAccessedAt(), e.removedAt(),
-                e.retentionDays());
+                e.retentionDays(), e.approvedBy(), e.onBehalfOf());
         library.put(storageRef, moved);
         return moved;
     }
@@ -393,7 +393,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     public synchronized void touchAccess(String storageRef) {
         library.computeIfPresent(storageRef, (ref, e) -> new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(),
                 e.agentScope(), e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), tick(),
-                e.removedAt(), e.retentionDays()));
+                e.removedAt(), e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
     }
 
     @Override
@@ -404,7 +404,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         }
         library.put(storageRef, new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(), e.agentScope(),
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), e.lastAccessedAt(), when,
-                e.retentionDays()));
+                e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
         return true;
     }
 
@@ -416,7 +416,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         }
         library.put(storageRef, new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(), e.agentScope(),
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), e.lastAccessedAt(), null,
-                e.retentionDays()));
+                e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
         return true;
     }
 

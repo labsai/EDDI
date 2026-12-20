@@ -192,6 +192,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     static final String META_SAVED_AT = "savedAt";
     static final String META_REMOVED_AT = "removedAt";
     static final String META_RETENTION_DAYS = "retentionDays";
+    /** Who confirmed a team add that needed a mandatory approval. */
+    static final String META_APPROVED_BY = "approvedBy";
+    /** The user an administrator confirmed a team add for. */
+    static final String META_ON_BEHALF_OF = "onBehalfOf";
     /** The scopes of a library owner, as stored. */
     private static final List<String> LIBRARY_SCOPES = List.of(OwnerScope.USER.name(), OwnerScope.TEAM.name());
     /**
@@ -2665,6 +2669,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     Updates.set("metadata." + META_AGENT_SCOPE, meta.agentScope()),
                     Updates.set("metadata." + META_CONTRIBUTED_BY, newOwner.ownerUserId()),
                     Updates.set("metadata." + META_RETENTION_DAYS, meta.retentionDays()),
+                    Updates.set("metadata." + META_APPROVED_BY, meta.approvedBy()),
+                    Updates.set("metadata." + META_ON_BEHALF_OF, meta.onBehalfOf()),
                     Updates.set("metadata." + META_SAVED_AT, now),
                     Updates.set("metadata." + META_LAST_ACCESSED_AT, now),
                     Updates.unset("metadata." + META_REMOVED_AT),
@@ -2753,7 +2759,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 metadata.getString(META_CONTRIBUTED_BY), file.getFilename(),
                 metadata.getString(META_MIME_TYPE) != null ? metadata.getString(META_MIME_TYPE) : "application/octet-stream", sizeOf(file),
                 metadata.getInteger(META_PAGE_COUNT), instant(metadata, META_SAVED_AT), instant(metadata, META_LAST_ACCESSED_AT),
-                instant(metadata, META_REMOVED_AT), metadata.getInteger(META_RETENTION_DAYS));
+                instant(metadata, META_REMOVED_AT), metadata.getInteger(META_RETENTION_DAYS), metadata.getString(META_APPROVED_BY),
+                metadata.getString(META_ON_BEHALF_OF));
     }
 
     private static Instant instant(Document metadata, String field) {

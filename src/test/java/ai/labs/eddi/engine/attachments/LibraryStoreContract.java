@@ -230,8 +230,8 @@ public interface LibraryStoreContract {
         assertThrows(AttachmentStoreException.class, () -> store().promote(view, ORIGIN, LIB_MINE, meta("x")), "a view");
         assertThrows(AttachmentNotFoundException.class, () -> store().promote("6aba70011a25f8be7920eeee", ORIGIN, LIB_MINE, meta("x")));
         assertThrows(IllegalArgumentException.class,
-                () -> store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_KEY, LIB_USER), meta("x")),
-                "a file enters a team library only through the team add (WP-5b.2)");
+                () -> store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null), meta("x")),
+                "a file enters a team library only with the user who adds it (WP-5b.2)");
         assertThrows(IllegalArgumentException.class,
                 () -> store().promote(root, ORIGIN, new OwnerRef(OwnerScope.CONVERSATION, LIB_OTHER, LIB_USER), meta("x")));
         assertTrue(ownerChanges().isEmpty());
@@ -648,6 +648,40 @@ public interface LibraryStoreContract {
         assertEquals(LIB_USER, onward.contributedBy());
         assertTrue(store().getLibraryEntry(LIB_TEAM_KEY, root).isEmpty(), "gone from the first team");
         assertEquals(second, store().moveOwner(second, LIB_KEY, team).storageRef(), "the first team has room again");
+    }
+
+    @Test
+    default void aTeamAddPromotesIntoTheTeamWithItsContributorAndApproval() throws Exception {
+        String root = upload(ORIGIN, "for the team").storageRef();
+        String view = textView(root, "u1", "its view", ORIGIN).storageRef();
+        OwnerRef team = new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, LIB_USER);
+
+        LibraryEntry added = store().promote(root, ORIGIN, team, new LibraryMeta("Handbook", "handbook", null, null, "admin-1", LIB_USER));
+
+        assertEquals(OwnerScope.TEAM, added.scope());
+        assertEquals(LIB_TEAM_KEY, added.ownerKey());
+        assertEquals(LIB_USER, added.contributedBy());
+        assertEquals("admin-1", added.approvedBy(), "who confirmed the add is kept on the entry");
+        assertEquals(LIB_USER, added.onBehalfOf());
+        LibraryEntry read = store().getLibraryEntry(LIB_TEAM_KEY, root).orElseThrow();
+        assertEquals("admin-1", read.approvedBy(), "and read back");
+        assertEquals(LIB_USER, read.onBehalfOf());
+        assertEquals(List.of(root), refs(store().listByOwner(LIB_TEAM_KEY, null, false, 0, 10)));
+        assertEquals("admin-1", store().listByOwner(LIB_TEAM_KEY, null, false, 0, 10).get(0).approvedBy());
+        assertEquals(OwnerScope.TEAM, store().ownerOf(view, ORIGIN).scope(), "the lineage moved with it");
+        assertArrayEquals(text("for the team"), store().load(root, ORIGIN), "the adding conversation keeps a grant");
+        assertEquals(new AttachmentOwnerChanged(root, ORIGIN, LIB_TEAM_KEY, OwnerScope.TEAM), ownerChanges().get(ownerChanges().size() - 1));
+
+        // A personal save carries no attribution; the team's quota counts, not the
+        // user's.
+        String mine = upload(ORIGIN, "mine").storageRef();
+        assertNull(promote(mine, "mine").approvedBy());
+        setTeamLibraryLimits(1, 0);
+        String another = upload(ORIGIN, "another").storageRef();
+        var full = assertThrows(AttachmentQuotaExceededException.class,
+                () -> store().promote(another, ORIGIN, team, new LibraryMeta("Another", "another", null, null)));
+        assertEquals(AttachmentQuotaExceededException.SCOPE_LIBRARY, full.getScope());
+        assertEquals(OwnerScope.CONVERSATION, store().ownerOf(another, ORIGIN).scope(), "a refused add leaves it where it was");
     }
 
     @Test

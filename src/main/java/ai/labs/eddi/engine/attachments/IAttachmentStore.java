@@ -675,8 +675,8 @@ public interface IAttachmentStore {
      *             with scope {@code library} if the library is full; nothing is
      *             moved then
      * @throws IllegalArgumentException
-     *             for a conversation or team owner (a file enters a team library
-     *             only through the team add of WP-5b.2, which is not available yet)
+     *             for a conversation owner, or a team owner without the user who
+     *             adds (the team add of WP-5b.2 decides consent and admission)
      */
     LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta) throws AttachmentStoreException;
 
