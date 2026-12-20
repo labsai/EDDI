@@ -1,6 +1,6 @@
-## fix(ci): cap the unit-test forks' heap and sample the runner in Build & Test (2026-12-17)
+## fix(ci): cap the unit-test forks' heap and sample the runner in Build & Test (2026-12-20)
 
-**Repo:** EDDI (`fix/ci-build-test-runner-oom`)
+**Repo:** EDDI (`fix/ci-unit-test-heap-cap`)
 
 ### Evidence
 
@@ -19,6 +19,9 @@ since 2026-11-30) and no `-Xmx` is set anywhere, so each fork may grow to a quar
 on a runner that also hosts Maven, the Docker daemon and the Testcontainers databases the unit suite
 starts. The suite has grown by the document-ingestion tests of 2026-12-15/16 (PDF fixtures, heap probes),
 which is when the kills started.
+
+It has since become systematic: `main` at `aab618f8` and at `48d863ad` (#1698) lost `Build & Test` to the
+same shutdown signal on every attempt (three each, 2026-12-19/20), each time in the surefire phase.
 
 ### What changed
 
