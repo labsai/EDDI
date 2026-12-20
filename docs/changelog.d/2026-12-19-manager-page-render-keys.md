@@ -6,7 +6,7 @@
 
 - `ui/manager/src/lib/documents/live-keys.ts`: a WP-2b.4 block appends the three keys, so the section shows "Render pages as images", "Render resolution (DPI)" and "Tables as images". No control code changed: they were built and tested in WP-2b.5.
 - `live-keys.test.ts` asserts the three keys are available; the section test, which already counted these controls by whether their keys are live, now expects them; comments that said "hidden until WP-2b.4" are updated.
-- Platform Operator (`system-prompt.ts`): the line that said page rendering works "only when this version accepts" the keys now names `images.pageRender` and `tables.image`, and says when nothing is rendered: for a model without vision, and when the startup log warns that the font system cannot start. Kept to one short sentence because the prompt sits at its 125,000-character budget; the values, `renderDpi` and the render caps are in `document-handover.md`. Revision note `revisions/2026-12-19-manager-page-render-keys.txt`, prompt-lineage fragment of the same name.
+- Platform Operator (`system-prompt.ts`): the line that said page rendering works "only when this version accepts" the keys now names `images.pageRender` and `tables.image`, and says when nothing is rendered: for a model without vision, and for a server whose font system cannot start. The startup-log WARN that identifies the font failure is described in `document-handover.md` (Fonts), not in the prompt. Kept to one short sentence because the prompt sits at its 125,000-character budget; the values, `renderDpi` and the render caps are in `document-handover.md`. Revision note `revisions/2026-12-19-manager-page-render-keys.txt`, prompt-lineage fragment of the same name.
 
 ### Not in this change
 
