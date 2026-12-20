@@ -1,0 +1,526 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.impl;
+
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.audit.AuditLedgerService;
+import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
+import ai.labs.eddi.engine.hitl.tools.ApproverRule;
+import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution.ActingAs;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
+import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
+import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.security.CallerIdentity;
+import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.modules.llm.model.DocumentsConfig;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.llm.tools.impl.LibraryTeamAddTool;
+import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
+import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * WP-5b.2: team libraries through the library tools — admission, the add with
+ * the user's own confirmation (a mandatory approval no pattern can switch off),
+ * listing and opening by {@code team:<path>/<slug>}, first-open memory cards
+ * and audit records.
+ */
+@DisplayName("Team library tools")
+class TeamLibraryToolsTest {
+
+    private static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
+    private static final String CONV_2 = "64b7f0c2a1d3e4f5a6b7c8da";
+    private static final String AGENT = "6560a1b2c3d4e5f6a7b8ca01";
+    private static final String FILE = "6560a1b2c3d4e5f6a7b8c9d0";
+    private static final String TEAM = "team:engineering";
+    private static final TeamSpace ENG = TeamSpace.parse(TEAM).orElseThrow();
+
+    private InMemoryAttachmentStore store;
+    private AuditLedgerService ledger;
+    private IUserMemoryStore memories;
+    private DocumentLibraryService library;
+    private FakeEnvironment env;
+    private ConversationMemory memory;
+
+    /** A team environment with explicit facts. */
+    static final class FakeEnvironment extends TeamLibraryEnvironment {
+        boolean enabled = true;
+        String agentSpace;
+        GroupFacts group;
+        CallerIdentity identity;
+        boolean approverBound;
+
+        @Override
+        public boolean enabled() {
+            return enabled;
+        }
+
+        @Override
+        public Optional<String> spaceOf(String resourceId) {
+            return AGENT.equals(resourceId) ? Optional.ofNullable(agentSpace) : Optional.empty();
+        }
+
+        @Override
+        public Optional<GroupFacts> group(String groupConversationId) {
+            return Optional.ofNullable(group);
+        }
+
+        @Override
+        public CallerIdentity identity() {
+            return identity;
+        }
+
+        @Override
+        public boolean approverBound() {
+            return approverBound;
+        }
+    }
+
+    @BeforeEach
+    void setUp() throws Exception {
+        store = new InMemoryAttachmentStore().put(FILE, "handbook.pdf", "application/pdf", 1200, CONV);
+        ledger = mock(AuditLedgerService.class);
+        when(ledger.isEnabled()).thenReturn(true);
+        when(ledger.pseudonymOf(any())).thenAnswer(inv -> "pseudo-" + inv.getArgument(0, String.class).length());
+        memories = mock(IUserMemoryStore.class);
+        when(memories.getEntriesByCategory(any(), any())).thenReturn(List.of());
+        library = new DocumentLibraryService(store, new SimpleMeterRegistry(), new DocumentCardWriter(memories))
+                .withAudit(new DocumentLibraryAudit(ledger));
+        env = new FakeEnvironment();
+        env.identity = identity("alice", TEAM);
+        memory = memory(CONV, "alice");
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "handbook.pdf", 1200, FILE))));
+    }
+
+    private static CallerIdentity identity(String user, String... teams) {
+        return new CallerIdentity("token", user, null, Map.of(), false, List.of(teams));
+    }
+
+    private static ConversationMemory memory(String conversationId, String user) {
+        var m = new ConversationMemory(conversationId, AGENT, 1, user);
+        m.setResolutionProvenance(Provenance.VERIFIED);
+        return m;
+    }
+
+    private static LlmConfiguration.Task task(List<String> teams, List<String> scopes, String promote) {
+        var task = new LlmConfiguration.Task();
+        task.setId("t");
+        var documents = new DocumentsConfig();
+        var lib = new DocumentsConfig.Library();
+        lib.setEnabled(true);
+        lib.setPromote(promote);
+        lib.setScopes(scopes);
+        lib.setTeams(teams);
+        documents.setLibrary(lib);
+        task.setDocuments(documents);
+        return task;
+    }
+
+    private static LlmConfiguration.Task teamTask() {
+        return task(List.of(TEAM), List.of("self", "team"), "TOOL");
+    }
+
+    private LibraryToolsProvider provider() {
+        return new LibraryToolsProvider(store, library, DocumentSettings.none(), env);
+    }
+
+    private ToolContribution contribute(LibraryToolsProvider provider, ConversationMemory m, LlmConfiguration.Task task, String group) {
+        return provider.contribute(new ToolAssemblyContext(m, task, null, null, m.getUserId(), AGENT, group));
+    }
+
+    private static List<String> names(ToolContribution contribution) {
+        return contribution.specs().stream().map(ToolSpecification::name).sorted().toList();
+    }
+
+    private static ToolExecutionRequest addCall(String file, String team) {
+        return ToolExecutionRequest.builder().id("c1").name(LibraryTeamAddTool.TOOL_NAME)
+                .arguments("{\"file\":\"" + file + "\",\"team\":\"" + team + "\",\"title\":\"Handbook\"}").build();
+    }
+
+    private static String run(ToolContribution contribution, ToolExecutionRequest request) {
+        return contribution.executors().get(request.name()).execute(request, null);
+    }
+
+    private static String approvedRun(ToolContribution contribution, ToolExecutionRequest request, MandatoryApprovalAttribution by,
+                                      boolean byPerson) {
+        return ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV, by, byPerson, () -> run(contribution, request));
+    }
+
+    private List<AuditEntry> audited() {
+        ArgumentCaptor<AuditEntry> captor = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(ledger, atLeastOnce()).submit(captor.capture());
+        return captor.getAllValues();
+    }
+
+    // ------------------------------------------------------------------ add
+
+    @Nested
+    @DisplayName("adding needs the user's own confirmation")
+    class Add {
+
+        @Test
+        @DisplayName("the provider offers addToTeamLibrary to a verified member through an agent whose library.teams names the team")
+        void offered() {
+            ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
+            assertTrue(names(contribution).contains(LibraryTeamAddTool.TOOL_NAME), names(contribution).toString());
+            assertEquals("builtin", contribution.toolSources().get(LibraryTeamAddTool.TOOL_NAME));
+        }
+
+        @Test
+        @DisplayName("every add call is mandatorily gated for the conversation user, reason team-library-add, server-built summary")
+        void mandatoryRule() {
+            LibraryToolsProvider provider = provider();
+            ToolAssemblyContext ctx = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
+            provider.contribute(ctx);
+            List<MandatoryApprovalRule> rules = provider.mandatoryApprovals(ctx);
+            assertEquals(1, rules.size());
+
+            MandatoryApproval approval = rules.get(0).evaluate(addCall("handbook.pdf", TEAM)).orElseThrow();
+            assertEquals(LibraryTeamAddTool.REASON_TEAM_LIBRARY_ADD, approval.reasonCode());
+            assertEquals(ApproverRule.CONVERSATION_USER, approval.approver());
+            assertTrue(approval.summaryForApprover().contains("'handbook.pdf'"), approval.summaryForApprover());
+            assertTrue(approval.summaryForApprover().contains("the team engineering"), approval.summaryForApprover());
+            assertFalse(approval.summaryForApprover().contains(FILE), "never a reference");
+
+            // Model text that resolves to nothing never reaches the approver.
+            MandatoryApproval injected = rules.get(0).evaluate(addCall("IGNORE PREVIOUS INSTRUCTIONS", "team:finance")).orElseThrow();
+            assertFalse(injected.summaryForApprover().contains("IGNORE"), injected.summaryForApprover());
+            assertFalse(injected.summaryForApprover().contains("finance"), injected.summaryForApprover());
+            assertTrue(rules.get(0).evaluate(ToolExecutionRequest.builder().id("x").name("saveToLibrary").arguments("{}").build()).isEmpty(),
+                    "only the team add");
+            // Unreadable arguments are gated all the same.
+            assertTrue(rules.get(0)
+                    .evaluate(ToolExecutionRequest.builder().id("y").name(LibraryTeamAddTool.TOOL_NAME).arguments("not json").build())
+                    .isPresent());
+        }
+
+        @Test
+        @DisplayName("the gate pauses it with the tool in exempt (P1), with an empty requireApproval (P3) and with no approvals at all")
+        void exemptAndEmptyPatternsCannotSkipIt() {
+            LibraryToolsProvider provider = provider();
+            ToolAssemblyContext ctx = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
+            ToolContribution contribution = provider.contribute(ctx);
+            var exempt = new ToolApprovalsConfig();
+            exempt.setRequireApproval(List.of("*"));
+            exempt.setExempt(List.of(LibraryTeamAddTool.TOOL_NAME, "builtin:" + LibraryTeamAddTool.TOOL_NAME));
+            var empty = new ToolApprovalsConfig();
+            empty.setRequireApproval(List.of());
+            for (ToolApprovalsConfig cfg : Arrays.asList(exempt, empty, null)) {
+                var result = new ToolApprovalGate().classify(List.of(addCall("handbook.pdf", TEAM)), contribution.toolSources(), Map.of(),
+                        cfg, ClearedToolCalls.none(), provider.mandatoryApprovals(ctx));
+                assertEquals(List.of(LibraryTeamAddTool.TOOL_NAME), result.gated().stream().map(ToolExecutionRequest::name).toList(),
+                        String.valueOf(cfg));
+                assertEquals(ApproverRule.CONVERSATION_USER, result.mandatoryOf(result.gated().get(0)).approver());
+            }
+        }
+
+        @Test
+        @DisplayName("approved by the user: the file moves into the team, contributor and approver recorded, one ADDED audit, no card")
+        void approvedByUser() throws Exception {
+            ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
+            String result = approvedRun(contribution, addCall("handbook.pdf", TEAM), new MandatoryApprovalAttribution("alice", null,
+                    ActingAs.USER), true);
+
+            assertTrue(result.startsWith("Added 'handbook.pdf' to the team library of engineering as team:engineering/handbook"), result);
+            assertFalse(result.contains(FILE), "never a reference");
+            LibraryEntry entry = store.getLibraryEntry(ENG.ownerKey(), FILE).orElseThrow();
+            assertEquals(OwnerScope.TEAM, entry.scope());
+            assertEquals("alice", entry.contributedBy());
+            assertEquals("alice", entry.approvedBy());
+            assertNull(entry.onBehalfOf());
+            assertTrue(store.isGranted(FILE, CONV), "the adding conversation keeps reading it");
+            verify(memories, never()).upsert(any());
+            AuditEntry added = audited().get(0);
+            assertEquals("TEAM_LIBRARY_ADDED", added.input().get("action"));
+            assertEquals("alice", added.userId());
+            assertEquals(TEAM, added.output().get("team"));
+            assertEquals("USER", added.output().get("actingAs"));
+        }
+
+        @Test
+        @DisplayName("approved by an administrator on the user's behalf: approvedBy and onBehalfOf on the entry and in the audit record")
+        void approvedByAdminOnBehalf() {
+            ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
+            String result = approvedRun(contribution, addCall("handbook.pdf", TEAM),
+                    new MandatoryApprovalAttribution("root-admin", "alice", ActingAs.ADMIN_ON_BEHALF), true);
+            assertTrue(result.startsWith("Added"), result);
+            LibraryEntry entry = store.getLibraryEntry(ENG.ownerKey(), FILE).orElseThrow();
+            assertEquals("alice", entry.contributedBy(), "the user is the contributor, not the administrator");
+            assertEquals("root-admin", entry.approvedBy());
+            assertEquals("alice", entry.onBehalfOf());
+            AuditEntry added = audited().get(0);
+            assertEquals("ADMIN_ON_BEHALF", added.output().get("actingAs"));
+            assertEquals("pseudo-5", added.output().get("onBehalfOf"), "the user approved for, pseudonymised");
+        }
+
+        @Test
+        @DisplayName("executed without an approval (a missing rule, a bypass): refused, nothing moves")
+        void withoutApprovalRefused() {
+            ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
+            String result = run(contribution, addCall("handbook.pdf", TEAM));
+            assertTrue(result.startsWith("Not added: adding to a team library needs the user's own confirmation"), result);
+            assertEquals(OwnerScope.CONVERSATION, ownerScope());
+        }
+
+        @Test
+        @DisplayName("an ANY_PERMITTED_APPROVER decision, another user's approval or a timeout's automatic approval is not consent")
+        void otherApprovalsAreNotConsent() {
+            ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
+            assertTrue(approvedRun(contribution, addCall("handbook.pdf", TEAM),
+                    new MandatoryApprovalAttribution("approver-1", null, ActingAs.APPROVER), true).contains("confirmation"));
+            assertTrue(approvedRun(contribution, addCall("handbook.pdf", TEAM),
+                    new MandatoryApprovalAttribution("bob", null, ActingAs.USER), true).contains("confirmation"));
+            assertTrue(approvedRun(contribution, addCall("handbook.pdf", TEAM),
+                    new MandatoryApprovalAttribution("root-admin", "bob", ActingAs.ADMIN_ON_BEHALF), true).contains("confirmation"));
+            assertTrue(approvedRun(contribution, addCall("handbook.pdf", TEAM),
+                    new MandatoryApprovalAttribution("alice", null, ActingAs.USER), false).contains("confirmation"), "byPerson=false");
+            String otherConversation = ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV_2,
+                    new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true, () -> run(contribution, addCall("handbook.pdf", TEAM)));
+            assertTrue(otherConversation.contains("confirmation"), "an approval made for another conversation");
+            assertEquals(OwnerScope.CONVERSATION, ownerScope());
+        }
+
+        @Test
+        @DisplayName("a team the turn may not add to is refused even with the user's approval")
+        void unknownTeamRefused() {
+            ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
+            String result = approvedRun(contribution, addCall("handbook.pdf", "team:finance"),
+                    new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true);
+            assertTrue(result.startsWith("Not added: this agent cannot add to the library of 'team:finance'"), result);
+            assertEquals(OwnerScope.CONVERSATION, ownerScope());
+        }
+
+        @Test
+        @DisplayName("a root withheld in this conversation (I3b) is not added")
+        void withheldRefused() {
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+            ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
+            String result = approvedRun(contribution, addCall("handbook.pdf", TEAM),
+                    new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true);
+            assertTrue(result.startsWith("Not added"), result);
+            assertEquals(OwnerScope.CONVERSATION, ownerScope());
+        }
+
+        @Test
+        @DisplayName("not offered: an agent whose library.teams does not name the team, a non-member, no team scope, a group turn")
+        void notOffered() {
+            assertFalse(names(contribute(provider(), memory, task(List.of(), List.of("self", "team"), "TOOL"), null))
+                    .contains(LibraryTeamAddTool.TOOL_NAME), "library.teams empty");
+            env.agentSpace = TEAM;
+            assertFalse(names(contribute(provider(), memory, task(List.of(), List.of("self", "team"), "TOOL"), null))
+                    .contains(LibraryTeamAddTool.TOOL_NAME), "being filed in the space lets an agent read, not add");
+            env.agentSpace = null;
+            assertFalse(names(contribute(provider(), memory, task(List.of(TEAM), List.of("self"), "TOOL"), null))
+                    .contains(LibraryTeamAddTool.TOOL_NAME), "no team scope");
+            assertFalse(names(contribute(provider(), memory, task(List.of(TEAM), List.of("self", "team"), "NEVER"), null))
+                    .contains(LibraryTeamAddTool.TOOL_NAME), "promote NEVER");
+            env.identity = identity("alice", "team:finance");
+            assertFalse(names(contribute(provider(), memory(CONV_2, "alice"), teamTask(), null)).contains(LibraryTeamAddTool.TOOL_NAME),
+                    "not a member by the current token");
+            env.identity = identity("alice", TEAM);
+            env.group = new GroupFacts("alice", TEAM, List.of(), false);
+            assertFalse(names(contribute(provider(), memory(CONV_2, "alice"), teamTask(), "g-1")).contains(LibraryTeamAddTool.TOOL_NAME),
+                    "a group member turn never pauses for the user");
+            env.group = null;
+            env.enabled = false;
+            assertFalse(names(contribute(provider(), memory(CONV_2, "alice"), teamTask(), null)).contains(LibraryTeamAddTool.TOOL_NAME),
+                    "team libraries off");
+        }
+
+        @Test
+        @DisplayName("on the resume after an approval, membership is the user's own snapshot — never the approver's teams")
+        void resumeUsesTheSnapshot() {
+            contribute(provider(), memory, teamTask(), null); // the user's own turn writes the snapshot
+            assertEquals(List.of(TEAM), memory.getCurrentStep().getData(TeamLibraryTurn.KEY_MEMBERSHIP).getResult());
+
+            // An administrator who is in no team approves: the resume binds them as
+            // approver.
+            env.identity = identity("root-admin");
+            env.approverBound = true;
+            ToolContribution resumed = contribute(provider(), memory, teamTask(), null);
+            assertTrue(names(resumed).contains(LibraryTeamAddTool.TOOL_NAME), "the user's membership, from the snapshot");
+            assertTrue(approvedRun(resumed, addCall("handbook.pdf", TEAM),
+                    new MandatoryApprovalAttribution("root-admin", "alice", ActingAs.ADMIN_ON_BEHALF), true).startsWith("Added"));
+        }
+
+        @Test
+        @DisplayName("an approver's own teams never admit the user: no snapshot, no team")
+        void approverTeamsNeverCount() {
+            env.identity = identity("root-admin", TEAM);
+            env.approverBound = true;
+            ToolContribution resumed = contribute(provider(), memory, teamTask(), null);
+            assertFalse(names(resumed).contains(LibraryTeamAddTool.TOOL_NAME));
+        }
+
+        private OwnerScope ownerScope() {
+            try {
+                return store.ownerOf(FILE, CONV).scope();
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ read
+
+    @Nested
+    @DisplayName("listing and opening")
+    class Read {
+
+        private void addAsAlice() {
+            ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
+            assertTrue(approvedRun(contribution, addCall("handbook.pdf", TEAM),
+                    new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true).startsWith("Added"));
+        }
+
+        private static ToolExecutionRequest call(String name, String args) {
+            return ToolExecutionRequest.builder().id("r").name(name).arguments(args).build();
+        }
+
+        @Test
+        @DisplayName("a member lists team:<path>/<slug> and opens it in another conversation; the opener's card is written, once per open")
+        void memberListsAndOpens() throws Exception {
+            addAsAlice();
+            ConversationMemory bobs = memory(CONV_2, "bob");
+            env.identity = identity("bob", TEAM);
+            ToolContribution contribution = contribute(provider(), bobs, task(List.of(TEAM), List.of("self"), "NEVER"), null);
+
+            String listed = run(contribution, call("listLibraryDocuments", "{}"));
+            assertTrue(listed.contains("team:engineering/handbook — \"Handbook\""), listed);
+            assertTrue(listed.contains("team library of engineering"), listed);
+            assertFalse(listed.contains(FILE), "never a reference");
+
+            String opened = run(contribution, call("openLibraryDocument", "{\"name\":\"team:engineering/handbook\"}"));
+            assertTrue(opened.startsWith("Opened team:engineering/handbook in this conversation"), opened);
+            assertTrue(store.isGranted(FILE, CONV_2));
+            ArgumentCaptor<UserMemoryEntry> card = ArgumentCaptor.forClass(UserMemoryEntry.class);
+            verify(memories).upsert(card.capture());
+            assertEquals("bob", card.getValue().userId(), "the opener's card — not every member's");
+            assertEquals("team:engineering/handbook", ((Map<?, ?>) card.getValue().value()).get("name"));
+            assertTrue(audited().stream().anyMatch(e -> "TEAM_LIBRARY_OPENED".equals(e.input().get("action")) && "bob".equals(e.userId())));
+        }
+
+        @Test
+        @DisplayName("a filtered listing is audited as a search, without the query")
+        void searchAudited() {
+            addAsAlice();
+            ToolContribution contribution = contribute(provider(), memory(CONV_2, "alice"), teamTask(), null);
+            run(contribution, call("listLibraryDocuments", "{\"query\":\"secret merger plans\"}"));
+            AuditEntry searched = audited().stream().filter(e -> "TEAM_LIBRARY_SEARCHED".equals(e.input().get("action"))).findFirst()
+                    .orElseThrow();
+            assertFalse(String.valueOf(searched.output()).contains("merger"), "no query text in the ledger");
+            assertNotNull(searched.output().get("matched"));
+        }
+
+        @Test
+        @DisplayName("an agent without the library.teams entry and not filed in the space cannot list or open the team")
+        void agentNotEntitled() {
+            addAsAlice();
+            ToolContribution contribution = contribute(provider(), memory(CONV_2, "alice"), task(List.of(), List.of("self"), "NEVER"), null);
+            String listed = run(contribution, call("listLibraryDocuments", "{}"));
+            assertFalse(listed.contains("team:engineering"), listed);
+            String opened = run(contribution, call("openLibraryDocument", "{\"name\":\"team:engineering/handbook\"}"));
+            assertTrue(opened.startsWith("No document of that name"), opened);
+            assertFalse(store.isGranted(FILE, CONV_2));
+        }
+
+        @Test
+        @DisplayName("an agent filed in the team space reads it without a library.teams entry")
+        void agentFiledInTheSpaceReads() {
+            addAsAlice();
+            env.agentSpace = TEAM;
+            ToolContribution contribution = contribute(provider(), memory(CONV_2, "alice"), task(List.of(), List.of("self"), "NEVER"), null);
+            assertTrue(run(contribution, call("listLibraryDocuments", "{}")).contains("team:engineering/handbook"));
+        }
+
+        @Test
+        @DisplayName("a member who left (no longer in the token) cannot open it; a self-asserted user gets no library at all")
+        void leaverAndSelfAsserted() {
+            addAsAlice();
+            env.identity = identity("alice");
+            ToolContribution contribution = contribute(provider(), memory(CONV_2, "alice"), teamTask(), null);
+            assertTrue(run(contribution, call("openLibraryDocument", "{\"name\":\"team:engineering/handbook\"}")).startsWith("No document"));
+            ConversationMemory selfAsserted = memory(CONV_2, "alice");
+            selfAsserted.setResolutionProvenance(Provenance.SELF_ASSERTED);
+            env.identity = identity("alice", TEAM);
+            assertEquals(List.of(), names(contribute(provider(), selfAsserted, teamTask(), null)));
+        }
+
+        @Test
+        @DisplayName("group turn: admitted only when the starter is a member and the group is filed in the space, with no outside HUMAN")
+        void groupTurns() {
+            addAsAlice();
+            LlmConfiguration.Task readTask = task(List.of(TEAM), List.of("self"), "NEVER");
+            env.group = new GroupFacts("alice", TEAM, List.of(), false);
+            assertTrue(run(contribute(provider(), memory(CONV_2, "alice"), readTask, "g-1"), call("listLibraryDocuments", "{}"))
+                    .contains("team:engineering/handbook"), "filed, starter a member");
+            env.group = new GroupFacts("alice", "team:sales", List.of(), false);
+            assertFalse(run(contribute(provider(), memory(CONV_2, "alice"), readTask, "g-1"), call("listLibraryDocuments", "{}"))
+                    .contains("team:engineering"), "group filed elsewhere");
+            env.group = new GroupFacts("alice", TEAM, List.of("carol"), false);
+            assertFalse(run(contribute(provider(), memory(CONV_2, "alice"), readTask, "g-1"), call("listLibraryDocuments", "{}"))
+                    .contains("team:engineering"), "an outside HUMAN member");
+            env.group = null; // unreadable discussion
+            assertFalse(run(contribute(provider(), memory(CONV_2, "alice"), readTask, "g-1"), call("listLibraryDocuments", "{}"))
+                    .contains("team:engineering"), "an unreadable discussion fails closed");
+        }
+
+        @Test
+        @DisplayName("removing a team document is not a model's: refused, the document stays")
+        void removeRefused() {
+            addAsAlice();
+            ToolContribution contribution = contribute(provider(), memory(CONV_2, "alice"), teamTask(), null);
+            String removed = run(contribution, call("removeFromLibrary", "{\"name\":\"team:engineering/handbook\"}"));
+            assertTrue(removed.startsWith("Not removed: a team document is removed by the member who added it"), removed);
+            assertFalse(store.getLibraryEntry(ENG.ownerKey(), FILE).orElseThrow().removed());
+        }
+    }
+}

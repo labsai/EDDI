@@ -26,7 +26,10 @@ package ai.labs.eddi.engine.documents.library.rest;
  *            the title to save it under; blank for the file name. At most 200
  *            characters are kept; control characters are dropped
  * @param team
- *            reserved for the team library; must be empty in this version
+ *            a team space ({@code team:<path>}) to add the file to that team's
+ *            library instead of the personal one: the caller must be a verified
+ *            member, and this request is their own confirmation; {@code scope}
+ *            is then ignored
  * @since 6.8.0
  */
 public record AddLibraryDocumentRequest(String conversationId, String storageRef, String scope, String title, String team) {

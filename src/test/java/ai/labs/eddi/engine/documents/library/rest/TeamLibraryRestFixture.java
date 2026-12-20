@@ -9,7 +9,14 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
@@ -59,6 +66,9 @@ public final class TeamLibraryRestFixture {
     public static final String SALES_DOC = "6560a1b2c3d4e5f6a7b8c9e2";
     public static final String ALICES_DOC = "6560a1b2c3d4e5f6a7b8c9e3";
     public static final String CONV = "64b7f0c2a1d3e4f5a6b7c8e0";
+    /** Carol's own conversation, with one uploaded file not yet in any library. */
+    public static final String CAROL_CONV = "64b7f0c2a1d3e4f5a6b7c8e1";
+    public static final String CAROL_FILE = "6560a1b2c3d4e5f6a7b8c9e4";
     public static final TeamSpace ENG = TeamSpace.parse("engineering").orElseThrow();
     public static final TeamSpace SALES = TeamSpace.parse("sales").orElseThrow();
     public static final byte[] BYTES = "%PDF-1.7 the team handbook".getBytes(StandardCharsets.US_ASCII);
@@ -67,6 +77,8 @@ public final class TeamLibraryRestFixture {
     public final Map<String, TeamLibrarySettings> settingsRows = new HashMap<>();
     public final RestDocumentLibrary rest;
     public final TeamLibrarySettingsService settings;
+    /** The team library's audit ledger, a mock. */
+    public final AuditLedgerService ledger = mock(AuditLedgerService.class);
 
     public String principal = "carol";
     public Set<String> groups = new LinkedHashSet<>(List.of("engineering"));
@@ -94,6 +106,8 @@ public final class TeamLibraryRestFixture {
         ConversationAccessGuard guard = mock(ConversationAccessGuard.class);
         when(guard.authorizationEnabled()).thenAnswer(i -> authorization);
         when(guard.callerActor(any())).thenAnswer(i -> principal);
+        when(guard.requireExistingConversationOwner(CAROL_CONV)).thenReturn("carol");
+        when(ledger.isEnabled()).thenReturn(true);
         ResourceAccessGuard access = mock(ResourceAccessGuard.class);
         when(access.callerSpaces()).thenAnswer(i -> CallerSpaces.of(principal, groups));
         // With authorization off, OwnershipValidator calls everyone an administrator.
@@ -124,8 +138,15 @@ public final class TeamLibraryRestFixture {
         @SuppressWarnings("unchecked")
         Instance<DocumentJobService> jobs = mock(Instance.class);
         when(jobs.isResolvable()).thenReturn(false);
-        rest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, mock(IConversationMemoryStore.class),
-                DocumentSettings.of(Map.of(), null), jobs, teams);
+        IConversationMemoryStore memoryStore = mock(IConversationMemoryStore.class);
+        ConversationMemory carols = new ConversationMemory(CAROL_CONV, "6560a1b2c3d4e5f6a7b8ca01", 1, "carol");
+        carols.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "guide.pdf", BYTES.length, CAROL_FILE))));
+        when(memoryStore.loadConversationMemorySnapshot(CAROL_CONV))
+                .thenAnswer(i -> ConversationMemoryUtilities.convertConversationMemory(carols));
+        store.put(CAROL_FILE, "guide.pdf", "application/pdf", BYTES, CAROL_CONV);
+        rest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null).withAudit(new DocumentLibraryAudit(ledger)), guard,
+                memoryStore, DocumentSettings.of(Map.of(), null), jobs, teams);
 
         seedTeam(ENG_DOC, "handbook.pdf", "carol", ENG);
         seedTeam(ENG_DOC_DAVE, "roadmap.pdf", "dave", ENG);

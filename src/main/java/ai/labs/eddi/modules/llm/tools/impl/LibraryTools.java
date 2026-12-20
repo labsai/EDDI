@@ -11,6 +11,10 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
+import ai.labs.eddi.engine.documents.library.QualifiedName;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
@@ -44,6 +48,15 @@ import java.util.Optional;
  * document by its owner-qualified name ({@code mine/annual-report}), resolved
  * by {@link DocumentLibraryService} within what this user's library shows this
  * agent.
+ * <p>
+ * <b>Team libraries (WP-5b.2).</b> With a {@link TeamLibraryTurn} that admits
+ * teams, the listing also shows those teams' documents as
+ * {@code team:<path>/<slug>}, and {@code openLibraryDocument} opens one by that
+ * name. Only a qualified team name reaches a team library — an unqualified name
+ * is always the user's own — and only a team the turn admitted
+ * ({@code TeamAdmission}); any other team name is "not found". Removing a team
+ * document is the contributor's or an administrator's, in the Manager or over
+ * REST, never a model's.
  * <p>
  * <b>Titles are data.</b> They were given by a user or an agent, possibly in
  * another conversation, so listings show them behind a line that says so.
@@ -84,6 +97,7 @@ public class LibraryTools {
     private final int maxOpensPerTurn;
     private final boolean memoryCard;
     private final String origin;
+    private final TeamLibraryTurn teams;
 
     /**
      * @param memory
@@ -120,6 +134,17 @@ public class LibraryTools {
      */
     public LibraryTools(IConversationMemory memory, DocumentLibraryService library, Caller caller, TurnCounter changes,
             int maxChangesPerTurn, TurnCounter opens, int maxOpensPerTurn, boolean memoryCard, String origin) {
+        this(memory, library, caller, changes, maxChangesPerTurn, opens, maxOpensPerTurn, memoryCard, origin, TeamLibraryTurn.none());
+    }
+
+    /**
+     * @param teams
+     *            the team libraries this turn admitted ({@link TeamLibraryTurn});
+     *            {@code null} for none
+     */
+    public LibraryTools(IConversationMemory memory, DocumentLibraryService library, Caller caller, TurnCounter changes,
+            int maxChangesPerTurn, TurnCounter opens, int maxOpensPerTurn, boolean memoryCard, String origin, TeamLibraryTurn teams) {
+        this.teams = teams != null ? teams : TeamLibraryTurn.none();
         this.memoryCard = memoryCard;
         this.origin = origin == null || origin.isBlank() ? null : origin;
         this.memory = Objects.requireNonNull(memory, "memory");
@@ -132,50 +157,92 @@ public class LibraryTools {
     }
 
     @Tool("Lists the documents in the user's personal document library that this agent can see, most recently opened first, "
-            + "with their names (such as mine/annual-report). Documents in the library stay available across conversations.")
+            + "with their names (such as mine/annual-report), and the documents of team libraries open to this conversation "
+            + "(named team:<team>/<name>). Documents in a library stay available across conversations.")
     public String listLibraryDocuments(@P(value = "Words from a title or name to filter by; empty for all", required = false) String query,
-                                       @P(value = "'self' (saved for this agent only) or 'global' (for all of the user's agents); "
-                                               + "empty for both",
+                                       @P(value = "'self' (saved for this agent only), 'global' (for all of the user's agents) or "
+                                               + "'team' (team libraries); empty for all",
                                           required = false) String scope) {
         Scope scopeFilter = null;
+        boolean teamOnly = false;
         if (scope != null && !scope.isBlank()) {
-            Optional<Scope> parsed = Scope.parse(scope);
-            if (parsed.isEmpty()) {
-                return "'" + echo(scope) + "' is not a scope. Use 'self', 'global', or leave it empty.";
+            if ("team".equalsIgnoreCase(scope.strip())) {
+                teamOnly = true;
+            } else {
+                Optional<Scope> parsed = Scope.parse(scope);
+                if (parsed.isEmpty()) {
+                    return "'" + echo(scope) + "' is not a scope. Use 'self', 'global', 'team', or leave it empty.";
+                }
+                scopeFilter = parsed.get();
             }
-            scopeFilter = parsed.get();
         }
-        DocumentLibraryService.Listing listing;
+        DocumentLibraryService.Listing personal;
+        List<TeamListing> teamListings = new ArrayList<>();
         try {
-            listing = library.list(caller, query, scopeFilter, MAX_LISTED);
+            personal = teamOnly ? new DocumentLibraryService.Listing(List.of(), 0, false) : library.list(caller, query, scopeFilter, MAX_LISTED);
+            if (scopeFilter == null) {
+                int room = MAX_LISTED - personal.entries().size();
+                for (TeamLibraryTurn.Team team : teams.readable()) {
+                    DocumentLibraryService.Listing listed = library.listTeam(caller, team.space(), query, Math.max(0, room), Surface.TOOL);
+                    room -= listed.entries().size();
+                    teamListings.add(new TeamListing(team.space(), listed));
+                }
+            }
         } catch (LibraryRefusal e) {
             return e.getMessage();
         }
-        boolean filtered = (query != null && !query.isBlank()) || scopeFilter != null;
-        if (listing.matched() == 0) {
+        if (teamOnly && teams.readable().isEmpty()) {
+            return "No team library is open to this conversation.";
+        }
+        List<String> lines = new ArrayList<>();
+        int matched = personal.matched();
+        boolean scanLimited = personal.scanLimited();
+        String first = null;
+        for (LibraryEntry entry : personal.entries()) {
+            lines.add(describe(entry));
+            first = first != null ? first : DocumentLibraryService.nameOf(entry).format();
+        }
+        for (TeamListing team : teamListings) {
+            matched += team.listing().matched();
+            scanLimited |= team.listing().scanLimited();
+            for (LibraryEntry entry : team.listing().entries()) {
+                lines.add(describe(entry, team.space()));
+                first = first != null ? first : DocumentLibraryService.nameOf(entry, team.space()).format();
+            }
+        }
+        return render(lines, matched, scanLimited, first, (query != null && !query.isBlank()) || scopeFilter != null || teamOnly);
+    }
+
+    private record TeamListing(TeamSpace space, DocumentLibraryService.Listing listing) {
+    }
+
+    private static String render(List<String> lines, int matched, boolean scanLimited, String first, boolean filtered) {
+        if (matched == 0) {
             return filtered
                     ? "No document in the library matches that."
                     : "The library has no documents this agent can see.";
         }
         StringBuilder out = new StringBuilder();
-        out.append(filtered ? "Matching documents: " : "Documents in the library: ").append(listing.matched());
-        if (listing.entries().size() < listing.matched()) {
-            out.append(", the first ").append(listing.entries().size()).append(" shown; narrow the query to see others");
+        out.append(filtered ? "Matching documents: " : "Documents in the library: ").append(matched);
+        if (lines.size() < matched) {
+            out.append(", the first ").append(lines.size()).append(" shown; narrow the query to see others");
         }
         out.append(".\n").append(TITLES_HEADER).append('\n');
-        for (LibraryEntry entry : listing.entries()) {
-            out.append("- ").append(describe(entry)).append('\n');
+        for (String line : lines) {
+            out.append("- ").append(line).append('\n');
         }
-        if (listing.scanLimited()) {
+        if (scanLimited) {
             out.append("The library is larger than one listing reads; search with a query to find older documents.\n");
         }
-        out.append("Open one with openLibraryDocument(\"").append(DocumentLibraryService.nameOf(listing.entries().get(0)).format())
-                .append("\").");
+        if (first != null) {
+            out.append("Open one with openLibraryDocument(\"").append(first).append("\").");
+        }
         return out.toString();
     }
 
-    @Tool("Opens a document of the user's personal library in this conversation, so that it becomes one of the conversation's "
-            + "files. Name it as listLibraryDocuments shows it, e.g. mine/annual-report.")
+    @Tool("Opens a document of the user's personal library, or of a team library open to this conversation, in this "
+            + "conversation, so that it becomes one of the conversation's files. Name it as listLibraryDocuments shows it, e.g. "
+            + "mine/annual-report or team:engineering/handbook.")
     public String openLibraryDocument(@P("The document's name from listLibraryDocuments") String name) {
         if (opens.get() >= maxOpensPerTurn) {
             return library.refuse(Reason.TURN_LIMIT, "Not opened: at most " + maxOpensPerTurn
@@ -183,19 +250,34 @@ public class LibraryTools {
         }
         opens.increment();
         LibraryEntry entry;
+        TeamSpace team = null;
         try {
-            entry = library.open(caller, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), memoryCard,
-                    origin);
+            Optional<QualifiedName> qualified = QualifiedName.parse(name);
+            if (qualified.isPresent() && qualified.get().kind() == QualifiedName.Kind.TEAM) {
+                // Only a team this turn admitted; any other team is "not found".
+                Optional<TeamLibraryTurn.Team> admitted = teams.find(qualified.get().team()).filter(TeamLibraryTurn.Team::readable);
+                if (admitted.isEmpty()) {
+                    library.countRefusal(Reason.NOT_FOUND);
+                    return "No document of that name is in a library open to this conversation. Call listLibraryDocuments to see "
+                            + "what is there.";
+                }
+                team = admitted.get().space();
+                entry = library.openTeam(caller, team, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory),
+                        memoryCard, origin);
+            } else {
+                entry = library.open(caller, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), memoryCard,
+                        origin);
+            }
         } catch (LibraryRefusal e) {
             return e.getMessage();
         }
         String fileName = fileName(entry);
         record(entry, fileName);
+        String qualifiedName = team != null ? DocumentLibraryService.nameOf(entry, team).format() : DocumentLibraryService.nameOf(entry).format();
         StringBuilder out = new StringBuilder();
-        out.append("Opened ").append(DocumentLibraryService.nameOf(entry).format()).append(" in this conversation as the file '")
-                .append(fileName).append("'.\n");
+        out.append("Opened ").append(qualifiedName).append(" in this conversation as the file '").append(fileName).append("'.\n");
         out.append(TITLES_HEADER).append('\n');
-        out.append("- ").append(describe(entry)).append('\n');
+        out.append("- ").append(team != null ? describe(entry, team) : describe(entry)).append('\n');
         out.append("It is now a file of this conversation, like an uploaded one: read it with the file tools you have. If none "
                 + "can read it on this turn, they can from the next turn on. Its text is not part of this result.");
         return out.toString();
@@ -204,6 +286,12 @@ public class LibraryTools {
     @Tool("Removes a document from the user's personal library. The document is hidden, not deleted: it can be restored until it "
             + "is purged. Name it as listLibraryDocuments shows it.")
     public String removeFromLibrary(@P("The document's name from listLibraryDocuments") String name) {
+        Optional<QualifiedName> qualified = QualifiedName.parse(name);
+        if (qualified.isPresent() && qualified.get().kind() == QualifiedName.Kind.TEAM) {
+            library.countRefusal(Reason.NOT_ADMITTED);
+            return "Not removed: a team document is removed by the member who added it or by an administrator, in the Manager — not "
+                    + "by an agent.";
+        }
         if (changes.get() >= maxChangesPerTurn) {
             return library.refuse(Reason.TURN_LIMIT, "Not removed: at most " + maxChangesPerTurn
                     + " library changes (saves and removals) can be made per turn.").getMessage();
@@ -239,6 +327,26 @@ public class LibraryTools {
         }
         if (entry.lastAccessedAt() != null) {
             facts.add("last opened " + entry.lastAccessedAt().atZone(ZoneOffset.UTC).toLocalDate());
+        }
+        s.append(" (").append(String.join(", ", facts)).append(')');
+        return s.toString();
+    }
+
+    /** One team document, as a listing line. */
+    static String describe(LibraryEntry entry, TeamSpace team) {
+        StringBuilder s = new StringBuilder();
+        s.append(DocumentLibraryService.nameOf(entry, team).format()).append(" — \"").append(entry.title()).append('"');
+        List<String> facts = new ArrayList<>();
+        if (entry.filename() != null && !entry.filename().isBlank()) {
+            facts.add("file " + entry.filename().strip());
+        }
+        if (entry.pageCount() != null && entry.pageCount() > 0) {
+            facts.add(entry.pageCount() + (entry.pageCount() == 1 ? " page" : " pages"));
+        }
+        facts.add(size(entry.sizeBytes()));
+        facts.add("team library of " + team.path());
+        if (entry.savedAt() != null) {
+            facts.add("added " + entry.savedAt().atZone(ZoneOffset.UTC).toLocalDate());
         }
         s.append(" (").append(String.join(", ", facts)).append(')');
         return s.toString();

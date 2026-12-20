@@ -78,8 +78,11 @@ public final class DocumentsConfigValidator {
             "audio.extract", "audio.maxFiles", "audio.maxPerUnit", "audio.maxDurationSeconds",
             // --- end WP-8.1 ---
             // --- WP-5a.3: memory cards and their recall ---
-            "library.memoryCard", "library.maxCardsRecalled"
-    // --- end WP-5a.3 ---
+            "library.memoryCard", "library.maxCardsRecalled",
+            // --- end WP-5a.3 ---
+            // --- WP-5b.2: team libraries - the team scope, the agent's teams ---
+            "library.scopes=team", "library.teams"
+    // --- end WP-5b.2 ---
     );
 
     /**

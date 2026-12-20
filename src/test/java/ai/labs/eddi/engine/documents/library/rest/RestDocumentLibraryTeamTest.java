@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.documents.library.rest;
 
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
+import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryLimits;
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -15,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.Iterator;
 import java.util.List;
@@ -23,6 +26,8 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.ALICES_DOC;
+import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.CAROL_CONV;
+import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.CAROL_FILE;
 import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.ENG;
 import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.ENG_DOC;
 import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.ENG_DOC_DAVE;
@@ -35,6 +40,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * {@code /documentlibrary} with {@code team=} (WP-5b.1): the team listing and
@@ -128,20 +137,92 @@ class RestDocumentLibraryTeamTest {
         }
 
         @Test
-        @DisplayName("scope=team without a team is refused; adding to a team is not available, for anyone")
-        void addingIsNotAvailable() {
+        @DisplayName("scope=team without a team is refused, listing or adding")
+        void scopeTeamNeedsATeam() {
             f.as("carol", "engineering");
             var noTeam = assertThrows(WebApplicationException.class, () -> f.rest.listDocuments("team", null, null, null, null, null));
             assertEquals("TEAM_REQUIRED", code(noTeam));
-            for (boolean admin : new boolean[]{false, true}) {
-                f.admin = admin;
-                var add = assertThrows(WebApplicationException.class,
-                        () -> f.rest.addDocument(new AddLibraryDocumentRequest(TeamLibraryRestFixture.CONV, ALICES_DOC, null, null, "engineering")));
-                assertEquals(400, add.getResponse().getStatus());
-                var scoped = assertThrows(WebApplicationException.class,
-                        () -> f.rest.addDocument(new AddLibraryDocumentRequest(TeamLibraryRestFixture.CONV, ALICES_DOC, "team", null, null)));
-                assertEquals(400, scoped.getResponse().getStatus());
+            var scoped = assertThrows(WebApplicationException.class,
+                    () -> f.rest.addDocument(new AddLibraryDocumentRequest(CAROL_CONV, CAROL_FILE, "team", null, null)));
+            assertEquals(400, scoped.getResponse().getStatus());
+            assertEquals("TEAM_REQUIRED", code(scoped));
+        }
+    }
+
+    @Nested
+    @DisplayName("adding (WP-5b.2): the member's own request is the confirmation")
+    class Adding {
+
+        private Response add(String team) {
+            return f.rest.addDocument(new AddLibraryDocumentRequest(CAROL_CONV, CAROL_FILE, null, "Style guide", team));
+        }
+
+        @Test
+        @DisplayName("a verified member adds a file of their own conversation: 201, a team view, the team's quota, one ADDED record")
+        void memberAdds() throws Exception {
+            f.as("carol", "engineering");
+            Response created = add("team:engineering");
+            assertEquals(201, created.getStatus());
+            assertTrue(created.getLocation().toString().endsWith(CAROL_FILE + "?team=team%3Aengineering"), created.getLocation().toString());
+            LibraryDocumentView view = (LibraryDocumentView) created.getEntity();
+            assertEquals("team:engineering/style-guide", view.name());
+            var entry = f.store.getLibraryEntry(ENG.ownerKey(), CAROL_FILE).orElseThrow();
+            assertEquals("carol", entry.contributedBy());
+            assertNull(entry.approvedBy(), "a direct add needs no approval, so none is recorded");
+            ArgumentCaptor<AuditEntry> audit = ArgumentCaptor.forClass(AuditEntry.class);
+            verify(f.ledger).submit(audit.capture());
+            assertEquals("TEAM_LIBRARY_ADDED", audit.getValue().input().get("action"));
+            assertEquals("carol", audit.getValue().userId());
+            assertEquals("rest", audit.getValue().output().get("surface"));
+        }
+
+        @Test
+        @DisplayName("not a member — an administrator outside the team included — gets the one 404, and nothing moves")
+        void nonMemberRefused() throws Exception {
+            f.as("carol", "sales");
+            assertEquals(404, status(() -> add("team:engineering")));
+            f.as("carol", "sales");
+            f.admin = true;
+            assertEquals(404, status(() -> add("team:engineering")), "an administrator is not the member whose confirmation this is");
+            assertTrue(f.store.getLibraryEntry(ENG.ownerKey(), CAROL_FILE).isEmpty());
+            verify(f.ledger, never()).submit(any());
+        }
+
+        @Test
+        @DisplayName("someone else's conversation, or a deployment without the team scope, is refused")
+        void otherRefusals() {
+            f.as("dave", "engineering");
+            assertEquals(404, status(() -> add("team:engineering")), "carol's conversation");
+            f.as("carol", "engineering");
+            System.setProperty(DocumentSettings.LIBRARY_ALLOWED_SCOPES, "self,global");
+            try {
+                var e = assertThrows(WebApplicationException.class, () -> add("team:engineering"));
+                assertEquals("SCOPE_NOT_OFFERED", code(e));
+            } finally {
+                System.clearProperty(DocumentSettings.LIBRARY_ALLOWED_SCOPES);
             }
+            f.teamLibraryEnabled = false;
+            assertEquals(404, status(() -> add("team:engineering")), "no team library");
+        }
+
+        @Test
+        @DisplayName("downloads, removals, restores, moves, searches and settings changes are audited; a search without its query")
+        void changesAreAudited() {
+            f.as("carol", "engineering", "sales");
+            f.rest.listDocuments(null, "handbook confidential", null, null, null, "engineering");
+            f.rest.downloadDocument(ENG_DOC, null, "engineering");
+            f.rest.removeDocument(ENG_DOC, "engineering");
+            f.rest.restoreDocument(ENG_DOC, "engineering");
+            f.rest.moveDocument(ENG_DOC, "engineering", new MoveLibraryDocumentRequest("sales"));
+            f.admin = true;
+            f.rest.writeTeamSettings("team:sales", new TeamLibrarySettings(null, 10, null, null, false, null));
+            ArgumentCaptor<AuditEntry> audit = ArgumentCaptor.forClass(AuditEntry.class);
+            verify(f.ledger, atLeast(6)).submit(audit.capture());
+            List<Object> actions = audit.getAllValues().stream().map(e -> e.input().get("action")).toList();
+            assertEquals(List.of("TEAM_LIBRARY_SEARCHED", "TEAM_LIBRARY_DOWNLOADED", "TEAM_LIBRARY_REMOVED", "TEAM_LIBRARY_RESTORED",
+                    "TEAM_LIBRARY_MOVED", "TEAM_LIBRARY_SETTINGS_CHANGED"), actions);
+            assertTrue(audit.getAllValues().stream().noneMatch(e -> String.valueOf(e.output()).contains("confidential")),
+                    "no query text");
         }
 
         @Test

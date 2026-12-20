@@ -1,0 +1,37 @@
+## ✨ feat(documents): team library add with the user's confirmation, open/list, admission, audit (2026-12-20)
+
+**Repo:** EDDI (`feat/doc-team-add`, stacked on `feat/doc-team-library-core` / PR #1709) — work package WP-5b.2 of the PDF-documents plan.
+
+### What changed and why
+
+WP-5b.1 gave team libraries an owner, an access check and settings, but no way in: a file reached a team library only by being moved from a personal one. This package adds the paths in and the rules that decide which conversation may see a team's documents.
+
+- **Admission — `TeamAdmission` (pure).** The D§12.3 table as one function: a 1:1 conversation of a verified member is admitted; a self-asserted user is not; a group discussion only when its starter is a verified member and the group is filed in the team space; a token-less run only for a standing team whose group is filed in the space; never a discussion with a HUMAN member who is not a verified member. `agentMay` adds the agent rule: adding needs `library.teams` to name the team, reading needs that or the agent filed in the team space.
+- **The turn's teams — `TeamLibraryTurn` and `TeamLibraryEnvironment`.** `LibraryToolsProvider` decides once per turn which teams the conversation may read and add to, from the agent's `library.teams` and space, the conversation's provenance, the discussion of a group turn (`IGroupConversationStore`, the group's descriptor) and the current token's team subjects. Every lookup fails closed.
+- **Adding by tool — `addToTeamLibrary(file, team, title?)`.** Offered only in a 1:1 conversation of a verified member, through an agent whose `library.teams` names the team, whose `library.scopes` has `team` and whose `promote` is `TOOL`. The provider's `mandatoryApprovals` gates **every** call (reason `team-library-add`, `ApproverRule.CONVERSATION_USER`, a server-built summary from the conversation's listing and the admitted team — never model text). The tool also refuses on its own unless an approved call is executing for this conversation by a person (`ApprovedCallScope.isActiveFor`) and the attribution says the conversation's user approved, or an administrator on their behalf.
+- **Membership survives the approval.** On the resume, `CallerIdentityContext` binds the approver without teams (WP-5b.0), so membership is read from the current token only on the user's own turn and kept as the step snapshot `documents:library:teamMembership`. A resumed turn reads that snapshot; an approver's teams never count.
+- **Listing and opening.** `listLibraryDocuments` lists the admitted teams' documents as `team:<path>/<slug>` (`scope: "team"` lists only those); `openLibraryDocument("team:…/…")` opens one: a grant, the access recorded, an `OPENED` audit record, and the opener's memory card. Only a qualified team name reaches a team library; any team the turn did not admit answers "not found". `removeFromLibrary` refuses team names: removal is the contributor's or an administrator's.
+- **The store.** `promote` now takes a `TEAM` owner when it names the contributor (`LibraryStoreSupport.requirePromotionOwner`). `LibraryMeta` and `LibraryEntry` gain `approvedBy` and `onBehalfOf` (compatibility constructors keep every old construction site), persisted by both stores (`approved_by` / `on_behalf_of` columns added with `ADD COLUMN IF NOT EXISTS` on PostgreSQL, `metadata.approvedBy` / `metadata.onBehalfOf` on MongoDB).
+- **Adding over REST.** `POST /documentlibrary/documents` with `"team"`: the caller must be a verified member (an administrator outside the team gets the one 404), the conversation their own, the `team` scope offered. The request is the user's confirmation, so no approval is recorded on the entry. `scope=team` without a team is now `400 TEAM_REQUIRED`.
+- **Audit — `DocumentLibraryAudit`.** Conversation-less ledger records modelled on `AdminActionRecorder` / `TeamBudgetAudit`: the actor in `userId` (pseudonymised by erasure), the team, a SHA-256 `documentId` instead of the reference, `actingAs` and a pseudonymised `onBehalfOf` for an approved add, the match count for a search — never a query, a title or document text. Wired: added (tool, REST), opened (tool), searched (tool, REST), downloaded, removed, restored, moved and settings changed (REST).
+- **Config.** `library.scopes=team` and `library.teams` are live (`DocumentsConfigValidator.LIVE_KEYS`).
+- **Docs.** [Document Handover → Team libraries in a conversation](../document-handover.md#team-libraries-in-a-conversation), [Workspaces → Team document libraries](../workspaces.md#team-document-libraries) (admission, discovery, audit and the I12 paragraph on text leaving through outbound tools), [Audit ledger → Team library records](../audit-ledger.md#team-library-records), [HITL → Mandatory approvals](../hitl.md#mandatory-approvals).
+
+### Design decisions
+
+- **A separate tool, not a `team` argument on `saveToLibrary`.** The plan named `saveToLibrary(…, team)`. A separate `addToTeamLibrary` is offered only when an add is possible, and the mandatory rule gates every call by name, so no argument parsing stands between a call and its gate: a malformed or missing `team` cannot fall through to an ungated personal save.
+- **Group member turns are not offered the add.** WP-0.2 refuses a mandatory call in a turn that cannot pause, so the plan's "the tool answers *confirm in the Manager*" can never be reached: the gate refuses before the tool runs. Not offering the tool there is the honest equivalent; the docs point to the Manager/REST add.
+- **REST add does not require the conversation's agent to list the team.** The user acts directly; the agent rule governs what an agent may do. Listed as an open question.
+- **A HUMAN member other than the starter counts as outside.** EDDI holds no token of theirs, so their membership cannot be verified.
+- **The cadence-run marker is `GroupConversation.requiresGroupLease`,** which only team cadence runs set.
+
+### Not done here
+
+- Pruning grants of leavers at open/list (plan step 9): only the acting user's own token can say they left, and the store has no revoke API that covers both grant shapes. A leaver cannot open or list any more (the turn fails closed); grants their old conversations already hold stay until WP-5b.3.
+- `SHARED_ONWARD` and `EXPIRED` audit events are defined but not written: the onward-sharing paths (WP-3.4, WP-7.x) and the retention reaper (WP-5a.4) are not on this base.
+- The token-less row is implemented and unit-tested in `TeamAdmission` / `TeamLibraryTurn`, but `LibraryToolsProvider` assembles no library tool without a verified user, so a cadence run reaches no team library yet.
+- The approvedBy / onBehalfOf fields are user ids on the entry: WP-5b.3's contributor erasure must pseudonymise them with `contributedBy`.
+
+### Tests
+
+`TeamAdmissionTest` (one named test per D§12.3 row), `TeamLibraryTurnTest`, `DocumentLibraryAuditTest`, `TeamLibraryToolsTest` (the mandatory rule, the gate with `exempt` / empty `requireApproval` / no config, user and administrator approvals recorded on the entry and in the ledger, refusals for no approval, an `APPROVER` decision, another user's or another conversation's approval and a timeout's, withheld roots, unknown teams, the resume snapshot, the approver's teams, listing, opening, first-open cards, the agent rule, group turns, leavers), `RestDocumentLibraryTeamTest` (REST add and audit), and the store contract (`aTeamAddPromotesIntoTheTeamWithItsContributorAndApproval`) on MongoDB and PostgreSQL.

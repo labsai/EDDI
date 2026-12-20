@@ -41,6 +41,7 @@ import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.CallerIdentity;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -362,6 +363,13 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile DocumentLibraryService documentLibraryService;
+
+    /**
+     * What the library tools need to decide a turn's team libraries (WP-5b.2); null
+     * under direct construction, where no team library is open.
+     */
+    @Inject
+    volatile TeamLibraryEnvironment teamLibraryEnvironment;
 
     /**
      * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
@@ -1503,7 +1511,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
      * Constructed per call for the same reason as {@link #documentToolsProvider()}.
      */
     private LibraryToolsProvider libraryToolsProvider() {
-        return new LibraryToolsProvider(attachmentStore, documentLibraryService, documentSettings);
+        return new LibraryToolsProvider(attachmentStore, documentLibraryService, documentSettings, teamLibraryEnvironment);
     }
 
     // Kept as declared delegators (not inlined) — each has two call sites in

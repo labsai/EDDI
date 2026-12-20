@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.LibraryAccessCheck;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
@@ -54,6 +55,7 @@ import org.jboss.logging.Logger;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -233,10 +235,25 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         if (request == null || isBlank(request.conversationId()) || isBlank(request.storageRef())) {
             throw error(Response.Status.BAD_REQUEST, "MISSING_FIELD", "conversationId and storageRef are required.");
         }
+        // A team add: the caller acts directly, so this request is the user's own
+        // confirmation (no mandatory approval is needed). Only a verified member of
+        // the team adds — an administrator who is not one does not.
+        TeamCaller teamCaller = null;
+        TeamSpace team = null;
+        Scope scope = null;
         if (!isBlank(request.team())) {
-            throw teamNotAvailable();
+            teamCaller = teamCaller();
+            team = teamOf(request.team());
+            if (!teamCaller.isMember(team)) {
+                throw notFound();
+            }
+            if (!settings.libraryAllowedScopes().contains(TEAM_SCOPE)) {
+                library.countRefusal(Reason.SCOPE_NOT_OFFERED);
+                throw error(Response.Status.BAD_REQUEST, "SCOPE_NOT_OFFERED", "This deployment does not offer the scope 'team'.");
+            }
+        } else {
+            scope = chooseScope(request.scope());
         }
-        Scope scope = chooseScope(request.scope());
         String conversationId = request.conversationId().strip();
         String storageRef = request.storageRef().strip();
 
@@ -272,10 +289,21 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
         LibraryEntry saved;
         try {
-            saved = library.save(new Caller(user, agentId, conversationId), storageRef, withheld.refs(), scope, request.title(),
-                    file.filename());
+            if (team != null) {
+                saved = library.saveToTeam(new Caller(user, agentId, conversationId), team, storageRef, withheld.refs(), request.title(),
+                        file.filename(), null, Surface.REST);
+            } else {
+                saved = library.save(new Caller(user, agentId, conversationId), storageRef, withheld.refs(), scope, request.title(),
+                        file.filename());
+            }
         } catch (LibraryRefusal refusal) {
             throw refused(refusal);
+        }
+        if (team != null) {
+            return Response
+                    .created(URI.create("/documentlibrary/documents/" + saved.storageRef() + "?team="
+                            + URLEncoder.encode(team.spaceId(), StandardCharsets.UTF_8)))
+                    .entity(teamView(teamCaller, team, saved)).type(MediaType.APPLICATION_JSON_TYPE).build();
         }
         return Response.created(URI.create("/documentlibrary/documents/" + saved.storageRef())).entity(view(saved))
                 .type(MediaType.APPLICATION_JSON_TYPE).build();
@@ -361,11 +389,11 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     private static WebApplicationException refused(LibraryRefusal refusal) {
         return switch (refusal.reason()) {
             // Not there, another conversation's, or saved already: one 404.
-            case NOT_FOUND, NOT_OWNED, AMBIGUOUS -> notFound();
+            case NOT_FOUND, NOT_OWNED, AMBIGUOUS, NOT_ADMITTED -> notFound();
             case WITHHELD -> error(Response.Status.CONFLICT, "WITHHELD", refusal.getMessage());
             case LIBRARY_FULL -> error(Response.Status.CONFLICT, "LIBRARY_FULL", refusal.getMessage());
             case SCOPE_NOT_OFFERED -> error(Response.Status.BAD_REQUEST, "SCOPE_NOT_OFFERED", refusal.getMessage());
-            case TURN_LIMIT, UNAVAILABLE -> unavailable(refusal.getMessage());
+            case TURN_LIMIT, UNAVAILABLE, NOT_CONFIRMED -> unavailable(refusal.getMessage());
         };
     }
 
@@ -428,14 +456,19 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     public Response downloadDocument(String ref, String range, String team) {
         IAttachmentStore store = requireStore();
         LibraryEntry entry;
+        TeamSpace downloadTeam = null;
         if (!isBlank(team)) {
             TeamCaller caller = teamCaller();
-            entry = teamEntry(store, caller, teamOf(team), ref, AccessLevel.VIEW);
+            downloadTeam = teamOf(team);
+            entry = teamEntry(store, caller, downloadTeam, ref, AccessLevel.VIEW);
         } else {
             entry = entryOf(store, caller(), ref);
         }
         if (entry.removed()) {
             throw notFound();
+        }
+        if (downloadTeam != null) {
+            library.audit().downloaded(actor(), Surface.REST, downloadTeam.spaceId(), entry.storageRef());
         }
         long size = Math.max(0, entry.sizeBytes());
         String disposition = contentDisposition(entry.filename());
@@ -628,6 +661,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             }
             matched.add(entry);
         }
+        if (!q.isEmpty()) {
+            // The count only: a query never reaches the audit ledger.
+            library.audit().searched(actor(), Surface.REST, space.spaceId(), matched.size());
+        }
         int retention = teamRetentionDays(space);
         List<LibraryDocumentView> items = new ArrayList<>();
         for (int i = from; i < matched.size() && items.size() < size; i++) {
@@ -657,6 +694,11 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
                 throw unavailable("The document could not be changed right now.");
             }
             entry = teamEntry(store, caller, space, ref, AccessLevel.OWN);
+            if (remove) {
+                library.audit().removed(actor(), Surface.REST, space.spaceId(), entry.storageRef());
+            } else {
+                library.audit().restored(actor(), Surface.REST, space.spaceId(), entry.storageRef());
+            }
         }
         return teamView(caller, space, entry);
     }
@@ -696,6 +738,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             LOGGER.warnf("Moving a team library document failed: %s", e.getClass().getSimpleName());
             throw unavailable("The document could not be moved right now.");
         }
+        library.audit().moved(actor(), Surface.REST, from.spaceId(), to.spaceId(), moved.storageRef());
         return teamView(caller, to, moved);
     }
 
@@ -735,6 +778,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             LOGGER.warnf("Writing a team library's settings failed: %s", e.getClass().getSimpleName());
             throw unavailable("The team's settings could not be changed right now.");
         }
+        library.audit().settingsChanged(actor(), Surface.REST, space.spaceId());
         return new TeamLibrarySettingsView(saved, operator.tightenedBy(saved), operator);
     }
 
@@ -834,6 +878,11 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
      * is enforced, self-asserted otherwise (and then only with the operator's
      * opt-in). Everything else is the one 404.
      */
+    /** Who acts, for an audit record: the authenticated principal. */
+    private String actor() {
+        return guard.callerActor(null);
+    }
+
     private LibraryUser caller() {
         String principal = guard.callerActor(null);
         Provenance provenance = guard.authorizationEnabled() ? Provenance.VERIFIED : Provenance.SELF_ASSERTED;
@@ -905,14 +954,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     private Scope parseScope(String text) {
         String t = text.strip().toLowerCase(Locale.ROOT);
         if ("team".equals(t)) {
-            throw teamNotAvailable();
+            throw teamRequired();
         }
         return Scope.parse(t)
                 .orElseThrow(() -> error(Response.Status.BAD_REQUEST, "UNKNOWN_SCOPE", "The scope must be 'self' or 'global'."));
-    }
-
-    private static WebApplicationException teamNotAvailable() {
-        return error(Response.Status.BAD_REQUEST, "TEAM_NOT_AVAILABLE", "Adding a file to a team library is not available in this version.");
     }
 
     private static WebApplicationException teamRequired() {
