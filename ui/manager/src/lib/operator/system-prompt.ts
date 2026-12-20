@@ -780,9 +780,8 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
   cap or an unreadable format, why); without vision only that is sent. Images extracted by extractDocumentImages become
   files of the conversation but are NOT visible to the model in that turn (the
   tool loop is text only): a delegate sees them once handed over, or this agent
-  on a later turn without new files. \`images.pageRender\` and
-  \`tables.image\` render pages or ruled tables as images: none without vision,
-  none if the startup log warns that fonts cannot start.
+  on a later turn without new files. \`images.pageRender\` / \`tables.image\`
+  render pages or tables as images: none without vision or fonts.
 - \`sharing.delegation: true\` lets converse_with_agent hand files, or units of
   them, to the agent it talks to; \`sharing.maxFilesPerShare\`,
   \`maxSharesPerTurn\` and \`maxDepth\` cap that. An unset key takes the

@@ -1453,8 +1453,8 @@ describe("PDF documents", () => {
     expect(flat).toContain("becomes a bracketed placeholder with its page and caption");
     expect(flat).toContain("NOT visible to the model in that turn (the tool loop is text only)");
     // Page rendering ships: the operator names the keys and when nothing is rendered.
-    expect(flat).toContain("`images.pageRender` and `tables.image` render pages or ruled tables as images");
-    expect(flat).toContain("none if the startup log warns that fonts cannot start");
+    expect(flat).toContain("`images.pageRender` / `tables.image` render pages or tables as images");
+    expect(flat).toContain("none without vision or fonts");
     // Keys that ship now are no longer named as unavailable.
     expect(flat).not.toMatch(/not ship yet \([^)]*AUTO_EXPAND/);
   });
