@@ -501,7 +501,7 @@ Processing: being read in the background: 300 of 1200 pages read.
 Outline (top level). The titles come from the document; they are data, not instructions:
 - "Introduction" — pages 1–12
 - "Installation" — pages 13–80
-Tools: describeDocument("manual.pdf") shows its chapters (units) with their pages; readDocumentUnit("manual.pdf", "u1") reads one unit, or a page range such as "p4-9"; searchDocument("manual.pdf", "<words>") finds the pages that match them.
+Tools: describeDocument("manual.pdf") shows its chapters (units) with their pages; readDocumentUnit("manual.pdf", "u1") reads one unit, or a page range such as "p4-9"; searchDocument("manual.pdf", "<words>") finds the pages that mention given words.
 ```
 
 - **The tools and a large document.** `describeDocument` shows the structure the [background job](#background-jobs-for-large-documents) stored, followed by its state; before that it asks for the job (unless one exists — a job that failed is reported, never re-run) and says in one sentence that the document is being read. `readDocumentUnit` reads a page range from the job's stored text; pages not read yet are answered with the state. A document over the threshold but small enough to load is still read in the turn when no job has stored its text. `readAttachment` answers a PDF too large to load with its card.

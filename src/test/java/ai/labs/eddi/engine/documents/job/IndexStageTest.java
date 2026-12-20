@@ -56,6 +56,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("IndexStage")
@@ -184,6 +186,33 @@ class IndexStageTest {
 
         assertThrows(Postponed.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
         assertTrue(chunks().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a ceiling reached after a window was embedded postpones as an attempt and discards the partial run")
+    void midRunCeilingCountsAsAnAttempt() throws Exception {
+        previousIndex();
+        Admission granted = new Admission(true, null, Double.NaN, Double.NaN, 0.0, null);
+        Admission refused = new Admission(false, DocumentSpendGate.Refusal.USER_DAILY_CEILING, 5.0, 5.0, 0.1, "ceiling");
+        // the whole document, window one, then window two
+        when(spendGate.admit(any(), anyDouble())).thenReturn(granted, granted, refused);
+
+        Postponed postponed = assertThrows(Postponed.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
+
+        assertTrue(postponed.countsAsAttempt(), "the next run starts again from the first window");
+        assertEquals(Set.of("previous index"), texts());
+    }
+
+    @Test
+    @DisplayName("a ceiling reached before anything was embedded postpones without using an attempt")
+    void upFrontCeilingIsNotAnAttempt() {
+        when(spendGate.admit(any(), anyDouble())).thenReturn(new Admission(false, DocumentSpendGate.Refusal.USER_DAILY_CEILING, 5.0, 5.0, 9.0,
+                "ceiling"));
+
+        Postponed postponed = assertThrows(Postponed.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
+
+        assertTrue(!postponed.countsAsAttempt());
+        verify(spendGate, times(1)).admit(any(), anyDouble());
     }
 
     @Test

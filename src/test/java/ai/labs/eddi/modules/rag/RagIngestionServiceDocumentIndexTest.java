@@ -139,7 +139,7 @@ class RagIngestionServiceDocumentIndexTest {
         append("text of owner B", "tenant-b", ROOT, "run-b");
 
         List<EmbeddingMatch<TextSegment>> found = service.searchPrepared(INDEX_ID, index(), List.of(new DocumentScope(ROOT, "tenant-a")),
-                "anything", 10, 0.0, ACCESS);
+                "anything", 10, 0.0, null, null, ACCESS);
 
         assertEquals(List.of("text of owner A"), found.stream().map(match -> match.embedded().text()).toList());
     }
@@ -154,7 +154,7 @@ class RagIngestionServiceDocumentIndexTest {
                         .put(IngestionPipeline.METADATA_DOCUMENT_ID, ROOT).put(IngestionPipeline.METADATA_SOURCE_KEY, "doclib|tenant-a")));
 
         List<EmbeddingMatch<TextSegment>> found = service.searchPrepared(INDEX_ID, index(), List.of(new DocumentScope(ROOT, "tenant-a")),
-                "anything", 10, 0.0, ACCESS);
+                "anything", 10, 0.0, null, null, ACCESS);
 
         assertEquals(List.of("named document"), found.stream().map(match -> match.embedded().text()).toList());
     }
@@ -167,7 +167,7 @@ class RagIngestionServiceDocumentIndexTest {
         when(spy.search(any())).thenReturn(new EmbeddingSearchResult<>(List.of()));
         when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenReturn(spy);
 
-        service.searchPrepared(INDEX_ID, index(), List.of(new DocumentScope(ROOT, "tenant-a")), "anything", 5, 0.0, ACCESS);
+        service.searchPrepared(INDEX_ID, index(), List.of(new DocumentScope(ROOT, "tenant-a")), "anything", 5, 0.0, null, null, ACCESS);
 
         ArgumentCaptor<EmbeddingSearchRequest> request = ArgumentCaptor.forClass(EmbeddingSearchRequest.class);
         verify(spy).search(request.capture());
@@ -180,12 +180,28 @@ class RagIngestionServiceDocumentIndexTest {
     }
 
     @Test
+    @DisplayName("the asked pages bound the query itself, so a range far into the document is not crowded out")
+    void pageRangeBoundsTheQuery() {
+        for (int page = 1; page <= 30; page++) {
+            service.appendPrepared(INDEX_ID, index(), List.of(new PreparedSegment("early page " + page, Map.of("page", page))),
+                    "doclib|tenant-a", ROOT, "run-a");
+        }
+        service.appendPrepared(INDEX_ID, index(), List.of(new PreparedSegment("late page", Map.of("page", 900))), "doclib|tenant-a", ROOT,
+                "run-a");
+
+        List<EmbeddingMatch<TextSegment>> found = service.searchPrepared(INDEX_ID, index(), List.of(new DocumentScope(ROOT, "tenant-a")),
+                "anything", 5, 0.0, 641, 1200, ACCESS);
+
+        assertEquals(List.of("late page"), found.stream().map(match -> match.embedded().text()).toList());
+    }
+
+    @Test
     @DisplayName("a search of an index that is no longer eligible is refused")
     void searchRefusesAnIneligibleIndex() {
         var ordinary = index();
         ordinary.setDocumentIndex(false);
         assertThrows(IllegalStateException.class, () -> service.searchPrepared(INDEX_ID, ordinary,
-                List.of(new DocumentScope(ROOT, "tenant-a")), "anything", 5, 0.0, ACCESS));
+                List.of(new DocumentScope(ROOT, "tenant-a")), "anything", 5, 0.0, null, null, ACCESS));
     }
 
     @Test

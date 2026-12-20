@@ -769,8 +769,9 @@ a search; the document itself stays readable and searchable lexically.
 **Before every write** the job reads the index's configuration again and refuses if it is no longer
 eligible (the job fails, the document's own reading job does not); it reads the root's owner and refuses if
 it is no longer the owner the job was asked for; it asks the document spend gate to admit the window's
-estimated embedding cost (`eddi.documents.spend.*`: a daily ceiling puts the job back in the queue for
-tomorrow, the tenant budget fails it) and charges what the provider reports afterwards; and it heartbeats,
+estimated embedding cost, after admitting the whole document's estimate once (`eddi.documents.spend.*`: a
+daily ceiling puts the job back in the queue for tomorrow — counted as an attempt once a window was
+embedded, so a document that always outruns the ceiling ends `FAILED` — and the tenant budget fails it) and charges what the provider reports afterwards; and it heartbeats,
 so a deleted root or an erased user stops it. A run that stops early removes the chunks it added; the next
 claim starts again from the first window. Embedding the **query** of a search is not metered, as ordinary
 retrieval's query is not.
@@ -778,7 +779,8 @@ retrieval's query is not.
 **Whose key.** The filter of a search is built by the server only: the index's `doclib:` tag,
 `documentId` = the root, and `sourceKey = doclib|<ownerKey>` of the **root's** owner — never the asking
 conversation's. A conversation the document was shared with searches under the owner's key. The model
-supplies the query string and nothing else.
+supplies the query string and nothing else. Pages named with the file (`report.pdf#p641-1200`) bound the
+query itself (`page` between the two), so better pages elsewhere cannot crowd the range out.
 
 **Owner changes and deletion.** When a root is deleted, its chunks are deleted by `documentId` from every
 document index (retried in the background if the document is busy). When a root changes owner (promoted to

@@ -170,9 +170,27 @@ class DocumentIndexPgVectorIT {
                 "65a1b2c3d4e5f60718293a4c", "c");
 
         List<EmbeddingMatch<TextSegment>> found = ingestion.searchPrepared(id, config, List.of(new DocumentScope(ROOT, "tenant-a")),
-                "valve", 10, 0.0, ACCESS);
+                "valve", 10, 0.0, null, null, ACCESS);
 
         assertEquals(List.of("valve text of owner A"), found.stream().map(m -> m.embedded().text()).toList());
+    }
+
+    @Test
+    @DisplayName("the asked pages bound the query on pgvector")
+    void pageRange() {
+        String id = "65f0aa11bb22cc33dd44ef16";
+        RagConfiguration config = index("pages");
+        for (int page = 1; page <= 12; page++) {
+            ingestion.appendPrepared(id, config, List.of(new PreparedSegment("valve page " + page, Map.of("page", page))), "doclib|" + CONV,
+                    ROOT, "run");
+        }
+        ingestion.appendPrepared(id, config, List.of(new PreparedSegment("valve page 700", Map.of("page", 700))), "doclib|" + CONV, ROOT,
+                "run");
+
+        List<EmbeddingMatch<TextSegment>> found = ingestion.searchPrepared(id, config, List.of(new DocumentScope(ROOT, CONV)), "valve", 3,
+                0.0, 641, 1200, ACCESS);
+
+        assertEquals(List.of("valve page 700"), found.stream().map(m -> m.embedded().text()).toList());
     }
 
     @Test

@@ -11,14 +11,14 @@ WP-6.1 made a RAG configuration flagged `documentIndex` the only place document 
 - **`IndexStage`** (`engine/documents/job`). It reads the stored `TEXT_PART`s and builds one prepared segment per page, carrying `page` and `kind` as metadata. For each window it:
   - re-reads the index and checks it is still eligible;
   - re-reads the root's owner (`ownerOf(root)`) and refuses if it is no longer the job's;
-  - admits the window's estimated embedding cost through `DocumentSpendGate`: a daily ceiling postpones, a tenant budget refuses;
+  - admits the window's estimated embedding cost through `DocumentSpendGate` — after admitting the whole document's estimate once before the first window. A daily ceiling postpones the job; once a window has been embedded, that postponement counts as an attempt (`max-attempts`), so a document that always outruns the ceiling ends FAILED instead of re-spending it every day. A tenant budget refuses;
   - heartbeats;
   - appends the window with `RagIngestionService.appendPrepared` under one ingestion id per claim;
   - charges the reported tokens (or the estimate) through `SystemSpendMeter.charge(SpendOwner, …)` as `provider/model`.
 
   After the last window, `finalizePrepared` removes every other chunk of the document. A run that stops early discards its own chunks (`discardPrepared`).
 - **`SemanticDocumentSearch`** (`engine/documents/search`). It returns a `DocumentSearchResult` with `Mode.SEMANTIC`: one passage per page, best first, limited to the asked page range. The pages searched are all pages except the windows the job could not read. Snippets are cleaned as lexical ones are. Meter: `eddi.document.search{mode=semantic}`.
-- **`RagIngestionService.searchPrepared`.** It takes a list of `DocumentScope(documentId, ownerKey)` and builds the filter itself: `kbId == doclib:<id> AND (documentId == root AND sourceKey == doclib|<root owner>) OR …`. No public method accepts a caller-built filter.
+- **`RagIngestionService.searchPrepared`.** It takes a list of `DocumentScope(documentId, ownerKey)` and optional page bounds, and builds the filter itself: `kbId == doclib:<id> AND (documentId == root AND sourceKey == doclib|<root owner>) OR …`, plus `page >= first AND page <= last` when pages are named (`file#p641-1200`). The bounds are part of the query, so better pages elsewhere cannot crowd out the range. No public method accepts a caller-built filter.
 - **`DocumentTools.searchDocument`.** The search is semantic when the root's index is READY for its current owner, otherwise lexical. The first line says which, and when it is lexical a line before it says why ("…is being built", "…a library document is not indexed in this version", "The semantic search … failed").
 - **`DocumentIndexLifecycleListener`.**
   - `AttachmentRootDeleted` → `deleteByDocumentId` in every document index (`DocumentIndexDirectory.cached()`, plus any index the root's own jobs name). It runs at `@Priority(APPLICATION)`, before the job listener deletes those jobs.
@@ -42,6 +42,7 @@ WP-6.1 made a RAG configuration flagged `documentIndex` the only place document 
 - **A run restarts from its first window** after a crash or a postponement, under a new ingestion id. Re-embedding costs money again, but it is a real call and it is charged as one. Resuming per window would need a persisted record of the windows done.
 - **The query embedding is not metered,** as ordinary retrieval's query is not. Only indexing goes through the spend gate.
 - **Small documents are indexed too.** The index job reads any PDF; nothing restricts it to large ones.
+- **A large document may get two jobs.** With an index configured, the first search asks for the index job and then, on the lexical path, for the reading job, as before. Both count against `max-queued-per-user` (3). With one running job per user they run one after the other, and whichever runs second skips the windows the first stored.
 
 ### Plan deviations
 

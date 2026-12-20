@@ -81,7 +81,7 @@ public class IndexStage implements DocumentJobStage {
     private static final Logger LOGGER = Logger.getLogger(IndexStage.class);
 
     /** Chunk metadata: the page the text is on. */
-    public static final String META_PAGE = "page";
+    public static final String META_PAGE = RagIngestionService.PREPARED_PAGE_KEY;
 
     /** Chunk metadata: what the text is ({@value #KIND_TEXT} for page text). */
     public static final String META_KIND = "kind";
@@ -127,7 +127,17 @@ public class IndexStage implements DocumentJobStage {
         boolean finished = false;
         try {
             Progress progress = context.progress();
-            for (TextPartRef part : DocumentParts.textParts(store, root, conversation)) {
+            List<TextPartRef> parts = DocumentParts.textParts(store, root, conversation);
+            // The whole document is admitted before anything is embedded: a run that
+            // restarts from its first window must not spend a daily ceiling window by
+            // window and never finish. The stored size (JSON included) over-estimates.
+            long storedBytes = 0;
+            for (TextPartRef part : parts) {
+                storedBytes += Math.max(0, part.sizeBytes());
+            }
+            admit(spendOwner, config, Math.max(1, storedBytes / CHARS_PER_TOKEN), false);
+            boolean spent = false;
+            for (TextPartRef part : parts) {
                 if (context.stopped()) {
                     return context.progress();
                 }
@@ -140,11 +150,12 @@ public class IndexStage implements DocumentJobStage {
                 String sourceKey = DocumentIndexJobs.sourceKey(currentOwner(store, root, conversation, job));
                 config = eligibleIndex(index);
                 long estimatedTokens = Math.max(1, characters(segments) / CHARS_PER_TOKEN);
-                admit(spendOwner, config, estimatedTokens);
+                admit(spendOwner, config, estimatedTokens, spent);
                 if (!context.heartbeat(progress)) {
                     return context.progress();
                 }
                 IngestionResult result = ingestion.appendPrepared(index.id(), config, segments, sourceKey, root, ingestionId);
+                spent = true;
                 double usd = SystemSpendMeter.charge(spendOwner, "document index " + DocumentParts.windowUnit(part.firstPage(), part.lastPage()),
                         null, usage(config, tokens(result, estimatedTokens)), "document index");
                 progress = new Progress(progress.windowsDone(), progress.failedWindows(), progress.pagesDone(), progress.pagesTotal(),
@@ -201,7 +212,13 @@ public class IndexStage implements DocumentJobStage {
         return owner.ownerKey();
     }
 
-    private void admit(SpendOwner owner, RagConfiguration config, long estimatedTokens) {
+    /**
+     * Admits an estimate through the spend gate. A daily ceiling postpones the job;
+     * once this run has embedded a window, that postponement counts as an attempt
+     * ({@code eddi.documents.processing.max-attempts}), because the next run starts
+     * again from the first window. Any other refusal fails the job.
+     */
+    private void admit(SpendOwner owner, RagConfiguration config, long estimatedTokens, boolean spent) {
         DocumentSpendGate gate = spendGate.get();
         if (gate == null) {
             return;
@@ -215,7 +232,7 @@ public class IndexStage implements DocumentJobStage {
         if (admission.refusal() == DocumentSpendGate.Refusal.USER_DAILY_CEILING
                 || admission.refusal() == DocumentSpendGate.Refusal.TEAM_DAILY_CEILING
                 || admission.refusal() == DocumentSpendGate.Refusal.ACCOUNTING_UNAVAILABLE) {
-            throw new Postponed(message);
+            throw new Postponed(message, spent);
         }
         throw new Refused(message);
     }

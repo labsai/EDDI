@@ -1014,6 +1014,11 @@ public class RagIngestionService {
      *            the most chunks to return, at least 1
      * @param minScore
      *            the lowest similarity returned, from 0 to 1
+     * @param firstPage
+     *            the first page whose chunks may be returned
+     *            ({@link #PREPARED_PAGE_KEY}), or {@code null} for no lower bound
+     * @param lastPage
+     *            the last such page, or {@code null} for no upper bound
      * @param access
      *            whom the embedding model's and the store's secrets are resolved
      *            for
@@ -1024,7 +1029,8 @@ public class RagIngestionService {
      *             when an argument is missing or malformed
      */
     public List<EmbeddingMatch<TextSegment>> searchPrepared(String ragConfigId, RagConfiguration ragConfig, List<DocumentScope> scopes,
-                                                            String query, int maxResults, double minScore, SecretAccess access) {
+                                                            String query, int maxResults, double minScore, Integer firstPage, Integer lastPage,
+                                                            SecretAccess access) {
         String ineligible = DocumentIndexEligibility.ineligibility(ragConfig);
         if (ineligible != null) {
             throw new IllegalStateException("Knowledge base " + sanitize(ragConfigId) + " is not a document index: " + ineligible);
@@ -1039,6 +1045,15 @@ public class RagIngestionService {
             throw new IllegalArgumentException("A document search returns at least one chunk");
         }
         Filter filter = documentQueryFilter(KnowledgeBaseStorage.docLibKbId(ragConfigId), scopes);
+        // The pages asked for are bounds of the query, not a filter of its results: a
+        // range far into the document must not be crowded out by better pages
+        // elsewhere.
+        if (firstPage != null) {
+            filter = filter.and(metadataKey(PREPARED_PAGE_KEY).isGreaterThanOrEqualTo(firstPage));
+        }
+        if (lastPage != null) {
+            filter = filter.and(metadataKey(PREPARED_PAGE_KEY).isLessThanOrEqualTo(lastPage));
+        }
         EmbeddingModel model = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY, access);
         EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, access);
         // As retrieval does: the model is held across opening the store, which can read
@@ -1064,6 +1079,12 @@ public class RagIngestionService {
         }
         return metadataKey(METADATA_KB_ID).isEqualTo(docLibKbId).and(documents);
     }
+
+    /**
+     * The metadata key a prepared segment's page is stored under, which
+     * {@link #searchPrepared} bounds by.
+     */
+    public static final String PREPARED_PAGE_KEY = "page";
 
     /** The most characters of an {@link #appendPrepared} ingestion id. */
     public static final int MAX_INGESTION_ID_LENGTH = 128;

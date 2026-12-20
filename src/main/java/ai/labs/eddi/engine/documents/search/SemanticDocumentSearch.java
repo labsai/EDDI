@@ -118,7 +118,8 @@ public class SemanticDocumentSearch {
         int fetch = Math.min(MAX_FETCH, Math.max(1, limit) * FETCH_FACTOR);
         double minScore = config.getMinScore() != null ? config.getMinScore() : 0.0;
         List<EmbeddingMatch<TextSegment>> matches = ingestion.searchPrepared(ragConfigId, config,
-                List.of(new DocumentScope(rootRef, ready.ownerKey())), stripped, fetch, minScore, access);
+                List.of(new DocumentScope(rootRef, ready.ownerKey())), stripped, fetch, minScore, within != null ? within.from() : null,
+                within != null ? within.to() : null, access);
 
         Map<Integer, EmbeddingMatch<TextSegment>> bestPerPage = new LinkedHashMap<>();
         for (EmbeddingMatch<TextSegment> match : matches) {
