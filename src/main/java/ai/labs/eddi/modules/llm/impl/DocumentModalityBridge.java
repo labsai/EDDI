@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.TenantCostHolds;
 import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
 import ai.labs.eddi.modules.ingestion.extract.document.AudioBlock;
@@ -369,44 +370,51 @@ public class DocumentModalityBridge {
                             return Bridged.refused("the file's owner could not be read");
                         }
                     }
-                    DocumentSpendGate.Admission admission = spendGate.admit(owner, estimate);
+                    // Held against the tenant when cost reservations are on, so concurrent bridge
+                    // calls cannot together pass its hard ceiling; given back once charged.
+                    TenantCostHolds holds = new TenantCostHolds();
+                    DocumentSpendGate.Admission admission = spendGate.admit(owner, estimate, holds);
                     if (!admission.admitted()) {
                         refused("BRIDGE_SPEND_" + admission.refusal().name());
                         // A fixed phrase: the gate's message carries the owner's spend, which a
                         // grantee's prompt must not show
                         return Bridged.refused(admissionRefusal(admission.refusal()));
                     }
-                    LoadedImage loaded = load(loader, mediaId);
-                    if (loaded == null || (!image && loaded.bytes().length > MAX_TRANSCRIPTION_BYTES)) {
-                        return Bridged.refused("it could not be loaded");
-                    }
-                    String mime = image ? imageMime(loaded) : audio.mimeType();
-                    ModelAnswer answer;
-                    addCall();
                     try {
-                        answer = call(image
-                                ? () -> describer.describe(model, loaded.bytes(), mime, access)
-                                : () -> new ModelAnswer(transcriber.transcribe(model, loaded.bytes(), mime, access), null),
-                                Math.min(CALL_TIMEOUT.toNanos(), remainingNanos));
-                    } catch (TimeoutException e) {
-                        stop(image);
-                        refused("BRIDGE_TIMEOUT");
-                        return Bridged.refused("the bridge model did not answer in time");
-                    } catch (Exception e) {
-                        stop(image);
-                        refused("BRIDGE_FAILED");
-                        LOGGER.debugf("A document bridge call failed for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
-                                rootCause(e).getClass().getSimpleName());
-                        return Bridged.refused("the bridge model failed");
+                        LoadedImage loaded = load(loader, mediaId);
+                        if (loaded == null || (!image && loaded.bytes().length > MAX_TRANSCRIPTION_BYTES)) {
+                            return Bridged.refused("it could not be loaded");
+                        }
+                        String mime = image ? imageMime(loaded) : audio.mimeType();
+                        ModelAnswer answer;
+                        addCall();
+                        try {
+                            answer = call(image
+                                    ? () -> describer.describe(model, loaded.bytes(), mime, access)
+                                    : () -> new ModelAnswer(transcriber.transcribe(model, loaded.bytes(), mime, access), null),
+                                    Math.min(CALL_TIMEOUT.toNanos(), remainingNanos));
+                        } catch (TimeoutException e) {
+                            stop(image);
+                            refused("BRIDGE_TIMEOUT");
+                            return Bridged.refused("the bridge model did not answer in time");
+                        } catch (Exception e) {
+                            stop(image);
+                            refused("BRIDGE_FAILED");
+                            LOGGER.debugf("A document bridge call failed for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
+                                    rootCause(e).getClass().getSimpleName());
+                            return Bridged.refused("the bridge model failed");
+                        }
+                        double usd = charge(image, model, key, answer, seconds);
+                        addSpent(usd);
+                        String text = answer.text() == null ? "" : answer.text().strip();
+                        if (text.isEmpty()) {
+                            return Bridged.refused("the bridge model returned nothing");
+                        }
+                        storeText(root, key, text, page, conversationId);
+                        return deliver(text);
+                    } finally {
+                        spendGate.releaseHolds(owner, holds);
                     }
-                    double usd = charge(image, model, key, answer, seconds);
-                    addSpent(usd);
-                    String text = answer.text() == null ? "" : answer.text().strip();
-                    if (text.isEmpty()) {
-                        return Bridged.refused("the bridge model returned nothing");
-                    }
-                    storeText(root, key, text, page, conversationId);
-                    return deliver(text);
                 }
 
                 private double charge(boolean image, EffectiveDocumentsConfig.Bridge.Model model, String key, ModelAnswer answer,

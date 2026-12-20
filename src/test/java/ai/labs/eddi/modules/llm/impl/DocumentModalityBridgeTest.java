@@ -158,7 +158,7 @@ class DocumentModalityBridgeTest {
 
         assertEquals(first.text(), again.text());
         assertEquals(1, describeCalls.get(), "a cache hit calls no model");
-        verify(gate, times(1)).admit(any(SpendOwner.class), anyDouble());
+        verify(gate, times(1)).admit(any(SpendOwner.class), anyDouble(), any());
         assertEquals(0.0011, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12, "and charges nothing");
     }
 
@@ -166,7 +166,7 @@ class DocumentModalityBridgeTest {
     @DisplayName("a refused admission means the model is never called and nothing is charged")
     void refusedAdmission() {
         DocumentSpendGate refusing = mock(DocumentSpendGate.class);
-        when(refusing.admit(any(SpendOwner.class), anyDouble())).thenReturn(new DocumentSpendGate.Admission(false,
+        when(refusing.admit(any(SpendOwner.class), anyDouble(), any())).thenReturn(new DocumentSpendGate.Admission(false,
                 DocumentSpendGate.Refusal.USER_DAILY_CEILING, 1.0, 1.0, 0.002, "Document work was not started: today's ceiling."));
 
         Bridged result = part(bridge(refusing), memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-1"),
@@ -176,7 +176,7 @@ class DocumentModalityBridgeTest {
         assertEquals("the daily document spend ceiling of the file's owner was reached", result.refusal(),
                 "a fixed phrase: the gate's message, with the owner's spend in it, never reaches the prompt");
         assertEquals(0, describeCalls.get());
-        verify(refusing).admit(any(SpendOwner.class), anyDouble());
+        verify(refusing).admit(any(SpendOwner.class), anyDouble(), any());
         assertTrue(store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).isEmpty());
     }
 
@@ -211,7 +211,7 @@ class DocumentModalityBridgeTest {
                 LOADER);
         assertNull(result.text());
         assertEquals(0, describeCalls.get());
-        verify(gate, never()).admit(any(SpendOwner.class), anyDouble());
+        verify(gate, never()).admit(any(SpendOwner.class), anyDouble(), any());
     }
 
     @Test
