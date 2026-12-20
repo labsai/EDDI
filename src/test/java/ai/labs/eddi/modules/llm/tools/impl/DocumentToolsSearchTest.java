@@ -4,6 +4,17 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import static org.mockito.ArgumentMatchers.anyInt;
+import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Passage;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.PageSpan;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Mode;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Cut;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing.Availability;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -542,6 +553,64 @@ class DocumentToolsSearchTest {
 
             IData<List<?>> rows = memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_PROCESSING.key());
             assertEquals("running", ((Map<?, ?>) rows.getResult().getFirst()).get("state"));
+        }
+    }
+    @Nested
+    @DisplayName("with a document index (WP-6.2)")
+    class WithIndex {
+
+        private final Reference index = new Reference("65f0aa11bb22cc33dd44ee77", null);
+        private final DocumentIndexing indexing = mock(DocumentIndexing.class);
+        private final SemanticDocumentSearch semantic = mock(SemanticDocumentSearch.class);
+
+        private DocumentTools indexed() {
+            return ordinary().withSemanticSearch(semantic, indexing, index);
+        }
+
+        @Test
+        @DisplayName("a ready index answers semantically, and the answer says so")
+        void readyIsSemantic() {
+            Availability ready = new Availability(DocumentIndexing.State.READY, index, new RagConfiguration(), CONV, null, null);
+            when(indexing.availability(BOOK, CONV, index)).thenReturn(ready);
+            when(semantic.search(any(), any(), any(), any(), anyInt(), any(), any())).thenReturn(new DocumentSearchResult(Mode.SEMANTIC,
+                    List.of("pump pressure"), List.of(new Passage(new PageSpan(4, 4), null, "pump text", 0.9)), 1,
+                    List.of(new PageSpan(1, 20)), 0L, Cut.NONE));
+
+            String answer = indexed().searchDocument("book.pdf", "pump pressure", null);
+
+            assertTrue(answer.startsWith("Semantic search of 'book.pdf'"), answer);
+            assertTrue(answer.contains("p4-4"), answer);
+            verify(indexing, never()).request(any(), any(), any(), any());
+            assertEquals(null, registry.find(LexicalDocumentSearch.METER_SEARCH).tags("mode", "lexical").counter(), "no lexical search ran");
+        }
+
+        @Test
+        @DisplayName("without an index yet, one is asked for and this search is lexical, saying so")
+        void notRequestedAsksAndFallsBack() {
+            when(indexing.availability(BOOK, CONV, index))
+                    .thenReturn(new Availability(DocumentIndexing.State.NOT_REQUESTED, index, null, CONV, null, "it has no semantic index yet"));
+            when(indexing.request(BOOK, CONV, "user-1", index))
+                    .thenReturn(new Availability(DocumentIndexing.State.PENDING, index, null, CONV, null, "its semantic index is being built"));
+
+            String answer = indexed().searchDocument("book.pdf", "page", null);
+
+            assertTrue(answer.startsWith("Semantic search is not available for this document: its semantic index is being built. "
+                    + "This search is lexical."), answer);
+            assertTrue(answer.contains("Lexical search of 'book.pdf'"), answer);
+            verify(semantic, never()).search(any(), any(), any(), any(), anyInt(), any(), any());
+        }
+
+        @Test
+        @DisplayName("a semantic search that fails falls back to lexical and says so")
+        void failureFallsBack() {
+            Availability ready = new Availability(DocumentIndexing.State.READY, index, new RagConfiguration(), CONV, null, null);
+            when(indexing.availability(BOOK, CONV, index)).thenReturn(ready);
+            when(semantic.search(any(), any(), any(), any(), anyInt(), any(), any())).thenThrow(new IllegalStateException("store down"));
+
+            String answer = indexed().searchDocument("book.pdf", "page", null);
+
+            assertTrue(answer.startsWith("The semantic search of this document failed, so this search is lexical."), answer);
+            assertTrue(answer.contains("Lexical search of 'book.pdf'"), answer);
         }
     }
 }

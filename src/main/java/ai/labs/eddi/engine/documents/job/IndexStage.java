@@ -1,0 +1,276 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.job;
+
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.documents.DocumentParts;
+import ai.labs.eddi.engine.documents.DocumentParts.TextPartRef;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
+import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
+import ai.labs.eddi.engine.documents.index.DocumentIndexLookup;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
+import ai.labs.eddi.engine.documents.spend.DocumentSpendGate.Admission;
+import ai.labs.eddi.engine.pricing.SpendOwner;
+import ai.labs.eddi.engine.pricing.SystemSpendMeter;
+import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
+import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
+import ai.labs.eddi.modules.rag.PreparedSegment;
+import ai.labs.eddi.modules.rag.RagIngestionService;
+import dev.langchain4j.model.output.TokenUsage;
+import dev.langchain4j.store.embedding.IngestionResult;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * Stage 2 of a document job, {@code INDEX}: the text the {@code STRUCTURE}
+ * stage stored, embedded into the document index the job names
+ * ({@link DocumentIndexJobs#indexOf}), a window of pages at a time.
+ * <p>
+ * <b>What is indexed.</b> The text of every page, one prepared segment per page
+ * (chunked by the index's own splitter), with the page as metadata
+ * ({@value #META_PAGE}) so that a match is reported with the page a model can
+ * read or hand on. Image captions and summaries are not in the stored text yet
+ * and are indexed once their stages store them.
+ * <p>
+ * <b>Whose chunks.</b> Always the root's owner, read from the attachment store
+ * before every write ({@code ownerOf(root).ownerKey()}) — never the requesting
+ * conversation's. A root whose owner is no longer the job's is not indexed: the
+ * owner change deleted its chunks and asked for a new index job.
+ * <p>
+ * <b>Before every write</b>: the index is read again and must still be eligible
+ * ({@link DocumentIndexEligibility}); the spend gate admits the window's
+ * estimate ({@link DocumentSpendGate}); and a heartbeat confirms the job still
+ * runs — its root exists, its user is neither erased nor restricted. A refusal
+ * fails this job, which only builds the index: the document's own reading job,
+ * and with it the document tools, are not affected, and search stays lexical.
+ * <p>
+ * <b>Replacement.</b> The windows are added under one ingestion id per claim
+ * ({@link DocumentIndexJobs#ingestionId}) and the document's other chunks are
+ * removed once every window is in
+ * ({@link RagIngestionService#finalizePrepared}). A run that stops early —
+ * postponed, refused, cancelled, failed — discards what it added; the next
+ * claim starts again from the first window.
+ *
+ * @since 6.8.0
+ */
+@ApplicationScoped
+public class IndexStage implements DocumentJobStage {
+
+    private static final Logger LOGGER = Logger.getLogger(IndexStage.class);
+
+    /** Chunk metadata: the page the text is on. */
+    public static final String META_PAGE = "page";
+
+    /** Chunk metadata: what the text is ({@value #KIND_TEXT} for page text). */
+    public static final String META_KIND = "kind";
+
+    /** {@link #META_KIND} of page text. */
+    public static final String KIND_TEXT = "text";
+
+    /** Characters per token, for the spend estimate before a window is embedded. */
+    static final int CHARS_PER_TOKEN = 4;
+
+    private final Function<Reference, RagConfiguration> ragLookup;
+    private final RagIngestionService ingestion;
+    private final Supplier<DocumentSpendGate> spendGate;
+
+    @Inject
+    public IndexStage(IRagStore ragStore, RagIngestionService ingestion, Instance<DocumentSpendGate> spendGate) {
+        this(DocumentIndexLookup.of(ragStore), ingestion, () -> spendGate.isResolvable() ? spendGate.get() : null);
+    }
+
+    /** Explicit collaborators (tests); the spend gate may supply {@code null}. */
+    public IndexStage(Function<Reference, RagConfiguration> ragLookup, RagIngestionService ingestion, Supplier<DocumentSpendGate> spendGate) {
+        this.ragLookup = ragLookup;
+        this.ingestion = ingestion;
+        this.spendGate = spendGate;
+    }
+
+    @Override
+    public Stage stage() {
+        return Stage.INDEX;
+    }
+
+    @Override
+    public Progress run(Context context) throws Exception {
+        DocumentJob job = context.job();
+        Reference index = DocumentIndexJobs.indexOf(job.configHash())
+                .orElseThrow(() -> new Refused("The job names no document index."));
+        String conversation = context.readingConversation();
+        IAttachmentStore store = context.attachments();
+        String root = job.rootRef();
+        RagConfiguration config = eligibleIndex(index);
+        String ingestionId = DocumentIndexJobs.ingestionId(job);
+        SpendOwner spendOwner = new SpendOwner(job.ownerKey(), job.actingAs().userId(), null, job.actingAs().tenantId());
+        boolean finished = false;
+        try {
+            Progress progress = context.progress();
+            for (TextPartRef part : DocumentParts.textParts(store, root, conversation)) {
+                if (context.stopped()) {
+                    return context.progress();
+                }
+                context.checkTime();
+                List<PreparedSegment> segments = segments(store, conversation, part);
+                if (segments.isEmpty()) {
+                    // An unread window: STRUCTURE named it in failedWindows already.
+                    continue;
+                }
+                String sourceKey = DocumentIndexJobs.sourceKey(currentOwner(store, root, conversation, job));
+                config = eligibleIndex(index);
+                long estimatedTokens = Math.max(1, characters(segments) / CHARS_PER_TOKEN);
+                admit(spendOwner, config, estimatedTokens);
+                if (!context.heartbeat(progress)) {
+                    return context.progress();
+                }
+                IngestionResult result = ingestion.appendPrepared(index.id(), config, segments, sourceKey, root, ingestionId);
+                double usd = SystemSpendMeter.charge(spendOwner, "document index " + DocumentParts.windowUnit(part.firstPage(), part.lastPage()),
+                        null, usage(config, tokens(result, estimatedTokens)), "document index");
+                progress = new Progress(progress.windowsDone(), progress.failedWindows(), progress.pagesDone(), progress.pagesTotal(),
+                        progress.costUsd() + usd);
+                if (!context.heartbeat(progress)) {
+                    return context.progress();
+                }
+            }
+            currentOwner(store, root, conversation, job);
+            if (!context.heartbeat(progress)) {
+                return context.progress();
+            }
+            RagIngestionService.DeleteOutcome outcome = ingestion.finalizePrepared(index.id(), config, root, ingestionId);
+            if (outcome != RagIngestionService.DeleteOutcome.DELETED) {
+                LOGGER.warnf("Document job %s indexed its document, but its previous chunks could not be removed (%s)", sanitize(job.id()),
+                        outcome);
+            }
+            finished = true;
+            return context.progress();
+        } finally {
+            if (!finished) {
+                ingestion.discardPrepared(index.id(), config, root, ingestionId);
+            }
+        }
+    }
+
+    /** The index, read now, if it may still hold document chunks. */
+    private RagConfiguration eligibleIndex(Reference index) {
+        RagConfiguration config;
+        try {
+            config = ragLookup.apply(index);
+        } catch (RuntimeException e) {
+            throw new Postponed("its document index could not be read", true);
+        }
+        if (config == null) {
+            throw new Refused("Its document index (RAG configuration " + index.id() + ") does not exist.");
+        }
+        String reason = DocumentIndexEligibility.ineligibility(config);
+        if (reason != null) {
+            throw new Refused("Its document index can no longer hold document chunks: " + reason + ".");
+        }
+        return config;
+    }
+
+    /**
+     * The root's owner key now, which must still be the job's: a root that changed
+     * owner is indexed by a job requested for its new owner.
+     */
+    private static String currentOwner(IAttachmentStore store, String root, String conversation, DocumentJob job) throws Exception {
+        OwnerRef owner = store.ownerOf(root, conversation);
+        if (owner == null || owner.ownerKey() == null || !owner.ownerKey().equals(job.ownerKey())) {
+            throw new Refused("The document changed owner; it is indexed again for its new owner.");
+        }
+        return owner.ownerKey();
+    }
+
+    private void admit(SpendOwner owner, RagConfiguration config, long estimatedTokens) {
+        DocumentSpendGate gate = spendGate.get();
+        if (gate == null) {
+            return;
+        }
+        double estimate = ModelPriceResolver.price(null, usage(config, estimatedTokens)).usd();
+        Admission admission = gate.admit(owner, estimate);
+        if (admission.admitted()) {
+            return;
+        }
+        String message = admission.message() != null ? admission.message() : "its spend was not admitted";
+        if (admission.refusal() == DocumentSpendGate.Refusal.USER_DAILY_CEILING
+                || admission.refusal() == DocumentSpendGate.Refusal.TEAM_DAILY_CEILING
+                || admission.refusal() == DocumentSpendGate.Refusal.ACCOUNTING_UNAVAILABLE) {
+            throw new Postponed(message);
+        }
+        throw new Refused(message);
+    }
+
+    /** The usage map the price resolver reads, for an embedding call. */
+    static Map<String, Object> usage(RagConfiguration config, long inputTokens) {
+        Map<String, Object> usage = new HashMap<>();
+        usage.put("inputTokens", inputTokens);
+        String provider = config.getEmbeddingProvider();
+        Map<String, String> parameters = config.getEmbeddingParameters();
+        String model = parameters != null ? parameters.get("model") : null;
+        if (provider != null && !provider.isBlank() && model != null && !model.isBlank()) {
+            usage.put(MeteredTokenUsage.PRICING_MODEL, provider.strip() + "/" + model.strip());
+        }
+        return usage;
+    }
+
+    /** What the provider reported, else the estimate: never nothing. */
+    private static long tokens(IngestionResult result, long estimated) {
+        TokenUsage usage = result != null ? result.tokenUsage() : null;
+        Integer reported = usage != null ? usage.inputTokenCount() : null;
+        return reported != null && reported > 0 ? reported : estimated;
+    }
+
+    private static long characters(List<PreparedSegment> segments) {
+        long total = 0;
+        for (PreparedSegment segment : segments) {
+            total += segment.text().length();
+        }
+        return total;
+    }
+
+    /** One segment per page of a stored text part, in page order. */
+    static List<PreparedSegment> segments(IAttachmentStore store, String conversation, TextPartRef part) throws Exception {
+        Map<Integer, StringBuilder> pages = new TreeMap<>();
+        boolean readable;
+        try (InputStream in = store.open(part.storageRef(), conversation)) {
+            readable = DocumentParts.readText(in, part, (page, text) -> {
+                StringBuilder buffer = pages.computeIfAbsent(page, p -> new StringBuilder());
+                if (!buffer.isEmpty()) {
+                    buffer.append('\n');
+                }
+                buffer.append(text);
+            });
+        }
+        if (!readable) {
+            return List.of();
+        }
+        List<PreparedSegment> segments = new ArrayList<>(pages.size());
+        for (Map.Entry<Integer, StringBuilder> page : pages.entrySet()) {
+            String text = page.getValue().toString();
+            if (!text.isBlank()) {
+                segments.add(new PreparedSegment(text, Map.of(META_PAGE, Objects.requireNonNull(page.getKey()), META_KIND, KIND_TEXT)));
+            }
+        }
+        return segments;
+    }
+}

@@ -1,0 +1,230 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.index;
+
+import ai.labs.eddi.engine.attachments.AttachmentOwnerChanged;
+import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
+import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory.Index;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
+import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import ai.labs.eddi.modules.rag.RagIngestionService;
+import ai.labs.eddi.modules.rag.RagIngestionService.DeleteOutcome;
+import jakarta.annotation.Priority;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.inject.Inject;
+import jakarta.interceptor.Interceptor;
+import org.jboss.logging.Logger;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.Executor;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * Keeps a root's chunks in the document indexes in step with the root, by the
+ * attachment store's events. <b>Chunks are always removed by
+ * {@code documentId}</b> (the root's storage reference), never by
+ * {@code sourceKey}: a filter built from the current owner key would miss
+ * chunks written before a promotion.
+ * <ul>
+ * <li>{@link AttachmentRootDeleted}: the root's chunks are deleted from every
+ * document index — every configuration listed as one
+ * ({@link DocumentIndexDirectory#cached()}) and every index the root's own
+ * index jobs name. The observer runs before
+ * {@code DocumentJobLifecycleListener} deletes those jobs
+ * ({@link Priority}).</li>
+ * <li>{@link AttachmentOwnerChanged}: the root's chunks are deleted the same
+ * way, and every index the root was indexed in is asked for again for the new
+ * owner — re-keying by re-indexing, which is correct for every vector store.
+ * Until that job is READY, search for the root is lexical and says so. In this
+ * version a job cannot read a library document, so a promoted root is not
+ * re-indexed and stays lexical.</li>
+ * </ul>
+ * Observers must not throw. A delete the store reports as busy (the root's
+ * lease held past the wait, typically by an index job that stops at its next
+ * heartbeat) is retried in the background, a few times.
+ *
+ * @since 6.8.0
+ */
+@ApplicationScoped
+public class DocumentIndexLifecycleListener {
+
+    private static final Logger LOGGER = Logger.getLogger(DocumentIndexLifecycleListener.class);
+
+    /** How many times a busy delete is tried again. */
+    static final int RETRIES = 5;
+
+    /** The wait before each retry. */
+    static final Duration RETRY_DELAY = Duration.ofSeconds(30);
+
+    /** The most jobs of a root read for the indexes it was indexed in. */
+    static final int MAX_JOBS = 50;
+
+    private final DocumentIndexDirectory directory;
+    private final RagIngestionService ingestion;
+    private final IDocumentJobStore jobs;
+    private final DocumentIndexing indexing;
+    private final Executor retries;
+    private final Duration retryDelay;
+
+    @Inject
+    public DocumentIndexLifecycleListener(DocumentIndexDirectory directory, RagIngestionService ingestion, IDocumentJobStore jobs,
+            DocumentIndexing indexing) {
+        this(directory, ingestion, jobs, indexing, task -> Thread.ofVirtual().name("document-index-delete").start(task), RETRY_DELAY);
+    }
+
+    /** Explicit retry executor and delay (tests). */
+    public DocumentIndexLifecycleListener(DocumentIndexDirectory directory, RagIngestionService ingestion, IDocumentJobStore jobs,
+            DocumentIndexing indexing, Executor retries, Duration retryDelay) {
+        this.directory = directory;
+        this.ingestion = ingestion;
+        this.jobs = jobs;
+        this.indexing = indexing;
+        this.retries = retries;
+        this.retryDelay = retryDelay;
+    }
+
+    void onRootDeleted(@Observes
+    @Priority(Interceptor.Priority.APPLICATION) AttachmentRootDeleted event) {
+        if (event == null || event.rootRef() == null) {
+            return;
+        }
+        try {
+            deleteEverywhere(event.rootRef(), indexJobs(event.rootRef()));
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not remove the index chunks of a deleted root %s: %s", sanitize(event.rootRef()), sanitize(e.getMessage()));
+        }
+    }
+
+    void onOwnerChanged(@Observes
+    @Priority(Interceptor.Priority.APPLICATION) AttachmentOwnerChanged event) {
+        if (event == null || event.rootRef() == null || event.newOwnerKey() == null) {
+            return;
+        }
+        List<DocumentJob> indexJobs = indexJobs(event.rootRef());
+        try {
+            deleteEverywhere(event.rootRef(), indexJobs);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not remove the index chunks of root %s after its owner changed: %s", sanitize(event.rootRef()),
+                    sanitize(e.getMessage()));
+        }
+        // One new job per index the root was indexed in, acting as whom the newest
+        // job of that index acted as.
+        Map<Reference, DocumentJob> byIndex = new LinkedHashMap<>();
+        for (DocumentJob job : indexJobs) {
+            DocumentIndexJobs.indexOf(job.configHash()).ifPresent(index -> byIndex.putIfAbsent(index, job));
+        }
+        byIndex.forEach((index, job) -> {
+            try {
+                var result = indexing.requestFor(event.newScope(), event.newOwnerKey(), event.rootRef(), index, job.actingAs(),
+                        job.requestedBy());
+                if (result == null) {
+                    LOGGER.debugf("Root %s is not re-indexed for its new owner: background processing of a library document is not "
+                            + "available in this version", sanitize(event.rootRef()));
+                } else if (!result.accepted()) {
+                    LOGGER.infof("Root %s could not be re-indexed for its new owner: %s", sanitize(event.rootRef()), result.message());
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not re-index root %s for its new owner: %s", sanitize(event.rootRef()), sanitize(e.getMessage()));
+            }
+        });
+    }
+
+    /** The root's index jobs, newest first; empty when they cannot be read. */
+    private List<DocumentJob> indexJobs(String rootRef) {
+        try {
+            return jobs.findByRoot(rootRef, MAX_JOBS).stream().filter(DocumentIndexJobs::isIndexJob).toList();
+        } catch (RuntimeException e) {
+            LOGGER.debugf("The index jobs of root %s could not be read: %s", sanitize(rootRef), sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /** Deletes the root's chunks in every document index; retries busy ones. */
+    void deleteEverywhere(String rootRef, List<DocumentJob> indexJobs) {
+        Map<String, Index> indexes = new LinkedHashMap<>();
+        RuntimeException listing = null;
+        try {
+            for (Index index : directory.cached()) {
+                indexes.put(index.id(), index);
+            }
+        } catch (RuntimeException e) {
+            listing = e;
+        }
+        Set<String> named = new LinkedHashSet<>();
+        for (DocumentJob job : indexJobs) {
+            DocumentIndexJobs.indexOf(job.configHash()).map(Reference::id).ifPresent(named::add);
+        }
+        for (String id : named) {
+            if (!indexes.containsKey(id)) {
+                Optional.ofNullable(directory.read(id)).ifPresent(index -> indexes.put(id, index));
+            }
+        }
+        List<Index> busy = new ArrayList<>();
+        for (Index index : indexes.values()) {
+            if (delete(index, rootRef) == DeleteOutcome.BUSY) {
+                busy.add(index);
+            }
+        }
+        if (!busy.isEmpty()) {
+            retry(rootRef, busy, 1);
+        }
+        if (listing != null) {
+            throw listing;
+        }
+    }
+
+    private DeleteOutcome delete(Index index, String rootRef) {
+        try {
+            DeleteOutcome outcome = ingestion.deleteByDocumentId(index.id(), index.config(), rootRef);
+            if (outcome == DeleteOutcome.UNSUPPORTED) {
+                LOGGER.warnf("Document index %s cannot delete by metadata; the chunks of root %s remain", sanitize(index.id()), sanitize(rootRef));
+            }
+            return outcome;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not delete the chunks of root %s from document index %s: %s", sanitize(rootRef), sanitize(index.id()),
+                    sanitize(e.getMessage()));
+            return DeleteOutcome.BUSY;
+        }
+    }
+
+    private void retry(String rootRef, List<Index> busy, int attempt) {
+        if (attempt > RETRIES) {
+            LOGGER.errorf("The chunks of root %s could not be deleted from %d document index(es) after %d retries; they stay in the "
+                    + "index, where no search for the root as it is now can return them", sanitize(rootRef), busy.size(), RETRIES);
+            return;
+        }
+        try {
+            retries.execute(() -> {
+                try {
+                    Thread.sleep(retryDelay.toMillis());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                List<Index> still = new ArrayList<>();
+                for (Index index : busy) {
+                    if (delete(index, rootRef) == DeleteOutcome.BUSY) {
+                        still.add(index);
+                    }
+                }
+                if (!still.isEmpty()) {
+                    retry(rootRef, still, attempt + 1);
+                }
+            });
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not schedule the retry of a chunk delete for root %s: %s", sanitize(rootRef), sanitize(e.getMessage()));
+        }
+    }
+}
