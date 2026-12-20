@@ -36,6 +36,10 @@
   [`prompt-snippets-guide.md`](../prompt-snippets-guide.md) (Over MCP), the README tool count, and the
   `eddi-admin` skill's config gotchas.
 
+- **Review round:** the docs and the `eddi-admin` skill now say that a snippet created over MCP lands in the
+  caller's default workspace (no `X-EDDI-Space` header is sent) and that `list_prompt_snippets` shows a stored
+  record, not an agent's effective binding.
+
 ### Not changed
 
 - **The Platform Operator.** Its allow-list (`tool-scopes.ts`) holds REST paths, not MCP tools, and has

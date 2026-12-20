@@ -119,6 +119,8 @@ The files then go through the code the REST endpoints use, so an MCP client can 
 
 The content is inserted verbatim: a `{…}` inside a snippet reaches the model as literal text.
 
+Two limits to know. A snippet created over MCP is filed in the caller's effective default workspace: the tools send no `X-EDDI-Space` header, so with workspace enforcement on, choose the workspace in the Manager (or send the header to REST) when the agent's team differs from the caller's default. And a stored record is not proof of what an agent renders: `list_prompt_snippets` shows what the caller can see, while injection is decided per agent by workspace, so a same-named snippet elsewhere is listed but not injected, and deleting or renaming a record does not empty the old `{snippets.<name>}` while another eligible record of that name remains.
+
 ### Diagnostic Tools (2)
 
 | Tool               | Description                                                                                |
