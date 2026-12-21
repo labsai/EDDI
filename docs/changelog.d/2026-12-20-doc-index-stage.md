@@ -12,7 +12,7 @@ WP-6.1 made a RAG configuration flagged `documentIndex` the only place document 
   - re-reads the index and checks it is still eligible;
   - re-reads the root's owner (`ownerOf(root)`) and refuses if it is no longer the job's;
   - admits the window's estimated embedding cost through `DocumentSpendGate` — after admitting the whole document's estimate once before the first window. A daily ceiling postpones the job; once a window has been embedded, that postponement counts as an attempt (`max-attempts`), so a document that always outruns the ceiling ends FAILED instead of re-spending it every day. A tenant budget refuses;
-  - heartbeats;
+  - heartbeats, then asks `Context.mayPublish()` (the run still holds its claim, the root its owner), as every other stage does before it writes; the final replacement asks too;
   - appends the window with `RagIngestionService.appendPrepared` under one ingestion id per claim;
   - charges the reported tokens (or the estimate) through `SystemSpendMeter.charge(SpendOwner, …)` as `provider/model`.
 

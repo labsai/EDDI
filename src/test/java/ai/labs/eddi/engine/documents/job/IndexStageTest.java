@@ -40,6 +40,8 @@ import dev.langchain4j.store.embedding.inmemory.InMemoryEmbeddingStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -56,6 +58,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -178,6 +182,24 @@ class IndexStageTest {
         assertEquals(Set.of("previous index"), texts());
     }
 
+    @ParameterizedTest(name = "allowed to publish {0} times")
+    @ValueSource(ints = {0, 1, 2})
+    @DisplayName("a run that may no longer publish neither appends nor replaces, and keeps the previous index")
+    void lostClaimPublishesNothingMore(int allowed) throws Exception {
+        previousIndex();
+        RagIngestionService watched = spy(ingestion);
+        var watchedStage = new IndexStage(reference -> config, watched, () -> spendGate);
+        var context = new FakeContext(job(CONV), store, Integer.MAX_VALUE);
+        context.publishes = allowed;
+
+        watchedStage.run(context);
+
+        // two windows, then the replacement: each asks first
+        verify(watched, times(allowed)).appendPrepared(any(), any(), any(), any(), any(), any());
+        verify(watched, never()).finalizePrepared(any(), any(), any(), any());
+        assertEquals(Set.of("previous index"), texts());
+    }
+
     @Test
     @DisplayName("a daily spend ceiling postpones the job with nothing written")
     void dailyCeilingPostpones() {
@@ -251,11 +273,15 @@ class IndexStageTest {
         assertEquals("openai/text-embedding-3-small", usage.get("pricingModel"));
     }
 
-    /** A running job's context; heartbeats succeed {@code beats} times. */
+    /**
+     * A running job's context; heartbeats succeed {@code beats} times and
+     * {@link #mayPublish()} {@code publishes} times.
+     */
     static final class FakeContext implements DocumentJobStage.Context {
         private final DocumentJob job;
         private final IAttachmentStore store;
         private int beats;
+        private int publishes = Integer.MAX_VALUE;
         private boolean stopped;
         private Progress progress = new Progress(2, List.of(), 3, 3, 0.0);
 
@@ -294,7 +320,11 @@ class IndexStageTest {
 
         @Override
         public boolean mayPublish() {
-            return !stopped;
+            if (stopped || publishes-- <= 0) {
+                stopped = true;
+                return false;
+            }
+            return true;
         }
 
         @Override

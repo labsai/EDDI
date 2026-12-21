@@ -61,10 +61,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * <b>Before every write</b>: the index is read again and must still be eligible
  * ({@link DocumentIndexEligibility}); the spend gate admits the window's
- * estimate ({@link DocumentSpendGate}); and a heartbeat confirms the job still
- * runs — its root exists, its user is neither erased nor restricted. A refusal
- * fails this job, which only builds the index: the document's own reading job,
- * and with it the document tools, are not affected, and search stays lexical.
+ * estimate ({@link DocumentSpendGate}); a heartbeat confirms the job still runs
+ * — its root exists, its user is neither erased nor restricted; and, last,
+ * {@link Context#mayPublish()} confirms the run still holds its claim and the
+ * root its owner. A run that lost either stops and discards its chunks. A
+ * refusal fails this job, which only builds the index: the document's own
+ * reading job, and with it the document tools, are not affected, and search
+ * stays lexical.
  * <p>
  * <b>Replacement.</b> The windows are added under one ingestion id per claim
  * ({@link DocumentIndexJobs#ingestionId}) and the document's other chunks are
@@ -151,7 +154,7 @@ public class IndexStage implements DocumentJobStage {
                 config = eligibleIndex(index);
                 long estimatedTokens = Math.max(1, characters(segments) / CHARS_PER_TOKEN);
                 admit(spendOwner, config, estimatedTokens, spent);
-                if (!context.heartbeat(progress)) {
+                if (!context.heartbeat(progress) || !context.mayPublish()) {
                     return context.progress();
                 }
                 IngestionResult result = ingestion.appendPrepared(index.id(), config, segments, sourceKey, root, ingestionId);
@@ -165,7 +168,7 @@ public class IndexStage implements DocumentJobStage {
                 }
             }
             currentOwner(store, root, conversation, job);
-            if (!context.heartbeat(progress)) {
+            if (!context.heartbeat(progress) || !context.mayPublish()) {
                 return context.progress();
             }
             RagIngestionService.DeleteOutcome outcome = ingestion.finalizePrepared(index.id(), config, root, ingestionId);
