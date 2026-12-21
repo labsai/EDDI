@@ -2882,13 +2882,14 @@
       "stopTimeLimit": "Stopped at its time budget — nothing was treated as deleted",
       "stopCancelled": "Stopped early — cancelled, superseded, or its chunk budget was reached",
       "throttled": "Waiting (rate limit)",
+      "waitingBudget": "Waiting (budget)",
       "throttledCount": "{{waiting}} waiting",
       "stopThrottled": "Paused by the provider's quota. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
       "stopThrottledUntil": "Paused by the provider's rate limit — it takes requests again from {{time}}. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
-      "hoursMinutes": "{{hours}} h {{minutes}} min",
+      "stopBudgetUntil": "Paused at the source's daily budget — it is spent until {{time}}. The rest waits in the queue and nothing is failed for it",      "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "Paused — a monthly cost ceiling was reached; the rest waits for a later run, nothing was treated as deleted"
+      "stopBudgetExhausted": "Paused — a cost ceiling was reached (the source's run or monthly one, or the tenant's); the rest waits for a later run, nothing was treated as deleted"
     },
     "schedule": {
       "presetCustom": "Custom cron…",

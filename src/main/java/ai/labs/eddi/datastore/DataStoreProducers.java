@@ -132,6 +132,9 @@ import ai.labs.eddi.datastore.postgres.PostgresIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.mongo.MongoIngestionStateStore;
 import ai.labs.eddi.datastore.postgres.PostgresIngestionStateStore;
 import ai.labs.eddi.datastore.postgres.PostgresProviderCooldownStore;
+import ai.labs.eddi.datastore.postgres.PostgresIngestionBudgetStore;
+import ai.labs.eddi.modules.ingestion.IIngestionBudgetStore;
+import ai.labs.eddi.modules.ingestion.mongo.MongoIngestionBudgetStore;
 import ai.labs.eddi.modules.llm.impl.IProviderCooldownStore;
 import ai.labs.eddi.modules.llm.mongo.MongoProviderCooldownStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -253,6 +256,13 @@ public class DataStoreProducers {
     @ApplicationScoped
     public IProviderCooldownStore providerCooldownStore(Instance<MongoProviderCooldownStore> mongo,
                                                         Instance<PostgresProviderCooldownStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IIngestionBudgetStore ingestionBudgetStore(Instance<MongoIngestionBudgetStore> mongo,
+                                                      Instance<PostgresIngestionBudgetStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

@@ -858,6 +858,8 @@ down gracefully are closed as `CANCELLED` rather than left to be reaped.
 | `costPerThousandSegments` | unset | Optional rate used to report a run's cost in the run history, when the embedding model has no token price (below) |
 | `costPerMillionTokens` | unset | The embedding model's price in USD per million input tokens, for this source. Unset means the [model price catalog](model-pricing.md#the-deployment-price-catalog)'s input price for the knowledge base's `embeddingProvider` and `embeddingParameters.model`; with neither, the run is unpriced and only `costPerThousandSegments` reports a cost. Zero for a local model |
 | `maxCostPerMonthUsd` | unset | The most this source may spend on embedding in one calendar month (UTC). Checked before each document is embedded; a run that would cross it stops with stop reason `BUDGET_EXHAUSTED`, and the remaining documents wait for a later run. Purging the source does not reset it. It needs a price (`costPerMillionTokens` or a catalog entry for the model): with none, it cannot be applied and a warning is logged once per run. The check uses an estimate of four characters to a token and the charge uses the provider's count when it reports one, so a single document can overshoot it by the difference |
+| `maxCostPerRunUsd` | unset | Dollar ceiling on one run's embedding, its continuations included. Unset means none — see [Budgets](#budgets) |
+| `maxCostPerDayUsd` | unset | Dollar ceiling on this source's embedding per UTC calendar day (it resets at midnight UTC), kept for the whole cluster. Unset means none — see [Budgets](#budgets) |
 | `tombstoneAfterMissedRuns` | `2` | Consecutive complete runs a document may be missing before its vectors go |
 | `timeBudgetMinutes` | `10` | Wall-clock ceiling for one run, 1–1440 |
 | `fullResyncEveryDays` | `7` | For a source type that keeps a change cursor: once the listing a cursor continues is older than this, the next run ignores the cursors and lists every partition in full, which is the only run that reconciles deletions by absence. 1–365. Used by `microsoft365Files`; ignored by `web`, `sitemap` and `upload`, which list in full every run |
@@ -2089,7 +2091,8 @@ embedding call each, while the document listing returns only ingestion state and
 
 Each run row carries, besides its counters, **why it stopped** (`stopReason`: `COMPLETED`, or the limit
 it hit — `PAGE_LIMIT`, `FETCH_LIMIT`, `BYTE_LIMIT`, `TIME_LIMIT` — or `CANCELLED`, which also covers a
-run that was superseded or reached its chunk budget, or `THROTTLED`, below), **what started it** (`trigger`: `MANUAL`,
+run that was superseded or reached its chunk budget, `THROTTLED`, below, or `BUDGET_EXHAUSTED` — see
+[Budgets](#budgets)), **what started it** (`trigger`: `MANUAL`,
 `SCHEDULED`, or `CONTINUATION` for a run that drained what an earlier listing queued; absent on rows
 written before it was recorded), how many documents were **skipped** for
 having no text worth embedding, and — for a Google Drive source — what it did with the
@@ -2239,6 +2242,75 @@ their SDK's retries; a throttle EDDI recognises after them is still waited out o
 Two meters show it: `eddi.ingestion.throttled` counts documents left for later, and listings a source
 throttled (tags `knowledgeBase`, `source`, `sourceType`), and `eddi.provider.throttle.wait` times each
 wait (tag `provider`).
+
+#### Budgets
+
+A source can cap what its ingestion spends. Its monthly ceiling (`maxCostPerMonthUsd`) and the tenant's
+monthly cost budget are described with the settings above; three more are off until set:
+
+| Field | Where | What it caps |
+| --- | --- | --- |
+| `maxCostPerRunUsd` | `settings` | Dollars of embedding in one run **and the continuations that drain what it queued** |
+| `maxCostPerDayUsd` | `settings` | Dollars of embedding by this source per **UTC calendar day** — it resets at midnight UTC, not 24 hours after the first spend — on every node together |
+| `maxQuotaUnitsPerDay` | `googleDrive` | Drive quota units this source spends per UTC calendar day, on every node together. At least 200, at most Drive's whole day, and at least what one full listing needs (below) |
+
+```json
+"settings": { "maxCostPerRunUsd": 2, "maxCostPerDayUsd": 10, "maxCostPerMonthUsd": 150 },
+"googleDrive": { "connection": "drive-sa", "sharedDriveId": "0A…", "maxQuotaUnitsPerDay": 2000000 }
+```
+
+- **One price, one stop reason.** Every dollar ceiling reads the same price: the source's
+  `costPerMillionTokens`, else the [model price catalog](model-pricing.md)'s input price for the
+  embedding model (the configured `model`, or the provider's default model). Each document is priced
+  before it is sent, at four characters a token, and checked against the month's ceiling
+  (`maxCostPerMonthUsd`), the tenant's monthly budget, the run's and the day's, in that order. Any of
+  them stops the run with `stopReason: BUDGET_EXHAUSTED`. The reference catalog prices
+  `gemini-embedding-2` ($0.20 per million tokens) and `gemini-embedding-001` ($0.15), as Google's pricing
+  page listed them on 2026-11-23. A run or day ceiling that nothing prices — no `costPerMillionTokens`,
+  no catalog entry — is **refused with a 400** when the knowledge base is saved or imported, and a run
+  of one stored before is refused at its start, before anything is listed. (`costPerThousandSegments`
+  only reports a run's cost; it prices no ceiling.)
+- **One spend.** What a document cost is worked out once, when the provider has answered — at the tokens
+  it reported, else the estimate — and that figure is what the month's counter, the tenant's budget, the
+  day's and the run's counters and the `INGESTION` spend event all record. The run history's `costUsd` is
+  the same figure.
+- **Reserved, so two nodes cannot overspend.** The run's and the day's counters live in
+  `rag_ingestion_budgets` (on both datastores): one counter per source and day, and one per run chain.
+  A document's estimate is reserved with one conditional write that only succeeds while the total stays
+  within the ceiling, so two runs on two nodes asking for the last of a budget cannot both get it. The
+  reservation is settled at the real cost once the provider answers, or handed back when no call was
+  paid for. Drive units are reserved the same way and are not handed back, since Drive counts the
+  request either way. Changing a ceiling takes effect at the next reservation. The month's counter and
+  the tenant's budget are checked before each document and charged after it, but not reserved.
+- **A budget stop is never a failure.** When a document does not fit, it is not sent: the run stops
+  with `stopReason: BUDGET_EXHAUSTED`, its `status` stays `COMPLETED` — even when the only other document
+  it met was one too costly for any budget — nothing else is counted failed and nothing is removed: a
+  listing a budget cut short concludes nothing about what is gone.
+  - **Daily budget** (the day's dollars, or Drive's daily units): `resumeAfter` is midnight UTC. Every
+    queued document still due is moved to that time in the [work table](#the-work-table), the
+    continuation wakes the source then, and scheduled runs are held until then exactly as after a
+    throttle.
+  - **Per-run budget:** no `resumeAfter`, and no continuation is armed — it would drain on the same
+    exhausted ceiling, since continuations count against the run that queued their work. The next
+    scheduled run or **Run now** starts a new chain with a new ceiling and takes the rest. A cron is not
+    held for it: each fire is meant to spend up to one run's ceiling, and its listing finds unchanged
+    documents unchanged. For a hard cap over time, set `maxCostPerDayUsd`.
+  - **Monthly and tenant ceilings:** no `resumeAfter`; the next run takes the rest, and stops again
+    at the first document while the ceiling is still reached.
+- **A document larger than a whole budget** would stop every run at itself for ever. It is counted
+  failed instead, with its price in the server log, as a document over `maxSegmentsPerRun` is.
+- **A Drive unit ceiling must fit a full listing.** A listing starts over on every run, so a
+  `maxQuotaUnitsPerDay` below what one needs would never complete. It is refused on save below a lower
+  bound — 100 units for the change feed's start token, one per configured folder, and one per thousand
+  of `maxFiles` — with the estimate in the message. Subfolders cost more, so leave room; like
+  `timeBudgetMinutes`, a ceiling that is too tight shows as runs that stop before they finish. Drive's
+  per-call costs (100 units for a listing or metadata read, 200 for a download or export) and its
+  325,000 units a minute are taken from the plan's review and are **unverified** against Google's
+  documentation.
+- **A preview spends nothing** of any budget: it projects its cost and reserves none of it.
+
+`eddi.ingestion.budget.exhausted` counts the runs a ceiling stopped, tagged with `scope`: `sourceMonthly`,
+`tenantMonthly`, `run`, `day` or `driveUnits`.
 
 A source with a `cron` gets a schedule named `rag-ingestion:{ragConfigId}:{sourceId}`, kept in step with
 the configuration whenever the knowledge base is saved and removed when it is deleted. `{sourceId}` is
@@ -2760,7 +2832,8 @@ Limits worth knowing:
 - pgvector cannot build an HNSW index over more than **2000 dimensions**. A `v2` table with a larger
   `dimension` (OpenAI `text-embedding-3-large` at its full 3072, for example) is created without the
   vector index and logs a warning; retrieval then scans every row. Use the model's `dimensions`
-  setting to stay at or below 2000 for an indexed knowledge base.
+  setting to stay at or below 2000 for an indexed knowledge base. For a large source this is refused
+  rather than warned about — see [Sizing for large sources](#sizing-for-large-sources).
 - HNSW needs **pgvector 0.5.0** or later. On an older server the index cannot be built; EDDI logs a
   warning and the knowledge base works with exact scans, as before.
 - Retrieval filters on `kbId` after the index scan. On a table of its own (the default) that filter
@@ -2782,6 +2855,47 @@ would exceed 63 characters EDDI shortens it and adds a digest, so take it from t
 `pgvector table <table>: HNSW index name is <index>` written whenever the store is built. If a
 concurrent build fails, PostgreSQL leaves an invalid index under that name: EDDI refuses to build the
 store, naming the index, until you `DROP INDEX` it and build again.
+
+### Sizing for large sources
+
+A knowledge base is *large* when it may take in more than **20,000 documents**: one source's limit
+per run (a crawl's `maxPages`, a Drive or upload source's `maxFiles`), all its sources' limits added
+up, or — checked when a run starts — the documents it already holds or has queued, a backfill under
+way or a corpus a change feed has grown past any one run's limit. Three store configurations are
+**refused** for it, with a 400 naming the cause when the knowledge base is saved, and as a failed run
+(before anything is listed or embedded) at run start, including for a knowledge base stored before the
+rule or arriving in an import archive, which is not refused because it cannot be edited first:
+
+- the **`in-memory`** store, which keeps every vector on the heap and loses them all on a restart.
+  `storeType` defaults to `in-memory`, so a large source needs an explicit store;
+- a **pgvector table wider than 2,000 dimensions** with its HNSW index on (the default): pgvector
+  cannot build that index, and every query would scan the whole table. With
+  `"vectorIndex": "none"` the scan is an explicit choice and is allowed;
+- an **embedding model whose output size differs from the pgvector `dimension`** — every write would
+  fail. Gemini's default output is 3,072 dimensions and pgvector's default `dimension` is 1,536, so a
+  Gemini knowledge base on pgvector with neither set is refused.
+
+Only sizes that are known are judged: an explicit `dimensions` (or `outputDimensionality` for Gemini),
+Gemini's default, the documented native size of a common model — `text-embedding-3-small` and
+`text-embedding-ada-002` 1,536, `text-embedding-3-large` 3,072, `nomic-embed-text` and
+`text-embedding-005` 768, `mistral-embed`, `embed-english-v3.0` and `amazon.titan-embed-text-v2:0`
+1,024 — and an explicit pgvector `dimension` or its default. So `text-embedding-3-large` without
+`dimensions` on a default pgvector table is refused. A size written as a template is not guessed at,
+nor is the size of a model not listed. Choose the size
+**before the first run** — changing it later means re-embedding into a new table:
+
+```json
+"embeddingProvider": "gemini",
+"embeddingParameters": { "model": "gemini-embedding-2", "outputDimensionality": "1536" },
+"storeType": "pgvector",
+"storeParameters": { "dimension": "1536" }
+```
+
+For a sense of scale: five million files of ten chunks at 1,536 dimensions are about 307 GB of raw
+vectors (four bytes a dimension), before the index, the text and the metadata; HNSW roughly doubles
+it. At 768 dimensions it is half. Watch the table's size as the backfill runs. A small source keeps
+today's behaviour — an unindexed table works, it is only slow, and a warning says so when the store is
+built.
 
 ## Capabilities
 

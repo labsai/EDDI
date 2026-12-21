@@ -1,0 +1,73 @@
+## feat(ingestion): run and day dollar ceilings, a Drive unit ceiling, and vector-store sizing refusals, phase B (2026-12-21)
+
+**Repo:** EDDI (`feat/ingestion-budgets`, on `feat/ingestion-change-feed`)
+
+### What changed and why
+
+Phase B of `planning/rag-large-scale-multimodal-ingestion-plan.md` (§5.4–5.6), rebuilt on Phase F's cost
+ceilings (#1715): a source could already be capped per month and by the tenant's budget, and this adds the
+windows that were still missing, as part of the same mechanism rather than beside it.
+
+- **Three more ceilings, all off until set.** `settings.maxCostPerRunUsd` and `settings.maxCostPerDayUsd`
+  cap the dollars of embedding per run chain (a run and the continuations that drain what it queued) and
+  per source per UTC calendar day; `googleDrive.maxQuotaUnitsPerDay` caps the Drive quota units a source
+  spends per UTC day (a listing 100, a download 200). Validated on save: a dollar ceiling between one
+  micro-dollar and $1,000,000, a unit ceiling between one download and Drive's whole day, and at least
+  what one full listing needs.
+- **One price, one stop reason, one spend.** All the dollar ceilings read the price Phase F already
+  resolves (`costPerMillionTokens`, else the model price catalog) — now one static rule,
+  `IngestionBudgets.pricePerMillionTokens`, which also names the provider's default model when none is
+  configured. They all stop a run with `BUDGET_EXHAUSTED`; there is no second stop reason. What a document
+  cost is worked out once, when the provider has answered, and is what the month's counter, the tenant's
+  budget, the day's and the run's counters and the new `SpendEvent.Kind.INGESTION` record. A run or day
+  ceiling that nothing prices is refused on save, on import and at run start.
+- **Cluster-safe ledger for the new windows.** `IIngestionBudgetStore` (`rag_ingestion_budgets` on
+  PostgreSQL and MongoDB) keeps one counter per source and day, and one per run chain, in micro-dollars or
+  units. A document's estimate is reserved with one conditional statement that only succeeds while the
+  total stays within the ceiling, so two nodes cannot both take the last of a window; it is settled at the
+  real cost once the provider answers, or handed back when no call was paid for.
+- **A budget stop is never a failure.** The run ends `COMPLETED` with `BUDGET_EXHAUSTED`, nothing failed
+  or removed, `documentsThrottled` counting what waits. The day's dollars and Drive's units carry a
+  `resumeAfter` (midnight UTC): every queued document still due moves to it in the work table, the
+  continuation wakes the source then, and scheduled runs are held until then as after a throttle. The
+  per-run, monthly and tenant ceilings name no time. A document that alone costs more than a whole
+  ceiling is counted failed with its price, so it cannot stop every run at itself. Drive's units are
+  charged in `DriveApi.pace` through `DriveQuota.chargeDaily`; a refusal is the new
+  `SourceError.BudgetSpent`, reported as a budget stop even when the change feed reports it as a throttle.
+- **Sizing refused, not warned.** `KnowledgeBaseSizing`: a source that may ingest more than 20,000
+  documents per run is refused on the `in-memory` store, on a pgvector table wider than 2,000 dimensions
+  with HNSW on, and when the model's known output size differs from the pgvector `dimension`. Judged
+  across the whole knowledge base, on the REST save and again at run start against what is already stored
+  or queued.
+- **Manager.** The run history shows `BUDGET_EXHAUSTED` as paused, until the window's end when it has one,
+  and counts "Waiting (budget)"; a budget-stopped run is not taken as the previous full run. 11 locales.
+  The Platform Operator prompt is at its size budget and is unchanged: it already says a monthly ceiling
+  stops a run, and the run and day ceilings read the same way in the run history.
+- **Docs.** `docs/rag.md` (Budgets; Sizing for large sources), `docs/configuration-reference.md`,
+  `docs/model-pricing.md`.
+
+### Differences from the first version of this phase
+
+The first version (written before Phase F) carried its own stop reason `BUDGET`, its own tenant check and
+charge, a `costPerThousandSegments` fallback, settlement per batch, a conservative token estimate and
+media failing closed. These are gone or folded into Phase F's: media is not embedded on `main` yet, and a
+document is settled at the provider's reported tokens, as Phase F does.
+
+### Not done
+
+`unitPrices` for media, the preview's cost projection and `confirmCost`, `maxBytesPerDay`, `halfvec` and
+deferred indexing, and the `embedding_signature` check for external stores. The Manager has no editor for
+the new fields yet (they are set in the JSON). A Drive unit's cost is unverified against Google's
+documentation. Not tested against a live Drive or Gemini account.
+
+### Rollout note
+
+A stored knowledge base with a crawl of `maxPages` above 20,000 on the default `in-memory` store now
+fails its runs with the sizing message, and cannot be saved until its store or limit changes. An
+import of such a knowledge base still succeeds; its runs are refused.
+
+```decision-log
+| 2026-12-21 | The run and day dollar ceilings and Drive's unit ceiling stop a run with Phase F's `BUDGET_EXHAUSTED` and settle at the cost Phase F's charge computes | One stop reason and one figure of spend across every window; a second ledger beside the month's counter could disagree with it | A separate `BUDGET` stop reason with its own tenant charge and price rule |
+| 2026-11-23 | Ingestion budgets reserve in a shared ledger before each call, and a budget stop defers rows to the window's end rather than failing them | Two nodes must not both spend the last of a day; a budget says nothing about a document | A read-then-write check (overspends under a race); counting a stop as a failed attempt (poisons documents for money) |
+| 2026-11-23 | Vector-store sizing is refused only for sources above 20,000 documents per run | Small 3,072-dimension pgvector knowledge bases work today, unindexed; refusing them would make them unsaveable | Refusing every unindexable dimension; warning only |
+```

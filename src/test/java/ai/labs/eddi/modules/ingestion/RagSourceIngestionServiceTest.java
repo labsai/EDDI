@@ -806,7 +806,8 @@ class RagSourceIngestionServiceTest {
             var source = source("*/10 * * * *");
             when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(knowledgeBase(source));
             Instant until = Instant.parse("2026-11-22T08:00:00Z");
-            when(pipeline.throttledUntil(eq(KB_ID), any(IngestionSource.class))).thenReturn(Optional.of(until));
+            when(pipeline.heldBack(eq(KB_ID), any(IngestionSource.class)))
+                    .thenReturn(Optional.of(IngestionReport.heldBackByThrottle(SOURCE_ID, until)));
 
             IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
 
@@ -3116,7 +3117,8 @@ class RagSourceIngestionServiceTest {
             knowledgeBase(true);
             queueWork();
             Instant until = Instant.now().plusSeconds(600);
-            when(pipeline.throttledUntil(eq(KB_ID), any())).thenReturn(Optional.of(until));
+            when(pipeline.heldBack(eq(KB_ID), any()))
+                    .thenReturn(Optional.of(IngestionReport.heldBackByThrottle(SOURCE_ID, until)));
 
             IngestionReport report = service.processContinuationFire(KB_ID, SOURCE_ID, r -> {
             });
@@ -3130,7 +3132,7 @@ class RagSourceIngestionServiceTest {
         void slotHeldByMaintenanceIsArmedAgain() throws Exception {
             knowledgeBase(true);
             queueWork();
-            when(pipeline.throttledUntil(eq(KB_ID), any())).thenReturn(Optional.empty());
+            when(pipeline.heldBack(eq(KB_ID), any())).thenReturn(Optional.empty());
             // A maintenance claim (a file delete) holds the run slot; it never re-arms.
             stateStore.startRun(IngestionPipeline.stateKey(KB_ID, source(null))).orElseThrow();
             Instant before = Instant.now();
@@ -3167,7 +3169,7 @@ class RagSourceIngestionServiceTest {
         void startsAContinuationRun() throws Exception {
             RagConfiguration kb = knowledgeBase(true);
             queueWork();
-            when(pipeline.throttledUntil(eq(KB_ID), any())).thenReturn(Optional.empty());
+            when(pipeline.heldBack(eq(KB_ID), any())).thenReturn(Optional.empty());
 
             IngestionReport report = service.processContinuationFire(KB_ID, SOURCE_ID, r -> {
             });

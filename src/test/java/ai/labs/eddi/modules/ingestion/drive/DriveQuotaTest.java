@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.modules.ingestion.drive;
 
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.modules.ingestion.InMemoryIngestionBudgetStore;
+import ai.labs.eddi.modules.ingestion.IngestionBudgets;
+import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.llm.impl.IProviderCooldownStore;
 import ai.labs.eddi.modules.llm.impl.ProviderCooldowns;
 import org.junit.jupiter.api.DisplayName;
@@ -36,6 +40,37 @@ class DriveQuotaTest {
         assertEquals(Duration.ZERO, quota.reserve("other-connection", DriveQuota.DOWNLOAD_UNITS, start),
                 "each connection has its own bucket");
         assertEquals(Duration.ZERO, quota.reserve("drive-sa", DriveQuota.DOWNLOAD_UNITS, start.plusSeconds(20)));
+    }
+
+    private static SourceContext context(Long unitsPerDay, boolean preview) {
+        var drive = new IngestionSource.GoogleDriveSource();
+        drive.setMaxQuotaUnitsPerDay(unitsPerDay);
+        var source = new IngestionSource();
+        source.setName("drive");
+        source.setType(IngestionSource.TYPE_GOOGLE_DRIVE);
+        source.setGoogleDrive(drive);
+        return new SourceContext(source, "kb:drive", "run-1", preview);
+    }
+
+    @Test
+    @DisplayName("the daily unit ceiling is kept in the shared ledger, and refuses until the day is over")
+    void dailyUnitsAreCappedAcrossNodes() {
+        var ledger = new InMemoryIngestionBudgetStore();
+        DriveQuota nodeA = DriveQuota.local(0);
+        nodeA.budgets = IngestionBudgets.local(ledger);
+        DriveQuota nodeB = DriveQuota.local(0);
+        nodeB.budgets = IngestionBudgets.local(ledger);
+        SourceContext context = context(500L, false);
+
+        assertTrue(nodeA.chargeDaily(context, DriveQuota.DOWNLOAD_UNITS, start).isEmpty());
+        assertTrue(nodeB.chargeDaily(context, DriveQuota.DOWNLOAD_UNITS, start).isEmpty());
+        assertTrue(nodeA.chargeDaily(context, DriveQuota.LIST_UNITS, start).isEmpty(), "exactly 500");
+        assertEquals(Optional.of(Duration.ofHours(14)), nodeB.chargeDaily(context, DriveQuota.LIST_UNITS, start),
+                "spent by the two nodes together: refused until midnight UTC");
+        assertTrue(nodeB.chargeDaily(context, DriveQuota.LIST_UNITS, Instant.parse("2026-11-24T00:00:01Z")).isEmpty(),
+                "a new day");
+        assertTrue(nodeA.chargeDaily(context(500L, true), 100_000, start).isEmpty(), "a preview charges nothing");
+        assertTrue(nodeA.chargeDaily(context(null, false), 100_000, start).isEmpty(), "no ceiling, no charge");
     }
 
     @Test

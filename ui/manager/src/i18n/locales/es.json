@@ -2827,10 +2827,11 @@
       "stopTimeLimit": "Se detuvo en su presupuesto de tiempo: nada se consideró eliminado",
       "stopCancelled": "Se detuvo antes: cancelada, reemplazada o alcanzó su presupuesto de fragmentos",
       "throttled": "En espera (límite de frecuencia)",
+      "waitingBudget": "En espera (presupuesto)",
       "throttledCount": "{{waiting}} en espera",
       "stopThrottled": "En pausa por la cuota del proveedor. La limitación solo detiene la incrustación; el resto se retoma después y nada falla por ello. Si el listado estaba completo, se eliminaron los documentos que salieron de la fuente o de su ámbito",
       "stopThrottledUntil": "En pausa por el límite de tasa del proveedor — acepta solicitudes de nuevo desde {{time}}. La limitación solo detiene la incrustación; el resto se retoma después y nada falla por ello. Si el listado estaba completo, se eliminaron los documentos que salieron de la fuente o de su ámbito",
-      "hoursMinutes": "{{hours}} h {{minutes}} min",
+      "stopBudgetUntil": "En pausa por el presupuesto diario de la fuente: está agotado hasta {{time}}. El resto espera en la cola y nada se cuenta como fallido por ello",      "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
       "stopBudgetExhausted": "En pausa: se alcanzó un límite de coste mensual; el resto espera a una ejecución posterior y nada se trató como eliminado"

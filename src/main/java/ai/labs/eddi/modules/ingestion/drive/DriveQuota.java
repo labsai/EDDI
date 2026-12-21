@@ -5,6 +5,8 @@
 package ai.labs.eddi.modules.ingestion.drive;
 
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.modules.ingestion.IngestionBudgets;
+import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.llm.impl.ProviderCooldowns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -51,6 +53,13 @@ public class DriveQuota {
     private final ProviderCooldowns cooldowns;
     private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
 
+    /**
+     * The daily unit ceilings' ledger — see {@link #chargeDaily}. Field-injected; a
+     * quota assembled by hand keeps no daily ceiling.
+     */
+    @Inject
+    IngestionBudgets budgets;
+
     @Inject
     public DriveQuota(
             @ConfigProperty(name = "eddi.rag.throttle.googleDrive.units-per-minute", defaultValue = "250000") long unitsPerMinute,
@@ -81,6 +90,32 @@ public class DriveQuota {
         }
         return buckets.computeIfAbsent(key(connection), ignored -> new Bucket(unitsPerMinute, now))
                 .reserve(Math.min(units, unitsPerMinute), now);
+    }
+
+    /**
+     * Charges a call of {@code units} to the source's daily unit ceiling
+     * ({@code googleDrive.maxQuotaUnitsPerDay}), shared by every node through the
+     * budget ledger. A preview charges nothing: it is not ingestion.
+     *
+     * @return how long until the ceiling's day is over, when the call does not fit;
+     *         empty when it may go — or the source sets no ceiling
+     */
+    Optional<Duration> chargeDaily(SourceContext context, int units, Instant now) {
+        if (context == null || context.preview() || context.source().getGoogleDrive() == null) {
+            return Optional.empty();
+        }
+        Long limit = context.source().getGoogleDrive().getMaxQuotaUnitsPerDay();
+        if (limit == null) {
+            return Optional.empty();
+        }
+        if (budgets == null) {
+            // Refused at the run's start, which the pipeline does: never reached in a run.
+            return Optional.empty();
+        }
+        if (budgets.reserveDriveUnits(context.sourceKey(), units, limit, now)) {
+            return Optional.empty();
+        }
+        return Optional.of(Duration.between(now, IngestionBudgets.dayEnd(now)));
     }
 
     /** Until when Drive refuses this connection's calls, as any node last heard. */

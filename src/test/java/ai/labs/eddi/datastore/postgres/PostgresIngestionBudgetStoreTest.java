@@ -1,0 +1,77 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.datastore.postgres;
+
+import ai.labs.eddi.modules.ingestion.IIngestionBudgetStore;
+import ai.labs.eddi.modules.ingestion.IngestionBudgetStoreContract;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.Instant;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** The shared {@link IngestionBudgetStoreContract} against PostgreSQL. */
+@DisplayName("PostgresIngestionBudgetStore")
+class PostgresIngestionBudgetStoreTest extends PostgresTestBase implements IngestionBudgetStoreContract {
+
+    private static PostgresIngestionBudgetStore store;
+    private static DataSource dataSource;
+
+    @BeforeAll
+    static void init() {
+        dataSource = createDataSource();
+        store = new PostgresIngestionBudgetStore(createDataSourceInstance());
+        store.ensureSchema();
+    }
+
+    @BeforeEach
+    void clean() throws Exception {
+        truncateTables(dataSource, "rag_ingestion_budgets");
+    }
+
+    @Override
+    public IIngestionBudgetStore budgetStore() {
+        return store;
+    }
+
+    @Test
+    @DisplayName("a table created with a zoneless expires_at is migrated to TIMESTAMPTZ, its counters kept")
+    void migratesAZonelessExpiresAt() throws Exception {
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS rag_ingestion_budgets");
+            statement.execute("CREATE TABLE rag_ingestion_budgets (budget_key TEXT PRIMARY KEY, spent BIGINT NOT NULL, "
+                    + "expires_at TIMESTAMP NOT NULL)");
+            statement.execute("INSERT INTO rag_ingestion_budgets VALUES ('legacy', 700, '2099-01-01 00:00:00')");
+        }
+        try {
+            PostgresIngestionBudgetStore migrated = new PostgresIngestionBudgetStore(createDataSourceInstance());
+            migrated.ensureSchema();
+
+            try (Connection connection = dataSource.getConnection();
+                    Statement statement = connection.createStatement();
+                    ResultSet type = statement.executeQuery("SELECT data_type FROM information_schema.columns "
+                            + "WHERE table_name = 'rag_ingestion_budgets' AND column_name = 'expires_at'")) {
+                assertTrue(type.next());
+                assertEquals("timestamp with time zone", type.getString(1));
+            }
+            assertEquals(700L, migrated.spent("legacy"), "the existing counter survives");
+            assertTrue(migrated.reserve("legacy", 300, 1_000, Instant.now().plusSeconds(60)));
+            assertEquals(1_000L, migrated.spent("legacy"));
+        } finally {
+            try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS rag_ingestion_budgets");
+            }
+            new PostgresIngestionBudgetStore(createDataSourceInstance()).ensureSchema();
+        }
+    }
+}

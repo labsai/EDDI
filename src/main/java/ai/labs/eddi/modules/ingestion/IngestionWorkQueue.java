@@ -240,6 +240,17 @@ public interface IngestionWorkQueue {
     int releaseClaims(String sourceId, String claimer);
 
     /**
+     * Moves every pending row of a source that is due before {@code notBefore} to
+     * {@code notBefore}, attempts unchanged — a budget stop: nothing more can be
+     * spent before then, so nothing is due before then. Queued deletions
+     * ({@link #DELETE_TOKEN}) cost nothing and stay due. Rows due later keep their
+     * time; claimed and poisoned rows are untouched.
+     *
+     * @return how many rows were deferred
+     */
+    int deferDueWork(String sourceId, Instant notBefore);
+
+    /**
      * Withdraws the pending and poisoned work of every document this run's complete
      * listing did not see: they are not in the source, or not in its scope, any
      * more. Call it only for a listing that covered the whole source — a partial

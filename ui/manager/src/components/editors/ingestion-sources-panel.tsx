@@ -371,10 +371,14 @@ function SourceCard({
   useRefreshAfterRun(kbId, source.id, version, lastRun ? `${lastRun.runId}:${lastRun.status}` : undefined);
   // The newest finished run that covered the whole source: what it saw is the
   // best estimate of what this one will.
-  // A run the provider's rate limit stopped saw only part of it, like a cancelled one.
+  // A run the provider's rate limit or a budget stopped saw only part of it, like a
+  // cancelled one.
   const previousRun = runs.data?.find(
     (run) =>
-      run.status === "COMPLETED" && run.stopReason !== "CANCELLED" && run.stopReason !== "THROTTLED",
+      run.status === "COMPLETED" &&
+      run.stopReason !== "CANCELLED" &&
+      run.stopReason !== "THROTTLED" &&
+      run.stopReason !== "BUDGET_EXHAUSTED",
   );
 
   return (

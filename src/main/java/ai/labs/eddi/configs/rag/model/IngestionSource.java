@@ -965,6 +965,40 @@ public class IngestionSource {
          */
         private Integer fullRelistEveryDays;
 
+        /**
+         * Google Drive quota units this source may spend per UTC day, across every run
+         * on every node, or null for no ceiling. A listing or metadata read costs 100
+         * units, a download or export 200. Reserved before each call: when the day's
+         * units are spent, listing stops where it is and queued documents wait until
+         * midnight UTC. Nothing is failed and nothing is treated as deleted.
+         */
+        private Long maxQuotaUnitsPerDay;
+
+        /** The smallest daily unit budget: one download. */
+        public static final long MIN_QUOTA_UNITS_PER_DAY = 200;
+
+        /** What one listing page or metadata read costs in Drive units. */
+        static final long LIST_CALL_UNITS = 100;
+
+        /** Files per listing page. */
+        static final int FILES_PER_LIST_PAGE = 1000;
+
+        /**
+         * A lower bound on the Drive units one full listing costs: the change feed's
+         * start token, one access check and one page per configured folder, and a page
+         * per thousand files. Subfolders cost more, unknowable before listing.
+         */
+        public long estimatedListingUnits() {
+            long pages = 1 + rootFolderIds().size()
+                    + ((long) maxFilesOrDefault() + FILES_PER_LIST_PAGE - 1) / FILES_PER_LIST_PAGE;
+            return pages * LIST_CALL_UNITS;
+        }
+
+        /**
+         * The largest: Drive's whole per-user quota (325,000 units a minute) for a day.
+         */
+        public static final long MAX_QUOTA_UNITS_PER_DAY = 325_000L * 60 * 24;
+
         /** The full-listing interval when none is configured. */
         public static final int DEFAULT_FULL_RELIST_EVERY_DAYS = 30;
 
@@ -977,6 +1011,22 @@ public class IngestionSource {
                     && (fullRelistEveryDays < 1 || fullRelistEveryDays > MAX_FULL_RELIST_EVERY_DAYS)) {
                 throw new IllegalArgumentException(prefix + ".fullRelistEveryDays of ingestion source '" + sourceName
                         + "' must be between 1 and " + MAX_FULL_RELIST_EVERY_DAYS + ", got: " + fullRelistEveryDays);
+            }
+            if (maxQuotaUnitsPerDay != null
+                    && (maxQuotaUnitsPerDay < MIN_QUOTA_UNITS_PER_DAY || maxQuotaUnitsPerDay > MAX_QUOTA_UNITS_PER_DAY)) {
+                throw new IllegalArgumentException(prefix + ".maxQuotaUnitsPerDay of ingestion source '" + sourceName
+                        + "' must be between " + MIN_QUOTA_UNITS_PER_DAY + " (one download) and "
+                        + MAX_QUOTA_UNITS_PER_DAY + " (Drive's whole quota for a day), got: " + maxQuotaUnitsPerDay
+                        + ". Leave it unset for no ceiling");
+            }
+            if (maxQuotaUnitsPerDay != null && connection != null && sharedDriveId != null
+                    && maxQuotaUnitsPerDay < estimatedListingUnits()) {
+                // A listing starts over on every run, so one that never fits in a day
+                // never completes, and the source never makes progress.
+                throw new IllegalArgumentException(prefix + ".maxQuotaUnitsPerDay of ingestion source '" + sourceName
+                        + "' (" + maxQuotaUnitsPerDay + ") is below what one full listing needs, at least "
+                        + estimatedListingUnits() + " units for " + maxFilesOrDefault() + " files and "
+                        + rootFolderIds().size() + " folder(s) — before a single download. Raise it, or lower maxFiles");
             }
             if (connection == null || connection.isBlank()) {
                 throw new IllegalArgumentException(prefix + ".connection of ingestion source '" + sourceName
@@ -1272,6 +1322,14 @@ public class IngestionSource {
 
         public void setFullRelistEveryDays(Integer fullRelistEveryDays) {
             this.fullRelistEveryDays = fullRelistEveryDays;
+        }
+
+        public Long getMaxQuotaUnitsPerDay() {
+            return maxQuotaUnitsPerDay;
+        }
+
+        public void setMaxQuotaUnitsPerDay(Long maxQuotaUnitsPerDay) {
+            this.maxQuotaUnitsPerDay = maxQuotaUnitsPerDay;
         }
     }
 
@@ -1661,7 +1719,11 @@ public class IngestionSource {
          */
         private Integer maxSegmentsPerRun = 20_000;
 
-        /** Optional rate used to report a run's cost. */
+        /**
+         * Optional rate used to price a run's embedding: what a thousand segments cost.
+         * Takes precedence over the model price catalog, as an explicit price does
+         * everywhere else in EDDI.
+         */
         private Double costPerThousandSegments;
 
         /**
@@ -1679,6 +1741,22 @@ public class IngestionSource {
          * ceiling for the source; the tenant's monthly budget still applies.
          */
         private Double maxCostPerMonthUsd;
+
+        /**
+         * Dollar ceiling on embedding in one run, or null for none. Each document's
+         * embedding is priced before it is sent; one that would cross the ceiling is
+         * not sent, and it and the rest wait in the work table for the next run. Never
+         * a failure.
+         */
+        private Double maxCostPerRunUsd;
+
+        /**
+         * Dollar ceiling on this source's embedding per UTC day, across every run on
+         * every node, or null for none. Reserved before each document is sent, so two
+         * nodes cannot overspend it together. When it is spent, the documents left wait
+         * until midnight UTC; nothing is failed.
+         */
+        private Double maxCostPerDayUsd;
 
         /** Cap on a single response body. */
         private Long maxBytesPerPage = 5L * 1024 * 1024;
@@ -1732,9 +1810,9 @@ public class IngestionSource {
                 throw new IllegalArgumentException("timeBudgetMinutes of ingestion source '" + sourceName
                         + "' must be between 1 and 1440");
             }
-            if (costPerThousandSegments != null && costPerThousandSegments < 0) {
+            if (costPerThousandSegments != null && (costPerThousandSegments < 0 || !Double.isFinite(costPerThousandSegments))) {
                 throw new IllegalArgumentException(
-                        "costPerThousandSegments of ingestion source '" + sourceName + "' must not be negative");
+                        "costPerThousandSegments of ingestion source '" + sourceName + "' must be a finite number, not negative");
             }
             if (costPerMillionTokens != null && (!Double.isFinite(costPerMillionTokens) || costPerMillionTokens < 0)) {
                 throw new IllegalArgumentException("costPerMillionTokens of ingestion source '" + sourceName
@@ -1749,6 +1827,8 @@ public class IngestionSource {
                         + "' must be between 1 and 365 — a change feed with no full listing never notices the "
                         + "events it lost");
             }
+            requireBudget(maxCostPerRunUsd, "maxCostPerRunUsd", sourceName);
+            requireBudget(maxCostPerDayUsd, "maxCostPerDayUsd", sourceName);
             if (maxBytesPerPage != null && maxBytesPerPage <= 0) {
                 // The fetcher reads a non-positive cap as "no cap", so letting one
                 // through would turn a typo into unbounded downloads.
@@ -1782,6 +1862,31 @@ public class IngestionSource {
                 return true;
             }
             return false;
+        }
+
+        /**
+         * The largest dollar budget a source accepts: high enough for any real
+         * ingestion, low enough that a typo of a few zeros is caught.
+         */
+        public static final double MAX_BUDGET_USD = 1_000_000;
+
+        /** The smallest: one micro-dollar, the unit the budget ledger counts in. */
+        public static final double MIN_BUDGET_USD = 0.000_001;
+
+        private static void requireBudget(Double value, String field, String sourceName) {
+            if (value == null) {
+                return;
+            }
+            if (!Double.isFinite(value) || value < MIN_BUDGET_USD || value > MAX_BUDGET_USD) {
+                throw new IllegalArgumentException(field + " of ingestion source '" + sourceName
+                        + "' must be a dollar amount between " + MIN_BUDGET_USD + " and " + (long) MAX_BUDGET_USD
+                        + ", got: " + value + ". Leave it unset for no ceiling");
+            }
+        }
+
+        /** Whether any dollar ceiling is set, which needs a price to enforce. */
+        public boolean hasDollarBudget() {
+            return maxCostPerRunUsd != null || maxCostPerDayUsd != null;
         }
 
         public int maxContentLengthOrDefault() {
@@ -1851,6 +1956,22 @@ public class IngestionSource {
 
         public void setCostPerThousandSegments(Double costPerThousandSegments) {
             this.costPerThousandSegments = costPerThousandSegments;
+        }
+
+        public Double getMaxCostPerRunUsd() {
+            return maxCostPerRunUsd;
+        }
+
+        public void setMaxCostPerRunUsd(Double maxCostPerRunUsd) {
+            this.maxCostPerRunUsd = maxCostPerRunUsd;
+        }
+
+        public Double getMaxCostPerDayUsd() {
+            return maxCostPerDayUsd;
+        }
+
+        public void setMaxCostPerDayUsd(Double maxCostPerDayUsd) {
+            this.maxCostPerDayUsd = maxCostPerDayUsd;
         }
 
         public Long getMaxBytesPerPage() {

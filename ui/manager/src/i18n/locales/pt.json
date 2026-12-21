@@ -2827,10 +2827,11 @@
       "stopTimeLimit": "Parou no orçamento de tempo — nada foi tratado como excluído",
       "stopCancelled": "Parou antes — cancelada, substituída ou atingiu o orçamento de fragmentos",
       "throttled": "Aguardando (limite de taxa)",
+      "waitingBudget": "Aguardando (orçamento)",
       "throttledCount": "{{waiting}} aguardando",
       "stopThrottled": "Pausado pela cota do provedor. A limitação só interrompe a incorporação; o restante é retomado depois e nada falha por isso. Se a listagem estava completa, os documentos que saíram da fonte ou do seu escopo foram removidos",
       "stopThrottledUntil": "Pausado pelo limite de taxa do provedor — ele aceita solicitações novamente a partir de {{time}}. A limitação só interrompe a incorporação; o restante é retomado depois e nada falha por isso. Se a listagem estava completa, os documentos que saíram da fonte ou do seu escopo foram removidos",
-      "hoursMinutes": "{{hours}} h {{minutes}} min",
+      "stopBudgetUntil": "Pausado no orçamento diário da fonte — ele está esgotado até {{time}}. O restante aguarda na fila e nada é contado como falha por isso",      "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
       "stopBudgetExhausted": "Em pausa: um limite mensal de custo foi atingido; o restante aguarda uma execução posterior e nada foi tratado como excluído"

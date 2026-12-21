@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.StoreParameters;
 import ai.labs.eddi.configs.rag.model.VectorSpace;
@@ -20,6 +21,7 @@ import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
+import ai.labs.eddi.modules.ingestion.IngestionBudgets;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
@@ -626,6 +628,7 @@ public class RestRagStore implements IRestRagStore {
                 tolerateLegacySettings(ragConfiguration);
                 ragConfiguration.validateLenient();
             }
+            requirePricedBudgets(ragConfiguration);
             requireValidCronExpressions(ragConfiguration);
         } catch (IllegalArgumentException e) {
             throw new BadRequestException(e.getMessage(), e);
@@ -724,6 +727,24 @@ public class RestRagStore implements IRestRagStore {
         }
         if (ragConfiguration.getSources().stream().anyMatch(Objects::isNull)) {
             throw new IllegalArgumentException("The sources list contains a null entry");
+        }
+    }
+
+    /**
+     * A dollar budget nothing can price would let every document through; refused
+     * here rather than at the first run. The rule is
+     * {@link IngestionBudgets#requirePricedBudgets}, shared with the ZIP import.
+     * <p>
+     * A store that cannot hold or index what a large source brings in is refused
+     * here too ({@link KnowledgeBaseSizing}), before a backfill is paid for. Not at
+     * import: an archive cannot be edited first, and a run of such a knowledge base
+     * is refused at its start anyway.
+     */
+    private static void requirePricedBudgets(RagConfiguration ragConfiguration) {
+        IngestionBudgets.requirePricedBudgets(ragConfiguration);
+        String sizing = KnowledgeBaseSizing.findProblem(ragConfiguration);
+        if (sizing != null) {
+            throw new IllegalArgumentException(sizing);
         }
     }
 

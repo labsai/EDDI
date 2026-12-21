@@ -594,9 +594,17 @@ final class DriveApi {
         for (;;) {
             Duration wait = quota.reserve(connection, units, clock.get());
             if (wait.isZero() || wait.isNegative()) {
-                return;
+                break;
             }
             waitWithinDeadline(wait, "this connection's Google Drive quota units are spent for the minute");
+        }
+        // The source's own daily ceiling, kept for the whole cluster. Not a throttle to
+        // wait out: when it is spent, nothing more goes today.
+        Optional<Duration> spent = quota.chargeDaily(context, units, clock.get());
+        if (spent.isPresent()) {
+            throw new SourceException(new SourceError.BudgetSpent("the source's daily Google Drive budget "
+                    + "(googleDrive.maxQuotaUnitsPerDay, " + context.source().getGoogleDrive().getMaxQuotaUnitsPerDay()
+                    + " units) is spent", spent.get()));
         }
     }
 

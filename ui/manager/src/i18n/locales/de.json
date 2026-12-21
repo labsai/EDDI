@@ -2799,10 +2799,11 @@
       "stopTimeLimit": "Am Zeitbudget gestoppt – nichts wurde als gelöscht gewertet",
       "stopCancelled": "Vorzeitig gestoppt – abgebrochen, abgelöst oder Chunk-Budget erreicht",
       "throttled": "Wartend (Ratenlimit)",
+      "waitingBudget": "Wartend (Budget)",
       "throttledCount": "{{waiting}} wartend",
       "stopThrottled": "Vom Kontingent des Anbieters pausiert. Die Drosselung stoppt nur das Einbetten; der Rest wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. War die Auflistung vollständig, wurden Dokumente entfernt, die die Quelle oder ihren Bereich verlassen haben",
       "stopThrottledUntil": "Vom Ratenlimit des Anbieters pausiert — er nimmt ab {{time}} wieder Anfragen an. Die Drosselung stoppt nur das Einbetten; der Rest wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. War die Auflistung vollständig, wurden Dokumente entfernt, die die Quelle oder ihren Bereich verlassen haben",
-      "hoursMinutes": "{{hours}} Std. {{minutes}} Min.",
+      "stopBudgetUntil": "Am Tagesbudget der Quelle pausiert — es ist bis {{time}} aufgebraucht. Der Rest wartet in der Warteschlange, und nichts gilt deshalb als fehlgeschlagen",      "hoursMinutes": "{{hours}} Std. {{minutes}} Min.",
       "minutesSeconds": "{{minutes}} Min. {{seconds}} Sek.",
       "seconds": "{{seconds}} Sek.",
       "stopBudgetExhausted": "Pausiert – eine monatliche Kostenobergrenze wurde erreicht; der Rest wartet auf einen späteren Lauf, nichts wurde als gelöscht behandelt"

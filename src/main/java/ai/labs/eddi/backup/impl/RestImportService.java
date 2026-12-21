@@ -41,6 +41,7 @@ import ai.labs.eddi.configs.parser.model.ParserConfiguration;
 import ai.labs.eddi.configs.propertysetter.IPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.modules.ingestion.IngestionBudgets;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
@@ -2458,6 +2459,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // produce a knowledge base whose runs fail for ever, and the failure would
         // only be visible in a run history nobody is watching yet.
         config.validateLenient();
+        config.validate();
+        IngestionBudgets.requirePricedBudgets(config);
         // The same check RestRagStore.prepareForWrite runs, and for the same
         // reason: validate() does not look at the cron, so an archive could store
         // an expression POST /ragstore/rags refuses — and the schedule built from

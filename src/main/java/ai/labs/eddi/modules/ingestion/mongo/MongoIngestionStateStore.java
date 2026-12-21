@@ -1506,6 +1506,19 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public int deferDueWork(String sourceId, Instant notBefore) {
+        Date until = Date.from(notBefore);
+        return translating("defer queued documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Filters.or(Filters.exists(FIELD_NOT_BEFORE, false), Filters.eq(FIELD_NOT_BEFORE, null),
+                                Filters.lt(FIELD_NOT_BEFORE, until)),
+                        Filters.ne(FIELD_WORK_TOKEN, DELETE_TOKEN)),
+                Updates.set(FIELD_NOT_BEFORE, until))
+                .getModifiedCount());
+    }
+
+    @Override
     public int cancelUnlistedWork(String sourceId, String runId) {
         return translating("withdraw the work of unlisted documents", () -> (int) documents.updateMany(
                 Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),

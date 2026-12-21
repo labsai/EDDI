@@ -2799,10 +2799,11 @@
       "stopTimeLimit": "시간 예산에서 중지 — 삭제된 것으로 처리된 항목 없음",
       "stopCancelled": "일찍 중지 — 취소되었거나, 대체되었거나, 청크 예산에 도달함",
       "throttled": "대기 중(속도 제한)",
+      "waitingBudget": "대기 중(예산)",
       "throttledCount": "{{waiting}}개 대기 중",
       "stopThrottled": "제공자의 할당량 때문에 일시 중지되었습니다. 제한은 임베딩만 멈추며, 나머지는 나중에 처리되고 그 때문에 실패로 처리되지 않습니다. 목록이 완전했다면 소스나 그 범위를 벗어난 문서는 제거되었습니다",
       "stopThrottledUntil": "제공자의 속도 제한 때문에 일시 중지되었습니다 — {{time}}부터 다시 요청을 받습니다. 제한은 임베딩만 멈추며, 나머지는 나중에 처리되고 그 때문에 실패로 처리되지 않습니다. 목록이 완전했다면 소스나 그 범위를 벗어난 문서는 제거되었습니다",
-      "hoursMinutes": "{{hours}}시간 {{minutes}}분",
+      "stopBudgetUntil": "소스의 일일 예산에서 일시 중지됨 — {{time}}까지 소진되었습니다. 나머지는 대기열에서 기다리며, 이 때문에 실패로 처리되는 것은 없습니다",      "hoursMinutes": "{{hours}}시간 {{minutes}}분",
       "minutesSeconds": "{{minutes}}분 {{seconds}}초",
       "seconds": "{{seconds}}초",
       "stopBudgetExhausted": "일시 중지됨 — 월 비용 한도에 도달했습니다. 나머지는 이후 실행을 기다리며 삭제된 것으로 처리된 항목은 없습니다"

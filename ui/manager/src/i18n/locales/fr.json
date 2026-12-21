@@ -2827,10 +2827,11 @@
       "stopTimeLimit": "Arrêtée à son budget de temps — rien n'a été considéré comme supprimé",
       "stopCancelled": "Arrêtée tôt — annulée, remplacée, ou budget de fragments atteint",
       "throttled": "En attente (limite de débit)",
+      "waitingBudget": "En attente (budget)",
       "throttledCount": "{{waiting}} en attente",
       "stopThrottled": "Mis en pause par le quota du fournisseur. La limitation n'arrête que l'intégration ; le reste est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
       "stopThrottledUntil": "Mis en pause par la limite de débit du fournisseur — il accepte à nouveau les requêtes à partir de {{time}}. La limitation n'arrête que l'intégration ; le reste est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
-      "hoursMinutes": "{{hours}} h {{minutes}} min",
+      "stopBudgetUntil": "En pause au budget quotidien de la source — il est épuisé jusqu'à {{time}}. Le reste attend dans la file, et rien n'est compté en échec pour autant",      "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
       "stopBudgetExhausted": "En pause : un plafond de coût mensuel a été atteint ; le reste attend une exécution ultérieure, rien n'a été considéré comme supprimé"

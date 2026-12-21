@@ -180,6 +180,25 @@ class GoogleDriveSourceValidationTest {
     }
 
     @Test
+    @DisplayName("the daily unit budget fits at least one download and at most Drive's whole day")
+    void dailyUnitBudgetIsBounded() {
+        drive.setMaxQuotaUnitsPerDay(199L);
+        assertTrue(refusal().startsWith("googleDrive.maxQuotaUnitsPerDay"), "a budget no download fits in");
+        drive.setMaxQuotaUnitsPerDay(GoogleDriveSource.MAX_QUOTA_UNITS_PER_DAY + 1);
+        assertTrue(refusal().startsWith("googleDrive.maxQuotaUnitsPerDay"));
+        drive.setMaxQuotaUnitsPerDay(200L);
+        assertTrue(refusal().contains("below what one full listing needs, at least 400 units"),
+                "the start token, the drive and two pages of 2,000 files: a ceiling below it never lists in full");
+        drive.setMaxQuotaUnitsPerDay(400L);
+        assertDoesNotThrow(source::validate);
+        drive.setMaxFiles(50_000);
+        assertTrue(refusal().contains("at least 5200 units"), "fifty pages more for 50,000 files");
+        drive.setMaxFiles(null);
+        drive.setMaxQuotaUnitsPerDay(null);
+        assertDoesNotThrow(source::validate, "unset: no daily ceiling");
+    }
+
+    @Test
     @DisplayName("captureAcl is refused while DOCUMENT_ACL does not exist; false is accepted")
     void captureAcl() {
         drive.setCaptureAcl(false);

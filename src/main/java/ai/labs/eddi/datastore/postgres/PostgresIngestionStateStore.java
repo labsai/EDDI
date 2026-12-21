@@ -1771,6 +1771,26 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public int deferDueWork(String sourceId, Instant notBefore) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET not_before = ?
+                 WHERE source_id = ? AND work_state = 'PENDING'
+                   AND (not_before IS NULL OR not_before < ?) AND work_token IS DISTINCT FROM ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            Timestamp until = Timestamp.from(notBefore);
+            statement.setTimestamp(1, until);
+            statement.setString(2, sourceId);
+            statement.setTimestamp(3, until);
+            statement.setString(4, DELETE_TOKEN);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to defer queued documents", e);
+        }
+    }
+
+    @Override
     public int cancelUnlistedWork(String sourceId, String runId) {
         String sql = """
                 UPDATE rag_ingestion_documents

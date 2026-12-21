@@ -1012,6 +1012,19 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized int deferDueWork(String sourceId, Instant notBefore) {
+        int deferred = 0;
+        for (Work row : work.values()) {
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.PENDING && !DELETE_TOKEN.equals(row.token)
+                    && (row.notBefore == null || row.notBefore.isBefore(notBefore))) {
+                row.notBefore = notBefore;
+                deferred++;
+            }
+        }
+        return deferred;
+    }
+
+    @Override
     public synchronized int cancelUnlistedWork(String sourceId, String runId) {
         int cancelled = 0;
         for (Map.Entry<String, Work> entry : work.entrySet()) {

@@ -371,6 +371,15 @@ see [security.md](security.md#agent-health-owner-reports).
 | `eddi.rag.evaluation.max-queries` | `100` | Most golden queries one `POST /ragstore/rags/{id}/evaluate` request may run; more is refused with a 400 naming this setting. Each query costs one embedding call and the request is synchronous, so this bounds both the provider bill and how long one request holds a worker — see [rag.md](rag.md#evaluating-retrieval) |
 | `eddi.rag.mongodb-atlas.allowed-auth-mechanisms` | *(empty)* | Comma-separated MongoDB credential mechanisms a `mongodb-atlas` knowledge base may use besides `SCRAM-SHA-1`, `SCRAM-SHA-256` and `PLAIN` (e.g. `MONGODB-AWS,MONGODB-X509`); listing one also allows `authMechanismProperties` with it. Empty refuses the others, because they make the driver present the EDDI host's own cloud, Kerberos or certificate identity to the server the knowledge base names; list one only where every knowledge-base editor is trusted — see [security.md](security.md#ssrf-protection--urlvalidationutils) |
 
+**Ingestion budgets are set per source, not per deployment.** A source's `settings.maxCostPerRunUsd`
+and `settings.maxCostPerDayUsd` cap the dollars its embedding may cost per run (its continuations included) and per UTC calendar day (reset at midnight UTC, not a rolling 24 hours), and a
+Google Drive source's `googleDrive.maxQuotaUnitsPerDay` caps the Drive quota units it spends per UTC
+day. All three are unset — no ceiling — by default. The daily ones are kept in the
+`rag_ingestion_budgets` table or collection, shared by every node, so they hold across the cluster,
+whereas `eddi.rag.throttle.googleDrive.units-per-minute` above is per node. A budget stop is never a
+failure — see [rag.md](rag.md#budgets). Large sources are refused on stores that cannot hold or index
+them — see [rag.md](rag.md#sizing-for-large-sources).
+
 ---
 
 ## Agent testing

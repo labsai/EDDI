@@ -449,6 +449,41 @@ public interface IngestionWorkQueueContract {
                 "the claims of a run that has ended are not stranded until their lease");
     }
 
+    @Test
+    @DisplayName("a budget stop defers what is due to the window's end; deletions, later rows and attempts are kept")
+    default void budgetDeferralMovesOnlyDueWork() {
+        String run = openRun(WORK_SOURCE);
+        Instant start = now();
+        Instant windowEnd = start.plus(Duration.ofHours(6));
+        Instant later = start.plus(Duration.ofHours(9));
+        store().enqueueWork(WORK_SOURCE, run, request("doc-due", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-failed", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-later", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, new WorkRequest("doc-gone", IngestionWorkQueue.DELETE_TOKEN,
+                "{\"p\":\"implicit\",\"a\":\"delete\"}"), start);
+        store().enqueueWork(WORK_OTHER_SOURCE, openRun(WORK_OTHER_SOURCE), request("doc-other", "v1"), start);
+        List<WorkClaim> claims = claimAll(WORK_SOURCE, run, start);
+        store().failWork(WORK_SOURCE, "doc-failed", run, version(claims, "doc-failed"), "boom", start, 5);
+        store().deferWork(WORK_SOURCE, "doc-later", run, version(claims, "doc-later"), later);
+        store().deferWork(WORK_SOURCE, "doc-due", run, version(claims, "doc-due"), start);
+        store().deferWork(WORK_SOURCE, "doc-gone", run, version(claims, "doc-gone"), start);
+
+        assertEquals(2, store().deferDueWork(WORK_SOURCE, windowEnd), "the due document and the failed one");
+
+        assertTrue(claimAll(WORK_SOURCE, run, windowEnd.minusSeconds(1)).stream()
+                .allMatch(claim -> claim.documentId().equals("doc-gone")),
+                "before the window ends only the deletion is due — it costs nothing");
+        List<WorkClaim> atEnd = claimAll(WORK_SOURCE, run, windowEnd);
+        Set<String> dueAtEnd = new HashSet<>();
+        atEnd.forEach(claim -> dueAtEnd.add(claim.documentId()));
+        assertTrue(dueAtEnd.containsAll(Set.of("doc-due", "doc-failed")), "both are due at the window's end");
+        assertFalse(dueAtEnd.contains("doc-later"), "a row due after the window keeps its own time");
+        assertEquals(1, atEnd.stream().filter(claim -> claim.documentId().equals("doc-failed")).findFirst()
+                .orElseThrow().attempts(), "a deferral is not an attempt: the failure's count is kept");
+        assertEquals(1, claimAll(WORK_OTHER_SOURCE, store().activeRun(WORK_OTHER_SOURCE).orElseThrow().runId(),
+                start).size(), "another source's work is its own");
+    }
+
     private static long version(List<WorkClaim> claims, String documentId) {
         return claims.stream().filter(claim -> claim.documentId().equals(documentId)).findFirst().orElseThrow()
                 .workVersion();

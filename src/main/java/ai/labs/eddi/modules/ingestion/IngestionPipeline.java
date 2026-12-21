@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -51,8 +52,6 @@ import ai.labs.eddi.modules.rag.OperatorFailureException;
 import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
-import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
-import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.llm.impl.ProviderBillingException;
 import ai.labs.eddi.modules.llm.impl.ProviderRetryHints;
@@ -88,6 +87,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -151,6 +151,9 @@ public class IngestionPipeline {
      */
     static final String BUDGET_SOURCE_MONTHLY = "sourceMonthly";
     static final String BUDGET_TENANT_MONTHLY = "tenantMonthly";
+    static final String BUDGET_RUN = "run";
+    static final String BUDGET_DAY = "day";
+    static final String BUDGET_DRIVE = "driveUnits";
 
     /**
      * The tenant's budget, when the deployment has one: checked before each
@@ -263,6 +266,14 @@ public class IngestionPipeline {
      */
     @Inject
     RagIngestionContinuations continuations;
+
+    /**
+     * The source's budgets — see {@link IngestionBudgets}. Field-injected; a
+     * pipeline assembled by hand without it enforces the run ceiling only, and
+     * refuses to run a source with a daily one rather than ignore it.
+     */
+    @Inject
+    IngestionBudgets budgets;
 
     /**
      * Metadata key that ties a segment back to its document, used to replace it.
@@ -431,6 +442,24 @@ public class IngestionPipeline {
      *         empty when a run may start now
      */
     public Optional<Instant> throttledUntil(String ragConfigId, IngestionSource source) {
+        return hold(ragConfigId, source).map(Hold::until);
+    }
+
+    /**
+     * The report of a scheduled fire the gate holds back ({@link #throttledUntil}),
+     * saying which kind of pause it is; empty when a run may start now.
+     */
+    public Optional<IngestionReport> heldBack(String ragConfigId, IngestionSource source) {
+        return hold(ragConfigId, source).map(hold -> hold.budget()
+                ? IngestionReport.heldBackByBudget(source.effectiveId(), hold.until())
+                : IngestionReport.heldBackByThrottle(source.effectiveId(), hold.until()));
+    }
+
+    /** Why and until when the gate holds a source back. */
+    private record Hold(Instant until, boolean budget) {
+    }
+
+    private Optional<Hold> hold(String ragConfigId, IngestionSource source) {
         List<IngestionRun> latest;
         try {
             latest = stateStore.listRuns(stateKey(ragConfigId, source), 1);
@@ -443,15 +472,26 @@ public class IngestionPipeline {
             return Optional.empty();
         }
         IngestionRun last = latest.get(0);
-        if (last.status() == IngestionRun.Status.RUNNING
-                || !WebCrawler.StopReason.THROTTLED.name().equals(last.stopReason())) {
+        if (last.status() == IngestionRun.Status.RUNNING) {
+            return Optional.empty();
+        }
+        if (WebCrawler.StopReason.BUDGET_EXHAUSTED.name().equals(last.stopReason())) {
+            // A budget with a window (the day's dollars, Drive's daily units) holds
+            // scheduled
+            // runs until it is over, for the same reason: a listing every ten minutes would
+            // spend Drive's units on a run that cannot embed anything. A run's own or a
+            // monthly ceiling names no time and holds nothing.
+            Instant until = last.resumeAfter();
+            return until != null && until.isAfter(clock.get()) ? Optional.of(new Hold(until, true)) : Optional.empty();
+        }
+        if (!WebCrawler.StopReason.THROTTLED.name().equals(last.stopReason())) {
             return Optional.empty();
         }
         Instant until = last.resumeAfter();
         if (until == null && last.finishedAt() != null) {
             until = last.finishedAt().plus(throttleCooldown);
         }
-        return until != null && until.isAfter(clock.get()) ? Optional.of(until) : Optional.empty();
+        return until != null && until.isAfter(clock.get()) ? Optional.of(new Hold(until, false)) : Optional.empty();
     }
 
     /**
@@ -522,7 +562,8 @@ public class IngestionPipeline {
             } else if (!source.isEnabled() && mode == Mode.INGEST) {
                 early = IngestionReport.skipped(source.effectiveId(), "Source is disabled");
             } else {
-                early = null;
+                String refusal = mode == Mode.INGEST ? refusedAtStart(ragConfigId, knowledgeBase, source) : null;
+                early = refusal == null ? null : IngestionReport.failed(reservedRunId, source.effectiveId(), refusal);
             }
         } catch (RuntimeException e) {
             // Validation runs after the reservation exists, so an invalid source must
@@ -610,6 +651,7 @@ public class IngestionPipeline {
                 // documents exist.
                 drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
                 sourceRun = afterDrain(sourceRun, collector);
+                deferForBudget(sourceKey, collector);
                 armContinuation(ragConfigId, source, sourceKey, collector);
             }
 
@@ -651,6 +693,73 @@ public class IngestionPipeline {
     }
 
     /**
+     * Why the knowledge base's store cannot take what its sources already hold — a
+     * backfill under way, or a change feed that has grown the corpus past what any
+     * one run's limit says — or null. Counted only when the store would refuse a
+     * large source at all, and only up to the threshold, so a store that can take
+     * anything costs no reads.
+     */
+    private String storedSizeProblem(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource running) {
+        int threshold = KnowledgeBaseSizing.LARGE_SOURCE_DOCUMENTS;
+        if (KnowledgeBaseSizing.findProblemAtSize(knowledgeBase, threshold + 1L) == null) {
+            return null;
+        }
+        // The knowledge base's sources, and the running one whether or not it is among
+        // them.
+        Set<String> keys = new LinkedHashSet<>();
+        keys.add(stateKey(ragConfigId, running));
+        if (knowledgeBase.getSources() != null) {
+            for (IngestionSource each : knowledgeBase.getSources()) {
+                if (each != null) {
+                    keys.add(stateKey(ragConfigId, each));
+                }
+            }
+        }
+        long stored = 0;
+        try {
+            for (String key : keys) {
+                stored += stateStore.listDocuments(key, threshold + 1).stream()
+                        // Ingested or queued: a backfill's queue is what is about to be stored.
+                        .filter(DocumentState::holdsAnything).count();
+                if (stored > threshold) {
+                    return KnowledgeBaseSizing.findProblemAtSize(knowledgeBase, stored);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf(e, "Could not count the documents of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
+        }
+        return null;
+    }
+
+    /**
+     * Why a run of {@code source} must not start, or null: a budget it cannot
+     * enforce. Checked once, before the source is listed or anything is spent — a
+     * run that started would fail every document the same way instead.
+     */
+    String refusedAtStart(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        // Saving refuses these too; a knowledge base stored before the rule, or a
+        // stored one the rule has since tightened for, is stopped here, once.
+        String sizing = KnowledgeBaseSizing.findProblem(knowledgeBase);
+        if (sizing == null) {
+            sizing = storedSizeProblem(ragConfigId, knowledgeBase, source);
+        }
+        if (sizing != null) {
+            return sizing;
+        }
+        if (source.settings().hasDollarBudget()
+                && IngestionBudgets.pricePerMillionTokens(knowledgeBase, source) == null) {
+            return IngestionBudgets.unpricedMessage(knowledgeBase, source);
+        }
+        boolean dailyBudget = source.settings().getMaxCostPerDayUsd() != null
+                || (source.getGoogleDrive() != null && source.getGoogleDrive().getMaxQuotaUnitsPerDay() != null);
+        if (dailyBudget && budgets == null) {
+            return "Ingestion source '" + source.getName() + "' sets a daily budget, and this node has no budget "
+                    + "ledger to keep it with";
+        }
+        return null;
+    }
+
+    /**
      * A run only counts as failed when nothing at all came through. A stable site
      * with one dead link produced failures on every run otherwise, which trains
      * operators to ignore the status.
@@ -669,6 +778,11 @@ public class IngestionPipeline {
         }
         if (collector.interrupted) {
             return IngestionRun.Status.CANCELLED;
+        }
+        // A budget stop is not a failed run, even when the only document it reached
+        // was one too costly for any budget: what it left waits, nothing was lost.
+        if (collector.costCeiling != null && collector.failed == collector.neverFits) {
+            return IngestionRun.Status.COMPLETED;
         }
         boolean nothingUsable = collector.ingested + collector.unchanged == 0;
         return collector.failed > 0 && nothingUsable ? IngestionRun.Status.FAILED : IngestionRun.Status.COMPLETED;
@@ -1932,8 +2046,17 @@ public class IngestionPipeline {
         try {
             partitions = connector.listPartitions(context);
         } catch (SourceException e) {
-            // A connector's own words about its own failure.
-            throw new OperatorFailureException(e.getMessage(), e);
+            if (!(e.error() instanceof SourceError.BudgetSpent)) {
+                // A connector's own words about its own failure.
+                throw new OperatorFailureException(e.getMessage(), e);
+            }
+            // The source's own budget refused a call before the listing could start —
+            // verifying access, taking the change feed's start token: a budget stop,
+            // never a failed run, or the gate would reopen and every fire fail until the
+            // budget's day is over.
+            collector.onFailure(null, e.error());
+            return new SourceRun(WebCrawler.StopReason.BUDGET_EXHAUSTED, Coverage.PARTIAL, false,
+                    "the source's own budget stopped the run: " + e.error().reason(), null, null);
         }
         if (partitions.isEmpty()) {
             // Nothing to list is not "everything is gone": an empty partition list is
@@ -1972,6 +2095,16 @@ public class IngestionPipeline {
                 result = discoverPartition(connector, context, partition, stored.get(partition.id()), runStart,
                         deadline, mode, collector);
             } catch (SourceException e) {
+                if (e.error() instanceof SourceError.BudgetSpent spent) {
+                    // The source's own budget for its API is spent: a clean stop, never a
+                    // failure, with nothing concluded deleted and no further partition asked.
+                    collector.onFailure(null, spent);
+                    partial = true;
+                    covered = false;
+                    stopReason = StopReason.BUDGET_EXHAUSTED;
+                    first = first == null ? DiscoveryResult.of(StopReason.BUDGET_EXHAUSTED, Coverage.PARTIAL) : first;
+                    break;
+                }
                 if (e.error() instanceof SourceError.Throttled throttled) {
                     // The provider asked us to come back later, past every retry. Not a
                     // failure: a clean stop like a budget, with the cursor at its last
@@ -2228,6 +2361,13 @@ public class IngestionPipeline {
         boolean armed = false;
         collector.draining = true;
         try {
+            if (collector.hasSpendBudget() && stateStore.workCounts(sourceKey, clock.get()).outstanding() > 0
+                    && collector.budgetSpent()) {
+                // Work is queued — due or waiting for a budget window — and the budget it
+                // waits for is still spent: the run says so, rather than "completed",
+                // which would also open the gate for scheduled runs.
+                return;
+            }
             while (!collector.isCancelled() && clock.get().isBefore(collector.deadline)) {
                 List<WorkClaim> batch = stateStore.claimWork(sourceKey, runId, Math.max(1, claimBatch), clock.get(),
                         claimUntil);
@@ -2245,6 +2385,19 @@ public class IngestionPipeline {
                             // The cooldown exception is for DELETE work only; the deadline still binds it.
                             break;
                         }
+                        WorkItem item = WorkPayloads.decode(claim);
+                        if (item != null && item.action() == WorkItem.Action.DELETE
+                                && processed.add(claim.documentId())) {
+                            processClaim(claim, connector, context, collector);
+                        }
+                    }
+                    break;
+                }
+                if (collector.budgetSpent()) {
+                    // The budget is spent before anything is claimed for it — on this run, or
+                    // by another node's run today. The batch goes back unchanged, as for a
+                    // cooldown; a queued deletion costs nothing and is applied all the same.
+                    for (WorkClaim claim : batch) {
                         WorkItem item = WorkPayloads.decode(claim);
                         if (item != null && item.action() == WorkItem.Action.DELETE
                                 && processed.add(claim.documentId())) {
@@ -2372,10 +2525,32 @@ public class IngestionPipeline {
     }
 
     /**
+     * After a daily budget stop, every document still due waits until the budget's
+     * window is over: its {@code notBefore} becomes the window's end. The work
+     * table then says what the run's history says — paused until then — and nothing
+     * claims a document only to find the budget spent. Deferring is not failing:
+     * attempts are untouched. Best effort; the continuation and the pre-claim check
+     * hold the source back either way.
+     */
+    private void deferForBudget(String sourceKey, Collector collector) {
+        if (collector.costCeiling == null || collector.budgetResumeAfter == null || collector.superseded) {
+            return;
+        }
+        try {
+            stateStore.deferDueWork(sourceKey, collector.budgetResumeAfter);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not defer the queued documents of source '%s' to the end of its budget window",
+                    LogSanitizer.sanitize(collector.source.getName()));
+        }
+    }
+
+    /**
      * Arms the source's continuation for whatever the run left queued, or withdraws
-     * it when nothing is left. Not after a budget stop: the budget is the source's
+     * it when nothing is left. Not after a run's own budget stop (the segment or
+     * the dollar ceiling per run, or the tenant's): that budget is the source's
      * limit per run, and the next scheduled or manual run takes the rest, as before
-     * the work table. Best effort — the work stays queued either way.
+     * the work table. A daily budget wakes it when its window is over. Best effort
+     * — the work stays queued either way.
      */
     private void armContinuation(String ragConfigId, IngestionSource source, String sourceKey,
                                  Collector collector) {
@@ -2385,9 +2560,16 @@ public class IngestionPipeline {
         try {
             Instant now = clock.get();
             WorkCounts counts = stateStore.workCounts(sourceKey, now);
-            if (counts.outstanding() == 0 || collector.budgetExhausted || collector.storeRefused != null
+            boolean runBudgetStop = collector.budgetExhausted && collector.budgetResumeAfter == null;
+            if (counts.outstanding() == 0 || runBudgetStop || collector.storeRefused != null
                     || collector.providerRefused != null) {
                 continuations.disarm(ragConfigId, source.effectiveId());
+                return;
+            }
+            if (collector.costCeiling != null && collector.budgetResumeAfter != null) {
+                // Nothing fits before the window is over: waking earlier only meets the
+                // same spent budget.
+                continuations.arm(ragConfigId, source.effectiveId(), collector.budgetResumeAfter);
                 return;
             }
             Instant at = counts.queued() + counts.inFlight() > 0 || counts.nextAttemptAt() == null
@@ -2905,6 +3087,26 @@ public class IngestionPipeline {
         private boolean unreachableMarkLost;
         private boolean budgetExhausted;
         /**
+         * When the budget window that stopped the run is over — the end of the UTC day
+         * for the day's dollars or Drive's daily units; null for a ceiling that names
+         * no time (the run's, the month's, the tenant's), which the next run starts
+         * afresh.
+         */
+        private Instant budgetResumeAfter;
+        /**
+         * The run that started this run's chain — itself, or for a continuation the run
+         * whose listing queued what it drains. The run ceiling is kept per chain.
+         */
+        private String chainId;
+        /**
+         * What the document being embedded took from the run and day ceilings before
+         * the provider was paid; settled at its real cost by {@code charge}, or handed
+         * back.
+         */
+        private final List<IngestionBudgets.Reservation> reservations = new ArrayList<>(2);
+        /** Documents failed because they alone cost more than a whole budget. */
+        private int neverFits;
+        /**
          * The first fetch the provider throttled past every retry. Discovery stops
          * there, as for a throttled listing: a provider that answered 429 is asked
          * nothing more this run, because every further request extends the throttle
@@ -3301,21 +3503,7 @@ public class IngestionPipeline {
         Double pricePerMillionTokens() {
             if (!priceResolved) {
                 priceResolved = true;
-                Double configured = source.settings().getCostPerMillionTokens();
-                if (configured != null) {
-                    price = configured;
-                } else {
-                    String model = embeddingModelName(knowledgeBase);
-                    price = model == null
-                            ? null
-                            : ModelPriceResolver.resolve(knowledgeBase.getEmbeddingProvider(), model)
-                                    .map(ModelPriceEntry::inputPricePer1M).orElse(null);
-                }
-                if (price != null && (!Double.isFinite(price) || price < 0)) {
-                    // A catalog entry that is not a price prices nothing, rather than turning
-                    // every cost into NaN.
-                    price = null;
-                }
+                price = IngestionBudgets.pricePerMillionTokens(knowledgeBase, source);
             }
             return price;
         }
@@ -3361,13 +3549,169 @@ public class IngestionPipeline {
                     && !tenantQuota.checkCostBudget(tenantQuota.getDefaultTenantId(), Math.max(0.0, estimate)).allowed()) {
                 return BUDGET_TENANT_MONTHLY;
             }
+            return reserveWindows(estimate);
+        }
+
+        /**
+         * Takes {@code estimate} from the run chain's ceiling and the day's, before the
+         * provider is paid: reserved in a ledger every node shares, so two runs cannot
+         * spend the last of a window twice. Settled at the real cost by
+         * {@link #charge}, or handed back when no call was made. Null when it fits,
+         * else which ceiling is spent.
+         */
+        private String reserveWindows(double estimate) {
+            Double perRun = source.settings().getMaxCostPerRunUsd();
+            Double perDay = source.settings().getMaxCostPerDayUsd();
+            if (estimate <= 0 || (perRun == null && perDay == null)) {
+                return null;
+            }
+            if (budgets == null) {
+                // Assembled by hand: the run's own spend is all there is to count (a daily
+                // ceiling is refused at the start, without a ledger to keep it in).
+                return perRun != null && tokenSpend + estimate > perRun ? BUDGET_RUN : null;
+            }
+            Instant now = clock.get();
+            if (perRun != null) {
+                var reserved = budgets.reserveRunUsd(sourceKey, chainId(), estimate, perRun, now);
+                if (reserved.isEmpty()) {
+                    return BUDGET_RUN;
+                }
+                reservations.add(reserved.get());
+            }
+            if (perDay != null) {
+                var reserved = budgets.reserveDailyUsd(sourceKey, estimate, perDay, now);
+                if (reserved.isEmpty()) {
+                    releaseReservations();
+                    return BUDGET_DAY;
+                }
+                reservations.add(reserved.get());
+            }
             return null;
         }
 
+        /**
+         * The ceiling a document that alone costs {@code estimate} can never fit, or
+         * null: it would stop every run at itself and never be embedded.
+         */
+        private String exceedsWholeBudget(double estimate) {
+            Double perRun = source.settings().getMaxCostPerRunUsd();
+            Double perDay = source.settings().getMaxCostPerDayUsd();
+            if (perRun != null && estimate > perRun) {
+                return "maxCostPerRunUsd ($" + perRun + ")";
+            }
+            return perDay != null && estimate > perDay ? "maxCostPerDayUsd ($" + perDay + ")" : null;
+        }
+
+        /**
+         * A document whose embedding alone costs more than a whole budget: settled as
+         * failed with the price it needs, as a document over the segment ceiling is, so
+         * it neither blocks the source nor is ingested in part.
+         */
+        private void neverFitsBudget(String documentId, boolean known, double usd, String budget) {
+            if (known && mode == Mode.INGEST) {
+                stateStore.recordUnreachable(sourceKey, documentId, runId);
+            }
+            workOutcome = WorkOutcome.DONE_OUTCOME;
+            failed++;
+            neverFits++;
+            inconclusive++;
+            meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
+            LOGGER.warnf("Document '%s' of source '%s' was not ingested: embedding it costs $%.6f, more than the "
+                    + "source's %s", LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()), usd,
+                    budget);
+        }
+
+        /**
+         * Hands back what the document being embedded reserved: no call was paid for
+         * it.
+         */
+        private void releaseReservations() {
+            if (budgets != null) {
+                reservations.forEach(budgets::release);
+            }
+            reservations.clear();
+        }
+
+        /** Settles what the document reserved at {@code usd}, what it cost. */
+        private void settleReservations(double usd) {
+            if (budgets != null) {
+                long micros = IngestionBudgets.micros(usd);
+                reservations.forEach(reservation -> budgets.settle(reservation, micros));
+            }
+            reservations.clear();
+        }
+
+        /**
+         * The run that started this run's chain: a continuation drains what an earlier
+         * listing queued, so its spend counts against that run's ceiling, not a fresh
+         * one. The latest run of the source that was not a continuation; this run when
+         * none is recorded.
+         */
+        private String chainId() {
+            if (chainId != null) {
+                return chainId;
+            }
+            chainId = runId;
+            if (trigger == IngestionRun.Trigger.CONTINUATION) {
+                try {
+                    for (IngestionRun earlier : stateStore.listRuns(sourceKey, 50)) {
+                        if (!runId.equals(earlier.runId()) && earlier.trigger() != IngestionRun.Trigger.CONTINUATION) {
+                            chainId = earlier.runId();
+                            break;
+                        }
+                    }
+                } catch (RuntimeException e) {
+                    LOGGER.debugf(e, "Could not find the run that started the chain of run %s",
+                            LogSanitizer.sanitize(runId));
+                }
+            }
+            return chainId;
+        }
+
+        /** Whether the source sets a dollar ceiling, the run's or the day's. */
+        boolean hasSpendBudget() {
+            return source.settings().hasDollarBudget();
+        }
+
+        /**
+         * Whether a window is spent before the drain claims anything for it: the run
+         * chain's ceiling or the day's, as any node has spent it. Stops the run as a
+         * budget stop when it is. A store that cannot answer does not stop it — the
+         * reservation before each call still refuses what does not fit.
+         */
+        boolean budgetSpent() {
+            if (costCeiling != null) {
+                return true;
+            }
+            Double perRun = source.settings().getMaxCostPerRunUsd();
+            Double perDay = source.settings().getMaxCostPerDayUsd();
+            Instant now = clock.get();
+            try {
+                if (perRun != null
+                        && (budgets == null ? tokenSpend >= perRun : budgets.runUsdSpent(sourceKey, chainId(), perRun))) {
+                    stopForBudget(BUDGET_RUN, null);
+                    return true;
+                }
+                if (perDay != null && budgets != null && budgets.dailyUsdSpent(sourceKey, perDay, now)) {
+                    stopForBudget(BUDGET_DAY, IngestionBudgets.dayEnd(now));
+                    return true;
+                }
+            } catch (RuntimeException e) {
+                LOGGER.debugf(e, "Could not read the budgets of source '%s'", LogSanitizer.sanitize(source.getName()));
+            }
+            return false;
+        }
+
         /** Records what an embedding call cost, wherever it is counted. */
-        private void charge(double usd) {
+        private void charge(double usd, long inputTokens) {
+            // What the document reserved of the run and day ceilings becomes what it cost,
+            // zero included.
+            settleReservations(Double.isFinite(usd) ? usd : 0.0);
             if (!(usd > 0) || !Double.isFinite(usd)) {
                 return;
+            }
+            if (budgets != null) {
+                budgets.reportSpend("rag:" + ragConfigId + ":" + source.effectiveId(), usd, inputTokens);
             }
             // The provider has been paid: nothing here may throw, or the spend goes
             // unrecorded and the document is embedded, and paid for, again next run.
@@ -3409,18 +3753,49 @@ public class IngestionPipeline {
          * next month for a monthly ceiling.
          */
         private void deferForCost(String documentId, boolean known, String ceiling) {
+            deferForCost(documentId, known, ceiling,
+                    BUDGET_DAY.equals(ceiling) ? IngestionBudgets.dayEnd(clock.get()) : null);
+        }
+
+        /**
+         * As above, for a ceiling with a window: the document waits in the work table
+         * until {@code resumeAfter}, when the window is over.
+         */
+        private void deferForCost(String documentId, boolean known, String ceiling, Instant resumeAfter) {
             if (known) {
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
             }
             unsettled++;
+            // Waiting, not failed and not missing: what the run history counts as waiting.
+            throttled++;
+            workOutcome = resumeAfter != null ? WorkOutcome.deferUntil(resumeAfter) : WorkOutcome.RELEASE;
+            stopForBudget(ceiling, resumeAfter);
+        }
+
+        /**
+         * Records the ceiling that stopped the run, once. Every later document waits;
+         * none is failed for it.
+         */
+        private void stopForBudget(String ceiling, Instant resumeAfter) {
             budgetExhausted = true;
             if (costCeiling == null) {
                 costCeiling = ceiling;
+                budgetResumeAfter = resumeAfter;
                 meterRegistry.counter("eddi.ingestion.budget.exhausted", metricTags.and("scope", ceiling)).increment();
-                LOGGER.warnf("Ingestion of source '%s' stopped: its %s cost ceiling is reached; the remaining documents wait",
-                        LogSanitizer.sanitize(source.getName()),
-                        BUDGET_SOURCE_MONTHLY.equals(ceiling) ? "monthly (maxCostPerMonthUsd)" : "tenant's monthly");
+                LOGGER.warnf("Ingestion of source '%s' stopped: its %s ceiling is reached; the remaining documents wait%s",
+                        LogSanitizer.sanitize(source.getName()), describeCeiling(ceiling),
+                        resumeAfter == null ? "" : " until " + resumeAfter);
             }
+        }
+
+        private static String describeCeiling(String ceiling) {
+            return switch (ceiling) {
+                case BUDGET_SOURCE_MONTHLY -> "monthly cost (maxCostPerMonthUsd)";
+                case BUDGET_RUN -> "run cost (maxCostPerRunUsd)";
+                case BUDGET_DAY -> "daily cost (maxCostPerDayUsd)";
+                case BUDGET_DRIVE -> "Google Drive daily unit (maxQuotaUnitsPerDay)";
+                default -> "tenant's monthly cost";
+            };
         }
 
         /**
@@ -3939,6 +4314,21 @@ public class IngestionPipeline {
          *            about any document's content
          */
         void onFailure(String documentId, SourceError error) {
+            if (error instanceof SourceError.BudgetSpent spent) {
+                // The source's own budget for its API (Drive's daily units), not a fault of
+                // the document or the source: never a failure, in a listing or a drain.
+                Instant now = clock.get();
+                Instant resume = spent.retryAfter()
+                        .filter(delay -> !delay.isNegative() && !delay.isZero())
+                        .map(now::plus)
+                        .orElse(IngestionBudgets.dayEnd(now));
+                if (documentId != null) {
+                    deferForCost(documentId, false, BUDGET_DRIVE, resume);
+                } else {
+                    stopForBudget(BUDGET_DRIVE, resume);
+                }
+                return;
+            }
             if (draining && documentId != null && error.kind() == SourceError.Kind.THROTTLED) {
                 deferSourceThrottled(documentId, error);
                 return;
@@ -3995,6 +4385,12 @@ public class IngestionPipeline {
          * resume time, and the drain waits for it like every download would.
          */
         void onSourceThrottled(SourceError error) {
+            if (error instanceof SourceError.BudgetSpent) {
+                // Of kind THROTTLED, so a connector reports it as a throttle; it is the
+                // source's own budget, and the run stops as a budget stop.
+                onFailure(null, error);
+                return;
+            }
             Instant until = clock.get().plus(error.retryAfter()
                     .filter(delay -> !delay.isNegative() && !delay.isZero())
                     .orElse(throttleCooldown));
@@ -4433,7 +4829,13 @@ public class IngestionPipeline {
                 deferOverBudget(documentId, existing.isPresent(), textSegments.size(), budget);
                 return;
             }
-            String ceiling = ceilingCrossedBy(priceOf(estimateTokens(textSegments)));
+            double estimate = priceOf(estimateTokens(textSegments));
+            String tooBig = exceedsWholeBudget(estimate);
+            if (tooBig != null) {
+                neverFitsBudget(documentId, existing.isPresent(), estimate, tooBig);
+                return;
+            }
+            String ceiling = ceilingCrossedBy(estimate);
             if (ceiling != null) {
                 deferForCost(documentId, existing.isPresent(), ceiling);
                 return;
@@ -4465,6 +4867,10 @@ public class IngestionPipeline {
                 interrupted = true;
                 ownershipUnverified(documentId, existing.isPresent());
                 return;
+            } finally {
+                // Settled by `charge` the moment the provider answered; what a failed call
+                // reserved is handed back, since nothing was paid.
+                releaseReservations();
             }
             if (stored < 0) {
                 discardedSegments += textSegments.size();
@@ -4796,7 +5202,8 @@ public class IngestionPipeline {
             Integer reported = response.tokenUsage() == null ? null : response.tokenUsage().inputTokenCount();
             // Charged the moment the provider has answered: paid for whether or not the
             // vectors are then kept, and before anything below can throw past it.
-            charge(priceOf(reported != null && reported > 0 ? reported : estimateTokens(textSegments)));
+            long chargedTokens = reported != null && reported > 0 ? reported : estimateTokens(textSegments);
+            charge(priceOf(chargedTokens), chargedTokens);
             try {
                 // The store's grant, after the embedding call and before anything below
                 // records the knowledge base's model or vector size: a grant narrowed
@@ -4954,7 +5361,17 @@ public class IngestionPipeline {
                     Duration.between(startedAt, Instant.now()),
                     message != null ? message : summary,
                     throttled,
-                    resumeAfter);
+                    reportedResumeAfter());
+        }
+
+        /**
+         * When the documents left over can go again: the later of a budget window's end
+         * and the provider's resume time.
+         */
+        private Instant reportedResumeAfter() {
+            // The stop the run reports: a budget stop's window end (none for a run's own
+            // ceiling), otherwise the provider's resume time.
+            return costCeiling != null && budgetResumeAfter != null ? budgetResumeAfter : resumeAfter;
         }
     }
 
@@ -4976,11 +5393,13 @@ public class IngestionPipeline {
      *            to be deleted
      * @param documentsThrottled
      *            documents left for a later run because the embedding provider
-     *            refused calls for its quota — neither failed nor missing
+     *            refused calls for its quota, the source's own API throttled, or
+     *            one of the source's budgets was spent — neither failed nor missing
      * @param resumeAfter
      *            when the provider said it would take calls again, for a
-     *            {@link Outcome#THROTTLED} run; null otherwise, or when it did not
-     *            say
+     *            {@link Outcome#THROTTLED} run, or when the budget window that
+     *            stopped a run with stop reason {@code BUDGET} is over; null
+     *            otherwise, or when it did not say
      */
     public record IngestionReport(
             String runId,
@@ -5041,6 +5460,18 @@ public class IngestionPipeline {
                     false, false, WebCrawler.StopReason.THROTTLED, Duration.ZERO,
                     "Not run: the last run was paused by the embedding provider's rate limit, and the provider "
                             + "takes calls again from " + until,
+                    0, until);
+        }
+
+        /**
+         * A scheduled fire held back because the last run stopped at the source's daily
+         * budget, whose window is not over yet. Outcome {@code THROTTLED} with no run
+         * id, like a fire held by the throttle gate: nothing ran and nothing failed.
+         */
+        public static IngestionReport heldBackByBudget(String sourceId, Instant until) {
+            return new IngestionReport(null, sourceId, Outcome.THROTTLED, 0, 0, 0, 0, 0, 0, 0, 0.0,
+                    false, false, WebCrawler.StopReason.BUDGET_EXHAUSTED, Duration.ZERO,
+                    "Not run: the last run stopped at the source's daily budget, which is spent until " + until,
                     0, until);
         }
 
