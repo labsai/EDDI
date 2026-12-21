@@ -105,3 +105,8 @@ resume of an approved send through `ToolLoopResumer` end to end (the executor's 
   status, documented as the stricter side. The Manager validates `maxPerDay`.
 
 - `PUT /channelstore/channels/{id}/email-send-out` answers a save that another node landed after its version check with the documented 409 and the current send-out settings, as `email-roles` does, instead of a generic error.
+
+**Review follow-up (the recipient's answer).** An answer that arrives while the send-out row is still `PENDING`
+is deferred (`sendout_pending`) for the row's five-minute send lease instead of being refused for good. A target's
+`allowedSenders` deliberately do not apply to the answer (the recipient is a third party); the guide now says so.
+The Manager's send-out editor is read-only while Apply is pending.

@@ -74,6 +74,31 @@ describe("EmailSendOutEditor", () => {
     expect(screen.getByTestId("email-send-out-apply")).not.toBeDisabled();
   });
 
+  it("takes no edit while Apply is pending, so no draft can outlive the version it was built on", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.put("*/channelstore/channels/:id/email-send-out", async () => {
+        await held;
+        return HttpResponse.json({ previousVersion: 1, version: 2, changed: true, sendOut: null, internalDomains: [], changes: [], warnings: [] });
+      }),
+    );
+    const onChanged = render();
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-send-out-recipients")).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId("email-send-out-recipients"), { target: { value: "*@customer-b.de" } });
+    await user.click(screen.getByTestId("email-send-out-apply"));
+
+    await waitFor(() => expect(screen.getByTestId("email-send-out-recipients")).toBeDisabled());
+    for (const id of ["enabled", "domains", "approve-internal", "max", "window", "copy", "replies", "reason"]) {
+      expect(screen.getByTestId(`email-send-out-${id}`)).toBeDisabled();
+    }
+    release();
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(2));
+  });
+
   it("splits entries on lines and commas, dropping blanks", () => {
     expect(splitEntries(" a@b.com,\n\n*@c.de , ")).toEqual(["a@b.com", "*@c.de"]);
   });

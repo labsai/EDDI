@@ -67,6 +67,8 @@ export function EmailSendOutEditor({
   const on = (data.sendOut?.enabled ?? false) && recipients.length > 0;
   const update = (patch: Partial<Draft>) => setDraft({ ...current, ...patch });
   const maxInvalid = invalidMaxPerDay(current.maxPerDay);
+  // Nothing is edited while Apply runs: the answer settles exactly what was submitted.
+  const locked = disabled || mutation.isPending;
 
   const apply = async () => {
     const submitted = edit;
@@ -119,7 +121,7 @@ export function EmailSendOutEditor({
               type="checkbox"
               data-testid="email-send-out-enabled"
               checked={current.enabled}
-              disabled={disabled}
+              disabled={locked}
               onChange={(e) => update({ enabled: e.target.checked })}
             />
             {t("emailSendOut.enabled", "Allow send-out")}
@@ -132,7 +134,7 @@ export function EmailSendOutEditor({
             data-testid="email-send-out-recipients"
             className="h-24 w-full rounded-md border border-border bg-background p-2 font-mono text-xs"
             value={current.recipients}
-            disabled={disabled}
+            disabled={locked}
             spellCheck={false}
             placeholder="jane@customer.com&#10;*@customer.com"
             onChange={(e) => update({ recipients: e.target.value })}
@@ -152,7 +154,7 @@ export function EmailSendOutEditor({
             data-testid="email-send-out-domains"
             className="h-16 w-full rounded-md border border-border bg-background p-2 font-mono text-xs"
             value={current.domains}
-            disabled={disabled}
+            disabled={locked}
             spellCheck={false}
             placeholder="company.com&#10;*.company.com"
             onChange={(e) => update({ domains: e.target.value })}
@@ -165,7 +167,7 @@ export function EmailSendOutEditor({
                 data-testid="email-send-out-approve-internal"
                 className="flex h-8 w-full rounded-lg border border-border bg-background px-2 text-sm"
                 value={current.approveInternal}
-                disabled={disabled}
+                disabled={locked}
                 onChange={(e) => update({ approveInternal: e.target.value as Draft["approveInternal"] })}
               >
                 <option value="every">{t("emailSendOut.approve.every", "Every send")}</option>
@@ -181,7 +183,7 @@ export function EmailSendOutEditor({
                 className="h-8 text-sm"
                 inputMode="numeric"
                 value={current.maxPerDay}
-                disabled={disabled}
+                disabled={locked}
                 placeholder="20"
                 aria-invalid={maxInvalid}
                 onChange={(e) => update({ maxPerDay: e.target.value })}
@@ -199,7 +201,7 @@ export function EmailSendOutEditor({
                 data-testid="email-send-out-window"
                 className="h-8 font-mono text-sm"
                 value={current.replyWindow}
-                disabled={disabled}
+                disabled={locked}
                 placeholder="P14D"
                 onChange={(e) => update({ replyWindow: e.target.value })}
               />
@@ -209,12 +211,12 @@ export function EmailSendOutEditor({
             {t("emailSendOut.externalAlways", "A send to an address outside the internal domains is always approved by a person, bound to its recipient, subject and body.")}
           </p>
           <label className="flex items-center gap-2 text-xs">
-            <input type="checkbox" data-testid="email-send-out-copy" checked={current.copyRequester} disabled={disabled}
+            <input type="checkbox" data-testid="email-send-out-copy" checked={current.copyRequester} disabled={locked}
               onChange={(e) => update({ copyRequester: e.target.checked })} />
             {t("emailSendOut.copyRequester", "Copy the requester (Cc)")}
           </label>
           <label className="flex items-center gap-2 text-xs">
-            <input type="checkbox" data-testid="email-send-out-replies" checked={current.allowReplies} disabled={disabled}
+            <input type="checkbox" data-testid="email-send-out-replies" checked={current.allowReplies} disabled={locked}
               onChange={(e) => update({ allowReplies: e.target.checked })} />
             {t("emailSendOut.allowReplies", "Accept the recipient's answer (in its own conversation, without tools, held for approval)")}
           </label>
@@ -231,6 +233,7 @@ export function EmailSendOutEditor({
                 data-testid="email-send-out-reason"
                 value={reason}
                 maxLength={500}
+                disabled={mutation.isPending}
                 onChange={(e) => setReason(e.target.value)}
               />
               <div className="flex gap-2">

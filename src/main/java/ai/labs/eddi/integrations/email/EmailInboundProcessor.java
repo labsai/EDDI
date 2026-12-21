@@ -418,9 +418,10 @@ public class EmailInboundProcessor {
         if (settings.isOwnAddress(sender) || SenderPatterns.matchesAny(sender, settings.senderBlocklist())) {
             return refuse(ctx, row, "blocked:blocklist", EmailMetrics.BLOCKED, now);
         }
-        // A send-out recipient's answer (email plan v3 §10.4) replaces only the
-        // allowlist check: the loop, blocklist and authentication checks above and the
-        // replay check below still apply.
+        // A send-out recipient's answer (email plan v3 §10.4) replaces the allowlist
+        // check, and no target's allowedSenders apply to it: the recipient is a third
+        // party that the send-out's approval chose. The loop, blocklist and
+        // authentication checks above and the replay check below still apply.
         // The window is judged at the row's first receipt, not at this poll: an
         // approval
         // that releases the mail later must not expire an answer that arrived in time.
@@ -431,6 +432,16 @@ public class EmailInboundProcessor {
             // A failed lookup is not "no send-out": settling it as an ordinary refusal
             // would lose a valid answer. The mail stays unmarked and is retried.
             return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+        }
+        // The relay can deliver, and the recipient answer, before the send-out row
+        // says SENT. Judged as an ordinary mail now, that answer would be refused for
+        // good, so it waits while the row's send lease runs. A row still PENDING after
+        // that was never confirmed as sent and admits nobody.
+        if (answer != null && answer.root().state() == State.PENDING) {
+            if (answer.root().nextAttemptAt() != null && answer.root().nextAttemptAt().isAfter(now)) {
+                return defer(ctx, row, now.plus(RETRY_SHORT), "sendout_pending", EmailMetrics.DEFERRED, now);
+            }
+            answer = null;
         }
         // 6b. The reviewable checks (v3 plan §7): the allowlist and the authentication
         // requirement, both evaluated. The mail is held for a reviewer when every
@@ -691,8 +702,11 @@ public class EmailInboundProcessor {
         Map<String, Object> routeData = route.toMap();
         Owner owner = null;
         if (answer != null) {
-            // The send-out thread's own conversation, of the agent that sent the mail:
-            // no target's sender rules apply to the one address it was sent to.
+            // The send-out thread's own conversation, of the agent that sent the mail.
+            // Deliberately no mayReach / ownerAdmits: a target's allowedSenders name the
+            // integration's own senders, and the one address the mail was sent to is a
+            // third party. The exact-recipient match, the empty tool ceiling and the
+            // pre-run hold bound what it can do.
             owner = existingConversation == null ? null : ownerOf(existingConversation);
             if (owner != null && owner.unreadable()) {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
@@ -1172,10 +1186,11 @@ public class EmailInboundProcessor {
     /**
      * The send-out this mail answers, or {@code null}. It answers one only when its
      * {@code In-Reply-To} (or, failing that, the last id of its {@code References}
-     * that EDDI sent) is a {@code SENDOUT} row of this integration that was sent,
-     * its authenticated {@code From} is exactly that row's recipient, and it
-     * arrives within {@code replyWindow} of the send. Anyone else carrying the
-     * Message-ID — the requester answering all included — is an ordinary mail.
+     * that EDDI sent) is a {@code SENDOUT} row of this integration that was sent
+     * (or is still {@code PENDING}, which the caller waits for), its authenticated
+     * {@code From} is exactly that row's recipient, and it arrives within
+     * {@code replyWindow} of the send. Anyone else carrying the Message-ID — the
+     * requester answering all included — is an ordinary mail.
      *
      * @throws RuntimeException
      *             when the ledger lookup fails: that is not "no match", and the
@@ -1208,7 +1223,7 @@ public class EmailInboundProcessor {
                 break;
             }
         }
-        if (root == null || root.state() != State.SENT || !sender.equals(root.recipient())
+        if (root == null || root.state() != State.SENT && root.state() != State.PENDING || !sender.equals(root.recipient())
                 || root.createdAt().plus(sendOut.replyWindow()).isBefore(now)) {
             return null;
         }
