@@ -114,10 +114,12 @@ public class GroupConversation {
     // would stop charging the target team. Identity hop: a v7 document was never
     // delegated and reads false. Also v8: inheritedShareDepth(Max), the file hop
     // state members inherit; resume-consumed, null reads as no files handed on.
-    // Also v8 (same release): memberShares (the member-share ledger and its
-    // count). Resume-consumed: a pod that drops it loses pending deliveries and
-    // resets the share cap. Identity hop: a v7 document has none.
-    public static final int CURRENT_SCHEMA_VERSION = 8;
+    // v9: memberShares (the member-share ledger and its count). Resume-consumed: a
+    // pod that drops it loses pending deliveries and resets the share cap. Not
+    // folded into v8, although no release has v8 either: v8 builds without the
+    // field are deployed from main, and only a higher version makes them refuse.
+    // Identity hop: a v8 document has none.
+    public static final int CURRENT_SCHEMA_VERSION = 9;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is
@@ -709,7 +711,7 @@ public class GroupConversation {
      * <p>
      * Written only on the live instance, under its monitor, and persisted by the
      * loop's own running-discussion write, like the task list. It requires schema
-     * version 8: a pod that does not know it would re-save a paused document
+     * version 9: a pod that does not know it would re-save a paused document
      * without it, losing the pending deliveries and the share count, so the bump
      * makes such a pod refuse the document. The files themselves stay in
      * {@link #attachmentSelectors}, so members that start later would still get

@@ -15,7 +15,7 @@ A group member can now hand a file of its own conversation to the whole discussi
 ### Design decisions
 
 - **Live instance, not a store write.** Like the task tools, the tool mutates the instance the discussion loop holds, under its monitor (the cap check, the share and the append are one critical section, so PARALLEL members cannot overshoot the cap); the loop's next running-discussion write (`RunningDiscussionWrites`) persists it. The lists are replaced, never mutated in place, so a member turn iterating them is unaffected.
-- **Schema version 8 for `memberShares`.** An older pod would re-save a paused document without the field, losing pending deliveries and resetting the share count, so the bump makes it refuse the document (identity hop from 7).
+- **Schema version 9 for `memberShares`.** An older pod would re-save a paused document without the field, losing pending deliveries and resetting the share count, so the bump makes it refuse the document (identity hop from 8). Version 8 belongs to `delegate_to_group` (WP-7.5): it is in no release yet, but builds of `main` with it are deployed, and sharing the number would let them drop the field.
 - **A legacy discussion without `attachmentSelectors` gets them seeded from its current files** before the shared one is appended; otherwise a resume would rebuild only the shared file.
 - **`enableBuiltInTools` and the whitelist do not gate the tool**, like the document and library tools: `documents.sharing.delegation` is the agent's explicit opt-in.
 
@@ -28,16 +28,16 @@ A group member can now hand a file of its own conversation to the whole discussi
 - A view extracted from a file is refused; the file or a part of it can be shared.
 
 ```decision-log
-| 2026-12-17 | shareWithGroup delivers through the live GroupConversation (memberShares with per-member deliveredTo), schema version 8 | An older pod's re-save would lose pending deliveries and reset the cap count; the bump makes it refuse the document | No bump (fails soft, but loses deliveries); a store write from the tool (clobbered by the loop's next whole-document write) |
+| 2026-12-17 | shareWithGroup delivers through the live GroupConversation (memberShares with per-member deliveredTo), schema version 9 | An older pod's re-save would lose pending deliveries and reset the cap count; the bump makes it refuse the document | No bump (fails soft, but loses deliveries); a store write from the tool (clobbered by the loop's next whole-document write) |
 ```
 
 - Review fixes: a member's pending shares skip unreadable files instead of letting them use the per-turn cap; a first turn marks only the files it was actually given as delivered; the share tool's HUMAN-owner check now includes HUMAN members of nested groups and those recorded in the running discussion (unreadable nested group withholds the tool); duplicate shares are rechecked under the discussion monitor.
 
 **Delivery marking:** a member's shared files are now marked delivered only after its conversation accepted the turn (a turn it rejects while awaiting a human leaves them owed), and a first turn marks no more than eddi.attachments.max-per-turn of them.
 
-**Schema:** `GroupConversation.CURRENT_SCHEMA_VERSION` is now 8 (identity hop from 7) for `memberShares`, so an older pod refuses a document it would re-save without the ledger. Shares are now marked delivered when the member turn is processed (not when `say` returns, so a skipped queued turn leaves them owed), only for entries the current injection wrote, and counted against max-per-turn in the order intake counts them (URL/inline entries and duplicates included).
+**Schema:** `GroupConversation.CURRENT_SCHEMA_VERSION` is now 9 (identity hop from 8) for `memberShares`, so an older pod refuses a document it would re-save without the ledger. Shares are now marked delivered when the member turn is processed (not when `say` returns, so a skipped queued turn leaves them owed), only for entries the current injection wrote, and counted against max-per-turn in the order intake counts them (URL/inline entries and duplicates included).
 
-**Rollout and rollback (schema 8):** the refusal covers the resume paths and, now, `continueDiscussion` (a document from a newer version is refused and the discussion stays COMPLETED). A node that predates schema 8 cannot be given that check: it can re-save a continued discussion without `memberShares`, so finish the rollout before sharing is used. After a rollback, a discussion saved at schema 8 cannot finish a paused approval or human-input flow on the older node (it refuses) until the node is upgraded again; roll forward to recover.
+**Rollout and rollback (schema 9):** the refusal covers the resume paths and, now, `continueDiscussion` (a document from a newer version is refused and the discussion stays COMPLETED). A node that predates schema 9 cannot be given that check: it can re-save a continued discussion without `memberShares`, so finish the rollout before sharing is used. After a rollback, a discussion saved at schema 9 cannot finish a paused approval or human-input flow on the older node (it refuses) until the node is upgraded again; roll forward to recover.
 
 **Whole file vs part:** the first-turn delivery marks match the whole selector (reference, pages, unit, split), so a part of a file never marks the whole-file share delivered.
 

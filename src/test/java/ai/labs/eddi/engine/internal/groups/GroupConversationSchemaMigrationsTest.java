@@ -118,6 +118,19 @@ class GroupConversationSchemaMigrationsTest {
         assertNull(result.getAttachmentSelectors(), "and has no list: it rebuilds as it did before");
     }
 
+    /**
+     * {@code memberShares} is resume-consumed (v9): a build of v8, which has
+     * {@code delegated} but not this list, re-saves a paused document without it
+     * and loses the pending deliveries. Such a pod must refuse the document.
+     */
+    @Test
+    void memberShareDocuments_claimAVersionAboveEight() throws Exception {
+        assertTrue(GroupConversation.CURRENT_SCHEMA_VERSION > 8, "a v8 pod must see a document carrying memberShares as newer than it understands");
+        var result = GroupConversationSchemaMigrations.prepareForResume(gc(8));
+        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v8 document rides the identity hop");
+        assertNull(result.getMemberShares(), "and has no shares");
+    }
+
     @Test
     void prepareForResume_olderVersion_migratesForwardToCurrent() throws Exception {
         // A fixture "old" document — one artificial version below current. With no
