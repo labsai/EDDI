@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult;
 import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -72,6 +73,19 @@ class DocumentToolsSearchTest {
     private static final long TINY_GUARD = 100;
     private static final Instant NOW = Instant.parse("2026-12-17T10:00:00Z");
 
+    @Test
+    @DisplayName("an unknown page count is not unboxed: a whole-file search with none still reports its coverage")
+    void unknownPageCountDoesNotThrow() {
+        var searched = new DocumentSearchResult(DocumentSearchResult.Mode.LEXICAL, List.of("x"), List.of(), 0,
+                List.of(new DocumentSearchResult.PageSpan(1, 3)), 0, DocumentSearchResult.Cut.NONE);
+
+        assertEquals(null, DocumentTools.lastPage(null, null));
+        assertEquals(Integer.valueOf(4), DocumentTools.lastPage(new DocumentSearchResult.PageSpan(2, 4), null));
+        assertEquals(Integer.valueOf(3), DocumentTools.lastPage(new DocumentSearchResult.PageSpan(2, 4), 3));
+        assertTrue(DocumentTools.coversAll(searched, null, null));
+        assertFalse(DocumentTools.coversAll(new DocumentSearchResult(DocumentSearchResult.Mode.LEXICAL, List.of("x"), List.of(), 0, List.of(), 0,
+                DocumentSearchResult.Cut.NONE), null, null));
+    }
     private InMemoryAttachmentStore store;
     private DocumentStructureService structure;
     private DocumentJobService jobs;

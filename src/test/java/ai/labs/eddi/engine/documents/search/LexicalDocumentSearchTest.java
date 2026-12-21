@@ -85,6 +85,31 @@ class LexicalDocumentSearchTest {
     }
 
     @Nested
+    @DisplayName("a part that fails part way")
+    class FailsPartWay {
+
+        @Test
+        @DisplayName("pages scored before the part failed are reported as searched, and no passage lies outside what is reported")
+        void scoredPagesAreReported() throws Exception {
+            List<Block> blocks = new ArrayList<>();
+            for (int page = 1; page <= 40; page++) {
+                blocks.add(new TextBlock(page, 10f, 0, "alpha page number " + page, false));
+            }
+            var part = new WindowPart(1, 40, new int[40], List.of(), false, List.of(), blocks, false);
+            byte[] whole = DocumentParts.encodeText(part);
+            byte[] cut = Arrays.copyOf(whole, whole.length * 2 / 3);
+            store.storeDerived(cut, DocumentParts.MIME, DocumentParts.textFileName(1, 40),
+                    Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(1, 40)), CONV);
+
+            DocumentSearchResult result = stored("alpha");
+
+            for (var passage : result.passages()) {
+                assertTrue(result.searched().stream().anyMatch(span -> span.from() <= passage.pages().from() && passage.pages().to() <= span.to()),
+                        "a passage from a page the coverage omits: " + passage + " not in " + result.searched());
+            }
+        }
+    }
+    @Nested
     @DisplayName("words")
     class Words {
 

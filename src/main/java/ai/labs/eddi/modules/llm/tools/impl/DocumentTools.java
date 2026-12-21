@@ -558,7 +558,10 @@ public class DocumentTools {
         }
         Cut cut = stopped || readTo < last ? Cut.EXTRACTION_LIMIT : Cut.NONE;
         PageSpan searched = coveredTo >= first ? new PageSpan(first, coveredTo) : null;
-        return new Inline(search.searchBlocks(blocks.blocks(), query, searched, cut, limit, labels), pageCount, null);
+        // No complete page was read: nothing is searched (a null range would search
+        // every block).
+        List<Block> toSearch = searched != null ? blocks.blocks() : List.of();
+        return new Inline(search.searchBlocks(toSearch, query, searched, cut, limit, labels), pageCount, null);
     }
 
     /**
@@ -601,13 +604,28 @@ public class DocumentTools {
         }
     }
 
+    /**
+     * The last page a search was asked to cover: the range's end, cut to the page
+     * count when that is known, or the page count itself ({@code null} when it is
+     * not known). Branches rather than a conditional expression, which would unbox
+     * a {@code null} page count.
+     */
+    static Integer lastPage(PageSpan within, Integer pageCount) {
+        if (within == null) {
+            return pageCount;
+        }
+        if (pageCount == null) {
+            return within.to();
+        }
+        return Math.min(within.to(), pageCount);
+    }
     /** Whether a search covered every page it was asked to. */
-    private static boolean coversAll(DocumentSearchResult result, PageSpan within, Integer pageCount) {
+    static boolean coversAll(DocumentSearchResult result, PageSpan within, Integer pageCount) {
         if (result.cut() != Cut.NONE) {
             return false;
         }
         int first = within != null ? within.from() : 1;
-        Integer last = within != null ? (pageCount != null ? Math.min(within.to(), pageCount) : within.to()) : pageCount;
+        Integer last = lastPage(within, pageCount);
         if (last == null) {
             return !result.searched().isEmpty();
         }
@@ -684,7 +702,7 @@ public class DocumentTools {
     /** Which pages were searched, and what to do about the rest. */
     private String coverage(String fileName, DocumentSearchResult result, PageSpan within, Integer pageCount) {
         int first = within != null ? within.from() : 1;
-        Integer last = within != null ? (pageCount != null ? Math.min(within.to(), pageCount) : Integer.valueOf(within.to())) : pageCount;
+        Integer last = lastPage(within, pageCount);
         String of = pageCount != null ? " of " + pageCount : "";
         List<PageSpan> searched = result.searched();
         String spans = searched.isEmpty()

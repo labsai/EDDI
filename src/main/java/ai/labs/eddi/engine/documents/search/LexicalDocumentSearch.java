@@ -158,10 +158,16 @@ public class LexicalDocumentSearch {
                 if (read) {
                     searched.add(new PageSpan(from, to));
                     next = to + 1;
+                } else if (pages.lastFlushed >= from) {
+                    // Pages of this part were scored before it stopped: they count, or the
+                    // passages and statistics would include pages the coverage omits.
+                    int scored = Math.min(pages.lastFlushed, to);
+                    searched.add(new PageSpan(from, scored));
+                    next = scored + 1;
                 }
             } catch (ScanLimitReached e) {
                 // The part was larger than it said: what was read completely counts.
-                scanned += in.count;
+                scanned += in != null ? in.count : 0;
                 pages.discard();
                 if (pages.lastFlushed >= from) {
                     searched.add(new PageSpan(from, pages.lastFlushed));
@@ -175,6 +181,12 @@ public class LexicalDocumentSearch {
                     scanned += in.count;
                 }
                 pages.discard();
+                if (pages.lastFlushed >= from) {
+                    // Whole pages of this part were scored before it failed: report them.
+                    int scored = Math.min(pages.lastFlushed, to);
+                    searched.add(new PageSpan(from, scored));
+                    next = scored + 1;
+                }
                 LOGGER.debugf("A document's text part could not be searched: %s", LogSanitizer.sanitize(e.getClass().getSimpleName()));
             } finally {
                 close(in);
@@ -236,7 +248,7 @@ public class LexicalDocumentSearch {
     public static List<String> terms(String query) {
         Set<String> terms = new LinkedHashSet<>();
         if (query != null) {
-            tokens(query, (start, end, token) -> {
+            tokens(query, (start, token) -> {
                 if (terms.size() < MAX_TERMS) {
                     terms.add(token);
                 }
@@ -248,7 +260,7 @@ public class LexicalDocumentSearch {
     /** Receives one word of a text. */
     @FunctionalInterface
     interface TokenSink {
-        void token(int start, int end, String token);
+        void token(int start, String token);
     }
 
     /**
@@ -281,7 +293,7 @@ public class LexicalDocumentSearch {
                 i += Character.charCount(cp);
             }
             if (count > 1 || single) {
-                sink.token(start, i, token.toString().toLowerCase(Locale.ROOT));
+                sink.token(start, token.toString().toLowerCase(Locale.ROOT));
             }
         }
     }
@@ -315,7 +327,7 @@ public class LexicalDocumentSearch {
             int[] tf = new int[terms.size()];
             int[] length = {0};
             List<int[]> matches = new ArrayList<>();
-            tokens(text, (start, end, token) -> {
+            tokens(text, (start, token) -> {
                 length[0]++;
                 int term = terms.indexOf(token);
                 if (term >= 0) {

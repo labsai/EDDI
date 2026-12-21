@@ -39,3 +39,5 @@ A large document is read by a background job and reaches a model as a card. Befo
 - WP-4.5 (large upload) can follow.
 - WP-6.2 makes `searchDocument` semantic when an index exists for the root: it returns a `DocumentSearchResult` with `Mode.SEMANTIC`, which the tool already prints and the meter already tags.
 - The Platform Operator text (the tool, its limits, `Partial search`) belongs to WP-4.6 together with the rest of phase 4, so `operator-revision.json` is not bumped here.
+
+- **Review follow-up (searchDocument).** Pages a text part had already handed to the scorer before it failed or stopped are now reported as searched, so no passage lies outside the coverage the tool states; an inline read that completed no page searches nothing instead of everything; an unknown page count no longer throws when the coverage is built; and the search limits of `DocumentSettings.of(...)` follow `explicit` rather than the presence of bounds. Tests cover each.

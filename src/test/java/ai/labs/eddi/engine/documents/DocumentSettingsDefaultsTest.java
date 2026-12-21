@@ -387,4 +387,12 @@ class DocumentSettingsDefaultsTest {
             System.clearProperty(DocumentJobLimits.MAX_CONCURRENT);
         }
     }
+
+    @Test
+    void searchLimitsOfExplicitSettingsAreTheBuiltInDefaultsEvenWithoutBounds() {
+        var explicit = DocumentSettings.of(Map.of(), null);
+
+        assertEquals(DocumentSettings.DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN, explicit.toolsMaxSearchesPerTurn());
+        assertEquals(DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES, explicit.searchMaxScanBytes());
+    }
 }

@@ -459,7 +459,7 @@ public class DocumentSettings {
      * the default.
      */
     public int toolsMaxSearchesPerTurn() {
-        if (bounds != null) {
+        if (explicit) {
             return DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN;
         }
         try {
@@ -478,7 +478,7 @@ public class DocumentSettings {
      * the default.
      */
     public long searchMaxScanBytes() {
-        if (bounds != null) {
+        if (explicit) {
             return DEFAULT_SEARCH_MAX_SCAN_BYTES;
         }
         try {
