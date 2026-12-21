@@ -624,6 +624,23 @@ public final class PdfFixtures {
                 stream("", content)));
     }
 
+    /**
+     * One page with three rows, {@code ROW_ONE} at the top, whose content stream
+     * draws them bottom row first — as generated PDFs often draw a table. Read in
+     * stream order the page says THREE, TWO, ONE; in reading order ONE, TWO, THREE.
+     */
+    public static byte[] rowsDrawnBottomUp() {
+        byte[] content = ascii("BT /F1 12 Tf 72 600 Td (ROW_THREE) Tj ET BT /F1 12 Tf 72 650 Td (ROW_TWO) Tj ET "
+                + "BT /F1 12 Tf 72 700 Td (ROW_ONE) Tj ET");
+        return rawPdf(List.of(
+                ascii("<</Type/Catalog/Pages 2 0 R>>"),
+                ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>"
+                        + "/Contents 5 0 R>>"),
+                ascii("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"),
+                stream("", content)));
+    }
+
     /** The same document, loaded and saved again by PDFBox: different bytes. */
     public static byte[] resaved(byte[] pdf) {
         try (PDDocument document = Loader.loadPDF(pdf)) {

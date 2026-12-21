@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.groups.IRestGroupTemplates;
 import ai.labs.eddi.configs.groups.IRestGroupWorkspace;
 import ai.labs.eddi.configs.groups.IRestTeamHandoffs;
 import ai.labs.eddi.configs.properties.IRestUserMemoryStore;
+import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.engine.api.IRestAgentAdministration;
 import ai.labs.eddi.engine.api.IRestAgentEngine;
@@ -105,7 +106,7 @@ class McpRoleTierParityTest {
             McpAgentTestTools.class, McpRatingTools.class, McpAlertTools.class,
             McpPricingTools.class, McpTeamHandoffTools.class, McpOversightTools.class, McpTeamBudgetTools.class,
             McpSpendControlTools.class, McpTeamCadenceTools.class, McpVaultTools.class, McpVersionTools.class,
-            McpHealthTools.class};
+            McpHealthTools.class, McpPromptSnippetTools.class};
 
     /**
      * The HITL tools: the REST HITL tier first (L5 — they used to carry no role
@@ -201,6 +202,8 @@ class McpRoleTierParityTest {
             "run_agent_tests", "get_agent_test_run", "list_agent_test_runs", "cancel_agent_test_run", "list_conversation_ratings",
             "summarize_conversation_ratings", "count_ratings_needing_attention", "review_conversation_rating", "list_alert_events",
             "acknowledge_alert_event", "read_model_prices",
+            // McpPromptSnippetTools
+            "list_prompt_snippets", "read_prompt_snippet", "create_prompt_snippet", "update_prompt_snippet", "delete_prompt_snippet",
             // McpHealthTools: the profile write
             "update_agent_health_profile");
 
@@ -561,6 +564,7 @@ class McpRoleTierParityTest {
         mirrors.put(IRestAlertEvents.class, McpRoles.AUTHOR); // list_alert_events, acknowledge_alert_event
         mirrors.put(IRestTeamHandoffs.class, McpRoles.AUTHOR); // list/accept/decline_team_handoff
         mirrors.put(IRestGroupLessons.class, McpRoles.AUTHOR); // *_lesson_consolidation
+        mirrors.put(IRestPromptSnippetStore.class, McpRoles.AUTHOR); // *_prompt_snippet(s)
         mirrors.put(IRestTenantQuota.class, McpRoles.ADMIN_ONLY); // read_tenant_quota, update_tenant_quota
         mirrors.put(IRestSpendControlChanges.class, McpRoles.ADMIN_ONLY); // list/withdraw_spend_control_change
         mirrors.put(IRestSecretStore.class, McpRoles.ADMIN_ONLY); // list_vault_keys

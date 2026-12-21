@@ -125,6 +125,30 @@ class RestChannelIntegrationStoreEmailSendOutTest {
     }
 
     @Test
+    @DisplayName("PUT meeting a save that landed after the version check answers 409 with the current send-out settings")
+    void lateConflict() throws Exception {
+        var newer = new EmailControl(null, null, new SendOut(true, List.of("carol@customer-c.com"), null, null, null, null, null, null),
+                List.of("contoso.com"));
+        when(channelStore.read(ID, 4)).thenReturn(email(newer));
+        when(channelStore.update(eq(ID), eq(3), any())).thenAnswer(invocation -> {
+            // Another writer got there between the version check and this write.
+            when(channelStore.getCurrentResourceId(ID)).thenReturn(resourceId(4));
+            throw new IResourceStore.ResourceModifiedException("modified");
+        });
+        var request = new EmailSendOut.UpdateRequest(3,
+                new SendOut(true, List.of("jane@customer-a.com", "bob@customer-a.com"), null, null, null, null,
+                        null, null),
+                null, null);
+
+        Response response = sut.updateEmailSendOut(ID, request);
+
+        assertEquals(409, response.getStatus());
+        var view = (EmailSendOut.View) response.getEntity();
+        assertEquals(4, view.version());
+        assertEquals(List.of("carol@customer-c.com"), view.sendOut().outboundRecipients());
+    }
+
+    @Test
     @DisplayName("PUT writes a new version, keeps the roles, and audits fields and counts - never an address")
     void replaceKeepsRolesAndAudits() throws Exception {
         var request = new EmailSendOut.UpdateRequest(3,

@@ -768,7 +768,9 @@ Per-member stats are reliability **recording only** — nothing routes or
 weights on them in v1. A *permanent* group deletion cascades to the workspace;
 a soft (versioned) delete keeps it, because the group can come back. Another
 team or a standalone agent can file tasks into a workspace: see
-[Cross-Team Handoff](team-handoff.md). A backlog task can be a **bet** (hypothesis, metric, review date) and a team
+[Cross-Team Handoff](team-handoff.md). A team's `handoffConfig.onDecision` rule can file a VOTE's winner, or with `topN`
+its top-ranked options as one task each, into another team's backlog when a discussion completes (see
+[Ranked handoff](team-handoff.md#ranked-handoff-topn)). A backlog task can be a **bet** (hypothesis, metric, review date) and a team
 can record the real-world **outcomes** of its work: see [Team Learning Loop](team-learning-loop.md). Not in v1: reputation weighting.
 
 ## Shared artifacts (blackboard-lite)
@@ -1352,7 +1354,11 @@ task source beside `tasks`, at the top level of the group:
     "assign": "ROUND_ROBIN",
     "maxUnitsPerMember": 6,
     "maxParallelUnits": 4,
-    "waitForStructure": true
+    "waitForStructure": true,
+    "merge": {"strategy": "MODERATOR_SYNTHESIS"},
+    "maxCostPerUnit": 0.40,
+    "onUnitFailure": "NOTE_GAP",
+    "retryOnOtherMember": true
   },
   "protocol": {"maxCostPerDiscussion": 5.00}
 }
@@ -1372,10 +1378,14 @@ of its configured `tasks` are resolved under; otherwise they keep the deployment
 | `maxUnitsPerMember` | 6 | Most chapter tasks one member takes (1–50) |
 | `maxParallelUnits` | 4 | Most members working on chapters at the same time (1–100): an EXECUTE wave runs at most this many members, the others' tasks wait for the next wave |
 | `waitForStructure` | `true` | Wait for a document structure that is still being computed. Today the structure is always computed on the spot, so there is nothing to wait for |
+| `merge.strategy` | `MODERATOR_SYNTHESIS` | How the chapter results become the answer: `MODERATOR_SYNTHESIS` — the moderator's SYNTHESIS turn reads them in document order; `CONCATENATE` — the results in document order, each under its heading, *are* the answer, with no model call. See [merging the chapters](#merging-the-chapters-and-when-one-fails) |
+| `maxCostPerUnit` | 0.40 | Most one chapter may cost, in USD, over all its attempts (above 0). A chapter that reaches it gets no further attempt — no retry on another member, no rework |
+| `onUnitFailure` | `NOTE_GAP` | What a chapter that fails for good does: `NOTE_GAP` — the merge names it in place and the run goes on; `FAIL` — the discussion fails |
+| `retryOnOtherMember` | `true` | Retry a failed chapter once on the next member `assign` hands chapters to |
 
-Not available yet, and refused at save: `assign: "BID"`, `merge.*` (`strategy`, `maxInputTokens`),
-`maxCostPerUnit`, `onUnitFailure` and `retryOnOtherMember`. The model accepts the keys, so a client may send
-the full shape; they become available with the ordered merge and the unit failure policy.
+Not available yet, and refused at save: `assign: "BID"`, `merge.strategy: "HIERARCHICAL"` and
+`merge.maxInputTokens` (reducing along the document's outline when the results are too long for one turn).
+The model accepts the keys, so a client may send the full shape.
 
 **How it runs.** At the PLAN phase (or an EXECUTE phase with no PLAN before it), after the configured `tasks`:
 
@@ -1413,8 +1423,78 @@ membership can be verified. A document the discussion itself owns (uploaded to i
 values, never part of the template's source, so a title such as `{#eval …}` reaches the member as that text.
 A title is stripped of control characters and cut at 200 characters.
 
-The chapter results go to the synthesis like any task's; merging them in document order with named gaps
-comes with the ordered merge.
+##### Merging the chapters, and when one fails
+
+**In document order.** Members finish in any order; the merge does not. The SYNTHESIS phase after a split
+reads the chapters of the latest split in the order of the document, each headed by its label, title and
+pages, with a chapter that has no result named in place:
+
+```text
+[u3 'Market', p.12–19]
+…the member's summary…
+
+[u7 'Risks', p.80–91: not summarized — Agent not deployed]
+```
+
+- **`MODERATOR_SYNTHESIS`** (default): the moderator is given the question and the chapters in that order,
+  each result between quote fences, and asked to write one answer that follows the document and says where a
+  chapter is missing rather than guessing it. This prompt replaces the default synthesis prompt, which would
+  quote the same results a second time in the order they finished. A SYNTHESIS phase with its own
+  `inputTemplate` keeps it, and the chapters follow it in order. The chapter results share the synthesis
+  prompt's quoting bound: when they are longer together, each is cut to an equal share and none is dropped.
+  A member that requires peer verification is shown a result it cannot verify as a gap.
+- **`CONCATENATE`**: the chapters in that order, under their headings, are the discussion's answer, recorded
+  as a `SYNTHESIS` entry of the engine. No model is called — neither a synthesizer nor a dissent round.
+
+The reason of a gap is always the engine's own words (`Agent not deployed`, `the member's turn failed`,
+`its result was not accepted in verification`, `it did not run before the turn or cost budget ran out`, …),
+never provider or exception text.
+
+**When a chapter fails.** A chapter fails when its member's turn produces nothing (the member is not
+deployed, times out, errors) or throws. Then:
+
+1. With `retryOnOtherMember` (the default) it is handed **once** to the next member `assign` hands chapters
+   to — never a HUMAN member — and runs in the next wave; a `PLAN` note says so. A retry is not a rework:
+   `maxReworks` still counts only what VERIFY sends back, and a VERIFY rejection is never retried on
+   another member.
+2. Failing again (or with no other member to take it), it is a **gap** (`NOTE_GAP`) that the merge names,
+   and the run goes on — even under `protocol.onAgentFailure: ABORT`, which does not apply to chapter tasks.
+   Under `onUnitFailure: FAIL` the discussion fails, naming the chapter and its pages.
+
+**`maxCostPerUnit`** bounds a runaway chapter with the cost the group already tracks per member: after each
+of the chapter's turns, what the member's ledger grew by is added to the chapter. A chapter whose total
+reaches the bound gets no further attempt — no retry, no rework — and a `PLAN` note says so; a result its
+last turn produced is kept, since it is paid for. The check runs after a turn, so one turn can overshoot the
+bound: like `protocol.maxCostPerDiscussion`, it stops further spending rather than cutting a turn short. A
+member whose model has no price costs $0 and is never stopped.
+
+##### The `SUMMARY` cache: a repeat run is free
+
+A completed chapter result is stored on the document as a `SUMMARY` derived file under the key
+
+```text
+sum:<splitHash>:<pages>:<instrHash>:member:<agentId>@<agentVersion>:<model>
+```
+
+— the split, the chapter's pages, the first 16 hex characters of the SHA-256 of the rendered instruction and the member's task input (so\nthe discussion question is part of it),
+the member agent and version that produced it, and its model (`<type>/<model>` of its first LLM task; a
+`:` in any part is percent-encoded). Before a chapter task runs, the engine looks the key up on the
+document; a hit completes the task with the stored result as that member's entry, a `PLAN` note says
+"result reused from the document's summary cache", and **no member turn runs**. So a second identical run
+costs nothing for the chapters it finds.
+
+- **Owner-scoped.** The entry lives on the document's root and belongs to its owner, like every derived file;
+  the lookup is on the root the discussion holds. Two users who uploaded the same bytes have two roots and
+  share nothing. On a team-library document the team shares the cache by construction.
+- **Any change is a miss**: another split, other pages, another instruction, another member agent or version,
+  another model.
+- **Only a first attempt** looks up the cache: a rework (or a task a reviewer sent back) would otherwise get
+  the very result that was not accepted. The result of a rework replaces the stored one.
+- **Not cached:** a GROUP or HUMAN member, a member whose version or model is not known, a result waiting for
+  a person's approval (HITL `TASK`), and identical text already stored under another key (the store keeps
+  one copy per document).
+- A lookup that fails is a miss; a store that fails (a derived-file cap, a quota) is logged and never fails
+  the chapter.
 
 #### Task Dependencies
 
