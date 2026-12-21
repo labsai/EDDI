@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.mail.SmimeCertificateCheck;
@@ -52,6 +53,10 @@ public class EmailSmimeCertificateMonitor {
     @Scheduled(every = "${eddi.email.smime.check-interval:24h}", delayed = "2m", identity = "email-smime-certificate-check",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduled() {
+        OrgJobs.run("job:EmailSmimeCertificateMonitor.scheduled", () -> scheduledBound());
+    }
+
+    private void scheduledBound() {
         check(Instant.now());
     }
 

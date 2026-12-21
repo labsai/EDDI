@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.hitl.oversight;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.IAutonomyStateStore;
 import ai.labs.eddi.engine.hitl.oversight.samples.IAuditSampleStore;
 import ai.labs.eddi.engine.hitl.oversight.samples.SampleFilter;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Metrics;
@@ -58,6 +59,10 @@ public class OversightMetrics {
     @Scheduled(every = "${eddi.hitl.metrics.refresh-interval:60s}", delayed = "20s", identity = "hitl-oversight-metrics",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void refresh() {
+        OrgJobs.run("job:OversightMetrics.refresh", () -> refreshBound());
+    }
+
+    private void refreshBound() {
         double[] previous = gauges.get();
         try {
             gauges.set(new double[]{sampleStore.count(SampleFilter.pending(null)), stateStore.countSuspended()});

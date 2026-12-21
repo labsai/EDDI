@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.datastore;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.configuration.ConfigUtils;
 import jakarta.annotation.Priority;
@@ -36,6 +37,10 @@ public class DatastoreTypeGuard {
 
     void onStart(@Observes
     @Priority(Interceptor.Priority.PLATFORM_BEFORE) StartupEvent event) {
+        OrgJobs.run("startup:DatastoreTypeGuard.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         check(datastoreType, ConfigUtils.isProfileActive(POSTGRES_PROFILE));
     }
 

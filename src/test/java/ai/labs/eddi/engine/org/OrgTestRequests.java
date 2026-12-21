@@ -4,7 +4,9 @@
  */
 package ai.labs.eddi.engine.org;
 
+import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Test support for classes that bind the request org through
@@ -22,6 +24,30 @@ public final class OrgTestRequests {
      */
     public static OrgRequest singleMode() {
         return new OrgRequest(new OrgResolution(null, null, null, SingleOrgResolver.NAME));
+    }
+
+    /**
+     * The call sites that read org data without a binding while {@code work} ran,
+     * on any thread: the single-mode fallbacks.
+     * <p>
+     * A bound {@code default} and the fallback {@code default} return the same
+     * value, so a test that only checks the value cannot tell a bound path from an
+     * unbound one. This can.
+     */
+    public static List<String> fallbacksDuring(Runnable work) {
+        List<String> sites = new CopyOnWriteArrayList<>();
+        OrgContext.configure(OrgMode.SINGLE, new OrgContextObserver() {
+            @Override
+            public void fallback(String site) {
+                sites.add(site);
+            }
+        });
+        try {
+            work.run();
+        } finally {
+            OrgContext.configure(OrgMode.SINGLE, OrgContextObserver.NONE);
+        }
+        return List.copyOf(sites);
     }
 
     /**
