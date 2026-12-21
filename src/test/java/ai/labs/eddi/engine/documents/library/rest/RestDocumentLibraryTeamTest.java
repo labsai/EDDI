@@ -189,6 +189,20 @@ class RestDocumentLibraryTeamTest {
         }
 
         @Test
+        @DisplayName("an agent's tool call holding the member's token adds nothing to a team: 403 AGENT_ORIGINATED, nothing stored, no record")
+        void agentCallRefused() throws Exception {
+            f.as("carol", "engineering");
+            f.agentCall = true;
+            var e = assertThrows(WebApplicationException.class, () -> add("team:engineering"));
+            assertEquals(403, e.getResponse().getStatus());
+            assertEquals("AGENT_ORIGINATED", code(e));
+            assertTrue(f.store.getLibraryEntry(ENG.ownerKey(), CAROL_FILE).isEmpty());
+            verify(f.ledger, never()).submit(any());
+            f.agentCall = false;
+            assertEquals(201, add("team:engineering").getStatus(), "the member's own request still adds");
+        }
+
+        @Test
         @DisplayName("someone else's conversation, or a deployment without the team scope, is refused")
         void otherRefusals() {
             f.as("dave", "engineering");
@@ -275,6 +289,22 @@ class RestDocumentLibraryTeamTest {
             f.admin = true;
             assertNotNull(f.rest.readDocument(ENG_DOC, "engineering").removedAt());
             assertTrue(refs(f.rest.listDocuments(null, null, true, null, null, "engineering")).contains(ENG_DOC));
+        }
+
+        @Test
+        @DisplayName("an agent's tool call removes, restores and moves no team document; it still reads them")
+        void agentCallRefused() {
+            f.as("carol", "engineering", "sales");
+            f.agentCall = true;
+            for (Runnable call : List.<Runnable>of(() -> f.rest.removeDocument(ENG_DOC, "engineering"),
+                    () -> f.rest.restoreDocument(ENG_DOC, "engineering"),
+                    () -> f.rest.moveDocument(ENG_DOC, "engineering", new MoveLibraryDocumentRequest("sales")))) {
+                var e = assertThrows(WebApplicationException.class, call::run);
+                assertEquals(403, e.getResponse().getStatus());
+                assertEquals("AGENT_ORIGINATED", code(e));
+            }
+            assertNull(f.rest.readDocument(ENG_DOC, "engineering").removedAt(), "not removed, and reads are not refused");
+            assertEquals("team:engineering", f.rest.readDocument(ENG_DOC, "engineering").team(), "not moved");
         }
 
         @Test

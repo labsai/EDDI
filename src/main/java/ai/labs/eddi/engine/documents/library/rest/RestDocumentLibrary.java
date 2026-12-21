@@ -32,6 +32,8 @@ import ai.labs.eddi.engine.documents.library.team.TeamLibraryRequests.TeamCaller
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService.InvalidSettings;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
+import ai.labs.eddi.engine.hitl.oversight.OversightErrors;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
@@ -112,6 +114,8 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     static final int MAX_FILENAME_CHARS = 200;
 
     private static final String TEAM_SCOPE = "team";
+    static final String AGENT_TEAM_WRITE_REFUSAL = "This request was made by an agent's tool call; adding, removing, restoring "
+            + "and moving team library documents are the member's own actions";
     private static final Map<String, String> NOT_FOUND_BODY = Map.of("error", "Not found", "code", "NOT_FOUND");
     private static final Pattern RANGE = Pattern.compile("(?i)bytes=(\\d*)-(\\d*)");
     private static final Pattern UNSAFE_ASCII_FILENAME = Pattern.compile("[^\\x20-\\x7E]|[\"\\\\]");
@@ -128,10 +132,16 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
      * path is the one 404).
      */
     private final TeamLibraryRequests teams;
+    /**
+     * Reads the agent-call marker of the current request; {@code null} (tests
+     * without it): no request counts as an agent's.
+     */
+    private final AgentOriginatedRequests agentOriginatedRequests;
 
     @Inject
     public RestDocumentLibrary(Instance<IAttachmentStore> attachmentStore, DocumentLibraryService library, ConversationAccessGuard guard,
-            IConversationMemoryStore memoryStore, DocumentSettings settings, Instance<DocumentJobService> jobs, TeamLibraryRequests teams) {
+            IConversationMemoryStore memoryStore, DocumentSettings settings, Instance<DocumentJobService> jobs, TeamLibraryRequests teams,
+            AgentOriginatedRequests agentOriginatedRequests) {
         this.attachmentStore = attachmentStore;
         this.library = library;
         this.guard = guard;
@@ -139,6 +149,13 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         this.settings = settings;
         this.jobs = jobs;
         this.teams = teams;
+        this.agentOriginatedRequests = agentOriginatedRequests;
+    }
+
+    /** Without the agent-call marker: every request counts as the caller's own. */
+    public RestDocumentLibrary(Instance<IAttachmentStore> attachmentStore, DocumentLibraryService library, ConversationAccessGuard guard,
+            IConversationMemoryStore memoryStore, DocumentSettings settings, Instance<DocumentJobService> jobs, TeamLibraryRequests teams) {
+        this(attachmentStore, library, guard, memoryStore, settings, jobs, teams, null);
     }
 
     /** Without team libraries: the personal library only. */
@@ -242,6 +259,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         TeamSpace team = null;
         Scope scope = null;
         if (!isBlank(request.team())) {
+            refuseAgentTeamWrite();
             teamCaller = teamCaller();
             team = teamOf(request.team());
             // EDIT as a member, never through the administrator override: the add is the
@@ -681,6 +699,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
      * administrator.
      */
     private LibraryDocumentView changeTeamDocument(String ref, String team, boolean remove) {
+        refuseAgentTeamWrite();
         TeamCaller caller = teamCaller();
         TeamSpace space = teamOf(team);
         IAttachmentStore store = requireStore();
@@ -708,6 +727,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     @Override
     public LibraryDocumentView moveDocument(String ref, String team, MoveLibraryDocumentRequest request) {
+        refuseAgentTeamWrite();
         TeamCaller caller = teamCaller();
         if (isBlank(team)) {
             throw error(Response.Status.BAD_REQUEST, "TEAM_REQUIRED", "Only a team document moves between teams: name its team, team=<space>.");
@@ -971,6 +991,21 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     static WebApplicationException notFound() {
         return new WebApplicationException(
                 Response.status(Response.Status.NOT_FOUND).entity(NOT_FOUND_BODY).type(MediaType.APPLICATION_JSON_TYPE).build());
+    }
+
+    /**
+     * A team library write — add, remove, restore, move — is the member's own act:
+     * over REST it stands in for the confirmation the in-conversation add asks of
+     * the user, and the conversation tools never remove or move a team document at
+     * all. A request an agent's tool call made (an httpcall to this deployment, or
+     * one carrying a released caller token) is not that member acting, so it is
+     * refused with 403 {@code AGENT_ORIGINATED} before anything is read.
+     */
+    private void refuseAgentTeamWrite() {
+        if (AgentOriginatedRequests.currentRequestIsMarked(agentOriginatedRequests)) {
+            library.countRefusal(Reason.NOT_CONFIRMED);
+            throw error(Response.Status.FORBIDDEN, OversightErrors.AGENT_ORIGINATED, AGENT_TEAM_WRITE_REFUSAL);
+        }
     }
 
     private static WebApplicationException unavailable(String message) {

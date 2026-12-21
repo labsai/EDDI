@@ -133,7 +133,7 @@ team is the space — EDDI keeps no membership list of its own.
 | List, read, download | A verified member of the team; an administrator. Active documents only: a removed document is listed and read by its contributor and administrators alone, also with `includeRemoved=true` |
 | Remove (soft), restore, move to another team | The member who contributed the document; an administrator |
 | Read or change the team's settings | An administrator |
-| Add | A verified member, **with their own confirmation**: in a conversation, a [mandatory approval](hitl.md#mandatory-approvals) only the conversation's user (or an administrator on their behalf, with a reason) can give, through an agent whose `library.teams` names the team; in the Manager or over REST, the member's own request. An administrator who is not a member does not add |
+| Add | A verified member, **with their own confirmation**: in a conversation, a [mandatory approval](hitl.md#mandatory-approvals) only the conversation's user (or an administrator on their behalf, with a reason) can give, through an agent whose `library.teams` names the team; in the Manager or over REST, the member's own request — never one an agent's tool call made with the member's token (an httpcall to this deployment, or one carrying a released caller token): that answers `403 AGENT_ORIGINATED`, as do its removals, restores and moves of team documents. An administrator who is not a member does not add |
 
 - **Membership** is the current token's groups claim — the same rule as
   everywhere in workspaces. A contributor who leaves the team loses the document

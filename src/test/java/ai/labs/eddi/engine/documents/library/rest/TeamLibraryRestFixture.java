@@ -32,6 +32,7 @@ import ai.labs.eddi.engine.security.spaces.CallerSpaces;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
+import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.WebApplicationException;
 
@@ -130,6 +131,8 @@ public final class TeamLibraryRestFixture {
             return found;
         });
         TeamLibraryRequests teams = new TeamLibraryRequests(access, guard, settings, directory);
+        AgentOriginatedRequests marker = mock(AgentOriginatedRequests.class);
+        when(marker.currentRequestIsMarked()).thenAnswer(i -> agentCall);
 
         @SuppressWarnings("unchecked")
         Instance<IAttachmentStore> stores = mock(Instance.class);
@@ -146,7 +149,7 @@ public final class TeamLibraryRestFixture {
                 .thenAnswer(i -> ConversationMemoryUtilities.convertConversationMemory(carols));
         store.put(CAROL_FILE, "guide.pdf", "application/pdf", BYTES, CAROL_CONV);
         rest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null).withAudit(new DocumentLibraryAudit(ledger)), guard,
-                memoryStore, DocumentSettings.of(Map.of(), null), jobs, teams);
+                memoryStore, DocumentSettings.of(Map.of(), null), jobs, teams, marker);
 
         seedTeam(ENG_DOC, "handbook.pdf", "carol", ENG);
         seedTeam(ENG_DOC_DAVE, "roadmap.pdf", "dave", ENG);
@@ -167,6 +170,12 @@ public final class TeamLibraryRestFixture {
     /**
      * Acts as {@code principal} in {@code groups}, verified, not an administrator.
      */
+    /**
+     * Whether the current request carries the agent-call marker (an agent's tool
+     * call).
+     */
+    public boolean agentCall;
+
     public TeamLibraryRestFixture as(String principal, String... groups) {
         this.principal = principal;
         this.groups = new LinkedHashSet<>(List.of(groups));
