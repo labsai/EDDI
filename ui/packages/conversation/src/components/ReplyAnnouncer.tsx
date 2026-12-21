@@ -27,6 +27,33 @@ const BULK = 3;
 /** A long reply is read up to here; the transcript holds the rest. */
 const MAX_CHARS = 600;
 
+const TABLE_SEPARATOR = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$/;
+
+/**
+ * A table read as words: the separator row says nothing and the pipes of its
+ * header and body rows are dropped, with or without leading pipes. A row counts
+ * as a table row only inside a table, which starts at a row followed by a
+ * separator row; "a | b" in running text stays as written.
+ */
+function unTable(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.includes("|") && TABLE_SEPARATOR.test(lines[i + 1] ?? "")) {
+      out.push(line.replace(/\|/g, " "));
+      i += 2;
+      for (; i < lines.length && lines[i]!.trim() !== "" && lines[i]!.includes("|"); i++) {
+        out.push(lines[i]!.replace(/\|/g, " "));
+      }
+      i--;
+      continue;
+    }
+    out.push(TABLE_SEPARATOR.test(line) ? " " : line);
+  }
+  return out.join("\n");
+}
+
 /**
  * Markdown read aloud as words: no fences, emphasis marks or link targets.
  * The block markers are dropped only where markdown reads them as markup — `>`
@@ -34,16 +61,16 @@ const MAX_CHARS = 600;
  * and "issue #12" in running text are read as written.
  */
 export function speakable(markdown: string): string {
-  const text = markdown
-    .replace(/```[\s\S]*?(```|$)/g, " ")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    // A table's separator row (|---|:--:|) says nothing.
-    .replace(/^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$/gm, " ")
-    // A table row's cells, read as a list of words.
-    .replace(/^[ \t]*\|.*$/gm, (row) => row.replace(/\|/g, " "))
-    // Blockquote markers, nested ones included, and ATX heading markers.
+  const text = unTable(
+    markdown
+      .replace(/```[\s\S]*?(```|$)/g, " ")
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1"),
+  )
+    // Blockquote markers, nested ones included.
     .replace(/^[ \t]*(>[ \t]?)+/gm, "")
-    .replace(/^[ \t]{0,3}#{1,6}(?=[ \t]|$)/gm, "")
+    // ATX heading markers: the opening hashes and an optional closing sequence
+    // ("## Heading ##"), but not a hash that belongs to the text ("## Issue #12").
+    .replace(/^[ \t]{0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/gm, (_m, heading?: string) => heading ?? "")
     .replace(/[*_~`]+/g, "")
     .replace(/\s+/g, " ")
     .trim();

@@ -93,6 +93,13 @@ describe("ChatWidget — agent appearance", () => {
     await waitFor(() => expect(screen.queryByTestId("conversation-starters")).not.toBeInTheDocument());
   });
 
+  it("offers no starters when the embedder switched quick replies off", async () => {
+    mockBackend();
+    renderWidget("/chat/production/agent-1", { enableQuickReplies: false });
+    await waitFor(() => expect(headerName()).toBe("Ava"));
+    expect(screen.queryByTestId("conversation-starters")).not.toBeInTheDocument();
+  });
+
   it("keeps the URL's accent and title over the agent's", async () => {
     mockBackend();
     renderWidget("/chat/production/agent-1?accentColor=%23ff0000&title=Shop");

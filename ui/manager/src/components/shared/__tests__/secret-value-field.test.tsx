@@ -38,6 +38,15 @@ describe("SecretValueField", () => {
     expect(screen.getByTestId("v")).toHaveValue(pem);
   });
 
+  it("keeps the focus in the field when a paste turns it into a text area", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Host />);
+    await user.click(screen.getByTestId("v"));
+    await user.paste("line one\nline two");
+    expect(screen.getByTestId("v").tagName).toBe("TEXTAREA");
+    expect(screen.getByTestId("v")).toHaveFocus();
+  });
+
   it("keeps the text area while the person empties it, and resets on the host's reset", async () => {
     const user = userEvent.setup();
     renderWithProviders(<Host />);

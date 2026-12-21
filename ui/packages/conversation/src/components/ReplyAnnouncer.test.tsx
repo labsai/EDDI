@@ -48,6 +48,12 @@ describe("nextAnnouncement", () => {
     expect(speakable("Hello <b>rawhtml</b>")).toBe("Hello <b>rawhtml</b>");
     expect(speakable("> quoted\n>> nested\n## Heading\nbody")).toBe("quoted nested Heading body");
     expect(speakable("| Name | Age |\n|---|:--:|\n| Ada | 36 |")).toBe("Name Age Ada 36");
+    // A table without leading pipes, read as a table; "a | b" outside one is text.
+    expect(speakable("Name | Age\n--- | ---\nAda | 36")).toBe("Name Age Ada 36");
+    expect(speakable("Name | Age\n--- | ---\nAda | 36\n\nsee a | b")).toBe("Name Age Ada 36 see a | b");
+    // A closing hash sequence goes; a hash that belongs to the heading's text stays.
+    expect(speakable("## Heading ##\nbody")).toBe("Heading body");
+    expect(speakable("## Issue #12")).toBe("Issue #12");
   });
 });
 

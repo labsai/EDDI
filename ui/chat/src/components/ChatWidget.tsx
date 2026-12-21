@@ -783,6 +783,7 @@ export function ChatWidget() {
       {/* The agent's conversation starters (appearance.starters), until the person
           has said something: sent as their message exactly as written. */}
       {!isEnded && !isPaused && offersQuickReplies(composerMode) &&
+        state.config.enableQuickReplies !== false && controls.quickReplies &&
         state.conversationId && state.quickReplies.length === 0 &&
         (state.agentAppearance?.starters.length ?? 0) > 0 &&
         !state.messages.some((m) => m.role === "user") && (

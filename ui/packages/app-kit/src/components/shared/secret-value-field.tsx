@@ -50,6 +50,17 @@ export function SecretValueField({
   // A value that already holds a line break can only be shown as one.
   const [multiline, setMultiline] = useState(() => value.includes("\n"));
   const fieldRef = useRef<HTMLTextAreaElement & HTMLInputElement>(null);
+  // Where the caret goes once the paste has turned the input into a text area:
+  // React replaces the DOM node, so the focused input is gone and typing would
+  // otherwise stop going into the field.
+  const caretAfterPaste = useRef<number | null>(null);
+  useEffect(() => {
+    const caret = caretAfterPaste.current;
+    if (!multiline || caret === null) return;
+    caretAfterPaste.current = null;
+    fieldRef.current?.focus();
+    fieldRef.current?.setSelectionRange(caret, caret);
+  }, [multiline]);
   // Cleared by the host (a form reset): start over as a hidden single line. Not
   // while the person is editing: emptying the text area by hand keeps it.
   useEffect(() => {
@@ -77,6 +88,7 @@ export function SecretValueField({
       return;
     }
     onChange(value.slice(0, start) + pasted + value.slice(end));
+    caretAfterPaste.current = start + pasted.length;
     setMultiline(true);
   };
 
