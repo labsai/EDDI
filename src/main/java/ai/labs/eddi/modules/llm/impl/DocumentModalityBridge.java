@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
+import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
@@ -61,6 +62,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
@@ -216,9 +218,10 @@ public class DocumentModalityBridge {
 
     @Inject
     public DocumentModalityBridge(IAttachmentStore store, DocumentSpendGate spendGate, ChatModelRegistry registry, DocumentSettings settings,
-            MeterRegistry meterRegistry) {
+            MeterRegistry meterRegistry, OutboundTargetPolicy targetPolicy) {
         this(store, spendGate, settings, meterRegistry, (model, image, mime, access) -> describeWith(registry, model, image, mime, access),
-                (model, audio, mime, access) -> transcribeWith(registry, model, audio, mime, access));
+                (model, audio, mime, access) -> transcribeWith(registry, OutboundTargetPolicy.orPermissive(targetPolicy), model, audio, mime,
+                        access));
     }
 
     /** With the two model calls supplied (tests). */
@@ -468,7 +471,9 @@ public class DocumentModalityBridge {
                 return "the bridge's limit of " + MAX_CALLS_PER_TURN + " model calls per turn was reached";
             }
             double spent = spent();
-            if (spent + estimate > bridge.maxCostPerTurn()) {
+            // A tolerance below a hundred-millionth of a cent: 0.20 + 0.10 is not over
+            // 0.30.
+            if (spent + estimate > bridge.maxCostPerTurn() + 1e-9) {
                 return "the bridge's cost limit of " + DocumentSpendGate.usd(bridge.maxCostPerTurn()) + " per turn was reached";
             }
             return null;
@@ -540,8 +545,32 @@ public class DocumentModalityBridge {
 
     /** The cache key: the medium, its id in the root, and the model's identity. */
     static String key(boolean image, String mediaId, EffectiveDocumentsConfig.Bridge.Model model) {
-        String identity = model.type() + "|" + modelName(model) + "|" + (image ? maxOutputTokens(model) : 0) + "|" + PROMPT_VERSION;
+        // The endpoint is part of the identity: the same model name behind another
+        // endpoint is another model, and a text from one must not answer for the other.
+        String identity = model.type() + "|" + modelName(model) + "|" + endpoint(model) + "|" + (image ? maxOutputTokens(model) : 0) + "|"
+                + PROMPT_VERSION;
         return DESCRIPTION_PREFIX + (image ? "image:" : "audio:") + mediaId + ":" + sha256(identity).substring(0, 16);
+    }
+
+    /**
+     * The provider endpoint among the parameters ({@code baseUrl},
+     * {@code endpoint}), trimmed, lower-cased and without a trailing slash, so
+     * equivalent spellings keep sharing the cache; empty when the provider's
+     * default applies. Not a secret.
+     */
+    static String endpoint(EffectiveDocumentsConfig.Bridge.Model model) {
+        Map<String, String> p = model.parameters();
+        for (String key : List.of("baseUrl", "endpoint")) {
+            String value = p.get(key);
+            if (value != null && !value.isBlank()) {
+                String normalized = value.strip().toLowerCase(Locale.ROOT);
+                while (normalized.endsWith("/")) {
+                    normalized = normalized.substring(0, normalized.length() - 1);
+                }
+                return normalized;
+            }
+        }
+        return "";
     }
 
     /** The cached text of {@code key}, when there is a readable one. */
@@ -743,10 +772,17 @@ public class DocumentModalityBridge {
      * ({@link ChatModelRegistry#resolveForSideModel}); the model is built for this
      * call and dropped.
      */
-    static String transcribeWith(ChatModelRegistry registry, EffectiveDocumentsConfig.Bridge.Model model, byte[] audio, String mimeType,
-                                 SecretAccess access)
+    static String transcribeWith(ChatModelRegistry registry, OutboundTargetPolicy targetPolicy, EffectiveDocumentsConfig.Bridge.Model model,
+                                 byte[] audio, String mimeType, SecretAccess access)
             throws Exception {
         Map<String, String> p = registry.resolveForSideModel(model.type(), model.parameters(), access);
+        // The destination the audio and the key go to is held to the same rule as an
+        // LLM provider's or an embedding provider's: metadata addresses always, and
+        // private ones when SSRF protection is on. Before the client is built.
+        String destination = "azure-openai".equals(model.type()) ? p.get("endpoint") : p.get("baseUrl");
+        if (destination != null && !destination.isBlank()) {
+            targetPolicy.validateUrl(destination.strip());
+        }
         AudioTranscriptionModel transcription = switch (model.type()) {
             case "openai" -> OpenAiAudioTranscriptionModel.builder().apiKey(p.get("apiKey")).baseUrl(p.get("baseUrl"))
                     .organizationId(p.get("organizationId")).projectId(p.get("projectId"))

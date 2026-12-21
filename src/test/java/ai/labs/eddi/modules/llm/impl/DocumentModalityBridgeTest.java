@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.documents.spend.InMemoryDocumentSpendStore;
+import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.pricing.SpendSinks;
@@ -46,10 +47,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -343,5 +346,29 @@ class DocumentModalityBridgeTest {
             part.describe(figure("i-" + i), LOADER);
         }
         assertEquals(DocumentModalityBridge.MAX_CALLS_PER_TURN, describeCalls.get());
+    }
+
+    @Test
+    @DisplayName("the cache key follows the endpoint: another endpoint is another model, equivalent spellings share one")
+    void keyFollowsTheEndpoint() {
+        Bridge.Model a = new Bridge.Model("openai", Map.of("modelName", "gpt-4o-mini", "baseUrl", "https://x.example/v1/"), 1.0, 1.0, 300, null);
+        Bridge.Model aSpelled = new Bridge.Model("openai", Map.of("modelName", "gpt-4o-mini", "baseUrl", " HTTPS://X.example/v1 "), 1.0, 1.0, 300,
+                null);
+        Bridge.Model b = new Bridge.Model("openai", Map.of("modelName", "gpt-4o-mini", "baseUrl", "https://y.example/v1"), 1.0, 1.0, 300, null);
+        assertEquals(DocumentModalityBridge.key(true, "img1", a), DocumentModalityBridge.key(true, "img1", aSpelled));
+        assertTrue(!DocumentModalityBridge.key(true, "img1", a).equals(DocumentModalityBridge.key(true, "img1", b)));
+        assertTrue(!DocumentModalityBridge.key(true, "img1", a).equals(DocumentModalityBridge.key(true, "img1", VISION)));
+    }
+
+    @Test
+    @DisplayName("audio transcription refuses a metadata address before any client is built")
+    void transcriptionEndpointIsChecked() throws Exception {
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        Bridge.Model model = new Bridge.Model("openai", Map.of("modelName", "whisper-1", "baseUrl", "http://169.254.169.254/latest/"), null, null, 0,
+                0.006);
+        when(registry.resolveForSideModel(eq("openai"), any(), any())).thenReturn(Map.of("baseUrl", "http://169.254.169.254/latest/", "apiKey", "k"));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentModalityBridge.transcribeWith(registry, OutboundTargetPolicy.permissive(), model, new byte[]{1}, "audio/mpeg", null));
     }
 }

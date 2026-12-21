@@ -1196,7 +1196,10 @@ public class AttachmentForwarder {
         EffectiveDocumentsConfig.Audio audio = DocumentForwardPlanner.withAudio(documents) ? documents.audio() : null;
         // Tables are text: detected for every model; only their renderings need vision.
         EffectiveDocumentsConfig.Tables tables = documents != null ? documents.tables() : null;
-        if (images != null && !capabilities.vision()) {
+        // An image bridge describes figures for a model that cannot see them, so its
+        // renderings are still wanted; without one they would be a placeholder.
+        boolean imageBridge = documents != null && documents.bridge() != null && documents.bridge().images() != null;
+        if (images != null && !capabilities.vision() && !imageBridge) {
             // A model that cannot see images gets no renderings: rendering would cost a
             // page program's run for a placeholder.
             images = new EffectiveDocumentsConfig.Images(images.mode(), EffectiveDocumentsConfig.PageRender.NEVER, images.maxPerUnit(),
