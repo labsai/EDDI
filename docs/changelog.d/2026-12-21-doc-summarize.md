@@ -1,6 +1,6 @@
 ## feat(documents): SUMMARY stage (map-reduce) and summarizeDocument (WP-4b.2) (2026-12-21)
 
-**Repo:** EDDI (`feat/doc-summarize`, stacked on WP-4.4b / PR #1697; `origin/main` merged in for WP-3.3)
+**Repo:** EDDI (`feat/doc-summarize`, stacked on WP-4.4b / PR #1738, which sits on `origin/main` after WP-4.4a #1697)
 
 ### What changed and why
 
@@ -101,6 +101,17 @@ fixes. The merge was made against `6e555f0` (the branch's last pre-4.4a commit) 
 later 4.3b fixes and 4.4a/4.4b combine instead of conflicting line by line. Twelve files conflicted
 (4.4a/4.4b next to WP-2b.4, 5a.3, 8.1 and the file hand-on of #1732); both sides were kept. The k8s
 dashboard was rebuilt from main's reformatted file with the `searchDocument` target re-added.
+
+### Rebase onto #1738
+
+After WP-4.4a (#1697), WP-8.3 (#1723) and WP-7.5 (#1703) merged, WP-4.4b was rebased onto main as
+#1738 and this branch's four commits were replayed onto it (the merge commit above was dropped).
+Three conflicts: the `DocumentToolsProvider` imports (both `DocumentTableTools` and
+`DocumentSummaryTools` kept); `EffectiveDocumentsConfigTest.everythingIgnored`, where WP-8.3 made the
+`tables` keys live and this branch makes `large.summary.*` live (four warnings remain); and
+`DocumentParts.unreadWindows`, which 4.4a added as a ranged lookup that answers "unknown" while a
+window is unfinished. The summary stage keeps its own whole-document overload, which lists every
+unread window recorded so far.
 
 **Files:** [`SummaryTreePlanner.java`](../../src/main/java/ai/labs/eddi/engine/documents/summary/SummaryTreePlanner.java),
 [`SummaryRequest.java`](../../src/main/java/ai/labs/eddi/engine/documents/summary/SummaryRequest.java),
