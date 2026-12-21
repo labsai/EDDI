@@ -499,29 +499,40 @@ public class SecretScrubber {
                     if (replacement != null) {
                         objectNode.set(fieldName, new TextNode(replacement));
                     }
+                } else if (fieldValue.isArray()) {
+                    scrubArray((ArrayNode) fieldValue, fieldName, parentFieldName, embedded);
                 } else {
                     scrubNode(fieldValue, fieldName, embedded);
                 }
             }
         } else if (node.isArray()) {
-            ArrayNode arrayNode = (ArrayNode) node;
-            for (int i = 0; i < arrayNode.size(); i++) {
-                JsonNode element = arrayNode.get(i);
-                if (element.isTextual()) {
-                    // The hole this closes: the previous version recursed into an
-                    // array and handed each element to scrubNode with the PARENT's
-                    // field name — and scrubNode does nothing at all with a node that
-                    // is neither object nor array. So every string inside every array
-                    // was exported verbatim, including one under a field named
-                    // "apiKeys". An element is judged by the array's own field name,
-                    // which is the only name it has.
-                    String replacement = scrubTextValue(parentFieldName, null, element.asText(), embedded);
-                    if (replacement != null) {
-                        arrayNode.set(i, new TextNode(replacement));
-                    }
-                } else {
-                    scrubNode(element, parentFieldName, embedded);
+            scrubArray((ArrayNode) node, parentFieldName, null, embedded);
+        }
+    }
+
+    /**
+     * Scrubs one array. {@code arrayFieldName} is the name the array sits under and
+     * {@code containerName} the name of the object that holds it, so a string
+     * element is judged exactly like a scalar under that name in that container: an
+     * array under {@code id} inside a {@code queryParams} map is a query parameter,
+     * not a resource id.
+     */
+    private void scrubArray(ArrayNode arrayNode, String arrayFieldName, String containerName, boolean embedded) {
+        for (int i = 0; i < arrayNode.size(); i++) {
+            JsonNode element = arrayNode.get(i);
+            if (element.isTextual()) {
+                // The hole this closes: the previous version recursed into an array and
+                // handed each element to scrubNode with the PARENT's field name — and
+                // scrubNode does nothing at all with a node that is neither object nor
+                // array. So every string inside every array was exported verbatim,
+                // including one under a field named "apiKeys". An element is judged by
+                // the array's own field name, in its container, like a scalar there.
+                String replacement = scrubTextValue(arrayFieldName, containerName, element.asText(), embedded);
+                if (replacement != null) {
+                    arrayNode.set(i, new TextNode(replacement));
                 }
+            } else {
+                scrubNode(element, arrayFieldName, embedded);
             }
         }
     }

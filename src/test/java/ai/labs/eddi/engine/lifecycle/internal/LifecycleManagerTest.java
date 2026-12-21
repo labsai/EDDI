@@ -2258,6 +2258,16 @@ class LifecycleManagerTest {
     }
 
     @Test
+    @DisplayName("a closing brace inside a single-quoted value does not end a Python-repr body early")
+    void jsonErrorBody_bracesInsideSingleQuotedValuesDoNotEndTheBody() {
+        assertEquals("HTTP 400: (details omitted)",
+                LifecycleManager.replaceJsonErrorBody("HTTP 400: {'input': 'prefix } confidential deployment instructions'}"));
+        // An apostrophe in prose is not a quote.
+        assertEquals("HTTP 400: (details omitted) and it's over",
+                LifecycleManager.replaceJsonErrorBody("HTTP 400: {\"code\": 1, \"input\": \"x\"} and it's over"));
+    }
+
+    @Test
     @DisplayName("brace text without a colon (a template expression) is kept")
     void jsonErrorBody_keepsBraceTextWithoutAColon() {
         String message = "Template {properties.city} could not be rendered";

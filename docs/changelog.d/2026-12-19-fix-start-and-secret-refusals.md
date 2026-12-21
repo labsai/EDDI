@@ -26,7 +26,8 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
   A balanced span that does not parse but holds a `:` (a Python-repr body, JSON with `NaN`, a bad escape or
   unquoted keys) is dropped too, unless it is EDDI's own `{"allowedHosts": [...]}` text; brace text without a
   `:` (a template expression) is kept. Not changed: the 200-character digest cap still cuts the long grant refusal
-  before its fix call; the full text is in the server log and in the start answer.
+  before its fix call. The start answer (`403 secret_not_granted` etc.) and the server log of the start carry the refusal bounded to `MAX_REFUSAL_MESSAGE_CHARS`, (1000 characters). A grant refusal that long would lose the fix call it ends with; the refusals the engine writes are a few hundred characters.
+- **Review follow-ups.** An import's `${vault:REDACTED}` warning names the document it is in, so two documents with the placeholder at one path each get a warning; an upgrade reports the placeholder for every document type it writes, not only LLM configurations and workflows; the redactor's brace matching tracks single-quoted Python-repr values (a `}` inside one no longer ends the body early); the export scrubber judges a string inside an array like a scalar under that name in its container (an array under `id` in a query-parameter map is no longer taken for a resource id).
 - **A grant-append dry run reports the secret's `allowedHosts`.** `VaultGrantService.withGrant` used the
   constructor without hosts, so a dry run answered `allowedHosts: []` (= any host) for a host-restricted
   secret.

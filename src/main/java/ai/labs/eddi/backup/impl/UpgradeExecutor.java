@@ -467,17 +467,26 @@ public class UpgradeExecutor {
     }
 
     /**
-     * What the save-time checks find in a document about to be written: LLM
-     * configurations and workflows have them; every other type has none here.
+     * What the save-time checks find in a document about to be written (LLM
+     * configurations and workflows have them), and where it carries the export
+     * placeholder (every type), each labelled with the document's name.
      */
-    private static List<String> saveFindings(Object content) {
+    private static List<String> saveFindings(Object content, String identity) {
+        List<String> found = new ArrayList<>();
         if (content instanceof LlmConfiguration llm) {
-            return LlmConfigSaveValidator.problems(llm);
+            found.addAll(LlmConfigSaveValidator.problems(llm));
+        } else if (content instanceof WorkflowConfiguration workflow) {
+            found.addAll(WorkflowConfigSaveValidator.problems(workflow));
         }
-        if (content instanceof WorkflowConfiguration workflow) {
-            return WorkflowConfigSaveValidator.problems(workflow);
+        // Every type: the export placeholder ${vault:REDACTED} names no secret of this
+        // instance, in an HTTP call's path as much as in an LLM key.
+        try {
+            found.addAll(ImportRedactedPlaceholders.labelled(ImportRedactedPlaceholders.findIn(content, Set.of()), identity));
+        } catch (Exception e) {
+            LOGGER.warnf("Could not check an upgraded document for export placeholders (${vault:REDACTED}): %s",
+                    LogSanitizer.sanitize(e.getMessage()));
         }
-        return List.of();
+        return found;
     }
 
     private UpgradeResult runUpgrade(IResourceSource source,
@@ -1331,7 +1340,7 @@ public class UpgradeExecutor {
                     sourceConnectionAccess.requireMayUseAll(rag);
                 }
             }
-            outcome.addFindings(saveFindings(content));
+            outcome.addFindings(saveFindings(content, source.name()));
             // The REST stores refuse a document carrying the read-redaction marker; this
             // direct create must too, for the five types whose reads produce it. A sync
             // source read through a non-admin peer credential carries it, and storing
@@ -1505,7 +1514,7 @@ public class UpgradeExecutor {
         ExtensionStoreOps<?> ops = resolveExtensionOps(source.type());
         try {
             String contentJson = restoreRedactedSecrets(source, source.contentJson(), targetContentJson);
-            outcome.addFindings(saveFindings(jsonSerialization.deserialize(contentJson, ops.configClass())));
+            outcome.addFindings(saveFindings(jsonSerialization.deserialize(contentJson, ops.configClass()), source.name()));
             Integer version = targetVersion;
             Response resp;
             try {

@@ -92,4 +92,16 @@ class ImportVaultReferencesTest {
         assertEquals(1, found.size());
         assertTrue(found.get(0).contains(" at $.message is "), found.get(0));
     }
+
+    @Test
+    @DisplayName("the same placeholder at the same path in two documents gives two distinct findings")
+    void findingsOfTwoDocumentsDiffer() {
+        List<String> raw = ImportRedactedPlaceholders.find("ApiCallsConfiguration", "{\"p\":\"${vault:REDACTED}\"}");
+        List<String> a = ImportRedactedPlaceholders.labelled(raw, "weather");
+        List<String> b = ImportRedactedPlaceholders.labelled(raw, "billing");
+        assertEquals(1, a.size());
+        assertFalse(a.get(0).equals(b.get(0)), a.get(0));
+        assertTrue(a.get(0).endsWith("(weather)"), a.get(0));
+        assertEquals(raw, ImportRedactedPlaceholders.labelled(raw, null));
+    }
 }

@@ -63,6 +63,17 @@ final class ImportRedactedPlaceholders {
     }
 
     /**
+     * The findings, each followed by the identity of the document they were found
+     * in (a resource URI or a name); unchanged when there is none.
+     */
+    static List<String> labelled(List<String> findings, String identity) {
+        if (identity == null || identity.isBlank()) {
+            return findings;
+        }
+        return findings.stream().map(finding -> finding + " (" + identity + ")").toList();
+    }
+
+    /**
      * @param kind
      *            what the config is, for the message (e.g. its class name)
      * @param serializedConfig

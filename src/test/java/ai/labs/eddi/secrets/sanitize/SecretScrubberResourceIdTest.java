@@ -52,6 +52,16 @@ class SecretScrubberResourceIdTest {
     }
 
     @Test
+    @DisplayName("an array under an id name inside a query-parameter map is judged as that parameter, not as a resource id")
+    void idArrayInAQueryParamMapIsJudgedAsRequestData() {
+        String scrubbed = scrubber.scrubJson("{\"customQueryParams\":{\"id\":[\"" + HIGH_SCORING_UUID + "\"]}}");
+        assertTrue(scrubbed.contains(SecretScrubber.REDACTED), scrubbed);
+        // The same array outside such a map is still the configuration's own id.
+        String own = "{\"id\":[\"" + HIGH_SCORING_UUID + "\"]}";
+        assertEquals(own, scrubber.scrubJson(own));
+    }
+
+    @Test
     @DisplayName("a MongoDB ObjectId in an id field survives")
     void objectIdSurvives() {
         String json = "{\"id\":\"6b264c9a4ccdb4ee6d585586\"}";

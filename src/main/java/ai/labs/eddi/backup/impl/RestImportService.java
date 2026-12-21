@@ -1753,7 +1753,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
                                   RestUpdate<T> restUpdate, RestUpdate<T> restoreUpdate, ImportTransaction transaction) {
         ImportTransaction.TrackedUpdate tracked = transaction.trackedUpdate(storeClass, localId);
-        transaction.addFindings(redactedPlaceholders(document));
+        transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri));
         T previous = null;
         DocumentDescriptor previousDescriptor = null;
         if (tracked == null) {
@@ -2032,7 +2032,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // back) the import.
         RedactionMarkerGuard.requireNoneIfRedactedType(document);
         dropServerRecordedFields(document);
-        transaction.addFindings(redactedPlaceholders(document));
+        transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri));
         if (vaultReferencePlacementGuard != null) {
             // Outside the try too, like the checks around it.
             vaultReferencePlacementGuard.requireNone(document);
@@ -3124,7 +3124,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         }
 
                         // Create new snippet
-                        transaction.addFindings(redactedPlaceholders(snippet));
+                        transaction.addFindings(redactedPlaceholders(snippet, Set.of(), snippetName));
                         Response createResp = restSnippetStore.createSnippet(snippet);
                         checkIfCreatedResponse(createResp);
                         recordCreatedSnippet(createResp, snippetName, transaction);
@@ -3439,7 +3439,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             String matchedId = existingByName.remove(schedule.getName());
             // $.id is assigned here (or by the store), whatever the archive carried; an
             // export scrubs a schedule's UUID id to the placeholder, which is harmless.
-            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id")));
+            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"), schedule.getName()));
             ScheduleConfiguration overwritten = matchedId != null ? readScheduleForRollback(matchedId) : null;
             if (matchedId != null && overwritten != null) {
                 final String existingId = matchedId;
@@ -4525,18 +4525,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * Where an imported document carries the export placeholder
      * {@code ${vault:REDACTED}} ({@link ImportRedactedPlaceholders}) &mdash; told
      * to every caller, for every config type: the placeholder is in the archive the
-     * caller sent and names no secret of this instance.
+     * caller sent and names no secret of this instance. Each finding is labelled
+     * with the document it is in: the transaction keeps one finding per message, so
+     * two documents carrying the placeholder at the same path (two HTTP-call
+     * configurations with one {@code request.path}) need different messages, or the
+     * second would be dropped as a repeat of the first.
      */
-    private List<String> redactedPlaceholders(Object document) {
-        return redactedPlaceholders(document, Set.of());
-    }
-
-    private List<String> redactedPlaceholders(Object document, Set<String> ignoredPaths) {
+    private List<String> redactedPlaceholders(Object document, Set<String> ignoredPaths, String identity) {
         if (document == null) {
             return List.of();
         }
         try {
-            return ImportRedactedPlaceholders.findIn(document, ignoredPaths);
+            return ImportRedactedPlaceholders.labelled(ImportRedactedPlaceholders.findIn(document, ignoredPaths), identity);
         } catch (Exception e) {
             // Not silent: a document that could not be checked is exactly the case the
             // check exists for.

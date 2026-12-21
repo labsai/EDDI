@@ -241,26 +241,33 @@ public class LifecycleManager implements ILifecycleManager {
     }
 
     /**
-     * The index of the brace closing the one at {@code start}, braces inside JSON
-     * strings not counted; {@code -1} when it never closes.
+     * The index of the brace closing the one at {@code start}, braces inside quoted
+     * strings not counted; {@code -1} when it never closes. A single quote opens a
+     * string only where a Python-repr value or key can start (after {@code {},
+     * {@code [}, {@code ,} or {@code :}), so an apostrophe in prose is not taken
+     * for one.
      */
     private static int matchingBrace(String msg, int start) {
         int depth = 0;
-        boolean inString = false;
+        char quote = 0;
+        char previous = 0;
         for (int i = start; i < msg.length(); i++) {
             char c = msg.charAt(i);
-            if (inString) {
+            if (quote != 0) {
                 if (c == '\\') {
                     i++;
-                } else if (c == '"') {
-                    inString = false;
+                } else if (c == quote) {
+                    quote = 0;
                 }
-            } else if (c == '"') {
-                inString = true;
+            } else if (c == '"' || (c == '\'' && (previous == '{' || previous == '[' || previous == ',' || previous == ':'))) {
+                quote = c;
             } else if (c == '{') {
                 depth++;
             } else if (c == '}' && --depth == 0) {
                 return i;
+            }
+            if (!Character.isWhitespace(c)) {
+                previous = c;
             }
         }
         return -1;
