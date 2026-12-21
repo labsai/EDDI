@@ -386,9 +386,11 @@ class IngestionPipelineCostTest {
         double perDocument = costOfOneDocument();
         double cap = 10 * perDocument;
         boolean[] failNextRead = {true};
+        int[] reads = {0};
         stateStore = new InMemoryIngestionStateStore() {
             @Override
             public synchronized double monthlySpend(String sourceId, YearMonth month) {
+                reads[0]++;
                 if (failNextRead[0]) {
                     failNextRead[0] = false;
                     throw new IllegalStateException("spend unreadable");
@@ -402,6 +404,8 @@ class IngestionPipelineCostTest {
         IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, cap), Mode.INGEST);
 
         assertEquals(0, report.documentsIngested(), "b was checked against the stored spend, not against zero");
+        assertTrue(reads[0] >= 2, "the run read the spend again after the failed read: " + reads[0]);
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
         assertEquals(cap - perDocument / 2, stateStore.monthlySpend(key(), thisMonth()), 1e-9, "nothing more was paid");
     }
 

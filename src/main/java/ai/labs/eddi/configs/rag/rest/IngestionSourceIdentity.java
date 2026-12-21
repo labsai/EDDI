@@ -11,8 +11,10 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -91,11 +93,24 @@ final class IngestionSourceIdentity {
         if (unclaimed.isEmpty()) {
             return kept;
         }
-        for (IngestionSource source : updated.getSources()) {
-            if (source == null || storedIds.contains(source.effectiveId())) {
-                continue;
+        // Exact types first, across every unclaimed stored source: two sources that
+        // share a name keep their own ids whatever order the save lists them in. The
+        // lifecycle family (a website switched to a sitemap) only decides what is
+        // still unmatched.
+        Map<IngestionSource, IngestionSource> matched = new IdentityHashMap<>();
+        for (boolean exact : new boolean[]{true, false}) {
+            for (IngestionSource source : updated.getSources()) {
+                if (source == null || storedIds.contains(source.effectiveId()) || matched.containsKey(source)) {
+                    continue;
+                }
+                IngestionSource stored = takeMatching(unclaimed, source, exact);
+                if (stored != null) {
+                    matched.put(source, stored);
+                }
             }
-            IngestionSource stored = takeMatching(unclaimed, source);
+        }
+        for (IngestionSource source : updated.getSources()) {
+            IngestionSource stored = source == null ? null : matched.get(source);
             if (stored == null) {
                 continue;
             }
@@ -114,10 +129,11 @@ final class IngestionSourceIdentity {
      * website switched to a sitemap source keeps its id even when the save omits
      * it.
      */
-    private static IngestionSource takeMatching(List<IngestionSource> unclaimed, IngestionSource source) {
+    private static IngestionSource takeMatching(List<IngestionSource> unclaimed, IngestionSource source, boolean exact) {
         for (Iterator<IngestionSource> candidates = unclaimed.iterator(); candidates.hasNext();) {
             IngestionSource stored = candidates.next();
-            if (Objects.equals(stored.getName(), source.getName()) && stored.sameTypeAs(source)) {
+            if (Objects.equals(stored.getName(), source.getName())
+                    && (exact ? Objects.equals(stored.typeOrDefault(), source.typeOrDefault()) : stored.sameTypeAs(source))) {
                 candidates.remove();
                 return stored;
             }

@@ -60,3 +60,5 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
   - The exclusion carry-over.
   - The web-block init.
 - The listing-throttle hold has no dedicated test.
+
+- **Review round.** A save without source ids matches stored sources of the exact type first, across all unclaimed ones, and uses the website/sitemap family only for what is left, so same-named sources keep their own ids whatever order the body lists them in. The French throttling messages name the embedding provider (`fournisseur d'embeddings`). The budget-run test now asserts the spend is read again and the stop reason.
