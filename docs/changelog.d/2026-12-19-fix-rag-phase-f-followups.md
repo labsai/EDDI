@@ -23,15 +23,17 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 
 **Wording**
 
-- Run history: the two `THROTTLED` messages no longer say that a throttle only stops embedding, since a throttled listing stops discovery too. `BUDGET_EXHAUSTED` no longer says that nothing was deleted, since a complete listing can reconcile before the drain meets the ceiling. All eleven locales are updated.
+- Run history: the two `THROTTLED` messages no longer say that a throttle only stops embedding, since a throttled listing stops discovery too. `BUDGET_EXHAUSTED` no longer says that nothing was deleted, since a complete listing can reconcile before the drain meets the ceiling. None of the three says that every missing document was removed: a complete listing removes those missing for `tombstoneAfterMissedRuns` runs, or outside a changed scope. All eleven locales are updated, and French names the embedding provider "fournisseur d’embeddings".
+- Source editor: the monthly cost ceiling's hint says the ceiling applies only when the embedding model has a price (`costPerMillionTokens` or the price catalog). All eleven locales.
 - `docs/metrics.md` and `docs/rag.md`:
   - An incomplete listing authorizes no deletion.
   - A budget stop or a throttle in the drain does not undo a complete listing's reconciliation.
-  - A spend write that fails is carried to the run's next charge (from #1716); only a charge still unwritten when the run ends is lost.
+  - A spend write that fails is carried to the run's next charge (from #1716) and tried once more when the run ends; only a charge that still fails then is lost, and logged with its amount.
+  - A new cursor-reset reason, `removal_pending`, also in the dashboard's panel description (both copies).
 - `2026-12-07-feat-rag-phase-f-review-fixes.md`:
   - A literal tab character had turned `tenantMonthly` into "<tab>enantMonthly". That line is rewritten.
   - The fragment no longer claims that the run history shows the quota service's refusal reason. It shows only the scope.
-- Operator, revision note `2026-12-19-fix-rag-phase-f-followups.txt`: a budget stop is resumed by the source's cron or a manual run. Nothing wakes it by itself.
+- Operator, revision note `2026-12-19-fix-rag-phase-f-followups.txt`: a budget stop is not a failure, and its queued work resumes when the UTC month turns, or on a run once the ceiling is raised. The line is shortened to keep the prompt within its 125,000-character budget.
 - Javadoc of `IngestionReport.resumeAfter` and `IngestionRun.resumeAfter`: a budget-stopped run that met a throttle carries one too. The `toReport` comment now says a budget stop always wins over a throttle.
 - Code Quality:
   - The `firstFailure` dereference has an explicit null guard.
@@ -44,7 +46,20 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 - Fencing `clearCursor` and `clearCursors` on the claim. A stale clear costs one redundant full listing, and no change is lost.
 - Remembering listed partitions across cursor resets. This is latent: no connector here returns more than one partition.
 - Reserving the tenant budget before the embedding call. The overshoot is bounded to one estimate per concurrent source, and reservations are opt-in.
-- A carry of a failed spend write across runs. #1716 carries it within the run, which covers a short ledger outage.
+- A durable, idempotent spend ledger. The carry now reaches the end of the run (see below); a charge whose write still fails then is lost to the ceiling, and a write that committed but reported failure is counted twice, which errs towards stopping early.
+
+**Second round: what #1716's review left for Phase F, and CodeRabbit's review of this PR**
+
+- **A failed citation update in the drain keeps its work row.** The discovery half was fixed in `45b3b0b`; in the drain, `onCitationPending` still settled the row as DONE, after the listing may already have moved the cursor past it. It is now retried through the work table's backoff.
+- **A page with a FENCED document does not move the cursor (MongoDB).** `flushQueue` ignored `FENCED` outcomes, so a superseded run could save a checkpoint past a change it did not queue. A FENCED row now counts as unsettled, and the checkpoint checks again after the flush.
+- **A failed removal during reconciliation resets the cursors.** The complete listing's final cursor was saved before the removals ran; a removal that failed was then retried only by a full resync. The cursors are now cleared (`eddi.ingestion.cursor.resets{reason="removal_pending"}`), so the next run lists in full and removes it. A store that cannot delete at all is excluded, or it would list in full on every run.
+- **A throttled partition lookup stops as THROTTLED.** `listPartitions` wrapped every `SourceException` in `OperatorFailureException`, so a 429 on SharePoint's site or library lookup failed the run with no resume time. A `Throttled` error now stops the run cleanly, with the source's `Retry-After`, as a throttled partition already did. Other errors still fail the run.
+- **The spend ledger, narrowed.** The tenant charge ignored an "accounting unavailable" result, so that charge was dropped; it is now carried like a thrown failure, as Dream carries its own. Both carries (source and tenant) are tried once more when the run ends.
+- **A cost-ceiling stop arms the continuation for the next UTC month.** It disarmed it, so a source with no cron never resumed by itself. Both ceilings count by UTC calendar month. The segment budget still disarms.
+- **`cancelWork` also withdraws a row a closed run left claimed.** A crash or a failed release could leave the row CLAIMED; the successor's drain would take it over and fetch the deleted document again. The run's own claims are left alone.
+- **Same-named sources keep their ids by type.** `IngestionSourceIdentity` matched the first source of the same family, so a save listing a sitemap `docs` before a website `docs` swapped their ids. It now matches the exact type first, then the family.
+- **MongoDB `finishRun` releases the claims even when releasing the cursor fence fails**, and an operator cursor reset whose claim release fails no longer reports the reset as failed.
+- **Tests:** the spend-read test asserts that the run went on to the next document and stopped at the ceiling.
 
 **Verification**
 
@@ -60,3 +75,4 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
   - The exclusion carry-over.
   - The web-block init.
 - The listing-throttle hold has no dedicated test.
+- Second round: new tests for each fix (`failedCitationUpdateInTheDrainKeepsTheWork`, `fencedPageHoldsTheCursor`, `failedRemovalResetsTheCursors`, `throttledPartitionLookupIsACleanStop`, `spendUnwrittenAtTheEndIsWrittenThen`, `unavailableTenantAccountingIsCarried`, `costCeilingArmsTheContinuationForNextMonth`, `deletionWithdrawsWorkAClosedRunLeftClaimed`, `cancelWorkLeavesTheRunsOwnClaim`, `sameNamedSourcesKeepTheirIdsByType`). The MongoDB `finishRun` change has no test that can make the fence release fail.

@@ -2728,7 +2728,7 @@
       "maxUrls": "Pages max.",
       "maxUrlsHint": "Pages lues par exécution, 5000 au maximum",
       "maxCostPerMonth": "Plafond de coût mensuel (USD)",
-      "maxCostPerMonthHint": "Une exécution s'arrête avant l'embedding qui le dépasserait ; vide signifie aucun plafond pour cette source",
+      "maxCostPerMonthHint": "Une exécution s'arrête avant l'embedding qui le dépasserait ; vide signifie aucun plafond pour cette source. Il ne s’applique que si le modèle d’embeddings a un prix (costPerMillionTokens ou le catalogue de prix)",
       "noCeiling": "Aucun plafond",
       "sitemapUrlsSitemapHint": "Obligatoire, séparés par des virgules. Le site est l'origine du premier plan ; les plans de robots.txt et les index de plans sont aussi lus",
       "switchTypeTitleOther": "Changer le type de cette source ?",
@@ -2822,12 +2822,12 @@
       "stopCancelled": "Arrêtée tôt — annulée, remplacée, ou budget de fragments atteint",
       "throttled": "En attente (limite de débit)",
       "throttledCount": "{{waiting}} en attente",
-      "stopThrottled": "Mis en pause par une limite de débit de la source ou du fournisseur d'intégration. Le travail restant est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
-      "stopThrottledUntil": "Mis en pause par une limite de débit — la source ou le fournisseur d'intégration accepte à nouveau les requêtes à partir de {{time}}. Le travail restant est repris plus tard et rien n'échoue pour autant. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés",
+      "stopThrottled": "Mis en pause par une limite de débit de la source ou du fournisseur d’embeddings. Le travail restant est repris plus tard et rien n'échoue pour autant. Un listage complet a tout de même supprimé les documents absents pendant le nombre d’exécutions configuré, ou hors d’un périmètre modifié",
+      "stopThrottledUntil": "Mis en pause par une limite de débit — la source ou le fournisseur d’embeddings accepte à nouveau les requêtes à partir de {{time}}. Le travail restant est repris plus tard et rien n'échoue pour autant. Un listage complet a tout de même supprimé les documents absents pendant le nombre d’exécutions configuré, ou hors d’un périmètre modifié",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "En pause : un plafond de coût mensuel a été atteint ; le reste attend une exécution ultérieure. Si le listage était complet, les documents sortis de la source ou de son périmètre ont été supprimés"
+      "stopBudgetExhausted": "En pause : un plafond de coût mensuel a été atteint ; le reste attend une exécution ultérieure. Un listage complet a tout de même supprimé les documents absents pendant le nombre d’exécutions configuré, ou hors d’un périmètre modifié"
     },
     "schedule": {
       "presetCustom": "Cron personnalisé…",

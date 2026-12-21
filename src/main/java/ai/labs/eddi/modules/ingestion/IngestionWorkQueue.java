@@ -233,8 +233,9 @@ public interface IngestionWorkQueue {
      * Withdraws the pending or poisoned work of one document — a change feed that
      * reports it deleted after an earlier listing queued it. Left in place, the
      * drain would fetch and index the document again after the cursor has passed
-     * its deletion. Work queued after this call is untouched. Fenced on
-     * {@code runId}, like {@link #cancelUnlistedWork}.
+     * its deletion. A row still claimed by another (closed) run is withdrawn too:
+     * this run's drain would take that claim over. Work queued after this call is
+     * untouched. Fenced on {@code runId}, like {@link #cancelUnlistedWork}.
      *
      * @return whether the document had work that was withdrawn
      */

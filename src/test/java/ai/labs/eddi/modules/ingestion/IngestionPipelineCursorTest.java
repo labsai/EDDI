@@ -10,6 +10,8 @@ import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PartitionCursor;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkRequest;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
@@ -58,6 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -80,6 +83,37 @@ class IngestionPipelineCursorTest {
         boolean refuseSaveCursor;
         /** The outstanding work rows of the source at each cursor save, in order. */
         final List<Long> outstandingAtSave = new ArrayList<>();
+        /** Documents whose enqueue answers FENCED, as for a row another run owns. */
+        final Set<String> fencedIds = new HashSet<>();
+        /** Fails the write that clears a deleted document's content version. */
+        boolean failClearContentVersion;
+        /** The release of a run's claims does not land, as when the database blips. */
+        boolean releaseFails;
+
+        @Override
+        public synchronized List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests,
+                                                             Instant now) {
+            List<WorkRequest> owned = requests.stream().filter(r -> !fencedIds.contains(r.documentId())).toList();
+            List<EnqueueOutcome> outcomes = new ArrayList<>(super.enqueueWork(sourceId, runId, owned, now));
+            for (int i = owned.size(); i < requests.size(); i++) {
+                outcomes.add(EnqueueOutcome.FENCED);
+            }
+            return outcomes;
+        }
+
+        @Override
+        public synchronized void recordContentVersion(String sourceId, String documentId, String runId,
+                                                      String contentHash, String etag, String lastModified) {
+            if (failClearContentVersion && contentHash == null) {
+                throw new IllegalStateException("state store unavailable");
+            }
+            super.recordContentVersion(sourceId, documentId, runId, contentHash, etag, lastModified);
+        }
+
+        @Override
+        public synchronized int releaseClaims(String sourceId, String claimer) {
+            return releaseFails ? 0 : super.releaseClaims(sourceId, claimer);
+        }
 
         @Override
         public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
@@ -191,6 +225,12 @@ class IngestionPipelineCursorTest {
         final Set<String> throttledIds = new HashSet<>();
         /** Every document fetched, in order. */
         final List<String> fetched = new ArrayList<>();
+        /**
+         * Thrown by the partition lookup, as a site or library lookup Graph throttles.
+         */
+        SourceError partitionFailure;
+        /** Thrown by a download, standing for the node going away. */
+        final Map<String, Error> crashes = new HashMap<>();
 
         private String cursorFor(int next) {
             return oversizedCursors ? "x".repeat(IIngestionStateStore.MAX_CURSOR_LENGTH + 1) : String.valueOf(next);
@@ -207,7 +247,10 @@ class IngestionPipelineCursorTest {
         }
 
         @Override
-        public List<Partition> listPartitions(SourceContext context) {
+        public List<Partition> listPartitions(SourceContext context) throws SourceException {
+            if (partitionFailure != null) {
+                throw new SourceException(partitionFailure);
+            }
             return partitions;
         }
 
@@ -260,6 +303,10 @@ class IngestionPipelineCursorTest {
         @Override
         public SourceDocument fetch(WorkItem item, SourceContext context) throws SourceException {
             fetched.add(item.documentId());
+            Error crash = crashes.get(item.documentId());
+            if (crash != null) {
+                throw crash;
+            }
             if (throttledIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Throttled("429 on the download", Duration.ofSeconds(30)));
             }
@@ -783,6 +830,101 @@ class IngestionPipelineCursorTest {
         assertTrue(embeddingStore.segmentsOf("y").isEmpty());
         assertFalse(embeddingStore.segmentsOf("z").isEmpty(), "listed again after its deletion");
         assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a deletion withdraws work a crashed run left claimed, so the drain does not fetch it again")
+    void deletionWithdrawsWorkAClosedRunLeftClaimed() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        feed.crashes.put("x", new NodeDied());
+        stateStore.releaseFails = true;
+        assertThrows(NodeDied.class, () -> run(feed));
+        stateStore.releaseFails = false;
+        feed.crashes.clear();
+        assertTrue(stateStore.workCounts(key(), Instant.now()).inFlight() > 0, "x is left claimed");
+        feed.page("default", Entry.delete("x"));
+        feed.fetched.clear();
+
+        run(feed);
+
+        assertEquals(List.of(), feed.fetched, "x was deleted after it was queued");
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    /** Stands for the JVM going away: not caught as a document failure. */
+    private static final class NodeDied extends Error {
+    }
+
+    @Test
+    @DisplayName("a partition lookup throttled past its retries stops the run as THROTTLED with a resume time")
+    void throttledPartitionLookupIsACleanStop() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.partitionFailure = new SourceError.Throttled("429 on the site lookup", Duration.ofSeconds(60));
+        feed.cursorsSeen.clear();
+        Instant before = Instant.now();
+
+        IngestionReport report = run(feed);
+
+        assertEquals(IngestionReport.Outcome.THROTTLED, report.outcome(), report.message());
+        assertEquals(WebCrawler.StopReason.THROTTLED, report.stopReason());
+        assertNotNull(report.resumeAfter());
+        assertFalse(report.resumeAfter().isBefore(before.plus(Duration.ofSeconds(60))),
+                "resumes no earlier than the source asked: " + report.resumeAfter());
+        assertEquals(List.of(), feed.cursorsSeen, "no partition was listed");
+        assertFalse(tombstoned("a"));
+        assertEquals("1", storedCursor("default"), "the cursor is untouched");
+    }
+
+    @Test
+    @DisplayName("a partition lookup that fails for another reason still fails the run")
+    void failedPartitionLookupFailsTheRun() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        feed.partitionFailure = new SourceError.Auth("access revoked");
+
+        IngestionReport report = run(feed);
+
+        assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+    }
+
+    @Test
+    @DisplayName("a page with a document another run owns (FENCED) does not move the cursor")
+    void fencedPageHoldsTheCursor() {
+        stateStore.fencedIds.add("b");
+        var feed = new Feed().page("default", Entry.upsert("a"))
+                .page("default", Entry.upsert("b"))
+                .page("default", Entry.upsert("c"));
+
+        run(feed);
+
+        assertEquals("1", storedCursor("default"), "the page with b was not queued by this run");
+        assertEquals(1, meters.find("eddi.ingestion.cursor.held").counter().count());
+    }
+
+    @Test
+    @DisplayName("a deleted document whose removal fails resets the cursors, so the next run lists in full and removes it")
+    void failedRemovalResetsTheCursors() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        stateStore.clearCursors(key());
+        feed.pages.clear();
+        feed.page("default", Entry.upsert("a"));
+        stateStore.failClearContentVersion = true;
+
+        run(feed);
+
+        assertFalse(tombstoned("x"), "its chunks are still stored");
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty());
+        assertTrue(stateStore.cursors(key()).isEmpty(), "an incremental run would never try the removal again");
+        assertEquals(1.0, resets(IngestionPipeline.CURSOR_RESET_REMOVAL_PENDING));
+
+        stateStore.failClearContentVersion = false;
+        feed.cursorsSeen.clear();
+        run(feed);
+
+        assertEquals(List.of("default=none"), feed.cursorsSeen, "listed in full");
+        assertTrue(tombstoned("x"));
+        assertTrue(embeddingStore.segmentsOf("x").isEmpty());
     }
 
     @Test

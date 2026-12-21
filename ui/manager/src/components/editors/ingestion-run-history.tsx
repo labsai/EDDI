@@ -476,18 +476,18 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
       return Number.isFinite(resume)
         ? t(
             "ragEditor.runs.stopThrottledUntil",
-            "Paused by a rate limit — the source or the embedding provider takes requests again from {{time}}. The remaining work is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
+            "Paused by a rate limit — the source or the embedding provider takes requests again from {{time}}. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
             { time: formatUpcomingTime(resume) },
           )
         : t(
             "ragEditor.runs.stopThrottled",
-            "Paused by a rate limit of the source or the embedding provider. The remaining work is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
+            "Paused by a rate limit of the source or the embedding provider. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
           );
     }
     case "BUDGET_EXHAUSTED":
       return t(
         "ragEditor.runs.stopBudgetExhausted",
-        "Paused — a monthly cost ceiling was reached; the rest waits for a later run. If the listing was complete, documents that left the source or its scope were removed",
+        "Paused — a monthly cost ceiling was reached; the rest waits for a later run. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
       );
     default:
       return reason;

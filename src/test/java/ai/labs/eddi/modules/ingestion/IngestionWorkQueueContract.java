@@ -360,6 +360,19 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("withdrawing a deleted document's work leaves a claim the run itself holds")
+    default void cancelWorkLeavesTheRunsOwnClaim() {
+        String run = openRun(WORK_SOURCE);
+        Instant at = now();
+        store().enqueueWork(WORK_SOURCE, run, request("claimed", "v1"), at);
+        assertEquals(1, claimAll(WORK_SOURCE, run, at).size());
+
+        assertFalse(store().cancelWork(WORK_SOURCE, "claimed", run), "the drain holding it settles it itself");
+        assertEquals(1, store().workCounts(WORK_SOURCE, at).inFlight());
+        closeRun(run, WORK_SOURCE);
+    }
+
+    @Test
     @DisplayName("work survives a new run taking over the source, and goes with a purge")
     default void workSurvivesRunsAndGoesWithAPurge() {
         String first = openRun(WORK_SOURCE);

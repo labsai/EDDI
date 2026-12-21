@@ -697,8 +697,8 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   queued work.
   A FAILED run with an \`insufficient_quota\` error is billing, not a throttle.
   See docs/rag.md, "The work table".
-- \`stopReason: BUDGET_EXHAUSTED\`: a monthly cost ceiling was hit (source or
-  tenant): not a failure; a later cron or manual run resumes it.`;
+- \`stopReason: BUDGET_EXHAUSTED\`: a source or tenant monthly cost ceiling: not
+  a failure; resumes next month (UTC), or on a run once raised.`;
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 

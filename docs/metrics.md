@@ -1627,7 +1627,8 @@ removes what that listing no longer saw.
 The cursor resets also carry a `reason`:
 `invalid` (the provider rejected the cursor, so the partition was listed again in the same
 run), `resync` (`fullResyncEveryDays` passed), `partition_removed` (the source stopped listing
-a partition), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
+a partition), `removal_pending` (a complete listing could not remove a deleted document, so the
+next run lists in full to retry), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
 held on every run has a document that fails transiently each time; see
 [rag.md](rag.md#source-connectors-for-contributors).
 

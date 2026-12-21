@@ -750,7 +750,7 @@ function SourceCard({
               label={t("ragEditor.sources.maxCostPerMonth", "Monthly cost ceiling (USD)")}
               hint={t(
                 "ragEditor.sources.maxCostPerMonthHint",
-                "A run stops before the embedding that would cross it; empty means no ceiling for this source",
+                "A run stops before the embedding that would cross it; empty means no ceiling for this source. The ceiling applies only when the embedding model has a price (costPerMillionTokens or the price catalog)",
               )}
             >
               <Input

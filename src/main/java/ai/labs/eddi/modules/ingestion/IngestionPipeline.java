@@ -52,6 +52,7 @@ import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
+import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.llm.impl.ProviderBillingException;
 import ai.labs.eddi.modules.llm.impl.ProviderRetryHints;
@@ -143,6 +144,11 @@ public class IngestionPipeline {
     static final String CURSOR_RESET_RESYNC = "resync";
     static final String CURSOR_RESET_PARTITION_REMOVED = "partition_removed";
     static final String CURSOR_RESET_OPERATOR = "operator";
+    /**
+     * A complete listing could not remove a deleted document: the next run lists in
+     * full to retry it.
+     */
+    static final String CURSOR_RESET_REMOVAL_PENDING = "removal_pending";
 
     /**
      * The {@code scope} tag of {@code eddi.ingestion.budget.exhausted}: which cost
@@ -624,6 +630,7 @@ public class IngestionPipeline {
                 LOGGER.infof("Source '%s': %s", LogSanitizer.sanitize(source.getName()),
                         LogSanitizer.sanitize(sourceRun.summary()));
             }
+            collector.settleUnrecordedSpend();
             IngestionReport report = collector.toReport(sourceRun.stopReason(), null, startedAt,
                     mode == Mode.PREVIEW ? sourceRun.summary() : null);
             finish(mode, runId, sourceKey, report, statusFor(collector), trigger);
@@ -631,6 +638,7 @@ public class IngestionPipeline {
         } catch (Throwable t) {
             LOGGER.errorf(t, "Ingestion failed for source '%s'", LogSanitizer.sanitize(source.getName()));
             try {
+                collector.settleUnrecordedSpend();
                 // What the caller reads in the run history: no driver text or SQL. The
                 // log line above has the whole failure.
                 IngestionReport report = collector.toReport(null, RagFailures.clientMessage(t), startedAt, null);
@@ -1004,6 +1012,9 @@ public class IngestionPipeline {
         List<String> removedIds = new ArrayList<>();
         boolean sweptOrphans = false;
         boolean allRemoved = true;
+        // A removal that failed and can succeed later; not a store that cannot delete
+        // at all, which would otherwise force a full listing on every run.
+        boolean removalFailed = false;
         for (DocumentState document : gone) {
             if (SWEEP_MARKER.equals(document.documentId())) {
                 sweptOrphans = sweepOrphans(source, sourceKey, runId, collector);
@@ -1027,6 +1038,7 @@ public class IngestionPipeline {
                 LOGGER.warnf(e, "Could not clear the content version of a deleted document of source '%s'; it stays live "
                         + "and the next run tries again", LogSanitizer.sanitize(source.getName()));
                 allRemoved = false;
+                removalFailed = true;
                 continue;
             }
             try {
@@ -1069,9 +1081,13 @@ public class IngestionPipeline {
                 LOGGER.warnf(e, "Could not remove vectors for a deleted document of source '%s'; it stays live "
                         + "and the next run tries again", LogSanitizer.sanitize(source.getName()));
                 allRemoved = false;
+                removalFailed = true;
             }
         }
         stateStore.markTombstoned(sourceKey, sweptOrphans ? withMarker(removedIds) : removedIds);
+        if (removalFailed) {
+            forgetCursorsForRetry(source, sourceKey, collector);
+        }
         if (allRemoved) {
             // Only once every document the new scope dropped has really gone: a
             // vector that could not be removed is still retrievable, and the next run
@@ -1079,6 +1095,33 @@ public class IngestionPipeline {
             recordAppliedScope(sourceKey, sourceRun);
         }
         return removedIds.size();
+    }
+
+    /**
+     * A complete listing found documents gone and could not remove them all. The
+     * listing's final cursor is already saved, and from it the next runs are
+     * incremental: a change feed does not report those documents again, and an
+     * incremental run reconciles nothing, so their vectors would stay retrievable
+     * until a scheduled full resync. Forgetting the cursors makes the next run list
+     * in full, and that complete listing tries the removal again.
+     */
+    private void forgetCursorsForRetry(IngestionSource source, String sourceKey, Collector collector) {
+        if (!collector.stillOwnsRun(true)) {
+            // The cursors are the successor's now.
+            return;
+        }
+        try {
+            if (stateStore.cursors(sourceKey).isEmpty()) {
+                return;
+            }
+            stateStore.clearCursors(sourceKey);
+            collector.cursorReset(CURSOR_RESET_REMOVAL_PENDING);
+            LOGGER.infof("Source '%s': a deleted document's chunks could not be removed; its change cursors were "
+                    + "reset, so the next run lists it in full and removes them", LogSanitizer.sanitize(source.getName()));
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not reset the change cursors of source '%s' after a failed removal; the chunks stay "
+                    + "until its next full listing", LogSanitizer.sanitize(source.getName()));
+        }
     }
 
     private void withdrawUnlistedWork(IngestionSource source, String sourceKey, String runId) {
@@ -1804,7 +1847,14 @@ public class IngestionPipeline {
         try {
             stateStore.clearCursors(stateKey(ragConfigId, source));
         } finally {
-            releaseClaim(ragConfigId, source, claim.get());
+            try {
+                releaseClaim(ragConfigId, source, claim.get());
+            } catch (RuntimeException e) {
+                // The cursors are cleared either way: reporting the reset as failed would
+                // be false. The claim expires on its own, or the next run reaps it.
+                LOGGER.warnf(e, "Could not release the maintenance claim of source '%s' after resetting its cursors",
+                        LogSanitizer.sanitize(source.getName()));
+            }
         }
         meterRegistry.counter("eddi.ingestion.cursor.resets",
                 meterTags(knowledgeBase.getName() != null ? knowledgeBase.getName() : ragConfigId, source).and(
@@ -1924,6 +1974,16 @@ public class IngestionPipeline {
         try {
             partitions = connector.listPartitions(context);
         } catch (SourceException e) {
+            if (e.error() instanceof SourceError.Throttled throttled) {
+                // As for a throttled partition below: a clean stop with the source's
+                // resume time, nothing listed, so nothing concluded deleted and no drain.
+                collector.listingThrottled(throttled);
+                LOGGER.infof("Source '%s' was throttled while listing its partitions and stops here; the next run "
+                        + "resumes (%s)", LogSanitizer.sanitize(source.getName()),
+                        LogSanitizer.sanitize(throttled.reason()));
+                return new SourceRun(WebCrawler.StopReason.THROTTLED, Coverage.PARTIAL, false,
+                        "the source throttled its partition lookup", null, null);
+            }
             // A connector's own words about its own failure.
             throw new OperatorFailureException(e.getMessage(), e);
         }
@@ -2355,6 +2415,16 @@ public class IngestionPipeline {
         try {
             Instant now = clock.get();
             WorkCounts counts = stateStore.workCounts(sourceKey, now);
+            if (counts.outstanding() > 0 && collector.costCeiling != null && collector.storeRefused == null
+                    && collector.providerRefused == null) {
+                // A monthly cost ceiling (the source's or the tenant's, both on UTC
+                // calendar months) admits nothing more this month; without a wake-up
+                // a source with no cron would leave the queued work waiting for a
+                // manual run. Raised before then, a manual run takes it at once.
+                continuations.arm(ragConfigId, source.effectiveId(), YearMonth.from(now.atZone(ZoneOffset.UTC))
+                        .plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant().plus(CONTINUATION_DELAY));
+                return;
+            }
             if (counts.outstanding() == 0 || collector.budgetExhausted || collector.storeRefused != null
                     || collector.providerRefused != null) {
                 continuations.disarm(ragConfigId, source.effectiveId());
@@ -2529,6 +2599,16 @@ public class IngestionPipeline {
             // the work table holds them, so a document queued here no longer holds the
             // cursor — its download and embedding are the drain's, retried on their own.
             collector.flushQueue();
+            if (collector.unsettled() != settledMark) {
+                // The flush found a row another run owns (FENCED): this page's change
+                // was not queued by this run, so the cursor must not pass it.
+                held = true;
+                collector.cursorHeld();
+                LOGGER.infof("The cursor of partition '%s' of source '%s' stays at its last checkpoint: a document "
+                        + "of this page belongs to another run", LogSanitizer.sanitize(partition.id()),
+                        LogSanitizer.sanitize(context.source().getName()));
+                return;
+            }
             if (!stateStore.saveCursor(context.sourceKey(), partition.id(), next, listingStartedAt, context.runId())) {
                 // The fence refused it: this run no longer owns the source. The cursor
                 // stays at its last accepted checkpoint, and every later save would be
@@ -3144,9 +3224,14 @@ public class IngestionPipeline {
         private double spendBeforeRun;
         private double spendThisMonthByRun;
         /**
-         * Spend a failed ledger write left unrecorded; written with the next charge.
+         * Spend a failed ledger write left unrecorded; written with the next charge,
+         * and tried once more when the run ends ({@link #settleUnrecordedSpend}).
          */
         private double unrecordedSpend;
+        /**
+         * The same for the tenant's budget, whose store may also answer "unavailable".
+         */
+        private double unrecordedTenantSpend;
         /**
          * Which ceiling stopped the run, for the stop reason and the log; null while
          * none has.
@@ -3258,11 +3343,55 @@ public class IngestionPipeline {
                         LogSanitizer.sanitize(source.getName()));
             }
             if (tenantQuota != null) {
-                try {
-                    tenantQuota.recordCost(tenantQuota.getDefaultTenantId(), usd);
-                } catch (RuntimeException e) {
-                    LOGGER.warnf(e, "Could not record the embedding spend of source '%s' against the tenant budget",
+                recordTenantSpend(unrecordedTenantSpend + usd);
+            }
+        }
+
+        /**
+         * Charges the tenant's budget. A store that cannot be read answers
+         * "unavailable" rather than throwing; either way the amount is carried, as
+         * Dream carries its own, and written with the next charge or at the run's end.
+         */
+        private void recordTenantSpend(double owed) {
+            try {
+                QuotaCheckResult result = tenantQuota.recordCost(tenantQuota.getDefaultTenantId(), owed);
+                if (result != null && result.accountingUnavailable()) {
+                    unrecordedTenantSpend = owed;
+                    LOGGER.warnf("Could not record the embedding spend of source '%s' against the tenant budget "
+                            + "(quota accounting unavailable); it is written with the next charge",
                             LogSanitizer.sanitize(source.getName()));
+                } else {
+                    unrecordedTenantSpend = 0.0;
+                }
+            } catch (RuntimeException e) {
+                unrecordedTenantSpend = owed;
+                LOGGER.warnf(e, "Could not record the embedding spend of source '%s' against the tenant budget; it is "
+                        + "written with the next charge", LogSanitizer.sanitize(source.getName()));
+            }
+        }
+
+        /**
+         * The run's last chance to write what a failed ledger write left over: without
+         * it, spend owed when no further charge follows would be lost to later runs'
+         * ceiling checks. Never throws; what still fails is logged with the amount.
+         */
+        void settleUnrecordedSpend() {
+            if (unrecordedSpend > 0) {
+                double owed = unrecordedSpend;
+                try {
+                    stateStore.addSpend(sourceKey, YearMonth.now(ZoneOffset.UTC), owed);
+                    unrecordedSpend = 0.0;
+                } catch (RuntimeException e) {
+                    LOGGER.errorf(e, "Could not record $%.6f of embedding spend of source '%s'; its monthly ceiling "
+                            + "does not count it", owed, LogSanitizer.sanitize(source.getName()));
+                }
+            }
+            if (unrecordedTenantSpend > 0 && tenantQuota != null) {
+                double owed = unrecordedTenantSpend;
+                recordTenantSpend(owed);
+                if (unrecordedTenantSpend > 0) {
+                    LOGGER.errorf("Could not record $%.6f of embedding spend of source '%s' against the tenant budget",
+                            owed, LogSanitizer.sanitize(source.getName()));
                 }
             }
         }
@@ -3441,6 +3570,9 @@ public class IngestionPipeline {
                 for (EnqueueOutcome outcome : stateStore.enqueueWork(sourceKey, runId, page, clock.get())) {
                     if (outcome != EnqueueOutcome.FENCED) {
                         queued++;
+                    } else {
+                        // Not recorded by this run: holds the cursor (see checkpoint).
+                        unsettled++;
                     }
                 }
             } catch (RuntimeException e) {
@@ -3736,9 +3868,13 @@ public class IngestionPipeline {
          * pending or still holds the old fingerprint).
          */
         private void onCitationPending(String documentId) {
-            // Settled for this run, not retried by the work table's backoff: the row's
-            // version is untouched, so the next listing queues the document again.
-            workOutcome = WorkOutcome.DONE_OUTCOME;
+            // In the drain, retried by the work table's backoff: the listing that queued
+            // the document may already have moved the cursor past it, and a change feed
+            // reports the rename only once, so the queued row is the only record left.
+            // In discovery the cursor is held below and the next listing queues it again.
+            workOutcome = draining
+                    ? WorkOutcome.retry("the new title or link could not be stored")
+                    : WorkOutcome.DONE_OUTCOME;
             failed++;
             inconclusive++;
             // Holds the cursor: a change feed reports the rename only once, and past

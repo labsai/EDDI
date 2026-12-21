@@ -947,7 +947,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     public synchronized boolean cancelWork(String sourceId, String documentId, String runId) {
         String documentKey = key(sourceId, documentId);
         Work row = work.get(documentKey);
-        if (row == null || !owns(documentKey, runId) || (row.state != WorkState.PENDING && row.state != WorkState.POISON)) {
+        boolean inherited = row != null && row.state == WorkState.CLAIMED && !runId.equals(row.claimedBy);
+        if (row == null || !owns(documentKey, runId)
+                || (row.state != WorkState.PENDING && row.state != WorkState.POISON && !inherited)) {
             return false;
         }
         row.state = null;

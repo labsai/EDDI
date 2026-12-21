@@ -11,8 +11,10 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -35,8 +37,9 @@ import java.util.Set;
  * So a source is recognised by its id and, failing that, by its name and type:
  * a source of the new body whose id no stored source has takes over the id of
  * the stored source with the same name and type that no other source of the
- * body claims. Sources that share a name are paired in order. A source nothing
- * matches is a new one and keeps the id it has.
+ * body claims, preferring the same type over the same lifecycle family. Sources
+ * that share a name and type are paired in order. A source nothing matches is a
+ * new one and keeps the id it has.
  *
  * <p>
  * The id taken over is the stored source's {@link IngestionSource#effectiveId()
@@ -91,11 +94,24 @@ final class IngestionSourceIdentity {
         if (unclaimed.isEmpty()) {
             return kept;
         }
-        for (IngestionSource source : updated.getSources()) {
-            if (source == null || storedIds.contains(source.effectiveId())) {
-                continue;
+        // Two passes: the exact type first, so that sources sharing a name keep their
+        // own ids whatever order the body lists them in; then the lifecycle family
+        // (IngestionSource#sameTypeAs), so a website switched to a sitemap source keeps
+        // its id even when the save omits it.
+        Map<IngestionSource, IngestionSource> matched = new IdentityHashMap<>();
+        for (boolean exact : new boolean[]{true, false}) {
+            for (IngestionSource source : updated.getSources()) {
+                if (source == null || storedIds.contains(source.effectiveId()) || matched.containsKey(source)) {
+                    continue;
+                }
+                IngestionSource stored = takeMatching(unclaimed, source, exact);
+                if (stored != null) {
+                    matched.put(source, stored);
+                }
             }
-            IngestionSource stored = takeMatching(unclaimed, source);
+        }
+        for (IngestionSource source : updated.getSources()) {
+            IngestionSource stored = source == null ? null : matched.get(source);
             if (stored == null) {
                 continue;
             }
@@ -109,15 +125,18 @@ final class IngestionSourceIdentity {
     }
 
     /**
-     * The first unclaimed stored source with this name and type, removed. The type
-     * is compared by lifecycle family ({@link IngestionSource#sameTypeAs}), so a
-     * website switched to a sitemap source keeps its id even when the save omits
-     * it.
+     * The first unclaimed stored source with this name and type, removed. With
+     * {@code exact} false the type is compared by lifecycle family
+     * ({@link IngestionSource#sameTypeAs}).
      */
-    private static IngestionSource takeMatching(List<IngestionSource> unclaimed, IngestionSource source) {
+    private static IngestionSource takeMatching(List<IngestionSource> unclaimed, IngestionSource source,
+                                                boolean exact) {
         for (Iterator<IngestionSource> candidates = unclaimed.iterator(); candidates.hasNext();) {
             IngestionSource stored = candidates.next();
-            if (Objects.equals(stored.getName(), source.getName()) && stored.sameTypeAs(source)) {
+            boolean sameType = exact
+                    ? Objects.equals(stored.typeOrDefault(), source.typeOrDefault())
+                    : stored.sameTypeAs(source);
+            if (Objects.equals(stored.getName(), source.getName()) && sameType) {
                 candidates.remove();
                 return stored;
             }

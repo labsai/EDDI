@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
@@ -36,6 +37,7 @@ import dev.langchain4j.model.output.Response;
 import dev.langchain4j.model.output.TokenUsage;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -44,6 +46,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -386,9 +389,11 @@ class IngestionPipelineCostTest {
         double perDocument = costOfOneDocument();
         double cap = 10 * perDocument;
         boolean[] failNextRead = {true};
+        int[] reads = {0};
         stateStore = new InMemoryIngestionStateStore() {
             @Override
             public synchronized double monthlySpend(String sourceId, YearMonth month) {
+                reads[0]++;
                 if (failNextRead[0]) {
                     failNextRead[0] = false;
                     throw new IllegalStateException("spend unreadable");
@@ -401,8 +406,80 @@ class IngestionPipelineCostTest {
 
         IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, cap), Mode.INGEST);
 
+        assertEquals(2, reads[0], "the run went on to b and read the spend again");
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), "b was refused by the ceiling");
         assertEquals(0, report.documentsIngested(), "b was checked against the stored spend, not against zero");
         assertEquals(cap - perDocument / 2, stateStore.monthlySpend(key(), thisMonth()), 1e-9, "nothing more was paid");
+    }
+
+    @Test
+    @DisplayName("a spend write that fails on the run's last charge is written when the run ends")
+    void spendUnwrittenAtTheEndIsWrittenThen() {
+        double perDocument = costOfOneDocument();
+        int[] writes = {0};
+        stateStore = new InMemoryIngestionStateStore() {
+            @Override
+            public synchronized void addSpend(String sourceId, YearMonth month, double usd) {
+                if (writes[0]++ == 1) {
+                    throw new IllegalStateException("ledger down");
+                }
+                super.addSpend(sourceId, month, usd);
+            }
+        };
+
+        IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+
+        assertEquals(2, report.documentsIngested());
+        assertEquals(3, writes[0], "one write per charge, and one more at the end");
+        assertEquals(2 * perDocument, stateStore.monthlySpend(key(), thisMonth()), 1e-6,
+                "no later charge followed the failed one, so the end of the run wrote it");
+    }
+
+    @Test
+    @DisplayName("a tenant charge answered 'accounting unavailable' is carried and written with the next one")
+    void unavailableTenantAccountingIsCarried() {
+        double perDocument = costOfOneDocument();
+        var tenant = mock(TenantQuotaService.class);
+        when(tenant.getDefaultTenantId()).thenReturn("t1");
+        when(tenant.checkCostBudget(eq("t1"), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        when(tenant.recordCost(eq("t1"), anyDouble()))
+                .thenReturn(QuotaCheckResult.unavailable("quota store unreadable"))
+                .thenReturn(QuotaCheckResult.OK);
+        var pipeline = pipeline(new Texts());
+        pipeline.setTenantQuotaService(tenant);
+
+        pipeline.run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+
+        var charged = ArgumentCaptor.forClass(Double.class);
+        verify(tenant, times(2)).recordCost(eq("t1"), charged.capture());
+        assertEquals(perDocument, charged.getAllValues().get(0), 1e-6);
+        assertEquals(2 * perDocument, charged.getAllValues().get(1), 1e-6, "the unrecorded first charge rides along");
+    }
+
+    @Test
+    @DisplayName("a monthly cost ceiling arms the continuation for the start of next month (UTC)")
+    void costCeilingArmsTheContinuationForNextMonth() {
+        double perDocument = costOfOneDocument();
+        List<Instant> armed = new ArrayList<>();
+        var pipeline = pipeline(new Listed());
+        pipeline.clock = () -> Instant.parse("2026-12-21T10:00:00Z");
+        pipeline.continuations = new RagIngestionContinuations(mock(IScheduleStore.class)) {
+            @Override
+            public void arm(String ragConfigId, String sourceId, Instant at) {
+                armed.add(at);
+            }
+
+            @Override
+            public void disarm(String ragConfigId, String sourceId) {
+                armed.add(null);
+            }
+        };
+
+        IngestionReport report = pipeline.run(KB, knowledgeBase(), source(PRICE, perDocument * 1.5), Mode.INGEST);
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertEquals(Instant.parse("2027-01-01T00:00:00Z").plus(IngestionPipeline.CONTINUATION_DELAY),
+                armed.get(armed.size() - 1), "a source with no cron would otherwise never take b");
     }
 
     @Test
