@@ -1075,6 +1075,26 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("a pause that moved on between the two reads leaves the paused step's text out, whatever the other batch says")
+        void pauseMovedBetweenReads() throws Exception {
+            var configured = new ToolApprovalsConfig();
+            configured.setPendingMessage("Running {toolNames} for you, one moment.");
+            var batch = gatedBatch(configured, NARRATION);
+            storedToolPause(ConversationState.AWAITING_HUMAN, batch, "Thanks for your mail.", NARRATION,
+                    Conversation.resolvePendingMessage(batch, null));
+            // The reviewer approved this pause and the turn reached the next one.
+            var stored = conversations.getConversationMemorySnapshot(CONVERSATION);
+            stored.setHitlPausedAt(Instant.ofEpochMilli(1_700_000_005_000L));
+            stored.setHitlPendingToolCalls(gatedBatch(configured, "A different narration."));
+            var read = conversations.readConversation(CONVERSATION, true, false, List.of());
+
+            String shown = sender.senderOutputs(read).toString();
+
+            assertFalse(shown.contains("I'll call"), shown);
+            assertFalse(shown.contains("refund_order"), shown);
+            assertFalse(shown.contains("Running"), shown);
+        }
+        @Test
         @DisplayName("a store that cannot be read on a resume retry leaves the continuation retryable, not suppressed")
         void resumeRetryStoreFailure() throws Exception {
             ledger.put(inbound(State.DONE));

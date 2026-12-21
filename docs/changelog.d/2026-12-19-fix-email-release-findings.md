@@ -60,3 +60,5 @@ Findings of the pre-release live test of the email channel (rt681, area `email`:
 [`IEmailMessageLedger.java`](../../src/main/java/ai/labs/eddi/integrations/email/ledger/IEmailMessageLedger.java),
 [`EmailOwnerNotifier.java`](../../src/main/java/ai/labs/eddi/integrations/email/EmailOwnerNotifier.java),
 [`email-integration.md`](../email-integration.md), [`hitl.md`](../hitl.md).
+
+- **A pause notice built across two reads fails closed.** When the stored conversation's current pause is not the one the conversation read shows (a reviewer approved it and the turn reached the next pause in between), the paused step's text is left out instead of being filtered with the other pause's batch. A test covers it.

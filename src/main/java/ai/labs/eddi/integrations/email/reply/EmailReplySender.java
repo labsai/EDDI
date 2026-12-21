@@ -69,6 +69,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -2030,6 +2031,14 @@ public class EmailReplySender {
         try {
             ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(snapshot.getConversationId());
             if (stored == null || stored.getHitlPendingToolCalls() == null) {
+                return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
+            }
+            // The two reads are not one: a reviewer may have approved this pause and the
+            // turn reached the next one in between. The stored batch then belongs to the
+            // other pause, and filtering this pause's step with it can leave the gated
+            // call's narration in the mail. Fail closed: the paused step's text is left
+            // out.
+            if (!Objects.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()), HitlDecision.pauseIdOf(snapshot.getHitlPausedAt()))) {
                 return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
             }
             var batch = stored.getHitlPendingToolCalls();
