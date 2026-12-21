@@ -179,6 +179,9 @@ class DocumentStructureServiceTablesTest {
         }
         var huge = service.storeTable(PDF, OWNER, new TableBlock(1, 0, 0, "t1.2", rows, 1f, 1, 1), TableText.Format.CSV);
         assertTrue(huge.truncated());
+        var again = service.storeTable(PDF, OWNER, new TableBlock(1, 0, 0, "t1.2", rows, 1f, 1, 1), TableText.Format.CSV);
+        assertEquals(huge.storageRef(), again.storageRef());
+        assertTrue(again.truncated(), "a table found again keeps its truncation warning");
         assertTrue(huge.sizeBytes() < DocumentStructureService.MAX_TABLE_FILE_CHARS + 10_000);
     }
 }

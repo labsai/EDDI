@@ -443,9 +443,11 @@ public class DocumentStructureService {
         DocumentUnit unit = unitFor(selector, root, conversationId, config, manifest);
         boolean withImages = images != null && images.mode() != null;
         // Stored text parts hold text and notes only: a read that takes audio goes to
-        // the file.
+        // the file, and so does one that detects tables: a stored part holds no table
+        // structure, so answering from it would say a table is not there.
         boolean audioRead = audio != null && audio.extract();
-        if (!withImages && !audioRead) {
+        boolean tableRead = tableOptions(tables) != null;
+        if (!withImages && !audioRead && !tableRead) {
             Optional<UnitBlocks> fromParts = blocksFromParts(store, root, conversationId, unit, manifest.pageCount(),
                     limits != null ? limits : ExtractionLimits.defaults());
             if (fromParts.isPresent()) {
@@ -604,7 +606,10 @@ public class DocumentStructureService {
             Optional<IAttachmentStore.Attachment> existing = store.findDerived(root, Derivation.Kind.TABLE, key, conversationId);
             if (existing.isPresent()) {
                 IAttachmentStore.Attachment found = existing.get();
-                return new StoredTable(found.storageRef(), name, chosen.mimeType(), found.sizeBytes(), false, null);
+                // Whether the stored file was cut at the cap is read again from the table,
+                // so a second export or a delegation keeps the warning.
+                boolean cut = TableText.write(table, chosen, Integer.MAX_VALUE, MAX_TABLE_FILE_CHARS).length() >= MAX_TABLE_FILE_CHARS;
+                return new StoredTable(found.storageRef(), name, chosen.mimeType(), found.sizeBytes(), cut, null);
             }
         } catch (AttachmentStoreException | RuntimeException e) {
             // not found again: stored again, and the store de-duplicates the bytes

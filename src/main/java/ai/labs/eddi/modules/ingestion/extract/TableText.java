@@ -27,8 +27,9 @@ import java.util.regex.Pattern;
  * <li><b>CSV</b> — RFC 4180: every field quoted when it holds a comma, a quote
  * or a line break; a field that a spreadsheet would run as a formula (it starts
  * with {@code =}, {@code +}, {@code @}, a tab, a carriage return, or a
- * {@code -} not followed by a digit) is written with a leading apostrophe. A
- * negative number stays a number.</li>
+ * {@code -} unless the whole value is a numeric literal such as {@code -5} or
+ * {@code -1.25}) is written with a leading apostrophe. A negative number stays
+ * a number; {@code -1+1} does not.</li>
  * <li><b>JSON</b> — the only lossless form: each cell keeps its {@code rowSpan}
  * and {@code colSpan}.</li>
  * </ul>

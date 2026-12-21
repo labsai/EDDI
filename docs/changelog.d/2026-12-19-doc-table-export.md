@@ -31,3 +31,5 @@
 **What's next:** Manager controls and operator text for tables; table detection on parts read from a background job's stored text.
 
 - **Review fixes.** The stored table file's key now carries the table's last page and row count (`table:<id>:<FORMAT>@<lastPage>.<rows>`), so a read of one page no longer decides the file a later read over more pages gets. A CSV field starting with `-` is left as is only when the whole value is a number (`-1+1` is defused). A grid with a merged component that is not a rectangle is no longer detected as a table (its cells would have shifted columns).
+
+- **Second review round.** A table file found again keeps its truncation warning. A read that detects tables no longer answers from stored text parts (they hold no table structure, so `exportTable` could report no table without running the detector). `tables.format` and `tables.maxInlineRows` are listed among the deployment-default keys.
