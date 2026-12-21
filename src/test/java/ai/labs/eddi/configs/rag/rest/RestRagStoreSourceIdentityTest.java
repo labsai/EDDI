@@ -195,6 +195,22 @@ class RestRagStoreSourceIdentityTest {
         }
 
         @Test
+        @DisplayName("same-named sources of different types keep their own ids when the save lists them in another order")
+        void exactTypeBeatsListOrder() {
+            var storedWebsite = web("W", "docs");
+            var storedSitemap = web("S", "docs");
+            storedSitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var sitemap = web("n1", "docs");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var updated = knowledgeBase(sitemap, web("n2", "docs"));
+
+            var kept = IngestionSourceIdentity.keep(KB_ID, knowledgeBase(storedWebsite, storedSitemap), updated);
+
+            assertEquals(2, kept.size());
+            assertEquals(List.of("S", "W"), ids(updated));
+        }
+
+        @Test
         @DisplayName("nothing changes without a previous version or without sources")
         void nothingToMatchAgainst() {
             var updated = knowledgeBase(web("new-id", "docs"));

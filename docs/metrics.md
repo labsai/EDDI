@@ -332,6 +332,11 @@ eddi_group_continue_count_total             # Continuation rounds
 eddi_group_followup_count_total             # Member follow-ups
 eddi_group_close_count_total                # Conversations closed to further rounds
 eddi_group_task_reworks_total               # Tasks VERIFY sent back for rework (maxReworks)
+eddi_group_chapter_cache_hit_total          # Document chapters completed from the SUMMARY cache (no member turn)
+eddi_group_chapter_cache_miss_total         # Document chapters looked up in the SUMMARY cache and not found
+eddi_group_chapter_retried_total            # Document chapters retried once on another member
+eddi_group_chapter_capped_total             # Document chapters stopped at maxCostPerUnit
+eddi_group_chapter_gap_total                # Document chapters named as a gap in the merge
 eddi_group_approved_action_total{outcome}   # phase.onApproved calls: succeeded|failed|outcome_unknown|skipped
 eddi_group_verify_unparseable_total         # VERIFY verdicts that could not be parsed (tasks auto-verified)
 eddi_group_verify_unanswered_total          # VERIFY passes whose verifier did not answer (tasks failed, not verified)
