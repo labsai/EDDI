@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.pricing.model.UnpricedPolicy;
+import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
+import ai.labs.eddi.engine.pricing.model.ModelPriceCatalog;
+import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
+import ai.labs.eddi.engine.pricing.ModelPriceCatalogs;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -346,6 +351,24 @@ class DocumentModalityBridgeTest {
             part.describe(figure("i-" + i), LOADER);
         }
         assertEquals(DocumentModalityBridge.MAX_CALLS_PER_TURN, describeCalls.get());
+    }
+
+    @Test
+    @DisplayName("strict pricing refuses a transcription without pricePerMinute even when the catalog prices the model's tokens")
+    void catalogTokenPriceDoesNotPriceATranscription() {
+        ModelPriceCatalogs.publish(PriceCatalogSnapshot.of(new ModelPriceCatalog(1, UnpricedPolicy.REFUSE, null, null,
+                List.of(ModelPriceEntry.of("openai", "whisper-1", 2.0, 8.0))), UnpricedPolicy.ALLOW));
+        try {
+            var noPrice = new Bridge.Model("openai", Map.of("modelName", "whisper-1"), null, null, 0, null);
+            var audio = new AudioBlock(2, 50f, 1, "a-1", "audio/mpeg", CLIP.length, 30.0, "ceo.mp3");
+
+            Bridged result = part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(null, noPrice, 0.25), true).transcribe(audio, LOADER);
+
+            assertNull(result.text());
+            assertEquals(0, transcribeCalls.get());
+        } finally {
+            ModelPriceCatalogs.publish(null);
+        }
     }
 
     @Test

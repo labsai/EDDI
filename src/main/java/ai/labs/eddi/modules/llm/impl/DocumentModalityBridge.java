@@ -480,10 +480,12 @@ public class DocumentModalityBridge {
         }
 
         private boolean unpricedRefused(boolean image, EffectiveDocumentsConfig.Bridge.Model model) {
-            if (!image && model.pricePerMinute() != null) {
-                return false;
+            if (!image) {
+                // Priced by duration only, both in the estimate and in the charge
+                return model.pricePerMinute() == null
+                        && UnpricedCallPolicy.checkTranscriptionWithoutPrice(model.type(), modelName(model), memory, true, SITE) != null;
             }
-            PriceOverride own = image ? PriceOverride.of(model.inputPricePer1M(), model.outputPricePer1M()) : PriceOverride.of(null, null);
+            PriceOverride own = PriceOverride.of(model.inputPricePer1M(), model.outputPricePer1M());
             return UnpricedCallPolicy.check(own, model.type(), modelName(model), memory, true, SITE) != null;
         }
 

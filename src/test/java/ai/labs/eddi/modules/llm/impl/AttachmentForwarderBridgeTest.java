@@ -54,9 +54,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -81,6 +84,7 @@ class AttachmentForwarderBridgeTest {
     private ConversationMemory memory;
     private final AtomicInteger transcribeCalls = new AtomicInteger();
     private final AtomicInteger describeCalls = new AtomicInteger();
+    private EffectiveDocumentsConfig.Images requestedImages;
 
     @BeforeEach
     void setUp() {
@@ -107,7 +111,11 @@ class AttachmentForwarderBridgeTest {
     }
 
     private String send(String documents) throws Exception {
-        var structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
+        var structure = spy(new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none()));
+        doAnswer(invocation -> {
+            requestedImages = invocation.getArgument(3);
+            return invocation.callRealMethod();
+        }).when(structure).blocks(any(), any(), any(), any(), any(), any(), any());
         var forwarder = new AttachmentForwarder(store, new ModelCapabilityService(k -> Optional.empty()), new AttachmentTextExtractor(50_000),
                 mock(OutboundHttp.class), new SimpleMeterRegistry(), 10 * MB, 20 * MB).withDocuments(structure, DocumentSettings.none());
         forwarder.modalityBridge = new DocumentModalityBridge(store, gate, DocumentSettings.none(), new SimpleMeterRegistry(),
@@ -155,6 +163,18 @@ class AttachmentForwarderBridgeTest {
         assertEquals(0, transcribeCalls.get());
         assertEquals(0, describeCalls.get());
         assertTrue(store.derivedRefs(REF, Derivation.Kind.DESCRIPTION).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a model without vision gets page renderings only when an image bridge is there to describe them")
+    void imageBridgeKeepsPageRenderings() throws Exception {
+        String images = "\"images\":{\"mode\":\"EMBEDDED\",\"pageRender\":\"ALWAYS\"}";
+
+        send("{" + images + "}");
+        assertEquals(EffectiveDocumentsConfig.PageRender.NEVER, requestedImages.pageRender());
+
+        send("{" + images + ",\"bridge\":{\"images\":{\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt-4o-mini\"}}}}");
+        assertEquals(EffectiveDocumentsConfig.PageRender.ALWAYS, requestedImages.pageRender());
     }
 
     @Test
