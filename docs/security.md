@@ -1411,6 +1411,21 @@ With `documents.images.pageRender` or `documents.tables.image` set, EDDI renders
 - The disable flag is kept in the manifest of one split configuration: an agent with another `split` block can cost one more timeout before its manifest records it too.
 - The JBIG2 plugin is an Image I/O plugin: the service loader registers its reader for the whole JVM. Within EDDI only PDFBox's `JBIG2Decode` filter asks for that format; any other library in the process that reads images through Image I/O would now find a JBIG2 reader too. The plugin keeps decoded page bitmaps in a process-wide cache of soft references, which the garbage collector empties under memory pressure.
 
+## PDF Embedded Files
+
+A PDF can carry other files inside it: in its `EmbeddedFiles` name tree, or attached to a page by a file-attachment annotation. Such a file can be anything — an executable, an archive, another PDF with attachments of its own — and its name and declared type are whatever the author wrote. EDDI looks at embedded files only for an LLM task with `documents.audio.extract: true` ([document-handover.md → Embedded audio files](document-handover.md#embedded-audio-files)); otherwise none is enumerated.
+
+| Threat | Control | Outcome |
+|---|---|---|
+| Executable, archive or script disguised as audio (`setup.exe` renamed `song.mp3`, a declared subtype of `audio/mpeg`) | A file's type comes only from its own first bytes (`MimeValidator` signatures); the name and the declared subtype are ignored. Only `audio/*` by signature is read further or stored | Listed in the manifest with an unknown type; the collector reads only its first 64 KB, never stores it (the PDF pre-scan may still decode a Flate stream, within the decode budget, before the type is known), never offered for download |
+| Nested PDFs, archives | Never opened, expanded or recursed into | Listed only |
+| Flate bomb in an embedded file | First, the raw-byte pre-scan that every PDF read runs refuses a compressed stream that expands past the per-stream bound (64 MB), embedded files included. Below that, embedded streams are read by EDDI's own bounded reader, not PDFBox's (which decodes a whole stream into memory first): every byte produced is charged to the document's decode budget, and a read never asks for more than the per-stream bound, what the decode budget has left, or what the part's decode allowance has left. Audio is read after the part's text, so it only takes what the text left. Any encoding other than none or a single `FlateDecode` without a predictor is not read | Past 64 MB the document is refused, as for any PDF over its bounds; below it, a file that does not fit becomes a placeholder and the rest of the document is read |
+| Enumeration cost | At most `eddi.documents.embedded-files.max-enumerated` (50) files per read; name-tree nodes walked iteratively, each node once, at most 10,000 entries examined; at most 2,000 annotations per page; the read's deadline checked throughout | Past a cap the rest are not looked at, and the part says so |
+| Hostile names | A name is cleaned of control and format characters, stripped of any folder part, cut to 200 characters and never used as a path or as the stored file's name (`audio-<id>.<ext>`). Where it reaches a model it is fenced as document data, its brackets and quote marks replaced | Data, never instructions or a path |
+| Long or large audio | A file is taken only when its headers give a duration within `audio.maxDurationSeconds` (600); at most `audio.maxFiles` (10) per document; stored as derived `AUDIO` files under the PDF's derived-file caps and its owner's quota | A placeholder and an `attachments:errors` entry |
+
+**Residual:** a duration is read from the file's own headers, so a file may claim to be shorter than it is; what bounds it is its size (above). Sound annotations and Screen/RichMedia annotations are not read.
+
 ---
 
 ## Tool Execution Pipeline

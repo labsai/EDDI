@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -67,6 +68,9 @@ public final class DocumentsConfigValidator {
             // ---
             "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
             // --- end WP-5a.2 ---
+            // --- WP-8.1: embedded audio files in a unit's blocks ---
+            "audio.extract", "audio.maxFiles", "audio.maxPerUnit", "audio.maxDurationSeconds",
+            // --- end WP-8.1 ---
             // --- WP-5a.3: memory cards and their recall ---
             "library.memoryCard", "library.maxCardsRecalled"
     // --- end WP-5a.3 ---
@@ -136,7 +140,7 @@ public final class DocumentsConfigValidator {
             JsonNode value = leaf.getValue();
             String field = fieldPath + "." + path;
             if (!isLive(path, value, liveKeys)) {
-                throw new IllegalArgumentException(field + " is not available in this version");
+                throw new IllegalArgumentException(notAvailable(path, value, field, liveKeys));
             }
             checkEnum(path, value, field);
             checkNumber(path, value, field, bounds);
@@ -215,6 +219,43 @@ public final class DocumentsConfigValidator {
         }
     }
 
+    /**
+     * The refusal of a value that is not available. A name no version accepts — not
+     * among the design's names, a typo such as {@code ON_DEMAD} — on a key that has
+     * values available in this version is answered with those values: "not
+     * available in this version" would tell the operator to wait for an upgrade. A
+     * name the design knows but this version has not shipped, and every key with no
+     * value available, keep the "not available" refusal.
+     */
+    private static String notAvailable(String path, JsonNode value, String field, Set<String> liveKeys) {
+        Set<String> known = ENUM_VALUES.get(path);
+        if (known != null) {
+            String unknown = null;
+            if (value.isArray()) {
+                for (JsonNode element : value) {
+                    if (!element.isTextual() || !known.contains(element.asText())) {
+                        unknown = shown(element);
+                        break;
+                    }
+                }
+            } else if (!value.isTextual() || !known.contains(value.asText())) {
+                unknown = shown(value);
+            }
+            List<String> accepted = known.stream().filter(name -> liveKeys.contains(path + "=" + name)).sorted().toList();
+            if (unknown != null && !accepted.isEmpty()) {
+                return field + " has unknown value '" + unknown + "' (accepted in this version: " + String.join(", ", accepted) + ")";
+            }
+        }
+        return field + " is not available in this version";
+    }
+
+    /**
+     * A value as a refusal shows it: a text as itself, anything else as its JSON.
+     */
+    static String shown(JsonNode value) {
+        return value.isTextual() ? value.asText() : value.toString();
+    }
+
     private static void checkEnum(String path, JsonNode value, String field) {
         Set<String> known = ENUM_VALUES.get(path);
         if (known == null) {
@@ -223,12 +264,12 @@ public final class DocumentsConfigValidator {
         if (value.isArray()) {
             for (JsonNode element : value) {
                 if (!element.isTextual() || !known.contains(element.asText())) {
-                    throw new IllegalArgumentException(field + " contains unknown value '" + element.asText() + "' (known: "
+                    throw new IllegalArgumentException(field + " contains unknown value '" + shown(element) + "' (known: "
                             + String.join(", ", known.stream().sorted().toList()) + ")");
                 }
             }
         } else if (!value.isTextual() || !known.contains(value.asText())) {
-            throw new IllegalArgumentException(field + " has unknown value '" + value.asText() + "' (known: "
+            throw new IllegalArgumentException(field + " has unknown value '" + shown(value) + "' (known: "
                     + String.join(", ", known.stream().sorted().toList()) + ")");
         }
     }
