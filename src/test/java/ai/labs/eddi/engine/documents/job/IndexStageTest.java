@@ -293,6 +293,11 @@ class IndexStageTest {
         }
 
         @Override
+        public boolean mayPublish() {
+            return !stopped;
+        }
+
+        @Override
         public DocumentJobRunLimits runLimits() {
             return DocumentJobRunLimits.defaults();
         }
