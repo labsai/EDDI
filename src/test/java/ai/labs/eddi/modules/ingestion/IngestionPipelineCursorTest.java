@@ -928,6 +928,30 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
+    @DisplayName("a vault grant refused while a deleted document is removed also resets the cursors, so the removal is retried")
+    void grantRefusedRemovalResetsTheCursors() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        stateStore.clearCursors(key());
+        feed.pages.clear();
+        feed.page("default", Entry.upsert("a"));
+        embeddingStore.withGrantRefusedOnRemoval();
+
+        run(feed);
+
+        assertFalse(tombstoned("x"), "its chunks are still stored");
+        assertTrue(stateStore.cursors(key()).isEmpty(), "an incremental run would never try the removal again");
+        assertEquals(1.0, resets(IngestionPipeline.CURSOR_RESET_REMOVAL_PENDING));
+
+        embeddingStore.withWorkingRemoval();
+        feed.cursorsSeen.clear();
+        run(feed);
+
+        assertEquals(List.of("default=none"), feed.cursorsSeen, "listed in full");
+        assertTrue(tombstoned("x"));
+    }
+
+    @Test
     @DisplayName("a cursor save the fence refuses holds the cursor, and is counted and logged as held")
     void refusedCursorSaveIsAHold() {
         stateStore.refuseSaveCursor = true;

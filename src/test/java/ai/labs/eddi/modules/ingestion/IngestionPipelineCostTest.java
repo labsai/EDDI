@@ -483,6 +483,35 @@ class IngestionPipelineCostTest {
     }
 
     @Test
+    @DisplayName("a ceiling stop on the last day of a month arms the continuation for the next month even when the run ends after midnight")
+    void costCeilingStopBeforeMidnightWakesAtTheNextMonth() {
+        double perDocument = costOfOneDocument();
+        List<Instant> armed = new ArrayList<>();
+        var pipeline = pipeline(new Listed());
+        // December 31 until the ceiling stops the run, January 1 for the closing work.
+        pipeline.clock = () -> meters.find("eddi.ingestion.budget.exhausted").counter() == null
+                ? Instant.parse("2026-12-31T23:59:59Z")
+                : Instant.parse("2027-01-01T00:00:00Z");
+        pipeline.continuations = new RagIngestionContinuations(mock(IScheduleStore.class)) {
+            @Override
+            public void arm(String ragConfigId, String sourceId, Instant at) {
+                armed.add(at);
+            }
+
+            @Override
+            public void disarm(String ragConfigId, String sourceId) {
+                armed.add(null);
+            }
+        };
+
+        IngestionReport report = pipeline.run(KB, knowledgeBase(), source(PRICE, perDocument * 1.5), Mode.INGEST);
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertEquals(Instant.parse("2027-01-01T00:00:00Z").plus(IngestionPipeline.CONTINUATION_DELAY), armed.get(armed.size() - 1),
+                "not the start of February: the reset month is the one after the stop month");
+    }
+
+    @Test
     @DisplayName("a spend write that failed is written with the next charge, so a short ledger outage loses nothing")
     void failedSpendWriteIsCarriedToTheNextCharge() {
         double perDocument = costOfOneDocument();

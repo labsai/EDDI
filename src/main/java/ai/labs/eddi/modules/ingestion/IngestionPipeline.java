@@ -1076,6 +1076,9 @@ public class IngestionPipeline {
                 collector.restoreContentVersion(document.documentId(), document);
                 collector.recordGrantRefusal(e);
                 allRemoved = false;
+                // A refusal that can lift later, like any removal that failed: the cursors
+                // are forgotten so the next run lists in full and removes the chunks again.
+                removalFailed = true;
                 break;
             } catch (RuntimeException e) {
                 collector.restoreContentVersion(document.documentId(), document);
@@ -2424,8 +2427,12 @@ public class IngestionPipeline {
                 // calendar months) admits nothing more this month; without a wake-up
                 // a source with no cron would leave the queued work waiting for a
                 // manual run. Raised before then, a manual run takes it at once.
-                continuations.arm(ragConfigId, source.effectiveId(), YearMonth.from(now.atZone(ZoneOffset.UTC))
-                        .plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant().plus(CONTINUATION_DELAY));
+                // From the month the ceiling stopped the run in, not the month the clock shows
+                // when the closing work ends: a stop on the last day of a month that crosses
+                // midnight must still wake at the start of the month after the stop month.
+                YearMonth stoppedIn = collector.costCeilingMonth != null ? collector.costCeilingMonth : YearMonth.from(now.atZone(ZoneOffset.UTC));
+                Instant resets = stoppedIn.plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant().plus(CONTINUATION_DELAY);
+                continuations.arm(ragConfigId, source.effectiveId(), resets.isAfter(now) ? resets : now.plus(CONTINUATION_DELAY));
                 return;
             }
             if (counts.outstanding() == 0 || collector.budgetExhausted || collector.storeRefused != null
@@ -3240,6 +3247,11 @@ public class IngestionPipeline {
          * none has.
          */
         private String costCeiling;
+        /**
+         * The UTC month in which {@link #costCeiling} stopped the run; null while none
+         * has.
+         */
+        private YearMonth costCeilingMonth;
         private boolean priceResolved;
         private boolean unpricedCeilingWarned;
         private Double price;
@@ -3420,6 +3432,7 @@ public class IngestionPipeline {
             budgetExhausted = true;
             if (costCeiling == null) {
                 costCeiling = ceiling;
+                costCeilingMonth = YearMonth.from(clock.get().atZone(ZoneOffset.UTC));
                 meterRegistry.counter("eddi.ingestion.budget.exhausted", metricTags.and("scope", ceiling)).increment();
                 LOGGER.warnf("Ingestion of source '%s' stopped: its %s cost ceiling is reached; the remaining documents wait",
                         LogSanitizer.sanitize(source.getName()),
