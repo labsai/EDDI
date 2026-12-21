@@ -295,10 +295,24 @@ public class AttachmentTextExtractor {
     public String extractPdfText(byte[] pdfBytes, int startPage, int endPage, int maxChars)
             throws AttachmentExtractionException {
         int cap = maxChars > 0 ? maxChars : defaultMaxChars;
-        return withDecodeBudget(pdfBytes, "Failed to extract PDF pages", () -> extractPageRange(pdfBytes, startPage, endPage, cap));
+        return withDecodeBudget(pdfBytes, "Failed to extract PDF pages", () -> extractPageRange(pdfBytes, startPage, endPage, cap, false));
     }
 
-    private String extractPageRange(byte[] pdfBytes, int startPage, int endPage, int cap) throws IOException, AttachmentExtractionException {
+    /**
+     * {@link #extractPdfText(byte[], int, int, int)} with each page's lines in
+     * reading order (top to bottom, left to right within a row) — the order the
+     * blocks of a document's parts use — instead of the order the content stream
+     * draws them. The same caps and refusals apply. {@code readDocumentUnit} reads
+     * with it, so a page reaches the model in one order whichever path it takes.
+     */
+    public String extractPdfTextInReadingOrder(byte[] pdfBytes, int startPage, int endPage, int maxChars)
+            throws AttachmentExtractionException {
+        int cap = maxChars > 0 ? maxChars : defaultMaxChars;
+        return withDecodeBudget(pdfBytes, "Failed to extract PDF pages", () -> extractPageRange(pdfBytes, startPage, endPage, cap, true));
+    }
+
+    private String extractPageRange(byte[] pdfBytes, int startPage, int endPage, int cap, boolean readingOrder)
+            throws IOException, AttachmentExtractionException {
         try (PDDocument document = loadPdf(pdfBytes)) {
             int totalPages = document.getNumberOfPages();
             if (startPage < 1 || startPage > totalPages) {
@@ -310,10 +324,10 @@ public class AttachmentTextExtractor {
             // page of a document with any number of them.
             effectiveEnd = (int) Math.min(effectiveEnd, (long) startPage + maxPages - 1);
 
-            PDFTextStripper stripper = new BoundedTextStripper(MAX_CONTENT_OPERATORS, EXTRACTION_DEADLINE, (long) cap + GLYPH_SLACK);
+            BoundedTextStripper stripper = new BoundedTextStripper(MAX_CONTENT_OPERATORS, EXTRACTION_DEADLINE, (long) cap + GLYPH_SLACK);
             stripper.setStartPage(startPage);
             stripper.setEndPage(effectiveEnd);
-            String text = stripper.getText(document);
+            String text = readingOrder ? stripper.getTextInReadingOrder(document) : stripper.getText(document);
             BoundedPdfLoader.requireWithinCap(document);
             LOGGER.debugf("Extracted text from PDF pages %d-%d (%d characters)",
                     startPage, effectiveEnd, text.length());
