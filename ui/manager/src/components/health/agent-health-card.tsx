@@ -60,8 +60,10 @@ function AgentHealthCardBody({ mayAlerts, isAdmin }: { mayAlerts: boolean; isAdm
   const agentsWithAlerts = isAdmin
     ? []
     : perAgent.flatMap((q, i) => ((q.data?.total ?? 0) > 0 ? [attention[i]!.agentId] : []));
+  // An editor's total is a sum: while one agent's query is still pending it is too low, so it is not shown yet.
+  const alertsLoading = perAgent.some((q) => q.isPending);
   // A failed alert query is not "no alerts": the total is then a lower bound, and the card says so.
-  const alertsIncomplete = mayAlerts && (isAdmin ? allAlerts.isError : perAgent.some((q) => q.isError));
+  const alertsIncomplete = mayAlerts && !alertsLoading && (isAdmin ? allAlerts.isError : perAgent.some((q) => q.isError));
   const openAlerts = isAdmin ? (allAlerts.data?.total ?? 0) : perAgent.reduce((sum, q) => sum + (q.data?.total ?? 0), 0);
   // The inbox shows one agent at a time to an editor: open it on that agent when only one has alerts.
   const alertsLink =
@@ -165,7 +167,7 @@ function AgentHealthCardBody({ mayAlerts, isAdmin }: { mayAlerts: boolean; isAdm
           </p>
         )}
 
-        {mayAlerts && openAlerts > 0 && (
+        {mayAlerts && !alertsLoading && openAlerts > 0 && (
           <Link
             to={alertsLink}
             className="flex items-center gap-2 rounded-lg border border-warn-500/30 bg-warn-500/5 px-3 py-2 text-sm text-foreground transition-colors hover:bg-warn-500/10"

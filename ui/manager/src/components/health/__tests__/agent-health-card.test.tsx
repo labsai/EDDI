@@ -215,6 +215,31 @@ describe("AgentHealthCard (dashboard)", () => {
     expect(await screen.findByTestId("dashboard-health-alerts-incomplete")).toBeInTheDocument();
   });
 
+  it("shows an editor no alert total until every listed agent's query has settled", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    server.use(
+      http.get("*/health/agents", () =>
+        HttpResponse.json(portfolio([row("a1", "NEEDS_ATTENTION", "Bad"), row("a2", "WATCH", "Drifting")])),
+      ),
+      http.get("*/alerts/events", async ({ request }) => {
+        const agentId = new URL(request.url).searchParams.get("agentId");
+        if (agentId === "a2") await gate;
+        return HttpResponse.json({ total: agentId === "a1" ? 2 : 1, index: 0, limit: 1, events: [] });
+      }),
+    );
+    renderCard(as(["eddi-editor"]));
+    await screen.findByTestId("dashboard-health-attention");
+    await waitFor(() => expect(requests.filter((r) => r.startsWith("/alerts/events"))).toHaveLength(2));
+    // Let a1's answer arrive and render while a2's is still held.
+    await new Promise((r) => setTimeout(r, 100));
+    expect(screen.queryByTestId("dashboard-health-alerts")).toBeNull();
+    release();
+    const line = await screen.findByTestId("dashboard-health-alerts");
+    expect(line).toHaveTextContent("3");
+    expect(line).toHaveAttribute("href", "/manage/alerts?source=HEALTH");
+  });
+
   it("sends an editor no alert request when no agent needs a look", async () => {
     serve(portfolio([row("a1", "HEALTHY")]));
     serveScopedAlerts({});
