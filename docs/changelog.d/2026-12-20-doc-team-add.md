@@ -1,6 +1,6 @@
 ## ✨ feat(documents): team library add with the user's confirmation, open/list, admission, audit (2026-12-20)
 
-**Repo:** EDDI (`feat/doc-team-add`, stacked on `feat/doc-team-library-core` / PR #1709) — work package WP-5b.2 of the PDF-documents plan.
+**Repo:** EDDI (`feat/doc-team-add`, target branch `main`; builds on WP-5b.1, #1709) — work package WP-5b.2 of the PDF-documents plan.
 
 ### What changed and why
 
@@ -28,7 +28,7 @@ WP-5b.1 gave team libraries an owner, an access check and settings, but no way i
 ### Not done here
 
 - Pruning grants of leavers at open/list (plan step 9): only the acting user's own token can say they left, and the store has no revoke API that covers both grant shapes. A leaver cannot open or list any more (the turn fails closed); grants their old conversations already hold stay until WP-5b.3.
-- `SHARED_ONWARD` and `EXPIRED` audit events are defined but not written: the onward-sharing paths (WP-3.4, WP-7.x) and the retention reaper (WP-5a.4) are not on this base.
+- `SHARED_ONWARD` and `EXPIRED` audit events are defined but not written: the onward-sharing paths (WP-3.4, WP-7.x) and the retention reaper (WP-5a.4) are packages of their own.
 - The token-less row is implemented and unit-tested in `TeamAdmission` / `TeamLibraryTurn` (a cadence run is recognised by `requiresGroupLease`, set only by `GroupConversationService`'s cadence path). Whether a cadence run's member conversations carry a verified identity — without which `LibraryToolsProvider` assembles no library tool — was not verified at runtime; "outputs stay in the space" is not enforced by this package.
 - The membership snapshot is step data, so a detailed conversation view shows the user their own admitted teams' space ids.
 - A team document's memory card is written with global visibility for the opener; its removal when the document is removed or moved follows `DocumentCardLifecycleListener`, unchanged here.
