@@ -217,6 +217,11 @@ header and no `client_secret` are sent.
   someone changes it. If a tenant refuses one algorithm with an error naming it, switch to
   the other. Both are RSA, so neither is post-quantum safe; no identity provider we know
   of accepts an ML-DSA assertion yet. [Cryptography → OAuth client assertions](cryptography.md#oauth-client-assertions)
+  **Mixed versions:** a build from before this field existed drops it when it reads and writes a
+  connection back, or imports an archive holding one, so the connection comes back on `RS256`.
+  Do not edit or import PS256 connections with a pre-upgrade server or Manager; after a rollback
+  or a mixed-version window, check that each PS256 connection still says `PS256` and set it again
+  if not.
   has the threat model.
 * **The key size.** Any RSA key of at least 2048 bits signs; below 3072 bits EDDI logs a
   WARN once per connection. To refuse shorter keys, set

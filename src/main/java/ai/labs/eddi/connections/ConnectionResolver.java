@@ -846,15 +846,16 @@ public class ConnectionResolver {
     /**
      * A digest of everything that decides which application a connection's token
      * belongs to: tenant, name, auth type, client id, token endpoint, scopes, the
-     * client authentication method and the secret, key and thumbprint (as stored,
-     * normally vault references). Any edit of one of them yields a new fingerprint
-     * and so needs a new proof.
+     * client authentication method, the client assertion algorithm and the secret,
+     * key and thumbprint (as stored, normally vault references). Any edit of one of
+     * them yields a new fingerprint and so needs a new proof.
      */
     static String identityFingerprint(ConnectionConfiguration connection) {
         var oauth = connection.getOauth();
         String joined = String.join("\u0000", String.valueOf(connection.getTenantId()), String.valueOf(connection.getName()),
                 String.valueOf(connection.getAuthType()), String.valueOf(oauth.getClientId()), String.valueOf(oauth.getTokenUrl()),
-                String.valueOf(oauth.getScopes()), String.valueOf(oauth.getClientAuthMethod()), String.valueOf(oauth.getClientSecret()),
+                String.valueOf(oauth.getScopes()), String.valueOf(oauth.getClientAuthMethod()), String.valueOf(oauth.getClientAssertionAlgorithm()),
+                String.valueOf(oauth.getClientSecret()),
                 String.valueOf(oauth.getPrivateKey()), String.valueOf(oauth.getPrivateKeyId()), String.valueOf(oauth.getCertificateThumbprint()));
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8)));
