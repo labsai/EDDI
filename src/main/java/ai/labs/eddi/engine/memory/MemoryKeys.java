@@ -538,6 +538,21 @@ public final class MemoryKeys {
     public static final MemoryKey<List<Map<String, String>>> ATTACHMENTS_SHARED = MemoryKey.of("attachments:shared");
 
     /**
+     * Documents too large to send whole that this turn sent as a card, or whose
+     * background processing changed state since the last turn: one row per
+     * document, with {@code storageRef} (the root, which the conversation's
+     * {@link #ATTACHMENTS} already names), {@code fileName}, {@code state}
+     * ({@code not_started}, {@code queued}, {@code running}, {@code ready},
+     * {@code partial}, {@code failed}, {@code cancelled} or {@code unavailable}),
+     * {@code pagesDone} and {@code pagesTotal} (absent while unknown). Written by
+     * {@code AttachmentForwarder}; a later turn reads the newest row per document
+     * to tell when processing finished ({@code large.onReady: NOTE}). Non-public.
+     *
+     * @since 6.8.0
+     */
+    public static final MemoryKey<List<Map<String, Object>>> ATTACHMENTS_PROCESSING = MemoryKey.of("attachments:processing");
+
+    /**
      * Conversations {@code converseWithAgent} started from this conversation on
      * this step, by id. Server-written, so it is what proves a model-supplied
      * {@code conversationId} is one this conversation created: only such a

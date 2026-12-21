@@ -744,7 +744,7 @@ Structural table detection in parts read as text and figures, and the `exportTab
 
 #### Documents: background jobs
 
-Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). **Nothing requests a job yet** in this release. The limits are read at every sweep, so a change applies without a restart, with one exception: `eddi.documents.processing.max-concurrent` sizes the runner's permits at startup, so *lowering* it applies at the next sweep (the sweeper claims no more than the value) but *raising* it above the value the instance started with needs a restart. They are capacities: a value below `1` reads as `1`.
+Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). A job is requested by a large document's card (with `documents.large.processOnUpload`) or by the document tools on first use ([document-handover.md → Large documents](document-handover.md#large-documents-cards-and-status)). The limits are read at every sweep, so a change applies without a restart. They are capacities: a value below `1` reads as `1`.
 
 | Property | Default | Description |
 |---|---|---|
@@ -764,7 +764,16 @@ What one running job may do ([document-handover.md → Background jobs](document
 |---|---|---|
 | `eddi.documents.processing.max-pages` | `5000` | Pages one document may have for background processing. A longer one is refused after its page count is read: the job ends `FAILED`, naming this property, before any window is read |
 | `eddi.documents.processing.max-pages-per-user-per-day` | `20000` | Pages the jobs of one user may read per day (UTC). A job that reaches it goes back to the queue, without using up an attempt, and continues the next day after the windows it stored. Counted per window, so the count can end one window above it. The daily counts are kept 7 days and erased with the user |
-| `eddi.documents.processing.max-job-minutes` | `120` | How long one run of a job may take. A longer run ends `FAILED`, naming this property; the windows it stored stay, and a new request continues after them. At least `1` |
+| `eddi.documents.processing.max-job-minutes` | `120` | How long one run of a job may take. A longer run ends `FAILED`, naming this property; the windows it stored stay, and a new request continues after them. Also the whole-read deadline of each read the job makes (instead of `eddi.documents.structure.read-deadline-seconds`, a turn's). At least `1` |
+
+#### Documents: large documents
+
+When a PDF counts as a large document, which reaches the model as a card instead of whole ([document-handover.md → Large documents](document-handover.md#large-documents-cards-and-status)). Each property is both the value an agent that sets no threshold gets and the most an agent may set (`documents.large.thresholdPages`, `.thresholdBytes`); a higher designer value is refused at save and clamped with a warning at deploy. They apply only to agents with the document tools (`documents.structure` not `OFF`). Independently, a blob above `eddi.attachments.max-size-bytes` is a card for every agent.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.large.threshold-pages` | `80` | A PDF with more pages than this (when its page count is recorded) is a large document |
+| `eddi.documents.large.threshold-bytes` | `10485760` | A PDF with more bytes than this is a large document |
 
 ---
 

@@ -8,10 +8,17 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.MimeValidator;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
+import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.OutlinePart;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.security.ForbiddenException;
 import jakarta.annotation.security.RolesAllowed;
@@ -36,7 +43,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 
@@ -81,6 +90,26 @@ public class RestAttachmentUpload {
     private final long maxUploadBytes;
     private final long maxForwardBytes;
     private final MeterRegistry meterRegistry;
+
+    /**
+     * The structure a background job stored, for {@link #getStructure}. Never asked
+     * to extract one: a GET reads what is stored. {@code null} (direct
+     * construction): no units.
+     */
+    @Inject
+    DocumentStructureService documentStructureService;
+
+    /** Where a document's processing stands; {@code null}: unknown. */
+    @Inject
+    DocumentProcessing documentProcessing;
+
+    /**
+     * Counts the pages of an uploaded PDF, so the card rule can compare them with
+     * {@code large.thresholdPages} before the file is ever loaded again.
+     * {@code null} (direct construction): no count is recorded.
+     */
+    @Inject
+    AttachmentTextExtractor pageCounter;
 
     @Inject
     public RestAttachmentUpload(IAttachmentStore attachmentStore,
@@ -220,6 +249,7 @@ public class RestAttachmentUpload {
 
                 Attachment attachment = attachmentStore.store(
                         bytes, mimeType, fileName, conversationId, safeTenantId, ownerUserId);
+                recordPageCount(attachment, bytes);
 
                 LOGGER.infof("Attachment uploaded for conversation '%s': %s (%s, %d bytes) → %s",
                         sanitize(conversationId), sanitize(fileName), attachment.mimeType(),
@@ -376,6 +406,164 @@ public class RestAttachmentUpload {
                 }
             }
         }, managedExecutor);
+    }
+
+    /**
+     * Records the page count of an uploaded PDF (WP-4.4a): the card rule compares
+     * it with {@code large.thresholdPages} without loading the file, and an unknown
+     * count leaves only the size to decide. The bytes are already in memory and
+     * within {@code eddi.attachments.max-size-bytes}; the bounded extractor reads
+     * them. Never fails the upload.
+     */
+    private void recordPageCount(Attachment attachment, byte[] bytes) {
+        if (pageCounter == null || attachment == null || attachment.storageRef() == null || attachment.mimeType() == null
+                || !attachment.mimeType().strip().toLowerCase(Locale.ROOT).startsWith("application/pdf")) {
+            return;
+        }
+        try {
+            int pages = pageCounter.extractPdfInfo(bytes).numberOfPages();
+            if (pages > 0) {
+                attachmentStore.setPageCount(attachment.storageRef(), pages);
+            }
+        } catch (AttachmentExtractionException | RuntimeException e) {
+            LOGGER.debugf("The page count of an uploaded PDF could not be recorded: %s", e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * One unit of a document's structure, as {@link #getStructure} returns it.
+     *
+     * @param id
+     *            the unit's label under the deployment's split (e.g. {@code u3})
+     */
+    public record StructureUnit(String id, String title, int level, String parentId, int firstPage, int lastPage, int estimatedTokens) {
+    }
+
+    /**
+     * One top-level section of a document's outline.
+     */
+    public record OutlineSection(String title, int firstPage, int lastPage) {
+    }
+
+    /**
+     * What {@link #getStructure} returns. No storage reference: neither the file's
+     * nor any of its derived parts'.
+     *
+     * @param pageCount
+     *            the document's pages; {@code null} while unknown
+     * @param state
+     *            where its background processing stands: {@code not_started},
+     *            {@code queued}, {@code running}, {@code ready}, {@code partial},
+     *            {@code failed}, {@code cancelled} or {@code unavailable}
+     * @param message
+     *            the same in one sentence
+     * @param failedWindows
+     *            page windows that could not be read ({@code w<first>-<last>})
+     * @param outline
+     *            the top-level sections, when known
+     * @param units
+     *            the units under the deployment's split, when the structure is
+     *            stored; empty otherwise
+     */
+    public record StructureResponse(String fileName, String mimeType, long sizeBytes, Integer pageCount, String state, String message,
+            int pagesDone, Integer pagesTotal, List<String> failedWindows, List<OutlineSection> outline, List<StructureUnit> units) {
+    }
+
+    @GET
+    @Path("/{conversationId}/attachments/{storageRef}/structure")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(
+               operationId = "getAttachmentStructure",
+               summary = "Structure and processing state of a PDF attachment",
+               description = "Returns where the background reading of a PDF stands (state, pages read) and, once it is stored, "
+                       + "its outline and units. Reads only what is stored: never opens the file. Access is checked against the "
+                       + "conversation (owner or explicit grant). The response carries no storage reference.")
+    @APIResponse(responseCode = "200", description = "The structure and processing state.")
+    @APIResponse(responseCode = "400", description = "The attachment is not a PDF.")
+    @APIResponse(responseCode = "404", description = "Attachment not found, or not accessible to this conversation (the two are indistinguishable).")
+    public void getStructure(
+                             @Parameter(description = "Conversation the attachment belongs to or is granted to.")
+                             @PathParam("conversationId") String conversationId,
+                             @Parameter(description = "Storage reference of the attachment.")
+                             @PathParam("storageRef") String storageRef,
+                             @Suspended AsyncResponse asyncResponse) {
+        // On the request thread: the caller must own the conversation.
+        requireExistingConversationOwner(conversationId);
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                // The store decides whether this conversation may read the file (owner or
+                // grant); the job store below is asked only after that.
+                String root = attachmentStore.rootOf(storageRef, conversationId);
+                if (root == null || root.isBlank()) {
+                    asyncResponse.resume(attachmentNotFound());
+                    return;
+                }
+                Attachment meta = attachmentStore.getMetadata(root, conversationId);
+                if (meta == null) {
+                    asyncResponse.resume(attachmentNotFound());
+                    return;
+                }
+                if (meta.mimeType() == null || !meta.mimeType().strip().toLowerCase(Locale.ROOT).startsWith("application/pdf")) {
+                    asyncResponse.resume(Response.status(Response.Status.BAD_REQUEST)
+                            .entity(Map.of("error", "Only a PDF has a structure", "code", "NOT_A_PDF")).build());
+                    return;
+                }
+                asyncResponse.resume(Response.ok(structureOf(root, conversationId, meta)).build());
+            } catch (IAttachmentStore.AttachmentAccessDeniedException | IAttachmentStore.AttachmentNotFoundException e) {
+                LOGGER.debugf("Attachment structure not available for conversation '%s'", sanitize(conversationId));
+                asyncResponse.resume(attachmentNotFound());
+            } catch (IAttachmentStore.AttachmentStoreException e) {
+                LOGGER.errorf(e, "Attachment store error reading a structure for conversation '%s'", sanitize(conversationId));
+                asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                        .entity(Map.of("error", "Failed to read the attachment structure", "code", "ATTACHMENT_STORE_ERROR")).build());
+            } catch (Exception e) {
+                LOGGER.errorf(e, "Failed to read an attachment structure for conversation '%s'", sanitize(conversationId));
+                asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                        .entity(Map.of("error", "Failed to read the attachment structure")).build());
+            }
+        }, managedExecutor);
+    }
+
+    /**
+     * The structure of a root the conversation may read: its processing state and
+     * whatever structure is stored. Builds no structure and copies no reference.
+     */
+    private StructureResponse structureOf(String root, String conversationId, Attachment meta) throws IAttachmentStore.AttachmentStoreException {
+        Status status = documentProcessing != null ? documentProcessing.status(root) : null;
+        Integer pageCount = attachmentStore.pageCount(root, conversationId);
+        List<OutlineSection> outline = List.of();
+        List<StructureUnit> units = List.of();
+        if (documentStructureService != null) {
+            try {
+                Optional<DocumentManifest> manifest = documentStructureService.availableManifest(root, conversationId,
+                        documentStructureService.deploymentSplit());
+                if (manifest.isPresent()) {
+                    units = manifest.get().units().stream().map(u -> new StructureUnit(u.id(), u.title(), u.level(), u.parentId(),
+                            u.firstPage(), u.lastPage(), u.estimatedTokens())).toList();
+                    outline = manifest.get().units().stream().filter(u -> u.parentId() == null)
+                            .map(u -> new OutlineSection(u.title(), u.firstPage(), u.lastPage())).toList();
+                    pageCount = pageCount != null && pageCount > 0 ? pageCount : manifest.get().pageCount();
+                } else {
+                    Optional<OutlinePart> part = documentStructureService.availableOutline(root, conversationId);
+                    if (part.isPresent()) {
+                        if (part.get().sections() != null) {
+                            outline = part.get().sections().stream().map(s -> new OutlineSection(s.title(), s.firstPage(), s.lastPage()))
+                                    .toList();
+                        }
+                        pageCount = pageCount != null && pageCount > 0 ? pageCount : part.get().pageCount();
+                    }
+                }
+            } catch (RuntimeException e) {
+                LOGGER.debugf("No stored structure for an attachment of conversation '%s': %s", sanitize(conversationId),
+                        e.getClass().getSimpleName());
+            }
+        }
+        String state = status != null ? status.phase().label() : DocumentProcessing.Phase.UNAVAILABLE.label();
+        String message = status != null ? status.sentence() : "the processing state is not known on this server.";
+        return new StructureResponse(meta.filename(), meta.mimeType(), meta.sizeBytes(), pageCount != null && pageCount > 0 ? pageCount : null,
+                state, message, status != null ? status.pagesDone() : 0, status != null ? status.pagesTotal() : null,
+                status != null ? status.failedWindows() : List.of(), outline, units);
     }
 
     @DELETE

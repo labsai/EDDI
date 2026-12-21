@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -71,6 +72,11 @@ class DocumentToolsProvider implements ToolSourceProvider {
     private final DocumentStructureService structureService;
     private final AttachmentTextExtractor textExtractor;
     private final DocumentSettings settings;
+    /**
+     * Where the background reading of a large document stands; {@code null}: the
+     * tools read every document in the turn, as before large documents.
+     */
+    private DocumentProcessing processing;
 
     /**
      * Any {@code null} collaborator means no document tools: direct construction in
@@ -82,6 +88,12 @@ class DocumentToolsProvider implements ToolSourceProvider {
         this.structureService = structureService;
         this.textExtractor = textExtractor;
         this.settings = settings;
+    }
+
+    /** The processing of large documents. Returns this provider. */
+    DocumentToolsProvider withProcessing(DocumentProcessing processing) {
+        this.processing = processing;
+        return this;
     }
 
     @Override
@@ -127,6 +139,8 @@ class DocumentToolsProvider implements ToolSourceProvider {
         var documentTools = new DocumentTools(memory, attachmentStore, structureService, textExtractor, split,
                 TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + taskId), maxReads)
                 .withFileHandOn(FileHandOn.of(memory, task.getId()));
+        documentTools.withLargeDocuments(processing, effective.large(),
+                settings != null ? settings.attachmentMaxSizeBytes() : DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES);
         tools.add(documentTools);
         // extractDocumentImages exists only for a task that takes images from
         // documents: without images.mode, pageRender or tables.image the blocks hold
