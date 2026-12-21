@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.gdpr.erasure;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.gdpr.erasure.IErasureTombstoneStore.Kind;
@@ -204,6 +205,10 @@ public class ErasureGuard {
      * fails the start instead of every later guarded write and erasure.
      */
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:ErasureGuard.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         LOGGER.debugf("Erasure guard ready (tombstone retention %s)", retention);
     }
 

@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.cluster.events.ClusterEvent;
 import ai.labs.eddi.engine.cluster.events.IClusterEventBus;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.utils.RestUtilities;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -64,6 +65,10 @@ public class UserEventPublisher {
     }
 
     void onStart(@Observes StartupEvent startup) {
+        OrgJobs.run("startup:UserEventPublisher.onStart", () -> onStartBound(startup));
+    }
+
+    private void onStartBound(StartupEvent startup) {
         if (hub.isEnabled()) {
             clusterEvents.subscribe(ClusterEvent.USER_EVENT, this::receive);
         }

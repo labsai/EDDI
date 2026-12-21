@@ -256,8 +256,10 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
                 r.intValue("large.summary.maxParallelUnits", sm.getMaxParallelUnits(), 4),
                 r.doubleValue("large.summary.maxCostPerDocument", sm.getMaxCostPerDocument(), 5.00),
                 r.enumValue("large.summary.images", sm.getImages(), SummaryImages.class, SummaryImages.CAPTIONS));
-        var large = new Large(r.intValue("large.thresholdPages", lg.getThresholdPages(), 80),
-                r.longValue("large.thresholdBytes", lg.getThresholdBytes(), 10_485_760L),
+        // The thresholds' operator bound is also their default: an agent that sets
+        // none gets the operator's value, raised or lowered, without a clamp warning.
+        var large = new Large(r.intValue("large.thresholdPages", lg.getThresholdPages(), r.boundOr("large.thresholdPages", 80)),
+                r.longValue("large.thresholdBytes", lg.getThresholdBytes(), r.boundOr("large.thresholdBytes", 10_485_760L)),
                 r.boolValue("large.processOnUpload", lg.getProcessOnUpload(), false),
                 r.enumValue("large.onReady", lg.getOnReady(), OnReady.class, OnReady.NOTE), summary);
         Bridge bridge = r.bridge(c.getBridge());
@@ -291,6 +293,20 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
                 read = DocumentBounds.none();
             }
             this.bounds = read != null ? read : DocumentBounds.none();
+        }
+
+        /**
+         * The operator bound on {@code path}, rounded down, when there is one; else
+         * {@code builtIn}. For a key whose bound is also its default.
+         */
+        int boundOr(String path, int builtIn) {
+            return bounds.boundFor(path).map(b -> b.min(BigDecimal.valueOf(Integer.MAX_VALUE)).setScale(0, RoundingMode.FLOOR).intValueExact())
+                    .orElse(builtIn);
+        }
+
+        long boundOr(String path, long builtIn) {
+            return bounds.boundFor(path).map(b -> b.min(BigDecimal.valueOf(Long.MAX_VALUE)).setScale(0, RoundingMode.FLOOR).longValueExact())
+                    .orElse(builtIn);
         }
 
         private boolean live(String path, String textValue) {

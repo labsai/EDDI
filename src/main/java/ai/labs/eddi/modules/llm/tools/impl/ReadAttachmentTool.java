@@ -7,6 +7,8 @@ package ai.labs.eddi.modules.llm.tools.impl;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.documents.DocumentCard;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.agent.tool.P;
@@ -52,6 +54,13 @@ public class ReadAttachmentTool {
     private final String conversationId;
     private final Set<String> withheldRefs;
     private final Supplier<ConversationListing> listing;
+    /**
+     * {@code eddi.attachments.max-size-bytes}: a PDF larger than this is answered
+     * with its card instead of being loaded.
+     */
+    private long memoryGuardBytes = DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+    /** Whether the agent has the document tools, which the card then names. */
+    private boolean documentTools;
     private BooleanSupplier filesCanBeHandedOn = () -> false;
 
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
@@ -88,6 +97,22 @@ public class ReadAttachmentTool {
         this.listing = listing != null
                 ? listing
                 : () -> ConversationListing.of(this.conversationId, this.attachmentStore, this.withheldRefs, List.of());
+    }
+
+    /**
+     * How a file too large to load is answered: its card, naming the document tools
+     * when the agent has them, else the fixed "too large" note. Returns this tool.
+     *
+     * @param memoryGuardBytes
+     *            {@code eddi.attachments.max-size-bytes}; not positive keeps the
+     *            default
+     */
+    public ReadAttachmentTool withLargeDocuments(long memoryGuardBytes, boolean documentTools) {
+        if (memoryGuardBytes > 0) {
+            this.memoryGuardBytes = memoryGuardBytes;
+        }
+        this.documentTools = documentTools;
+        return this;
     }
 
     /**
@@ -158,9 +183,16 @@ public class ReadAttachmentTool {
             return "No attachment named '" + nameOrRef + "' was found in this conversation. "
                     + "Call listAttachments to see what is available.";
         }
+        String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
+        boolean pdf = mime.startsWith("application/pdf");
+        if (pdf && match.sizeBytes() > memoryGuardBytes) {
+            // A PDF too large to load: the card, without reading a byte of the file — the
+            // same answer the forwarder gives it. Other files keep the streamed read up
+            // to MAX_READ_BYTES below.
+            return largeCard(match, mime);
+        }
         try {
             byte[] bytes = IAttachmentStore.loadUpTo(attachmentStore, match.storageRef(), conversationId, MAX_READ_BYTES);
-            String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
 
             String text;
             if (mime.startsWith("application/pdf") && page > 0) {
@@ -187,6 +219,15 @@ public class ReadAttachmentTool {
                 return "Attachment '" + display(match) + "' contains no extractable text.";
             }
             return "Content of '" + display(match) + "' (" + match.mimeType() + "):\n" + text;
+        } catch (IAttachmentStore.AttachmentTooLargeForMemoryException e) {
+            // Too large to read whole after all: above this tool's own read cap
+            // (MAX_READ_BYTES), as the store measures it. A PDF gets its card; any other
+            // file the refusal below.
+            if (pdf) {
+                return largeCard(match, mime);
+            }
+            LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
+            return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
         } catch (IAttachmentStore.AttachmentStoreException e) {
             LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
@@ -194,6 +235,15 @@ public class ReadAttachmentTool {
             LOGGER.debugf("readAttachment extraction failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not extract text from '" + display(match) + "': " + e.getMessage();
         }
+    }
+
+    /**
+     * The card of a file too large to load: for a PDF and an agent with the
+     * document tools, the card that names them; otherwise the fixed note.
+     */
+    private String largeCard(Attachment match, String mime) {
+        boolean tools = documentTools && mime.startsWith("application/pdf");
+        return DocumentCard.of(display(match), match.mimeType(), match.sizeBytes()).tools(tools).text();
     }
 
     private Attachment resolve(String nameOrRef) {

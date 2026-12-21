@@ -357,6 +357,13 @@ public interface IConversationService {
         }
 
         /**
+         * Where the reading of a large document stands; see
+         * {@code ConversationEventSink#onAttachmentProgress}. Default no-op.
+         */
+        default void onAttachmentProgress(String fileName, String state, int pagesDone, int pagesTotal) {
+        }
+
+        /**
          * The turn's agent is resolved; see
          * {@code ConversationEventSink#onTurnStarted}. Default no-op.
          */

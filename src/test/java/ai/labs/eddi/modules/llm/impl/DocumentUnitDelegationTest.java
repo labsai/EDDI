@@ -117,7 +117,8 @@ class DocumentUnitDelegationTest {
         List<Object> tools = new ArrayList<>();
         new DocumentToolsProvider(store, structure, new AttachmentTextExtractor(50_000), DocumentSettings.none())
                 .addDocumentToolsIfEnabled(tools, task, memory);
-        assertEquals(1, tools.size(), tools.toString());
+        // the document tools, and exportTable (WP-8.3) beside them
+        assertEquals(2, tools.size(), tools.toString());
         return (DocumentTools) tools.get(0);
     }
 
