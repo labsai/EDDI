@@ -4686,7 +4686,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 validateAnswerMode(llmConfiguration);
                 validateVaultReferencePlacement(vaultReferencePlacementGuard, llmConfiguration);
                 warnOnDeprecatedParameters(llmConfiguration);
-                warnOnDocumentsConfig(llmConfiguration, documentSettings);
+                warnOnDocumentsConfig(llmConfiguration, documentSettings, uri.toString());
                 return llmConfiguration;
             } catch (ServiceException e) {
                 LOGGER.error(e.getLocalizedMessage(), e);
@@ -4729,6 +4729,20 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      *         across a shared test JVM)
      */
     static List<String> warnOnDocumentsConfig(LlmConfiguration llmConfiguration, DocumentSettings settings) {
+        return warnOnDocumentsConfig(llmConfiguration, settings, null);
+    }
+
+    /**
+     * {@link #warnOnDocumentsConfig(LlmConfiguration, DocumentSettings)}, each line
+     * naming {@code source} — the LLM configuration's URI, its id and version — in
+     * front of the task id: a deploy runs without an agent in the log context, and
+     * a task id such as {@code openai} is shared by many agents.
+     *
+     * @param source
+     *            the configuration's URI; {@code null} names the task alone
+     */
+    static List<String> warnOnDocumentsConfig(LlmConfiguration llmConfiguration, DocumentSettings settings, String source) {
+        String where = source != null ? "LLM config " + sanitize(source) + ", task " : "LLM task ";
         List<String> logged = new ArrayList<>();
         if (llmConfiguration == null || llmConfiguration.tasks() == null) {
             return logged;
@@ -4741,10 +4755,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             try {
                 var effective = EffectiveDocumentsConfig.resolve(task.getDocuments(), settings != null ? settings : DocumentSettings.none());
                 for (String warning : effective.clampWarnings()) {
-                    logged.add(String.format("LLM task '%s': %s", taskId, warning));
+                    logged.add(String.format("%s'%s': %s", where, taskId, warning));
                 }
             } catch (RuntimeException e) {
-                logged.add(String.format("LLM task '%s': the documents block could not be resolved (%s); built-in defaults apply", taskId,
+                logged.add(String.format("%s'%s': the documents block could not be resolved (%s); built-in defaults apply", where, taskId,
                         e.getClass().getSimpleName()));
             }
         }

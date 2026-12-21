@@ -92,12 +92,24 @@ public class DocumentSplitSource {
      *            merged, the estimate)
      * @param ran
      *            whether the split produced tasks
+     * @param chapters
+     *            where each task's chapter sits in the document, aligned with
+     *            {@code tasks} (WP 3.3: the ordered merge reads it); empty when the
+     *            split produced no tasks
      */
-    public record Outcome(List<TaskDefinition> tasks, List<String> notes, boolean ran) {
+    public record Outcome(List<TaskDefinition> tasks, List<String> notes, boolean ran, List<Chapter> chapters) {
 
         public Outcome {
             tasks = List.copyOf(tasks);
             notes = List.copyOf(notes);
+            chapters = chapters != null ? List.copyOf(chapters) : List.of();
+            if (!chapters.isEmpty() && chapters.size() != tasks.size()) {
+                throw new IllegalArgumentException("one chapter per task");
+            }
+        }
+
+        public Outcome(List<TaskDefinition> tasks, List<String> notes, boolean ran) {
+            this(tasks, notes, ran, List.of());
         }
 
         static final Outcome OFF = new Outcome(List.of(), List.of(), false);
@@ -105,6 +117,21 @@ public class DocumentSplitSource {
         static Outcome note(String note) {
             return new Outcome(List.of(), List.of(note), false);
         }
+    }
+
+    /**
+     * Where a chapter task's chapter sits in the document (WP 3.3).
+     *
+     * @param order
+     *            its position, 0 = first
+     * @param label
+     *            {@code u3}, or {@code u3–u5} for merged chapters
+     * @param title
+     *            the title as shown to members, already made safe
+     * @param pages
+     *            the authoritative page range, {@code "12-19"}
+     */
+    public record Chapter(int order, String label, String title, String pages) {
     }
 
     private final Supplier<DocumentStructureService> structure;
@@ -252,7 +279,9 @@ public class DocumentSplitSource {
         String documentName = documentName(file);
         List<TaskDefinition> tasks = new ArrayList<>(plan.units().size());
         List<UnitCall> calls = new ArrayList<>(plan.units().size());
+        List<Chapter> chapters = new ArrayList<>(plan.units().size());
         for (PlannedUnit unit : plan.units()) {
+            chapters.add(new Chapter(unit.order(), unit.label(), unit.title(), unit.pages()));
             String description = render(split.perUnitInstruction(), unit, documentName, gc);
             // The planner assigns: the member id is the assignee, the mode is ROLE so a
             // group whose default is BID does not put chapters up for auction.
@@ -273,7 +302,7 @@ public class DocumentSplitSource {
 
         LOGGER.infof("Document split of group conversation '%s': %d chapters, %d tasks", LogSanitizer.sanitize(gc.getId()), plan.chapters(),
                 plan.units().size());
-        return new Outcome(tasks, notes, true);
+        return new Outcome(tasks, notes, true, chapters);
     }
 
     /** Whether {@code attachment} is a stored PDF — the only kind with chapters. */
