@@ -139,6 +139,34 @@ describe("adoptStoredVersion — the approval gate is applied on its own", () =>
     expect(merged.targets[0]).not.toHaveProperty("approvalPolicy");
     expect(merged.targets[0]).not.toHaveProperty("rejectedReply");
   });
+  it("a removed and re-added target of the same agent keeps its own policy; a renamed one still takes the stored fields", () => {
+    const base = config([target({ approvalPolicy: "none" })]);
+    const stored = config([target({ approvalPolicy: "everyTurn" })]);
+    const identity = { baseKeys: ["k0"] };
+
+    const recreated = config([target({ name: "fresh", approvalPolicy: "actions" })], "fresh");
+    const merged = adoptStoredVersion(recreated, base, stored, { ...identity, draftKeys: ["k-new"] }) as unknown as {
+      targets: Record<string, unknown>[];
+    };
+    expect(merged.targets[0]).toMatchObject({ name: "fresh", approvalPolicy: "actions" });
+
+    const renamed = config([target({ name: "help", approvalPolicy: "none" })], "help");
+    const mergedRenamed = adoptStoredVersion(renamed, base, stored, { ...identity, draftKeys: ["k0"] }) as unknown as {
+      targets: Record<string, unknown>[];
+    };
+    expect(mergedRenamed.targets[0]).toMatchObject({ name: "help", approvalPolicy: "everyTurn" });
+  });
+
+  it("follows the channel type the save writes: a stored type change drops the approval fields of an edited draft", () => {
+    const base = { ...config([target({ approvalPolicy: "none" })]), channelType: "email" };
+    const draft = { ...config([target({ approvalPolicy: "actions", triggers: ["help"] })]), channelType: "email" };
+    const stored = { ...config([target({ approvalPolicy: "none" })]), channelType: "slack" };
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { targets: Record<string, unknown>[] };
+
+    expect(merged.targets[0]).not.toHaveProperty("approvalPolicy");
+  });
+
   it("keeps the policy a new target was created with", () => {
     const base = config([target()]);
     const draft = config([target(), target({ name: "fresh", targetId: "a2", approvalPolicy: "actions" })]);

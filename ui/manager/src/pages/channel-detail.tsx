@@ -367,6 +367,11 @@ export function ChannelDetailPage() {
   // (a half-typed trigger, collapsed or not); keyed by index, removing one
   // card handed its state to the card that slid into its place.
   const [targetKeys, setTargetKeys] = useState<string[]>([]);
+  // The card keys at the last seed, and the current ones for an effect that must not depend on them:
+  // what tells a renamed target from a removed and re-added one when a newer version is adopted.
+  const baseTargetKeys = useRef<string[]>([]);
+  const targetKeysRef = useRef<string[]>([]);
+  targetKeysRef.current = targetKeys;
   const [deleteOpen, setDeleteOpen] = useState(false);
   // The Save that would empty the email sender allowlist, waiting for confirmation.
   const [confirmOpenSave, setConfirmOpenSave] = useState(false);
@@ -450,14 +455,32 @@ export function ChannelDetailPage() {
         // The version a sender-list change wrote: every field takes its stored value,
         // except one the user edited on this page since it was seeded.
         const base = JSON.parse(previous) as typeof config;
-        setDraft((prev) => prev ? adoptStoredVersion(prev, base, config) : { ...config });
+        const prev = draftRef.current;
+        const oldBaseKeys = baseTargetKeys.current;
+        const adopted = prev
+          ? adoptStoredVersion(prev, base, config, { draftKeys: targetKeysRef.current, baseKeys: oldBaseKeys })
+          : { ...config };
+        setDraft(adopted);
         setBaseline(JSON.stringify(config));
-        setTargetKeys(config.targets.map(() => nextTargetKey()));
+        // The stored cards keep the key of the seeded card they are (same name, type and agent at the
+        // same place); the draft keeps its own keys unless its routing is the stored one.
+        const sameCard = (a: { name?: string; type?: string; targetId?: string } | undefined, b: { name?: string; type?: string; targetId?: string }) =>
+          !!a && a.name === b.name && a.type === b.type && a.targetId === b.targetId;
+        const newBaseKeys = config.targets.map((target, i) => (sameCard(base.targets[i], target) && oldBaseKeys[i] ? oldBaseKeys[i] : nextTargetKey()));
+        baseTargetKeys.current = newBaseKeys;
+        const keepsDraftRouting = JSON.stringify(adopted.targets) !== JSON.stringify(config.targets);
+        setTargetKeys(
+          keepsDraftRouting
+            ? adopted.targets.map((_, i) => targetKeysRef.current[i] ?? nextTargetKey())
+            : newBaseKeys,
+        );
         return;
       }
       setDraft({ ...config });
       setBaseline(JSON.stringify(config));
-      setTargetKeys(config.targets.map(() => nextTargetKey()));
+      const seededKeys = config.targets.map(() => nextTargetKey());
+      baseTargetKeys.current = seededKeys;
+      setTargetKeys(seededKeys);
     }
   }, [config, id, version, resolvedVersion, pendingSenderVersion]);
 

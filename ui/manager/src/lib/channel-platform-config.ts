@@ -101,7 +101,7 @@ const APPROVAL_FIELDS = ["approvalPolicy", "readOnlyTools", "rejectedReply", "se
  * sides changed takes the stored value: the Apply was acknowledged, and the editor
  * sees the stored policy in Mail control before the next Save.
  */
-function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedTargets: unknown): unknown {
+function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedTargets: unknown, identity?: TargetIdentity): unknown {
   if (!Array.isArray(draftTargets) || !Array.isArray(storedTargets)) return draftTargets;
   type Row = Record<string, unknown>;
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -115,6 +115,16 @@ function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedT
   // baseline row, and through it the stored row, carry the approval fields over.
   const sameShape = Array.isArray(baseTargets) && (baseTargets as Row[]).length === (draftTargets as Row[]).length;
   return (draftTargets as Row[]).map((target, index) => {
+    if (identity) {
+      // The page's per-card key is the identity: a card present at the seed is the same
+      // target however it was renamed, a card added since is a new target that keeps its own
+      // approval fields (a removed and re-added target with the same agent is not a rename).
+      const key = identity.draftKeys[index];
+      const baseIndex = key === undefined ? -1 : identity.baseKeys.indexOf(key);
+      const seeded = baseIndex >= 0 && Array.isArray(baseTargets) ? (baseTargets as Row[])[baseIndex] : undefined;
+      if (!seeded) return target;
+      return mergeApproval(target, seeded, find(storedTargets, seeded));
+    }
     let base = find(baseTargets, target);
     let match = find(storedTargets, target);
     if (!base && !match && sameShape) {
@@ -124,17 +134,31 @@ function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedT
         match = find(storedTargets, renamedFrom);
       }
     }
-    if (!match) return target;
-    const merged: Row = { ...target };
-    for (const field of APPROVAL_FIELDS) {
-      const userEdited = !!base && !same(target[field], base[field]);
-      const storedChanged = !base || !same(match[field], base[field]);
-      if (userEdited && !storedChanged) continue;
-      if (field in match) merged[field] = match[field];
-      else delete merged[field];
-    }
-    return merged;
+    return mergeApproval(target, base, match);
   });
+}
+
+type ApprovalRow = Record<string, unknown>;
+
+/** Which draft card is which seeded target: the page's per-card keys, then and now. */
+export interface TargetIdentity {
+  draftKeys: readonly string[];
+  baseKeys: readonly string[];
+}
+
+/** One target's approval fields: the user's edit kept when the store left the field as seeded, else the stored value. */
+function mergeApproval(target: ApprovalRow, base: ApprovalRow | undefined, match: ApprovalRow | undefined): ApprovalRow {
+  if (!match) return target;
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const merged: ApprovalRow = { ...target };
+  for (const field of APPROVAL_FIELDS) {
+    const userEdited = !!base && !same(target[field], base[field]);
+    const storedChanged = !base || !same(match[field], base[field]);
+    if (userEdited && !storedChanged) continue;
+    if (field in match) merged[field] = match[field];
+    else delete merged[field];
+  }
+  return merged;
 }
 
 /**
@@ -146,7 +170,7 @@ function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedT
  */
 export function adoptStoredVersion<
   T extends { platformConfig: Record<string, string> },
->(draft: T, base: T, stored: T): T {
+>(draft: T, base: T, stored: T, identity?: TargetIdentity): T {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const next: Record<string, unknown> = { ...stored };
   // The routing is one unit: the targets and the default among them. Merged
@@ -160,13 +184,17 @@ export function adoptStoredVersion<
     if (ROUTING.includes(key)) {
       // The stored approval fields are restored only onto an email draft: another type's
       // targets carry none (the type change stripped them) and the store refuses them.
+      // The approval fields follow the channel type the save writes: the user's type when
+      // they changed it, otherwise the stored one.
       const draftType = (draft as Record<string, unknown>).channelType;
-      const emailDraft = draftType == null || String(draftType).toLowerCase() === "email";
+      const typeEdited = !same(draftType, (base as Record<string, unknown>).channelType);
+      const resultType = typeEdited ? draftType : (stored as Record<string, unknown>).channelType;
+      const emailDraft = resultType == null || String(resultType).toLowerCase() === "email";
       if (routingEdited) {
-        next[key] =
-          key === "targets" && emailDraft
-            ? withStoredApproval(draft[k], (base as Record<string, unknown>).targets, (stored as Record<string, unknown>).targets)
-            : draft[k];
+        if (key !== "targets") next[key] = draft[k];
+        else if (emailDraft)
+          next[key] = withStoredApproval(draft[k], (base as Record<string, unknown>).targets, (stored as Record<string, unknown>).targets, identity);
+        else next[key] = Array.isArray(draft[k]) ? (draft[k] as unknown as ChannelTarget[]).map(withoutEmailApproval) : draft[k];
       } else if (key === "targets" && !emailDraft && Array.isArray(next.targets)) {
         // The routing is the stored one, but the draft is no longer an email channel: the
         // store refuses approval fields on another type, so none comes with it.
