@@ -15,12 +15,16 @@ import ai.labs.eddi.configs.groups.model.HandoffPolicies.IntakeMode;
 import ai.labs.eddi.configs.groups.model.SharedTaskList;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs;
+import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.HandoffDocument;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.HandoffOrigin;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.InboxItem;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.Intake;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.documents.library.QualifiedName;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffAdmission.Decision;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffResult.Outcome;
@@ -48,8 +52,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 
 /**
  * The one place that writes into ANOTHER team's workspace.
@@ -73,6 +79,14 @@ import java.util.function.BiPredicate;
  * </ol>
  * No identity crosses the boundary: the source can only propose <em>data</em>.
  * The receiving team's cadence runs under its own creator.
+ * <p>
+ * <b>Files (WP-7.4)</b> go with a handoff only through the receiving team's
+ * document library: the request's {@link HandoffRequest.HandoffAttachments} are
+ * attached on the first write attempt, after every refusal above (and the
+ * duplicate and capacity checks) has passed, because adding to a team library
+ * cannot be undone. The service checks that the receiving group is filed in the
+ * attachments' team space and that every document it records is named in that
+ * team's library; the origin keeps their names, never a storage reference.
  *
  * @since 6.7.0
  */
@@ -102,6 +116,12 @@ public class TeamHandoffService {
      * (see {@link #reviewedWhenUnverifiable}).
      */
     private final BiPredicate<AgentGroupConfiguration, String> recordsTrustAgentText;
+    /**
+     * The team space a group configuration is filed in, for the attachments check;
+     * {@code null} (no team library environment) refuses every handoff that carries
+     * files.
+     */
+    private volatile Function<String, Optional<String>> groupSpaces;
 
     @Inject
     public TeamHandoffService(IGroupWorkspaceStore workspaceStore, IAgentGroupStore groupStore, IToolQuotaStore quotaStore,
@@ -133,6 +153,23 @@ public class TeamHandoffService {
         this.declineMemory = declineMemory != null ? declineMemory : Duration.ofDays(30);
         this.clock = clock;
         this.recordsTrustAgentText = recordsTrustAgentText;
+    }
+
+    /** Where the team library environment comes from under CDI (WP-7.4). */
+    @Inject
+    void setTeamLibraryEnvironment(Instance<TeamLibraryEnvironment> environment) {
+        if (environment != null && environment.isResolvable()) {
+            this.groupSpaces = groupId -> environment.get().spaceOf(groupId);
+        }
+    }
+
+    /**
+     * Sets how the space a group is filed in is looked up; for tests that build the
+     * service by hand.
+     */
+    TeamHandoffService withGroupSpaces(Function<String, Optional<String>> groupSpaces) {
+        this.groupSpaces = groupSpaces;
+        return this;
     }
 
     /** Pipeline entry — see the class Javadoc. Never throws. */
@@ -210,6 +247,14 @@ public class TeamHandoffService {
         if (loopMessage != null) {
             audit(request, null, mode, Outcome.LOOP, null, null, null);
             return HandoffResult.of(Outcome.LOOP, loopMessage);
+        }
+
+        // 2b. Files: only into the library of the space the receiving group is filed
+        // in.
+        if (request.attachments() != null && !receivingGroupIsFiledIn(request.targetGroupId(), request.attachments().spaceId())) {
+            audit(request, null, mode, Outcome.INVALID, null, null, null);
+            return HandoffResult.of(Outcome.INVALID, "The files cannot go with this handoff: that team's group is not filed in the team space "
+                    + "they would be added to. Nothing was handed off and no file was moved.");
         }
 
         // 3. Text.
@@ -411,6 +456,8 @@ public class TeamHandoffService {
 
     private HandoffResult fileIntoWorkspace(HandoffRequest request, AcceptPolicy accept, IntakeMode mode, String subject, String description,
                                             String dedupeKey) {
+        // Attached at most once: a lost CAS retries the write, never the library add.
+        List<HandoffDocument> documents = null;
         for (int attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
             GroupWorkspace workspace;
             try {
@@ -449,26 +496,38 @@ public class TeamHandoffService {
                         "A handoff with that subject is already waiting for that team's review — not filed again.");
             }
 
+            if (mode == IntakeMode.AUTO && backlog.size() >= GroupWorkspace.MAX_BACKLOG_SIZE) {
+                return HandoffResult.of(Outcome.BACKLOG_FULL,
+                        "That team's backlog is full. Do not retry; tell the user the team needs to clear its backlog.");
+            }
+            if (mode != IntakeMode.AUTO && handoffs.inboxSize() >= accept.maxInbox()) {
+                return HandoffResult.of(Outcome.INBOX_FULL,
+                        "That team's intake inbox is full. Do not retry; tell the user the team needs to review its pending handoffs.");
+            }
+            if (request.attachments() != null && documents == null) {
+                documents = attachDocuments(request.attachments());
+                if (documents == null) {
+                    return HandoffResult.of(Outcome.INVALID,
+                            "The files could not be recorded with this handoff, so nothing was handed off. Tell the user.");
+                }
+            }
+
             String handoffId = UUID.randomUUID().toString();
             int priority = request.priority() != null
                     ? Math.max(0, Math.min(HandoffPolicies.MAX_PRIORITY, request.priority()))
                     : HandoffPolicies.DEFAULT_PRIORITY;
-            HandoffOrigin origin = originFor(request, handoffId, dedupeKey, mode == IntakeMode.AUTO ? Intake.AUTO : Intake.PENDING, now);
+            HandoffOrigin origin = originFor(request, handoffId, dedupeKey, mode == IntakeMode.AUTO ? Intake.AUTO : Intake.PENDING, now,
+                    documents);
             String landed;
             if (mode == IntakeMode.AUTO) {
-                if (backlog.size() >= GroupWorkspace.MAX_BACKLOG_SIZE) {
-                    return HandoffResult.of(Outcome.BACKLOG_FULL,
-                            "That team's backlog is full. Do not retry; tell the user the team needs to clear its backlog.");
-                }
-                TaskItem task = backlog.addTask(new TaskItem(subject, description, priority, request.bet()).filedBy(writingAgentOf(request))
-                        .taintedBy(origin.turnOrigin()));
+                // The receiving team's run reads the task, so the task names the documents.
+                TaskItem task = backlog.addTask(new TaskItem(subject, WorkspaceHandoffs.withDocuments(description, origin.documents()), priority,
+                        request.bet()).filedBy(writingAgentOf(request)).taintedBy(origin.turnOrigin()));
                 handoffs.putOrigin(task.id(), origin);
                 landed = "backlog";
             } else {
-                if (handoffs.inboxSize() >= accept.maxInbox()) {
-                    return HandoffResult.of(Outcome.INBOX_FULL,
-                            "That team's intake inbox is full. Do not retry; tell the user the team needs to review its pending handoffs.");
-                }
+                // A reviewer sees the filer's text as written and the documents on the origin;
+                // accepting it names them in the task.
                 handoffs.addInbox(new InboxItem(handoffId, subject, description, priority, origin, request.bet()));
                 landed = "inbox";
             }
@@ -487,6 +546,57 @@ public class TeamHandoffService {
             }
         }
         return HandoffResult.of(Outcome.CONFLICT, "That team's workspace is being changed concurrently. Do not retry in this turn.");
+    }
+
+    /**
+     * Whether {@code targetGroupId}'s configuration is filed in the team space
+     * {@code spaceId}. Fails closed: no lookup, an unfiled group or a lookup
+     * failure is "no".
+     */
+    private boolean receivingGroupIsFiledIn(String targetGroupId, String spaceId) {
+        Function<String, Optional<String>> lookup = groupSpaces;
+        Optional<TeamSpace> expected = TeamSpace.parse(spaceId);
+        if (lookup == null || expected.isEmpty() || spaceId == null || !spaceId.startsWith(QualifiedName.TEAM_PREFIX)) {
+            return false;
+        }
+        try {
+            Optional<TeamSpace> filed = lookup.apply(targetGroupId).filter(s -> s.startsWith(QualifiedName.TEAM_PREFIX))
+                    .flatMap(TeamSpace::parse);
+            return filed.isPresent() && filed.get().ownerKey().equals(expected.get().ownerKey());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the space of handoff target '%s': %s", LogSanitizer.sanitize(targetGroupId), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Attaches the files and returns what the origin records, or {@code null} when
+     * the answer names anything but a document of the attachments' team library —
+     * the handoff is then not filed: it never records another library's document.
+     */
+    private static List<HandoffDocument> attachDocuments(HandoffRequest.HandoffAttachments attachments) {
+        Optional<TeamSpace> team = TeamSpace.parse(attachments.spaceId());
+        List<HandoffDocument> attached;
+        try {
+            attached = attachments.attach();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Attaching files to a handoff failed: %s", e.getClass().getSimpleName());
+            return null;
+        }
+        if (team.isEmpty() || attached == null || attached.size() > WorkspaceHandoffs.MAX_DOCUMENTS) {
+            return null;
+        }
+        for (HandoffDocument document : attached) {
+            Optional<QualifiedName> name = document == null ? Optional.empty() : QualifiedName.parse(document.name());
+            boolean inTeam = name.isPresent() && name.get().kind() == QualifiedName.Kind.TEAM
+                    && TeamSpace.parse(name.get().team()).map(t -> t.ownerKey().equals(team.get().ownerKey())).orElse(false);
+            if (!inTeam) {
+                LOGGER.errorf("A handoff attachment named a document outside the team library of %s; the handoff is not filed",
+                        LogSanitizer.sanitize(attachments.spaceId()));
+                return null;
+            }
+        }
+        return List.copyOf(attached);
     }
 
     /**
@@ -525,7 +635,8 @@ public class TeamHandoffService {
         return IntakeMode.REVIEW;
     }
 
-    private HandoffOrigin originFor(HandoffRequest request, String handoffId, String dedupeKey, Intake intake, Instant now) {
+    private HandoffOrigin originFor(HandoffRequest request, String handoffId, String dedupeKey, Intake intake, Instant now,
+                                    List<HandoffDocument> documents) {
         List<String> lineage = new ArrayList<>(request.lineage());
         lineage.add(request.sourceKey());
         // Keep the NEWEST links: the chain a cycle check must still recognize.
@@ -534,7 +645,7 @@ public class TeamHandoffService {
         }
         return new HandoffOrigin(handoffId, request.sourceKind(), request.sourceId(), request.sourceVersion(), request.sourceConversationId(),
                 request.sourceMemberAgentId(), request.trigger(), request.decisionRef(), request.artifactId(), request.reference(),
-                request.hop() + 1, lineage, dedupeKey, now, intake, null, TurnOrigin.current());
+                request.hop() + 1, lineage, dedupeKey, now, intake, null, TurnOrigin.current(), documents);
     }
 
     // ----------------------------------------------------------------- helpers
@@ -633,6 +744,9 @@ public class TeamHandoffService {
             detail.put("trigger", request.trigger() != null ? request.trigger().name() : null);
             detail.put("decisionRef", request.decisionRef());
             detail.put("sourceKey", request.sourceKey());
+            if (request.attachments() != null) {
+                detail.put("documentsSpace", request.attachments().spaceId());
+            }
             auditLedgerService.submit(new AuditEntry(UUID.randomUUID().toString(), request.sourceConversationId(), request.sourceId(), null,
                     request.userId(), null, -1, AUDIT_TASK_ID, "group", -1, 0L, Map.of(), detail, null, null, List.of(), 0.0, clock.instant(), null,
                     null));
