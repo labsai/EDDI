@@ -66,6 +66,14 @@ nothing of its own.
   Those actions need a platform-plane audit write; the audit package adds it before multi mode
   can be enabled. Multi mode is refused at startup in this release, so nothing is lost today.
 
+**Low review findings.** `BrandedMcpServerInfo`, the MCP `InitialResponseInfo` hook that reads
+the stored brand on every `initialize`, now reads it under `OrgRequest.callBound` (an org that
+cannot be resolved keeps the default server name, as before for any failure), so branding stays
+org data once the store reads the org. The `OrgEntryPointBindingTest` pattern also covers the
+MCP hook interfaces `InitialResponseInfo` and `ToolFilter`, so a new hook must bind or carry a
+marker; `McpToolFilter` is `@OrgNeutral` (a fixed whitelist of tool names). The "no org" debug
+line of `DocumentDescriptorFilter` passes the request path through `sanitize(...)` (CWE-117).
+
 ### Tests
 
 - **`OrgEntryPointBindingTest`** gains a guard. Each class of the kinds listed above must do one

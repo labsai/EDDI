@@ -221,11 +221,6 @@ class OrgResolutionTest {
         public String rest() {
             return "ok";
         }
-
-        @PlatformPlane("a scheduled job on an org-plane class")
-        public String job() {
-            return "ok";
-        }
     }
 
     private static InvocationContext invocation(String method) throws Exception {
@@ -263,18 +258,6 @@ class OrgResolutionTest {
     }
 
     @Test
-    void aPlatformPlaneMethodOnAnOrgBoundClassRunsUnbound() throws Exception {
-        OrgResolution resolution = mock(OrgResolution.class);
-        InvocationContext job = invocation("job");
-        when(job.proceed()).thenAnswer(i -> OrgContext.current());
-
-        Object result = new OrgBoundInterceptor(new OrgRequest(resolution)).bind(job);
-
-        assertEquals(Optional.empty(), result);
-        verify(resolution, never()).resolve();
-    }
-
-    @Test
     void anOrgThatIsAlreadyBoundIsKeptWithoutResolving() throws Exception {
         OrgContext.configure(OrgMode.MULTI, null);
         OrgResolution resolution = mock(OrgResolution.class);
@@ -291,15 +274,19 @@ class OrgResolutionTest {
     }
 
     @Test
-    void insidePlatformScopeTheRequestOrgIsResolvedAndBound() throws Exception {
+    void insidePlatformScopeOrgPlaneCodeRefusesUnlessThePlatformCodeBoundTheItem() throws Exception {
         OrgContext.configure(OrgMode.MULTI, null);
         OrgResolution resolution = mock(OrgResolution.class);
         when(resolution.resolve()).thenReturn(ACME);
+        OrgRequest request = new OrgRequest(resolution);
 
-        Object result = OrgScope.platform("test", () -> new OrgRequest(resolution).callBound(OrgContext::require));
+        assertThrows(OrgBindingException.class, () -> OrgScope.platform("test", () -> request.callBound(OrgContext::require)));
+        assertThrows(OrgBindingException.class, () -> OrgScope.runPlatform("test", () -> request.runBound(() -> {
+        })));
+        Object perItem = OrgScope.platform("test", () -> OrgContext.callAs(ACME, () -> request.callBound(OrgContext::require)));
 
-        assertEquals(ACME, result);
-        verify(resolution, times(1)).resolve();
+        assertEquals(ACME, perItem, "a per-item binding inside the scope is kept");
+        verify(resolution, never()).resolve();
     }
 
     @Test

@@ -5,6 +5,7 @@
 package ai.labs.eddi.connections.oauth;
 
 import ai.labs.eddi.connections.ConnectionsConfig;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -47,6 +48,10 @@ public class OAuthStateMaintenance {
      */
     @Scheduled(every = "${eddi.connections.state-sweep-interval:1h}", delayed = "5m", identity = "connections-oauth-state-retention")
     void sweepExpiredStates() {
+        OrgJobs.run("job:OAuthStateMaintenance.sweepExpiredStates", () -> sweepExpiredStatesBound());
+    }
+
+    private void sweepExpiredStatesBound() {
         if (!connectionsConfig.isEnabled()) {
             return;
         }

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.spend;
 
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.memory.TenantCostHolds;
@@ -216,7 +217,7 @@ public class DocumentSpendGate {
     }
 
     private String tenantOf(SpendOwner owner) {
-        return owner != null && owner.tenantId() != null ? owner.tenantId() : tenantQuotaService.getDefaultTenantId();
+        return owner != null && owner.tenantId() != null ? owner.tenantId() : OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId());
     }
 
     /** Gives back what this admission held beyond {@code heldBefore}. */

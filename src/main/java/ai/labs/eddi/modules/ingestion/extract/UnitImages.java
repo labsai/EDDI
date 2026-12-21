@@ -16,6 +16,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
+import ai.labs.eddi.modules.ingestion.extract.document.TableBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.cos.COSStream;
@@ -337,6 +338,7 @@ final class UnitImages {
                     b.origin());
             case AudioBlock b -> new AudioBlock(b.page(), b.y(), order, b.audioId(), b.mimeType(), b.bytes(),
                     b.seconds(), b.label());
+            case TableBlock b -> new TableBlock(b.page(), b.y(), order, b.tableId(), b.rows(), b.confidence(), b.firstPage(), b.lastPage());
             default -> block;
         };
     }

@@ -836,6 +836,42 @@ public interface AttachmentStoreContract {
         assertEquals(unkeyed.storageRef(), store().findDerived(root, Derivation.Kind.SUMMARY, null, OWNER).orElseThrow().storageRef());
     }
 
+    /**
+     * WP-8.3: a table exported from a PDF is a derived {@code TABLE} view — found
+     * by its key, its bytes, type and page kept, counted as media against the
+     * owner's bytes.
+     */
+    @Test
+    default void aTableFileRoundTripsAsAMediaView() throws Exception {
+        String root = upload(OWNER, "12345").storageRef(); // 5 bytes
+        byte[] csv = text("Region,Total\r\nNorth,10\r\n");
+        byte[] json = text("{\"table\":\"t3.1\",\"rows\":[[{\"text\":\"Region\",\"colSpan\":2}]]}");
+        Attachment csvView = store().storeDerived(csv, "text/csv", "table-t3.1.csv",
+                Derivation.of(root, Derivation.Kind.TABLE, "table:t3.1:CSV").withPage(3), OWNER);
+        Attachment jsonView = store().storeDerived(json, "application/json", "table-t3.1.json",
+                Derivation.of(root, Derivation.Kind.TABLE, "table:t3.1:JSON").withPage(3), OWNER);
+
+        Attachment found = store().findDerived(root, Derivation.Kind.TABLE, "table:t3.1:CSV", OWNER).orElseThrow();
+        assertEquals(csvView.storageRef(), found.storageRef());
+        assertArrayEquals(csv, store().load(found.storageRef(), OWNER));
+        assertEquals("text/csv", store().getMetadata(found.storageRef(), OWNER).mimeType());
+        Derivation recorded = store().getDerivation(found.storageRef(), OWNER).orElseThrow();
+        assertEquals(Derivation.Kind.TABLE, recorded.kind());
+        assertEquals("table:t3.1:CSV", recorded.unitId());
+        assertEquals(3, recorded.page());
+        assertEquals(jsonView.storageRef(), store().findDerived(root, Derivation.Kind.TABLE, "table:t3.1:JSON", OWNER).orElseThrow().storageRef());
+        byte[] markdown = text("| Region | Total |\n| --- | --- |\n| North | 10 |\n");
+        Attachment mdView = store().storeDerived(markdown, "text/markdown", "table-t3.1.md",
+                Derivation.of(root, Derivation.Kind.TABLE, "table:t3.1:MARKDOWN").withPage(3), OWNER);
+        assertEquals("text/markdown", store().getMetadata(mdView.storageRef(), OWNER).mimeType());
+        assertArrayEquals(markdown, store().load(mdView.storageRef(), OWNER));
+        assertEquals(3, store().listDerived(root, Derivation.Kind.TABLE, OWNER).size());
+
+        setQuotas(0, 5 + csv.length + json.length + markdown.length + 3, 0, 0);
+        assertNotNull(upload(OWNER, "123"), "the three table files count toward the owner's bytes, exactly once");
+        assertThrows(AttachmentQuotaExceededException.class, () -> upload(OWNER, "1"));
+    }
+
     @Test
     default void theMediaCapRefusesWithItsName() throws Exception {
         setDerivedLimits(new DerivedCaps.Limits(2, 0, 0, 0, 0));

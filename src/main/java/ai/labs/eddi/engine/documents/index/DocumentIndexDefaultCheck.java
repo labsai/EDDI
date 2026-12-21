@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.index;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -38,6 +39,10 @@ public class DocumentIndexDefaultCheck {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:DocumentIndexDefaultCheck.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         check();
     }
 
