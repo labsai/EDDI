@@ -402,13 +402,30 @@ public final class DocumentParts {
     }
 
     /**
-     * Every window of a root that a job recorded as unread ({@code {first, last}}),
-     * in page order: their text parts hold no text, which is not the same as pages
-     * without text. Empty when there are none, when the parts cannot be read, or
-     * while a window is still unfinished (see the ranged overload).
+     * The windows a job stored as unread for a root ({@code {first, last}}), in
+     * page order: their text parts hold no text, which is not the same as pages
+     * without text. Empty when there are none or they cannot be read. Unlike the
+     * ranged overload, which answers "unknown" while a window is unfinished, this
+     * lists every window recorded so far: the summary stage runs after STRUCTURE.
      */
     public static List<int[]> unreadWindows(IAttachmentStore store, String rootRef, String conversationId) {
-        return unreadWindows(store, rootRef, conversationId, Integer.MIN_VALUE, Integer.MAX_VALUE).orElse(List.of());
+        List<int[]> unread = new ArrayList<>();
+        try {
+            for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
+                int[] range = range(part.filename(), "scan-");
+                if (range == null) {
+                    continue;
+                }
+                Optional<WindowPart> window = decodeScan(store.load(part.storageRef(), conversationId));
+                if (window.isPresent() && window.get().unread()) {
+                    unread.add(range);
+                }
+            }
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("A document's unread windows could not be listed: %s", LogSanitizer.sanitize(e.getMessage()));
+        }
+        unread.sort(Comparator.comparingInt(range -> range[0]));
+        return List.copyOf(unread);
     }
 
     /**
