@@ -767,6 +767,13 @@ public class McpGroupTools {
             return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return accessDenied("continue_group_discussion", groupConversationId);
+        } catch (IGroupConversationService.DiscussionRefusedException e) {
+            // The same refusal discuss_with_group reports: a continuation re-runs the
+            // PLAN phase, which can refuse on the cumulative cost.
+            LOGGER.infof("continue_group_discussion refused for %s: %s", LogSanitizer.sanitize(groupConversationId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return errorJson(e.callerMessage(), "CONFLICT",
+                    e.getGroupConversationId() == null ? null : Map.of("groupConversationId", e.getGroupConversationId()));
         } catch (Exception e) {
             LOGGER.error("continue_group_discussion failed", e);
             return errorJson("Failed to continue group discussion", "INTERNAL", null);

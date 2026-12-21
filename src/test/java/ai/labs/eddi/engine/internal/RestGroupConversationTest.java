@@ -768,6 +768,23 @@ class RestGroupConversationTest {
         }
 
         @Test
+        @DisplayName("continue — 409 with both amounts and the discussion id when the PLAN phase refuses on cost")
+        void continue_discussionRefused_returns409WithIdAndNumbers() throws Exception {
+            when(groupService.readGroupConversation("gc-1")).thenReturn(gcInGroup("group-1"));
+            when(groupService.continueDiscussion("gc-1", "q", null))
+                    .thenThrow(new IGroupConversationService.DiscussionRefusedException("6b264f9711112222333344ab",
+                            "Document split refused before any model call: estimated at $6.28, above protocol.maxCostPerDiscussion of $5.00"));
+
+            Response response = restGroupConversation.continueDiscussion("group-1", "gc-1",
+                    new DiscussRequest("q", "user-1"));
+
+            assertEquals(409, response.getStatus());
+            String body = String.valueOf(response.getEntity());
+            assertTrue(body.contains("$6.28") && body.contains("$5.00"), body);
+            assertTrue(body.contains("6b264f9711112222333344ab"), body);
+        }
+
+        @Test
         @DisplayName("continue — 502 (not 409) when a member agent fails mid-round")
         void continue_agentFailure_returns502() throws Exception {
             when(groupService.readGroupConversation("gc-1")).thenReturn(gcInGroup("group-1"));

@@ -987,6 +987,21 @@ class McpGroupToolsTest {
     }
 
     @Test
+    void continueGroupDiscussion_discussionRefused_isConflictWithTheId() throws Exception {
+        stubConversation("gc1");
+        when(groupConversationService.continueDiscussion(eq("gc1"), any(), any()))
+                .thenThrow(new IGroupConversationService.DiscussionRefusedException("gc1",
+                        "Document split refused before any model call: estimated at $6.28, above protocol.maxCostPerDiscussion of $5.00"));
+
+        String result = tools.continue_group_discussion("gc1", "next?");
+
+        assertTrue(result.contains("\"errorCode\":\"CONFLICT\""), result);
+        assertTrue(result.contains("$6.28") && result.contains("$5.00"), result);
+        assertTrue(result.contains("\"groupConversationId\":\"gc1\""), result);
+        assertFalse(result.contains("INTERNAL"), result);
+    }
+
+    @Test
     void closeGroupConversation_genericFailure_returnsCuratedErrorNotRawMessage() throws Exception {
         stubConversation("gc1");
         when(groupConversationService.closeGroupConversation("gc1"))

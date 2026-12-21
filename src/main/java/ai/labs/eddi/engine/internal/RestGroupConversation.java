@@ -812,6 +812,12 @@ public class RestGroupConversation implements IRestGroupConversation {
             return Response.ok(result).build();
         } catch (ForbiddenException e) {
             throw e;
+        } catch (IGroupConversationService.DiscussionRefusedException e) {
+            // A continuation re-runs the PLAN phase, which can refuse on the cumulative
+            // cost: the same deterministic refusal as discuss(), with both amounts. It
+            // precedes GroupExecutionException, which it extends.
+            LOGGER.infof("Continue on %s refused: %s", sanitize(gcId), sanitize(e.getMessage()));
+            return discussionRefused(groupId, e);
         } catch (IGroupConversationService.GroupTimeoutException e) {
             LOGGER.warn("Continue on " + sanitize(gcId) + " timed out", e);
             return Response.status(Response.Status.GATEWAY_TIMEOUT).type(TEXT_PLAIN)

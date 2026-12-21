@@ -72,3 +72,7 @@ once (one mutant per fix, 11 together) each of these tests fails. The streaming 
   version saved meanwhile by anyone (an edit carries the owner over) is rewritten too; after five rounds
   that still found work it fails, and the erasure step reports itself incomplete.
   `DescriptorStoreRewriteMatchingTest`.
+- A continuation whose PLAN phase refuses on the cumulative cost (`DiscussionRefusedException`) is answered
+  like `discuss`: REST `continue` returns 409 with the amounts and `Location` (it returned 502), and
+  `continue_group_discussion` returns `CONFLICT` with `groupConversationId` (it returned `INTERNAL`). The
+  document states that this covers the discussion's own refusal only, not a nested child's.
