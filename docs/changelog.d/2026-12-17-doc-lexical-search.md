@@ -41,3 +41,7 @@ A large document is read by a background job and reaches a model as a card. Befo
 - The Platform Operator text (the tool, its limits, `Partial search`) belongs to WP-4.6 together with the rest of phase 4, so `operator-revision.json` is not bumped here.
 
 - **Review follow-up (searchDocument).** Pages a text part had already handed to the scorer before it failed or stopped are now reported as searched, so no passage lies outside the coverage the tool states; an inline read that completed no page searches nothing instead of everything; an unknown page count no longer throws when the coverage is built; and the search limits of `DocumentSettings.of(...)` follow `explicit` rather than the presence of bounds. Tests cover each.
+
+**Review follow-up (coverage).** A page whose text was cut at extraction (now marked in the stored part) and the pages of an unread window are
+named as not searched in full instead of counting as searched. A stored part larger than the whole scan limit is skipped and named,
+so the answer no longer offers the same page range again.

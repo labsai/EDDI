@@ -219,12 +219,12 @@ class DocumentToolsSearchTest {
         @DisplayName("the scan cap: a partial search names the pages searched and how to search the rest")
         void scanCap() throws Exception {
             stored();
-            long firstPart = store.listDerived(BOOK, Derivation.Kind.TEXT_PART, CONV).stream()
-                    .filter(a -> a.filename().equals(DocumentParts.textFileName(1, 6))).findFirst().orElseThrow().sizeBytes();
+            // Either part fits the cap alone, the two together do not.
+            long cap = store.listDerived(BOOK, Derivation.Kind.TEXT_PART, CONV).stream().mapToLong(a -> a.sizeBytes()).max().orElseThrow() + 1;
 
-            String answer = tools(TINY_GUARD, firstPart + 1).searchDocument("book.pdf", "torque", null);
+            String answer = tools(TINY_GUARD, cap).searchDocument("book.pdf", "torque", null);
 
-            assertTrue(answer.contains("Partial search: searched pages 1–6 of 12, because one search reads at most " + (firstPart + 1)
+            assertTrue(answer.contains("Partial search: searched pages 1–6 of 12, because one search reads at most " + cap
                     + " bytes of stored text. Search the rest by naming pages, for example \"book.pdf#p7-12\"."), answer);
             assertTrue(answer.contains("No searched page contains any of these words."), answer);
         }
@@ -311,18 +311,38 @@ class DocumentToolsSearchTest {
         }
 
         @Test
-        @DisplayName("a finished job with unread windows (PARTIAL): every page was searched that has text, and the state says the rest is missing")
+        @DisplayName("a finished job with unread windows (PARTIAL): their pages are named as not searched, and the state says the rest is missing")
         void partialJob() throws Exception {
             store.setPageCount(BOOK, 12);
             window(1, "torque", "x", "y", "z", "a", "b");
             var unread = PdfStructureExtractor.WindowPart.unreadable(7, 12);
             store.storeDerived(DocumentParts.encodeText(unread), DocumentParts.MIME, DocumentParts.textFileName(7, 12),
                     Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(7, 12)), CONV);
+            var read = new WindowPart(1, 6, new int[6], List.of(), false, List.of(), List.of(), false);
+            for (var scan : List.of(read, unread)) {
+                String unit = DocumentParts.windowUnit(scan.firstPage(), scan.lastPage());
+                store.storeDerived(DocumentParts.encodeScan(scan), DocumentParts.MIME,
+                        DocumentParts.scanFileName(scan.firstPage(), scan.lastPage()),
+                        Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, unit), CONV);
+            }
             when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.PARTIAL)));
 
             String answer = large().searchDocument("book.pdf", "torque", null);
 
+            assertTrue(answer.contains("Searched pages 1–6 of 12. Not searched in full: pages 7–12"), answer);
             assertTrue(answer.contains("\nProcessing: "), answer);
+        }
+
+        @Test
+        @DisplayName("parts larger than one search may read are named as unsearchable, never offered as the next pages to search")
+        void partLargerThanTheCap() throws Exception {
+            stored();
+
+            String answer = tools(TINY_GUARD, 10).searchDocument("book.pdf", "torque", null);
+
+            assertTrue(answer.contains("Searched no page of 12. Cannot be searched: pages 1–12"), answer);
+            assertTrue(answer.contains("may still contain them"), answer);
+            assertFalse(answer.contains("Search the rest"), answer);
         }
 
         @Test

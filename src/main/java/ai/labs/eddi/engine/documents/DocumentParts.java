@@ -378,6 +378,10 @@ public final class DocumentParts {
 
         /** One text block of page {@code page}; never a note. */
         void text(int page, String text);
+
+        /** The stored text of page {@code page} is not all of the page's text. */
+        default void clipped(int page) {
+        }
     }
 
     /**
@@ -403,7 +407,9 @@ public final class DocumentParts {
     /**
      * Reads one stored text part from a stream, one block at a time, and hands each
      * text block of a page inside the part's range to {@code visitor}; notes are
-     * skipped. The whole part is never held: only the block being read.
+     * skipped, except that a page's clipped-text note is reported as
+     * {@link TextVisitor#clipped}. The whole part is never held: only the block
+     * being read.
      * <p>
      * The envelope is checked before any block is handed on — its version, and a
      * unit and page range that match {@code part} — so a part that is not what its
@@ -445,9 +451,13 @@ public final class DocumentParts {
                         }
                         while (parser.nextToken() == JsonToken.START_OBJECT) {
                             StoredBlock block = JSON.readValue(parser, StoredBlock.class);
-                            if (block != null && !StoredBlock.NOTE.equals(block.kind()) && block.text() != null && block.page() >= first
-                                    && block.page() <= last) {
+                            if (block == null || block.text() == null || block.page() < first || block.page() > last) {
+                                continue;
+                            }
+                            if (!StoredBlock.NOTE.equals(block.kind())) {
                                 visitor.text(block.page(), block.text());
+                            } else if (block.text().startsWith(PdfStructureExtractor.NOTE_PAGE_CLIPPED)) {
+                                visitor.clipped(block.page());
                             }
                         }
                     }

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.search;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -25,6 +26,14 @@ import java.util.Objects;
  * @param searched
  *            the page spans that were searched, in page order, contiguous spans
  *            merged
+ * @param incomplete
+ *            page spans whose stored text is not all of their text (cut when it
+ *            was extracted, or a window that could not be read); never part of
+ *            {@code searched}
+ * @param tooLarge
+ *            page spans whose stored text is larger than one whole search may
+ *            read, so that no search can cover them; never part of
+ *            {@code searched}
  * @param scannedBytes
  *            the stored bytes read for this search (0 for text read inline)
  * @param cut
@@ -33,7 +42,13 @@ import java.util.Objects;
  * @since 6.8.0
  */
 public record DocumentSearchResult(Mode mode, List<String> terms, List<Passage> passages, int matching, List<PageSpan> searched,
-        long scannedBytes, Cut cut) {
+        List<PageSpan> incomplete, List<PageSpan> tooLarge, long scannedBytes, Cut cut) {
+
+    /** A result in which every searched page was searched whole. */
+    public DocumentSearchResult(Mode mode, List<String> terms, List<Passage> passages, int matching, List<PageSpan> searched, long scannedBytes,
+            Cut cut) {
+        this(mode, terms, passages, matching, searched, List.of(), List.of(), scannedBytes, cut);
+    }
 
     /** How a search found its passages. */
     public enum Mode {
@@ -107,7 +122,48 @@ public record DocumentSearchResult(Mode mode, List<String> terms, List<Passage> 
         terms = List.copyOf(terms);
         passages = List.copyOf(passages);
         searched = List.copyOf(searched);
+        incomplete = List.copyOf(incomplete);
+        tooLarge = List.copyOf(tooLarge);
         Objects.requireNonNull(cut, "cut");
+    }
+
+    /** Every page the search has dealt with: searched, or named as not. */
+    public List<PageSpan> covered() {
+        List<PageSpan> all = new ArrayList<>(searched);
+        all.addAll(incomplete);
+        all.addAll(tooLarge);
+        return LexicalDocumentSearch.merged(all);
+    }
+
+    /**
+     * This result with the pages of {@code gaps} that it counts as searched moved
+     * to {@link #incomplete}.
+     */
+    public DocumentSearchResult withIncomplete(List<PageSpan> gaps) {
+        List<PageSpan> sorted = LexicalDocumentSearch.merged(gaps);
+        List<PageSpan> whole = new ArrayList<>();
+        List<PageSpan> partly = new ArrayList<>(incomplete);
+        for (PageSpan span : searched) {
+            int next = span.from();
+            for (PageSpan gap : sorted) {
+                if (gap.to() < next || gap.from() > span.to()) {
+                    continue;
+                }
+                if (gap.from() > next) {
+                    whole.add(new PageSpan(next, gap.from() - 1));
+                }
+                partly.add(new PageSpan(Math.max(next, gap.from()), Math.min(span.to(), gap.to())));
+                next = gap.to() + 1;
+                if (next > span.to()) {
+                    break;
+                }
+            }
+            if (next <= span.to()) {
+                whole.add(new PageSpan(next, span.to()));
+            }
+        }
+        return new DocumentSearchResult(mode, terms, passages, matching, whole, LexicalDocumentSearch.merged(partly), tooLarge,
+                scannedBytes, cut);
     }
 
     /** The number of pages searched. */

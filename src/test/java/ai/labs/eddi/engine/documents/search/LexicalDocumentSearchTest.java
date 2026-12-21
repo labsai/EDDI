@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.engine.documents.search;
 
+import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import org.junit.jupiter.api.io.TempDir;
+import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -12,6 +18,7 @@ import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Cut;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Mode;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult.PageSpan;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Passage;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.WindowPart;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
@@ -82,6 +89,54 @@ class LexicalDocumentSearchTest {
 
     private static List<Integer> pages(DocumentSearchResult result) {
         return result.passages().stream().map(p -> p.pages().from()).toList();
+    }
+
+    @Nested
+    @DisplayName("pages a search cannot vouch for")
+    class Gaps {
+
+        @Test
+        @DisplayName("a page whose stored text was cut is not reported as searched, though what was stored of it is still found")
+        void clippedPage() throws Exception {
+            var part = new WindowPart(1, 3, new int[3], List.of(), false, List.of(),
+                    List.of(new TextBlock(1, 1f, 0, "alpha", false), new TextBlock(2, 1f, 0, "torque", false),
+                            new NoteBlock(2, 1f, 1, PdfStructureExtractor.NOTE_PAGE_CLIPPED + ".]"), new TextBlock(3, 1f, 0, "beta", false)),
+                    false);
+            store.storeDerived(DocumentParts.encodeText(part), DocumentParts.MIME, DocumentParts.textFileName(1, 3),
+                    Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(1, 3)), CONV);
+
+            DocumentSearchResult result = stored("torque");
+
+            assertEquals(List.of(2), pages(result));
+            assertEquals(List.of(new PageSpan(1, 1), new PageSpan(3, 3)), result.searched());
+            assertEquals(List.of(new PageSpan(2, 2)), result.incomplete());
+        }
+
+        @Test
+        @DisplayName("a document job marks a page it could read only in part")
+        void jobMarksClippedPage(@TempDir Path dir) throws Exception {
+            Path pdf = Files.write(dir.resolve("p.pdf"), PdfFixtures.plain(1));
+            var reading = PdfWindowReader.Options.of(Files.createDirectories(dir.resolve("scratch")), null, null);
+
+            WindowPart window = new PdfStructureExtractor().window(pdf, 1, 1, 1, ExtractionLimits.defaults().withMaxCharacters(3), reading);
+
+            assertTrue(window.blocks().stream()
+                    .anyMatch(b -> b instanceof NoteBlock note && note.text().startsWith(PdfStructureExtractor.NOTE_PAGE_CLIPPED)));
+        }
+
+        @Test
+        @DisplayName("a part larger than the whole cap is skipped and named, and the parts after it are searched")
+        void oversizedPart() throws Exception {
+            window(1, "lorem ipsum dolor ".repeat(200));
+            window(2, "torque");
+
+            DocumentSearchResult result = search.searchStored(store, BOOK, CONV, "torque", null, 1000, 5, null);
+
+            assertEquals(List.of(2), pages(result));
+            assertEquals(List.of(new PageSpan(2, 2)), result.searched());
+            assertEquals(List.of(new PageSpan(1, 1)), result.tooLarge());
+            assertEquals(Cut.NONE, result.cut());
+        }
     }
 
     @Nested

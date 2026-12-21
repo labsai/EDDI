@@ -211,6 +211,12 @@ public class PdfStructureExtractor {
      */
     public static final String NOTE_PAGES_CUT = "[Only the first ";
 
+    /**
+     * The note a document job stores on a page it read only in part, because the
+     * page holds more text than one page read takes.
+     */
+    public static final String NOTE_PAGE_CLIPPED = "[The rest of this page's text was not read";
+
     private final ImageNormalizer normalizer;
     private final PdfPageRenderer renderer;
 
@@ -1171,6 +1177,9 @@ public class PdfStructureExtractor {
                 @Override
                 public boolean ended(int page, String text, boolean cut) {
                     endPage(page, text, lines);
+                    if (cut && blocks != null) {
+                        blocks.add(endNote(blocks, page, NOTE_PAGE_CLIPPED + ": the page is longer than one read may take.]"));
+                    }
                     lines.clear();
                     return true;
                 }

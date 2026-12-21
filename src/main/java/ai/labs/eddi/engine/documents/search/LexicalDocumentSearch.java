@@ -49,8 +49,9 @@ import java.util.function.IntFunction;
  * <p>
  * <b>Bounded.</b> The stored bytes one search reads are capped
  * ({@code eddi.documents.search.max-scan-bytes}): a part that would pass the
- * cap is not opened, and the result says which pages were searched. A query
- * holds at most {@value #MAX_TERMS} distinct words.
+ * cap is not opened, and the result says which pages were searched. A part
+ * larger than the whole cap is skipped and named, since no later search could
+ * open it either. A query holds at most {@value #MAX_TERMS} distinct words.
  * <p>
  * <b>Document text is data.</b> Snippets go to the model behind the tool's data
  * header; nothing from the document or the query reaches a log or a metric tag.
@@ -114,7 +115,9 @@ public class LexicalDocumentSearch {
      * {@code conversationId}, in page order. A page covered by two parts (the
      * window size changed between runs) is read from the first. Parts are opened
      * one at a time; one whose stored size would take the bytes read past
-     * {@code maxScanBytes} is not opened, and the search ends there.
+     * {@code maxScanBytes} is not opened, and the search ends there. One whose
+     * stored size alone passes {@code maxScanBytes} is skipped and reported in
+     * {@link DocumentSearchResult#tooLarge}, and the search goes on.
      *
      * @param within
      *            the pages to search; {@code null} for all
@@ -132,6 +135,7 @@ public class LexicalDocumentSearch {
         Scorer scorer = new Scorer(terms);
         Pages pages = new Pages(scorer);
         List<PageSpan> searched = new ArrayList<>();
+        List<PageSpan> tooLarge = new ArrayList<>();
         long scanned = 0;
         Cut cut = Cut.NONE;
         int next = lo;
@@ -144,15 +148,26 @@ public class LexicalDocumentSearch {
             }
             int from = Math.max(next, part.firstPage());
             int to = Math.min(part.lastPage(), hi);
-            if (part.sizeBytes() < 0 || scanned + part.sizeBytes() > maxScanBytes) {
+            if (part.sizeBytes() > maxScanBytes) {
+                // Not even a search of its own could open it: stopping here would offer the
+                // same pages again, for ever.
+                tooLarge.add(new PageSpan(from, to));
+                next = to + 1;
+                if (next > hi) {
+                    break;
+                }
+                continue;
+            }
+            if (scanned + part.sizeBytes() > maxScanBytes) {
                 cut = Cut.SCAN_LIMIT;
                 break;
             }
             pages.restrict(from, to);
+            boolean wholeBudget = scanned == 0;
             Counting in = null;
             try {
                 in = new Counting(store.open(part.storageRef(), conversationId), maxScanBytes - scanned);
-                boolean read = DocumentParts.readText(in, part, pages::append);
+                boolean read = DocumentParts.readText(in, part, pages);
                 pages.flush();
                 scanned += in.count;
                 if (read) {
@@ -171,6 +186,16 @@ public class LexicalDocumentSearch {
                 pages.discard();
                 if (pages.lastFlushed >= from) {
                     searched.add(new PageSpan(from, pages.lastFlushed));
+                }
+                int rest = Math.max(from, pages.lastFlushed + 1);
+                if (wholeBudget && rest <= to) {
+                    // It had the whole budget: a search of the rest would stop here again.
+                    tooLarge.add(new PageSpan(rest, to));
+                    next = to + 1;
+                    if (next > hi) {
+                        break;
+                    }
+                    continue;
                 }
                 cut = Cut.SCAN_LIMIT;
                 break;
@@ -195,7 +220,7 @@ public class LexicalDocumentSearch {
                 break;
             }
         }
-        return finish(scorer, terms, maxResults, merged(searched), scanned, cut, labels);
+        return finish(scorer, terms, maxResults, merged(searched), merged(tooLarge), scanned, cut, labels).withIncomplete(pages.clippedPages);
     }
 
     /**
@@ -221,11 +246,12 @@ public class LexicalDocumentSearch {
             }
         }
         pages.flush();
-        return finish(scorer, terms, maxResults, searched != null ? List.of(searched) : List.of(), 0, cut != null ? cut : Cut.NONE, labels);
+        return finish(scorer, terms, maxResults, searched != null ? List.of(searched) : List.of(), List.of(), 0, cut != null ? cut : Cut.NONE,
+                labels);
     }
 
-    private DocumentSearchResult finish(Scorer scorer, List<String> terms, int maxResults, List<PageSpan> searched, long scanned, Cut cut,
-                                        IntFunction<String> labels) {
+    private DocumentSearchResult finish(Scorer scorer, List<String> terms, int maxResults, List<PageSpan> searched, List<PageSpan> tooLarge,
+                                        long scanned, Cut cut, IntFunction<String> labels) {
         int limit = Math.clamp(maxResults, 1, MAX_RESULTS);
         List<Passage> passages = new ArrayList<>();
         List<Scored> ranked = scorer.ranked();
@@ -236,7 +262,7 @@ public class LexicalDocumentSearch {
         if (meterRegistry != null) {
             meterRegistry.counter(METER_SEARCH, "mode", Mode.LEXICAL.tag()).increment();
         }
-        return new DocumentSearchResult(Mode.LEXICAL, terms, passages, ranked.size(), searched, scanned, cut);
+        return new DocumentSearchResult(Mode.LEXICAL, terms, passages, ranked.size(), searched, List.of(), tooLarge, scanned, cut);
     }
 
     // ------------------------------------------------------------------ words
@@ -439,7 +465,7 @@ public class LexicalDocumentSearch {
      * Gathers the text of the current page and hands each finished page to the
      * scorer; only pages inside the current range are kept.
      */
-    static final class Pages {
+    static final class Pages implements DocumentParts.TextVisitor {
         private final Scorer scorer;
         private final StringBuilder text = new StringBuilder();
         private int current = -1;
@@ -447,6 +473,8 @@ public class LexicalDocumentSearch {
         private int to = Integer.MAX_VALUE;
         /** The last page handed to the scorer, or -1. */
         int lastFlushed = -1;
+        /** Pages in range whose stored text is not all of their text. */
+        final List<PageSpan> clippedPages = new ArrayList<>();
 
         Pages(Scorer scorer) {
             this.scorer = scorer;
@@ -455,6 +483,18 @@ public class LexicalDocumentSearch {
         void restrict(int from, int to) {
             this.from = from;
             this.to = to;
+        }
+
+        @Override
+        public void text(int page, String blockText) {
+            append(page, blockText);
+        }
+
+        @Override
+        public void clipped(int page) {
+            if (page >= from && page <= to) {
+                clippedPages.add(new PageSpan(page, page));
+            }
         }
 
         void append(int page, String blockText) {

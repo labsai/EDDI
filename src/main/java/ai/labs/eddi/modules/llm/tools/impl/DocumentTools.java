@@ -468,6 +468,9 @@ public class DocumentTools {
                     // its pages count as searched: only the job's state says they are
                     // missing (PARTIAL). Any state but READY is worth a line.
                     Status status = processing.status(root.rootRef());
+                    if (status.phase() != DocumentProcessing.Phase.READY) {
+                        result = result.withIncomplete(unreadPages(root, conversationId, within, pageCount));
+                    }
                     if (!coversAll(result, within, pageCount) || shownAfterASearch(status.phase())) {
                         recordStatus(root, status);
                         processingNote = status.sentence();
@@ -494,6 +497,16 @@ public class DocumentTools {
             return "Could not search '" + root.displayName() + "': the file is not available.";
         }
         return renderSearch(root.displayName(), result, within, pageCount, processingNote);
+    }
+
+    /**
+     * The pages of the searched range whose window the job stored as unread; none
+     * when that cannot be told.
+     */
+    private List<PageSpan> unreadPages(ConversationListing.Entry root, String conversationId, PageSpan within, Integer pageCount) {
+        Integer last = lastPage(within, pageCount);
+        return DocumentParts.unreadWindows(store, root.rootRef(), conversationId, within != null ? within.from() : 1,
+                last != null ? last : Integer.MAX_VALUE).orElse(List.of()).stream().map(range -> new PageSpan(range[0], range[1])).toList();
     }
 
     /** Passages {@code searchDocument} returns when the model asks for none. */
@@ -629,7 +642,8 @@ public class DocumentTools {
         if (last == null) {
             return !result.searched().isEmpty();
         }
-        return result.searched().size() == 1 && result.searched().get(0).from() <= first && result.searched().get(0).to() >= last;
+        List<PageSpan> covered = result.covered();
+        return covered.size() == 1 && covered.get(0).from() <= first && covered.get(0).to() >= last;
     }
 
     /**
@@ -675,6 +689,9 @@ public class DocumentTools {
         out.append(coverage(fileName, result, within, pageCount)).append('\n');
         if (result.passages().isEmpty()) {
             out.append("No searched page contains any of these words. Try the words the document itself would use, or other forms of them.");
+            if (!result.incomplete().isEmpty() || !result.tooLarge().isEmpty()) {
+                out.append(" The pages named above as not searched in full may still contain them.");
+            }
         } else {
             Passage example = result.passages().get(0);
             String pages = "p" + example.pages().from() + "-" + example.pages().to();
@@ -705,15 +722,24 @@ public class DocumentTools {
         Integer last = lastPage(within, pageCount);
         String of = pageCount != null ? " of " + pageCount : "";
         List<PageSpan> searched = result.searched();
-        String spans = searched.isEmpty()
-                ? "no page"
-                : String.join(", ", searched.stream().map(PageSpan::text).toList());
-        boolean complete = result.cut() == Cut.NONE && last != null && searched.size() == 1 && searched.get(0).from() <= first
-                && searched.get(0).to() >= last;
-        if (complete || (result.cut() == Cut.NONE && last == null && !searched.isEmpty())) {
-            return "Searched " + spans + of + ".";
+        String spans = searched.isEmpty() ? "no page" : spanList(searched);
+        List<PageSpan> covered = result.covered();
+        String gaps = "";
+        if (!result.incomplete().isEmpty()) {
+            gaps += " Not searched in full: " + spanList(result.incomplete()) + " (the text was cut when it was extracted, or could not be "
+                    + "read), so a word there can be missed.";
         }
-        int resumeFrom = searched.isEmpty() ? first : searched.getLast().to() + 1;
+        if (!result.tooLarge().isEmpty()) {
+            gaps += " Cannot be searched: " + spanList(result.tooLarge()) + " (their stored text is larger than the "
+                    + bytesText(maxScanBytes) + " one search may read, so searching them again gives the same answer; read them with "
+                    + "readDocumentUnit).";
+        }
+        boolean complete = result.cut() == Cut.NONE && last != null && covered.size() == 1 && covered.get(0).from() <= first
+                && covered.get(0).to() >= last;
+        if (complete || (result.cut() == Cut.NONE && last == null && !covered.isEmpty())) {
+            return "Searched " + spans + of + "." + gaps;
+        }
+        int resumeFrom = covered.isEmpty() ? first : covered.getLast().to() + 1;
         String why = switch (result.cut()) {
             case SCAN_LIMIT -> "one search reads at most " + bytesText(maxScanBytes) + " of stored text";
             case EXTRACTION_LIMIT -> "one search reads only so much of a document that has not been processed";
@@ -724,7 +750,11 @@ public class DocumentTools {
             s.append(" Search the rest by naming pages, for example \"").append(fileName).append("#p").append(resumeFrom).append('-')
                     .append(last).append("\".");
         }
-        return s.toString();
+        return s.append(gaps).toString();
+    }
+
+    private static String spanList(List<PageSpan> spans) {
+        return String.join(", ", spans.stream().map(PageSpan::text).toList());
     }
 
     /** {@code 64 MB}, or the exact bytes below one megabyte. */
