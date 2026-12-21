@@ -2568,3 +2568,92 @@ secret, or — under the default `eddi.vault.grant-enforcement=enforce` — it w
 not deploy. See
 [secrets-vault.md → Agent Grants](secrets-vault.md#agent-grants-allowedagents).
 
+
+## Delegating to a group (`delegate_to_group`)
+
+A member agent can start **another group's** discussion on a question and receive
+its synthesized answer, with the LLM tool `delegateToGroup(groupId, instruction)`
+(whitelist slug `delegate_to_group`). It is the group counterpart of
+`converseWithAgent`: where that tool consults one agent, this one runs a whole
+discussion — for example a chapter fan-out of a document
+([`documentSplit`](#chapter-tasks-from-one-document-documentsplit)) started by an agent rather than by a
+client.
+
+It is opt-in by absence. The tool is assembled only when **all** of these hold:
+
+- the agent's LLM task has `enableBuiltInTools: true` and its whitelist names
+  `delegate_to_group` (or omits the whitelist — honoured only under a group policy,
+  like the other dynamic-agent tools);
+- a group policy governs the turn, its `dynamicAgents.enabled` and `allowDelegation` are `true`, and its
+  **`dynamicAgents.allowedGroupTargets`** names at least one group. `null` or an
+  empty list means **no** group — unlike `allowedDelegationTargets`, absence never
+  means "any";
+- the discussion the turn belongs to is less deep than `eddi.groups.max-depth`, so
+  one more nesting level can still run.
+
+A standalone conversation (no group policy) never gets the tool: it has no
+`dynamicAgents` block on which an operator could have allowed it.
+
+```json
+{
+  "dynamicAgents": {
+    "enabled": true,
+    "allowedGroupTargets": ["<group id of the chapter team>"],
+    "delegationTimeoutSeconds": 300,
+    "maxDelegationsPerTask": 2
+  }
+}
+```
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `allowedGroupTargets` | `null` (none: the tool is absent) | Group ids this group's members may start a discussion with. At most 50 entries and no blank ids, checked at save. A group stored before the field existed keeps working unchanged: no tool |
+
+When the model calls it, the tool checks, in this order: dynamic agents and delegation enabled;
+the group is on `allowedGroupTargets`; it is not the group of the discussion the
+turn belongs to; the conversation's user may **use** the group (the same USE check
+`converseWithAgent` applies to the agent it consults: the user's own groups, groups shared with them
+directly and published groups count, a share with one of their teams does not); the new discussion, one level deeper than
+the current one, fits `eddi.groups.max-depth`; and `maxDelegationsPerTask`, which
+`delegateToGroup` and `converseWithAgent` count together. A refusal is returned to
+the model as text and starts nothing.
+
+The discussion runs as the conversation's user, under the **group's own** cost
+ceiling (`protocol.maxCostPerDiscussion`). Nothing of the calling discussion is handed
+down: not its remaining budget, not its turn limit, not its cancel (a GROUP member's
+nested discussion inherits all three), and the new discussion's spend is not charged
+back to it. A target group with a `teamBudget` is held to it like a root discussion:
+refused when the team's month is spent (the refusal comes back as text), cut at the
+team ceiling, and its spend charged to that team. The tool
+waits for the answer for up to `delegationTimeoutSeconds`, cut to end five seconds
+(at most half) before the task's tool execution timeout (`toolTimeoutsMs` /
+`defaultToolTimeoutMs`, two minutes by default) so it can still answer. When the
+discussion takes longer, the tool answers with its `groupConversationId` and status
+`IN_PROGRESS`, and the discussion keeps running; its answer is read later through the
+REST API or the MCP tools, as for any discussion — the agent has no tool to fetch it.
+A discussion that paused for a person, failed, was rejected or cancelled is reported
+with its status, never as an answer. The wait also runs inside the calling member's
+own turn, which the calling group bounds with `protocol.agentTimeoutSeconds` (180 s by
+default): keep `delegationTimeoutSeconds` below it, or the member's turn ends before
+the tool can answer.
+
+A delegated discussion runs one level deep, so it is a nested discussion for user events: a pause for approval or human input emits no event to the user and cannot be continued or followed up as a nested child; the tool's PAUSED answer is the only signal, and a person must act on it through the group conversation itself.
+
+**Files.** When the agent's [`documents.sharing.delegation`](langchain.md#handing-files-to-a-delegated-agent)
+is on and the conversation holds a stored file, the tool takes a third argument,
+`attachments`: names of files of the conversation, as `listAttachments` shows them
+(or a part such as `report.pdf#u3`). The model never passes a reference or a
+conversation: names are resolved against the conversation's own listing, and the
+rules of a delegation share apply — withheld files are not offered,
+`sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` and the
+part resolution hold. `sharing.maxDepth` holds across the group hop: the
+discussion's members (and the members of its sub-groups) are given the hops the files
+have already travelled and the ceiling they arrived with, so a member that may share
+files onward applies the stricter of that and its own `maxDepth`. The discussion receives the files as stored references taken
+from the calling conversation, which it accepts only when that conversation can
+read them (as for a nested group), and every member is granted them. The result
+names what was handed on, what was refused and why, and anything the discussion did
+not take. Each delivered file is audited and counted under
+`eddi_attachment_shared_total{path="group_delegation"}`. When the wait ends first,
+the files handed over are audited as delivered once the discussion has reported its
+id, without confirming each; if it has not reported one yet, they are not audited.
