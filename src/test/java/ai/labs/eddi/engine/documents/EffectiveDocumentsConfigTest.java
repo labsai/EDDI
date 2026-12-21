@@ -307,6 +307,21 @@ class EffectiveDocumentsConfigTest {
         }
 
         @Test
+        @DisplayName("WP-4b.2: the summary's operator bounds are its defaults, raised or lowered, without a clamp warning")
+        void summaryBoundsAreDefaults() {
+            var settings = DocumentSettings.of(Map.of(), DocumentBounds.of(Map.of("large.summary.maxCostPerDocument", 2.5,
+                    "large.summary.reduceFanIn", 20, "large.summary.leafOutputTokens", 150, "large.summary.maxLevels", 3,
+                    "large.summary.maxParallelUnits", 8)));
+            var e = EffectiveDocumentsConfig.resolve(null, settings);
+            assertEquals(2.5, e.large().summary().maxCostPerDocument());
+            assertEquals(20, e.large().summary().reduceFanIn());
+            assertEquals(150, e.large().summary().leafOutputTokens());
+            assertEquals(3, e.large().summary().maxLevels());
+            assertEquals(8, e.large().summary().maxParallelUnits());
+            assertTrue(e.clampWarnings().isEmpty(), e.clampWarnings().toString());
+        }
+
+        @Test
         @DisplayName("a dollar value is clamped as a dollar value")
         void dollarClamp() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":12.5}}}"),

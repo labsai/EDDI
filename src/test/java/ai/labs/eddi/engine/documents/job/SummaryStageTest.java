@@ -340,6 +340,30 @@ class SummaryStageTest {
     }
 
     @Test
+    @DisplayName("pages a job could not read are named, not summarized as pages without text")
+    void unreadPagesAreNamed() throws Exception {
+        manifest = new DocumentManifest(BOOK, "sha", 3, SplitStrategy.OUTLINE, List.of(new DocumentUnit("u1", "One", 1, null, 1, 2, 100, 0, 0, 0),
+                new DocumentUnit("u2", "Two", 1, null, 3, 3, 100, 0, 0, 0)), List.of(), List.of());
+        window(1, "Readable page one.");
+        window(2, " ");
+        window(3, " ");
+        unreadWindow(2, 3);
+
+        stage().run(new FakeContext(job(request(5.0, null, List.of())), store));
+
+        // u1: page 1 read, page 2 not; u2 not read at all, so no call; then the root
+        assertEquals(2, calls.size());
+        assertTrue(calls.getFirst()[1].contains("Readable page one.\n(Pages 2-2 could not be read from the PDF.)"), calls.getFirst()[1]);
+        assertTrue(calls.get(1)[1].contains("(Pages 3-3 could not be read from the PDF.)"), calls.get(1)[1]);
+    }
+
+    private void unreadWindow(int first, int last) throws Exception {
+        store.storeDerived(DocumentParts.encodeScan(new WindowPart(first, last, new int[last - first + 1], List.of(), false, List.of(), List.of(),
+                true)), DocumentParts.MIME, DocumentParts.scanFileName(first, last),
+                Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, DocumentParts.windowUnit(first, last)), CONV);
+    }
+
+    @Test
     @DisplayName("pages without text are summarized as such, without a model call")
     void noTextNoCall() throws Exception {
         manifest = new DocumentManifest(BOOK, "sha", 1, SplitStrategy.OUTLINE, List.of(new DocumentUnit("u1", "One", 1, null, 1, 1, 0, 0, 0, 0)),

@@ -292,12 +292,14 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
                 r.intValue("library.maxCardsRecalled", lb.getMaxCardsRecalled(), 5),
                 r.libraryRetentionDays(lb.getRetentionDays()));
         var index = new Index(r.nullableString("index.rag", ix.getRag()));
+        // The summary's operator bounds are also its defaults (WP-4b.2), as for the
+        // thresholds below: a task that sets none gets the operator's value.
         var summary = new Large.Summary(r.nullableString("large.summary.llm", sm.getLlm()),
-                r.intValue("large.summary.leafOutputTokens", sm.getLeafOutputTokens(), 300),
-                r.intValue("large.summary.reduceFanIn", sm.getReduceFanIn(), 12),
-                r.intValue("large.summary.maxLevels", sm.getMaxLevels(), 4),
-                r.intValue("large.summary.maxParallelUnits", sm.getMaxParallelUnits(), 4),
-                r.doubleValue("large.summary.maxCostPerDocument", sm.getMaxCostPerDocument(), 5.00),
+                r.intValue("large.summary.leafOutputTokens", sm.getLeafOutputTokens(), r.boundOr("large.summary.leafOutputTokens", 300)),
+                r.intValue("large.summary.reduceFanIn", sm.getReduceFanIn(), r.boundOr("large.summary.reduceFanIn", 12)),
+                r.intValue("large.summary.maxLevels", sm.getMaxLevels(), r.boundOr("large.summary.maxLevels", 4)),
+                r.intValue("large.summary.maxParallelUnits", sm.getMaxParallelUnits(), r.boundOr("large.summary.maxParallelUnits", 4)),
+                r.doubleValue("large.summary.maxCostPerDocument", sm.getMaxCostPerDocument(), r.boundOr("large.summary.maxCostPerDocument", 5.00)),
                 r.enumValue("large.summary.images", sm.getImages(), SummaryImages.class, SummaryImages.CAPTIONS));
         // The thresholds' operator bound is also their default: an agent that sets
         // none gets the operator's value, raised or lowered, without a clamp warning.
@@ -345,6 +347,10 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
         int boundOr(String path, int builtIn) {
             return bounds.boundFor(path).map(b -> b.min(BigDecimal.valueOf(Integer.MAX_VALUE)).setScale(0, RoundingMode.FLOOR).intValueExact())
                     .orElse(builtIn);
+        }
+
+        double boundOr(String path, double builtIn) {
+            return bounds.boundFor(path).map(Resolver::atOrBelow).orElse(builtIn);
         }
 
         long boundOr(String path, long builtIn) {

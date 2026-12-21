@@ -64,6 +64,16 @@ public record SummaryModel(String llmConfigId, String provider, String model, Ma
         }
     }
 
+    /**
+     * The configuration's URI at the version read: what a request stores, so that a
+     * new version of the configuration is a new request (and a new job) rather than
+     * a finished job whose cache entries no longer match.
+     */
+    public String pinnedReference() {
+        int at = llmConfigId.lastIndexOf('@');
+        return "eddi://" + LLM_RESOURCE_HOST + "/llmstore/llms/" + llmConfigId.substring(0, at) + "?version=" + llmConfigId.substring(at + 1);
+    }
+
     /** {@code <provider>/<model>}, as prices and cache keys name a model. */
     public String pricingModel() {
         return provider + "/" + model;

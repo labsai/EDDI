@@ -185,6 +185,7 @@ public class SummaryStage implements DocumentJobStage {
         if (pending.isEmpty()) {
             return context.progress();
         }
+        List<int[]> unread = DocumentParts.unreadWindows(store, root, conversation);
         int outputTokens = request.leafOutputTokens();
         double ceiling = request.maxCostPerDocument();
         Estimate estimate = DocumentSummaryService.estimate(plan, model, outputTokens, pending::contains, false);
@@ -226,7 +227,12 @@ public class SummaryStage implements DocumentJobStage {
                 Map<Node, String> contents = new LinkedHashMap<>();
                 double batchEstimate = 0.0;
                 for (Node node : atLevel.subList(from, Math.min(atLevel.size(), from + parallel))) {
-                    String content = content(store, root, conversation, request, plan, keys, results, node);
+                    String content = content(store, root, conversation, request, plan, keys, results, unread, node);
+                    if (content == null) {
+                        // pages without text, or not read: stored as such, without a call
+                        contents.put(node, null);
+                        continue;
+                    }
                     double callEstimate = DocumentSummaryService.estimate(plan, model, outputTokens, node::equals, false).usd();
                     if (spent + batchEstimate + callEstimate > ceiling) {
                         stop = "the next call would pass the per-document ceiling of " + DocumentSummaryService.formatUsd(ceiling)
@@ -245,7 +251,9 @@ public class SummaryStage implements DocumentJobStage {
                 for (Map.Entry<Node, String> entry : contents.entrySet()) {
                     Node node = entry.getKey();
                     if (entry.getValue() == null) {
-                        calls.put(node, CompletableFuture.completedFuture(new SummarizationResult(NO_TEXT, 0, 0)));
+                        String notRead = DocumentParts.unreadPages(unread, node.firstPage(), node.lastPage());
+                        calls.put(node, CompletableFuture
+                                .completedFuture(new SummarizationResult(notRead != null ? notReadText(notRead) : NO_TEXT, 0, 0)));
                         continue;
                     }
                     String instructions = DocumentSummaryService.instructions(request, node);
@@ -312,17 +320,27 @@ public class SummaryStage implements DocumentJobStage {
         return progress;
     }
 
+    /** What a leaf whose pages could not be read is summarized as. */
+    static String notReadText(String pages) {
+        return "(Pages " + pages + " could not be read from the PDF.)";
+    }
+
     /**
-     * What one call reads: a leaf's page text between the markers ({@code null}
-     * when the pages have no text), or a reduce's inputs' summaries.
+     * What one call reads: a leaf's page text between the markers, with a line
+     * naming the pages a job could not read ({@code null} when the pages have no
+     * text at all), or a reduce's inputs' summaries.
      */
     private static String content(IAttachmentStore store, String root, String conversation, SummaryRequest request, Plan plan,
-                                  Map<String, SummaryCacheKey> keys, Map<String, String> results, Node node)
+                                  Map<String, SummaryCacheKey> keys, Map<String, String> results, List<int[]> unread, Node node)
             throws Exception {
         if (node.kind() == Kind.LEAF) {
             long maxChars = (long) request.split().maxUnitTokens() * CHARS_PER_TOKEN * 2;
             String text = pageText(store, root, conversation, node.firstPage(), node.lastPage(), maxChars);
-            return text.isBlank() ? null : SummaryPrompts.leafContent(text);
+            if (text.isBlank()) {
+                return null;
+            }
+            String notRead = DocumentParts.unreadPages(unread, node.firstPage(), node.lastPage());
+            return SummaryPrompts.leafContent(notRead == null ? text : text + "\n" + notReadText(notRead));
         }
         List<SummaryPrompts.Part> parts = new ArrayList<>();
         for (String input : node.inputs()) {

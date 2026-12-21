@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.documents.summary.DocumentSummaryService.Assembled;
 import ai.labs.eddi.engine.documents.summary.DocumentSummaryService.Estimate;
 import ai.labs.eddi.engine.documents.summary.DocumentSummaryService.Requested;
 import ai.labs.eddi.engine.documents.summary.SummaryModel;
+import ai.labs.eddi.engine.documents.summary.SummaryPrompts;
 import ai.labs.eddi.engine.documents.summary.SummaryRequest;
 import ai.labs.eddi.engine.documents.summary.SummaryTreePlanner.Plan;
 import ai.labs.eddi.engine.documents.summary.SummaryTreePlanner.PlanException;
@@ -153,15 +154,16 @@ public class DocumentSummaryTools {
         }
         // Counted before anything is looked up: a refusal below still cost a call.
         calls.increment();
-        SummaryRequest request = new SummaryRequest(template.version(), template.llm(), template.agentId(), template.strategy(),
-                template.pagesPerUnit(), template.maxUnitTokens(), template.minUnitTokens(), template.maxUnits(), template.leafOutputTokens(),
-                template.reduceFanIn(), template.maxLevels(), template.maxParallelUnits(), template.maxCostPerDocument(), instruction, unitIds);
+        SummaryRequest asked = template.withFocus(instruction, unitIds);
         SummaryModel model;
         try {
-            model = summaries.model(request);
+            model = summaries.model(asked);
         } catch (SummaryModel.Unusable e) {
             return "Summaries are not available: " + e.getMessage() + ".";
         }
+        // Pinned to the version read now: a new version of the configuration is a new
+        // request, never a finished job whose cache entries no longer match.
+        SummaryRequest request = asked.withLlm(model.pinnedReference());
         String conversationId = memory.getConversationId();
         Optional<DocumentManifest> manifest;
         try {
@@ -181,7 +183,9 @@ public class DocumentSummaryTools {
             }
             sofar = DocumentSummaryService.assemble(store, root.rootRef(), conversationId, request, model, plan);
             if (sofar.complete()) {
-                return complete(name, plan, request, sofar.text());
+                return complete(name, plan, request, sofar.text(),
+                        DocumentParts.unreadPages(DocumentParts.unreadWindows(store, root.rootRef(), conversationId), plan.root().firstPage(),
+                                plan.root().lastPage()));
             }
             if (job.isPresent() && !job.get().state().terminal()) {
                 return withPartial("The summary of '" + name + "' is being made in the background (" + state(job.get())
@@ -218,6 +222,12 @@ public class DocumentSummaryTools {
         if (requested.refusal() != null) {
             return withPartial("Not started: " + requested.refusal() + previous, name, sofar);
         }
+        if (requested.job().state().terminal()) {
+            // A finished job whose summary is not all there (its files were removed).
+            return withPartial(
+                    "The summary job of '" + name + "' has finished, but its summary is not complete in storage. " + "Ask again in a later turn.",
+                    name, sofar);
+        }
         String cost = estimate.priced()
                 ? "estimated at " + estimate.formatted() + (estimate.rough() ? " (rough, before the document is read)" : "") + " for "
                         + estimate.calls() + " model calls"
@@ -249,13 +259,16 @@ public class DocumentSummaryTools {
         };
     }
 
-    private static String complete(String name, Plan plan, SummaryRequest request, String text) {
+    private static String complete(String name, Plan plan, SummaryRequest request, String text, String unreadPages) {
         StringBuilder out = new StringBuilder("Summary of '").append(name).append("', pages ").append(plan.root().pages());
         if (!request.units().isEmpty()) {
             out.append(" (units ").append(String.join(", ", request.units())).append(')');
         }
         out.append(".\n").append(DocumentTools.DATA_HEADER).append('\n');
-        out.append("<<<summary>>>\n").append(text).append("\n<<<end of summary>>>");
+        out.append("<<<summary>>>\n").append(SummaryPrompts.neutralized(text)).append("\n<<<end of summary>>>");
+        if (unreadPages != null) {
+            out.append("\nPages ").append(unreadPages).append(" could not be read from the PDF, so the summary does not cover them.");
+        }
         return out.toString();
     }
 
@@ -266,6 +279,6 @@ public class DocumentSummaryTools {
         }
         return head + "\nPartial summary of '" + name + "' so far: it covers pages " + String.join(", ", sofar.covered())
                 + (sofar.missing().isEmpty() ? "" : "; not yet covered: pages " + String.join(", ", sofar.missing())) + ".\n"
-                + DocumentTools.DATA_HEADER + "\n<<<summary>>>\n" + sofar.text() + "\n<<<end of summary>>>";
+                + DocumentTools.DATA_HEADER + "\n<<<summary>>>\n" + SummaryPrompts.neutralized(sofar.text()) + "\n<<<end of summary>>>";
     }
 }

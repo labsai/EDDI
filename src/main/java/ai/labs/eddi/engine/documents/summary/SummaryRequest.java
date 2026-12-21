@@ -104,6 +104,18 @@ public record SummaryRequest(int version, String llm, String agentId, String str
                         .toList();
     }
 
+    /** This request with another model reference. */
+    public SummaryRequest withLlm(String reference) {
+        return new SummaryRequest(version, reference, agentId, strategy, pagesPerUnit, maxUnitTokens, minUnitTokens, maxUnits, leafOutputTokens,
+                reduceFanIn, maxLevels, maxParallelUnits, maxCostPerDocument, instruction, units);
+    }
+
+    /** This request with a focus and units. */
+    public SummaryRequest withFocus(String focus, List<String> unitIds) {
+        return new SummaryRequest(version, llm, agentId, strategy, pagesPerUnit, maxUnitTokens, minUnitTokens, maxUnits, leafOutputTokens,
+                reduceFanIn, maxLevels, maxParallelUnits, maxCostPerDocument, focus, unitIds);
+    }
+
     /** The split the units are cut under. */
     public SplitConfig split() {
         SplitStrategy parsed;

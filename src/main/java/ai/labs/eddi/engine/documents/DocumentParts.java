@@ -401,6 +401,32 @@ public final class DocumentParts {
         return Optional.of(new WindowStates(unread, unconfirmed));
     }
 
+    /**
+     * Every window of a root that a job recorded as unread ({@code {first, last}}),
+     * in page order: their text parts hold no text, which is not the same as pages
+     * without text. Empty when there are none, when the parts cannot be read, or
+     * while a window is still unfinished (see the ranged overload).
+     */
+    public static List<int[]> unreadWindows(IAttachmentStore store, String rootRef, String conversationId) {
+        return unreadWindows(store, rootRef, conversationId, Integer.MIN_VALUE, Integer.MAX_VALUE).orElse(List.of());
+    }
+
+    /**
+     * The pages of {@code first..last} that lie in an unread window, as {@code a-b}
+     * ranges joined by commas; {@code null} when none do.
+     */
+    public static String unreadPages(List<int[]> unread, int first, int last) {
+        List<String> ranges = new ArrayList<>();
+        for (int[] window : unread) {
+            int from = Math.max(first, window[0]);
+            int to = Math.min(last, window[1]);
+            if (from <= to) {
+                ranges.add(from + "-" + to);
+            }
+        }
+        return ranges.isEmpty() ? null : String.join(", ", ranges);
+    }
+
     // ------------------------------------------------------------------ streamed
     // reading
 

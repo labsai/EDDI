@@ -116,7 +116,7 @@ public final class SummaryPrompts {
      * {@code text} with every {@code <<<} and {@code >>>} broken up, so data can
      * neither open nor close a marked section.
      */
-    static String neutralized(String text) {
+    public static String neutralized(String text) {
         if (text == null) {
             return "";
         }

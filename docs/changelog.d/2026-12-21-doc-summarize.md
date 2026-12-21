@@ -20,7 +20,9 @@ new stage 3 `SUMMARY`, which works only from the stored text.
   configuration (`eddi://ai.labs.llm/llmstore/llms/<id>` or a bare id; syntax checked at save,
   existence when a summary is asked for). Vault references resolve with `SecretAccess.agent(<the
   requesting agent>)`, so the summary model can use only secrets granted to that agent. Not a new
-  orchestrator, not TASK_FORCE.
+  orchestrator, not TASK_FORCE. The tool pins the request to the configuration version it read, so a
+  new version of the configuration is a new request and a new job — never a finished job whose cache
+  entries no longer match.
 - **Cache and resume.** Every call's result is a `SUMMARY` derived file of the root under
   `SummaryCacheKey.forService(splitHash, pages, <exact instructions + a reduce's input pages>,
   <llmConfigId>@<version>, <provider>/<model>)`. A cached call is never made again, so a stopped job
@@ -43,14 +45,19 @@ new stage 3 `SUMMARY`, which works only from the stored text.
   `eddi.documents.summary.max-calls-per-document-per-day` (3) through the spend ledger's day buckets
   (new subject kind `DOCUMENT`, which counts calls only, holds no user id and is not erased with a
   user). A job already queued or running is not counted again.
+- **Unread pages are named.** A window `STRUCTURE` stored as unread is not summarized as "no text":
+  the leaf's text carries a line naming the pages, a leaf with nothing readable is stored as such
+  without a call, and the tool's answer names the unread pages.
 - **Prompts are a fixed frame (I11).** The model-supplied focus goes into the instructions slot as
   delimited data; the document text (or the input summaries) into the content slot between markers;
   any marker inside the data is broken up. A test asserts the exact prompt sent to a fake model for a
-  PDF and a focus that both carry injection text.
+  PDF and a focus that both carry injection text. The tool's answer breaks up markers in the summary
+  text too, so a summary that repeats one cannot close its own data section.
 - **Settings.** Live keys `large.summary.llm`, `.leafOutputTokens`, `.reduceFanIn`, `.maxLevels`,
   `.maxParallelUnits`, `.maxCostPerDocument`, `.images=CAPTIONS` (`KEY` and `ALL` stay refused until
-  the modality bridge). Operator bounds for the five numbers (`eddi.documents.summary.*`), plus the
-  per-turn and per-day call limits and `eddi.documents.estimate.tokens-per-page`.
+  the modality bridge). Operator bounds for the five numbers (`eddi.documents.summary.*`), which are
+  also what a task that sets none gets (as for the 4.4a thresholds), plus the per-turn and per-day
+  call limits and `eddi.documents.estimate.tokens-per-page`.
 - **Metrics.** `eddi.document.summary.cost` (dollars) and `eddi.document.summary.partial`, in
   `metrics.md` and both dashboards' Attachments panel.
 
@@ -72,7 +79,19 @@ new stage 3 `SUMMARY`, which works only from the stored text.
 - `DocumentProcessing` no longer takes a summary job (which also contains `STRUCTURE`) for the
   document's reading job — the same one-line change WP-6.2 makes for `INDEX` on its branch; expect a
   trivial conflict when both land.
-- Every call is asked for at most `leafOutputTokens`, the root included.
+- Every call is asked for at most `leafOutputTokens`, the root included; it is an instruction in the
+  prompt, not a cap on the model's output.
+- All five summary numbers are operator bounds (a designer may only lower them); the design marks only
+  the cost as lower-only. Raising a bound raises the default too.
+- The heartbeat and the job's time check run between batches of calls, not during one. A batch of
+  `maxParallelUnits` calls that retries for longer than `eddi.documents.processing.heartbeat-stale-seconds`
+  (300) would be re-queued by the sweeper; not tested.
+- The request file is a `SUMMARY` derived file (unit `sumreq:<hash>`), so anything that lists a
+  root's `SUMMARY` files sees it next to the summaries.
+- The first task of the named LLM configuration is used. A configuration that takes its credentials
+  through a connection rather than parameters is not verified (no live run).
+- `DOCUMENT` spend buckets hold a storage reference and outlive the document for up to
+  `eddi.documents.spend.retention-days` (35); `gdpr-compliance.md` now says so.
 
 ### Merge of `origin/main`
 
@@ -98,4 +117,7 @@ docs: [`document-handover.md`](../document-handover.md#summarizedocumentfile-ins
 - The Manager does not offer the `large.summary.*` fields yet, and the Platform Operator prompt does
   not mention `summarizeDocument` (out of scope for this package).
 - Library documents are not summarized (as for every background job in this version).
-- No live run against a real model; the stage is tested with a fake caller.
+- No live run against a real model; the stage is tested with a fake caller, and end to end through
+  the real job service, sweeper, runner, `OUTLINE` and `STRUCTURE` stages over a real PDF
+  (`SummaryJobRunTest`: READY with the planned calls; stopped, re-opened and resumed without reading a
+  page or repeating a call again).
