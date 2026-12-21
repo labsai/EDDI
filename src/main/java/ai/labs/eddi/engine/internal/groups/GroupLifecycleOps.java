@@ -370,6 +370,10 @@ public class GroupLifecycleOps {
             try {
                 // Re-read after CAS to get the freshest transcript
                 gc = conversationStore.read(groupConversationId);
+                // A document written by a newer version is refused, as a resume refuses it
+                // (this follow-up's write would drop fields this version does not know);
+                // the failure path below hands the discussion back as COMPLETED.
+                gc = GroupConversationSchemaMigrations.prepareForResume(gc);
                 // A follow-up from a tainted turn taints the discussion (email plan v3
                 // §5.3), persisted with the follow-up below.
                 gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));

@@ -1373,6 +1373,17 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
+    void followUp_ofADocumentFromANewerVersion_isRefusedBeforeTheMemberRuns() throws Exception {
+        var gc = completedGc();
+        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION + 1);
+        var ops = followUpOps(gc);
+
+        assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        verify(followUpConversationService, never()).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
     void followUp_pastTheCostCeiling_isRefusedBeforeTheMemberRuns() throws Exception {
         var gc = completedGc();
         gc.setTotalCost(2.0);

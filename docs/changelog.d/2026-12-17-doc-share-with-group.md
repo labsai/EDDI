@@ -40,3 +40,5 @@ A group member can now hand a file of its own conversation to the whole discussi
 **Rollout and rollback (schema 8):** the refusal covers the resume paths and, now, `continueDiscussion` (a document from a newer version is refused and the discussion stays COMPLETED). A node that predates schema 8 cannot be given that check: it can re-save a continued discussion without `memberShares`, so finish the rollout before sharing is used. After a rollback, a discussion saved at schema 8 cannot finish a paused approval or human-input flow on the older node (it refuses) until the node is upgraded again; roll forward to recover.
 
 **Whole file vs part:** the first-turn delivery marks match the whole selector (reference, pages, unit, split), so a part of a file never marks the whole-file share delivered.
+
+**Follow-up guard:** `followUpWithMember` refuses a document written by a newer schema, like a continuation (the discussion goes back to COMPLETED).
