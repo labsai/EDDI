@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.llm.tools.FileHandOn;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentImageTools;
@@ -33,8 +34,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 /**
  * {@code describeDocument} and {@code readDocumentUnit} — the document tools of
  * an LLM task whose {@code documents.structure} is not {@code OFF} — and
- * {@code extractDocumentImages} when its {@code documents.images.mode} is set
- * too.
+ * {@code extractDocumentImages} when it also takes images from documents: its
+ * {@code documents.images.mode} is set, or {@code images.pageRender} or
+ * {@code tables.image} is other than {@code NEVER}.
  * <p>
  * <b>Gated by absence (I8).</b> The tools are assembled only when the task's
  * effective {@code documents.structure} is not {@code OFF} <em>and</em> the
@@ -122,7 +124,8 @@ class DocumentToolsProvider implements ToolSourceProvider {
         String taskId = task.getId() != null ? task.getId() : "default";
         var split = DocumentStructureService.splitConfig(effective.split());
         var documentTools = new DocumentTools(memory, attachmentStore, structureService, textExtractor, split,
-                TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + taskId), maxReads);
+                TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + taskId), maxReads)
+                .withFileHandOn(FileHandOn.of(memory, task.getId()));
         tools.add(documentTools);
         // extractDocumentImages exists only for a task that takes images from
         // documents: without images.mode, pageRender or tables.image the blocks hold

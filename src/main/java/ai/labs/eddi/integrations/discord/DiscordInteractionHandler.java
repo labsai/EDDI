@@ -127,6 +127,8 @@ public class DiscordInteractionHandler {
             + "this thread belongs to. Please try again in a minute.";
     static final String GROUP_NOT_SUPPORTED = "Group discussions are not available in Discord yet.";
     static final String DELIVERY_FAILED_TEXT = "⚠️ I have an answer but could not post it here. Please try again.";
+    static final String CONVERSATION_ENDED_TEXT = "This conversation has ended, and a new one ended straight away too. "
+            + "Please try again in a moment.";
     static final String ERROR_TEXT = "⚠️ Sorry, I encountered an error processing your message. Please try again.";
     public static final String BUSY_TEXT = "I'm answering too many questions right now. Please try again in a minute.";
     static final String NO_OUTPUT_NOTICE = "_The agent finished without a reply._";
@@ -796,7 +798,13 @@ public class DiscordInteractionHandler {
                 ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
                         threads.endReasonOf(thread.conversationId()));
                 conversationId = fresh.conversationId();
-                deliver(reply, sendAndWait(fresh.conversationId(), message), fresh.conversationId(), agentId);
+                try {
+                    deliver(reply, sendAndWait(fresh.conversationId(), message), fresh.conversationId(), agentId);
+                } catch (IConversationService.ConversationEndedException again) {
+                    // The fresh conversation ended too (an agent that ends on its first turn):
+                    // an ordinary state, not an error.
+                    send(reply, CONVERSATION_ENDED_TEXT);
+                }
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
             // The admission check refused the turn before onSkipped: the same answer as a

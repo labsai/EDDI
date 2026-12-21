@@ -1593,7 +1593,7 @@ An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and c
 How values resolve, once keys become available:
 
 - **Every key is optional.** Unset means the deployment default, `eddi.documents.defaults.<path>` (for example `eddi.documents.defaults.split.maxUnitTokens=8000`), and without one the built-in default.
-- **Operator bounds.** Some numbers (counts, bytes, depth, dollars) have an operator bound. A value above it is refused when the configuration is saved, with the bound named. A stored value above it (a bound tightened after the save) is clamped with a warning when the agent is deployed: a bound never un-deploys an agent.
+- **Operator bounds.** Some numbers (counts, bytes, depth, dollars) have an operator bound. A value above it is refused when the configuration is saved, with the bound named. A stored value above it (a bound tightened after the save) is clamped with a warning when the agent is deployed — the WARN names the LLM configuration (its id and version) and the task: a bound never un-deploys an agent.
 - **Stored keys that are not available do not stop a deploy.** Every save path — the REST API, JSON patch, ZIP import, agent setup and upgrade — refuses them, so they reach a stored configuration only by being written directly to the database or saved by a newer EDDI. At deploy such a key is ignored, and the deploy log names it at WARN.
 
 The full shape, with every key at its default — except `images.mode`, which is shown set: absent, the default, no image is taken from a document:
@@ -1627,6 +1627,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
 | `images.pageRender`, `images.renderDpi`, `tables.image` | 6.8.0 |
 | `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
+| `audio.extract`, `audio.maxFiles`, `audio.maxPerUnit`, `audio.maxDurationSeconds` | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
@@ -1634,7 +1635,7 @@ With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds
 
 ### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
 
-A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, or `audio.extract` on, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. With `audio.extract: true`, the audio files a PDF embeds join that form too: an audio part after its announcement (`[Audio 'x.mp3', 0:05]`) for a model that hears audio, the announcement alone (`…, not transcribed`) otherwise; only files that are audio by their own bytes are ever stored ([Embedded audio files](document-handover.md#embedded-audio-files)). A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
 
 ### The personal library (`library.enabled`)
 
