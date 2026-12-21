@@ -1,6 +1,6 @@
 ## feat(documents): lexical searchDocument (2026-12-17)
 
-**Repo:** EDDI (`feat/doc-lexical-search`, target branch `main`; stacked on `feat/doc-card-forwarding` (#1697, WP-4.4a) and `feat/doc-job-runner-v2` (#1685, WP-4.3b) until those merge). Work package WP-4.4b of the PDF documents plan.
+**Repo:** EDDI (`feat/doc-lexical-search`, target branch `main`; built on WP-4.4a (#1697) and WP-4.3b (#1685), both merged, and rebased onto `main` after #1697 was squash-merged). Work package WP-4.4b of the PDF documents plan.
 
 ### What changed and why
 
