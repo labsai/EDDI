@@ -2034,7 +2034,7 @@ public class EmailReplySender {
             }
             var batch = stored.getHitlPendingToolCalls();
             ToolApprovalsConfig agentToolApprovals = batch.getEffectiveToolApprovals() == null
-                    ? agentToolApprovals(stored.getAgentId(), stored.getAgentVersion())
+                    ? agentToolApprovals(stored.getAgentId(), stored.getAgentVersion(), strict)
                     : null;
             return EmailPauseNotice.withoutPauseText(outputs, snapshot.getHitlPauseType(), batch, agentToolApprovals);
         } catch (Exception e) {
@@ -2047,10 +2047,10 @@ public class EmailReplySender {
     }
 
     /**
-     * The agent version's own {@code toolApprovals}, or null when it cannot be
-     * read.
+     * The agent version's own {@code toolApprovals}, or null when it cannot be read
+     * (thrown instead when {@code strict}).
      */
-    private ToolApprovalsConfig agentToolApprovals(String agentId, Integer agentVersion) {
+    private ToolApprovalsConfig agentToolApprovals(String agentId, Integer agentVersion, boolean strict) {
         if (agentStore == null || !agentStore.isResolvable() || agentId == null || agentVersion == null) {
             return null;
         }
@@ -2058,6 +2058,9 @@ public class EmailReplySender {
             AgentConfiguration agent = agentStore.get().read(agentId, agentVersion);
             return agent == null || agent.getHitlConfig() == null ? null : agent.getHitlConfig().getToolApprovals();
         } catch (Exception e) {
+            if (strict) {
+                throw new IllegalStateException("Agent " + agentId + " could not be read to rebuild a reply", e);
+            }
             return null;
         }
     }

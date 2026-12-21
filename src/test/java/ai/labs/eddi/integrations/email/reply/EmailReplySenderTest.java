@@ -1101,6 +1101,40 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("an agent store that cannot be read on a resume retry (batch without its own config) leaves the continuation retryable")
+        void resumeRetryAgentStoreFailure() throws Exception {
+            ledger.put(inbound(State.DONE));
+            var agentApprovals = new ToolApprovalsConfig();
+            agentApprovals.setPendingMessage("Waiting to run {toolNames}.");
+            var hitl = new AgentConfiguration.HitlConfig();
+            hitl.setToolApprovals(agentApprovals);
+            var agent = new AgentConfiguration();
+            agent.setHitlConfig(hitl);
+            IAgentStore store = mock(IAgentStore.class);
+            when(store.read("agent-1", 1)).thenReturn(agent);
+            @SuppressWarnings("unchecked")
+            Instance<IAgentStore> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(store);
+            sender.agentStore = instance;
+            storedToolPause(ConversationState.AWAITING_HUMAN, gatedBatch(null, null), "The total is 5.", "Waiting to run refund_order.");
+            transport.failures.add(new MailSendException(MailSendException.Category.CONNECT, false, "down", null));
+            var row = sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).orElseThrow();
+            Instant due = ledger.findById(row.id()).orElseThrow().nextAttemptAt();
+            when(store.read("agent-1", 1)).thenThrow(new RuntimeException("agent store down"));
+
+            sender.sweep(due.plusSeconds(1));
+
+            assertNotEquals(State.SUPPRESSED, ledger.findById(row.id()).orElseThrow().state(), "an agent read failure is not a changed continuation");
+            assertTrue(transport.recipients.isEmpty());
+
+            doReturn(agent).when(store).read("agent-1", 1);
+            sender.sweep(due.plus(EmailReplySender.LEASE).plusSeconds(2));
+
+            assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+        }
+
+        @Test
         @DisplayName("a long thread: the notice answers the latest mail, however many ledger rows came before it")
         void pauseNoticeInLongThread() throws Exception {
             for (int i = 0; i < 600; i++) {
