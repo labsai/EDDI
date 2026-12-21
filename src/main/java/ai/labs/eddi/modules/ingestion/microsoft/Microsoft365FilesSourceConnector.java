@@ -34,10 +34,14 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -70,6 +74,18 @@ import java.util.regex.Pattern;
  * <p>
  * The cursor is {@code {"v":1,"link":"https://graph.microsoft.com/..."}}. The
  * Graph client follows only links on its own host and path.
+ *
+ * <h2>Discovery with a folder scope: a walk, style C</h2>
+ * <p>
+ * {@code delta} covers only a whole library, does not report paths, and does
+ * not return the files below a folder that was renamed. So a source that names
+ * folders lists them instead, on every run, folder by folder
+ * ({@code /items/{id}/children}), and keeps no cursor. Unchanged files are
+ * recognised by their version and not downloaded, a file moved out of the scope
+ * or deleted is absent from a complete listing, and each chunk carries its
+ * folder chain ({@link SourceMetadataKeys#FOLDER_IDS}) for retrieval to apply
+ * the scope. A folder that could not be listed makes the run partial, never the
+ * folder empty.
  *
  * <h2>Items</h2>
  * <ul>
@@ -110,6 +126,7 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
     static final String HINT_PATH = "path";
     static final String HINT_MODIFIED_AT = "modifiedAt";
     static final String HINT_AUTHOR = "author";
+    static final String HINT_FOLDER_IDS = "folderIds";
 
     private static final int CURSOR_VERSION = 1;
     private static final String PERMISSION_HINT = "Grant the connection's app read access to this site "
@@ -206,6 +223,16 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         SourceContext source = context.source();
         Microsoft365FilesSource config = config(source);
         String driveId = context.partition().id();
+        if (config.hasFolderScope()) {
+            if (context.cursor().isPresent()) {
+                // Left by the time the whole library was read. A listing resumed from a
+                // cursor counts as incremental, and would never find what the folder
+                // scope dropped: the framework forgets it and starts again at once.
+                throw new SourceException(new SourceError.CursorInvalid("the source now reads folders, not the whole "
+                        + "library's change feed"));
+            }
+            return discoverFolders(context, config, driveId);
+        }
         String resumeLink = context.cursor().map(this::linkOf).orElse(null);
         boolean fromNothing = resumeLink == null;
         // "From now" only for a source that never ingested anything. Without a cursor
@@ -248,7 +275,7 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
                     // Per item, because each one is downloaded and embedded before the next.
                     return new DiscoveryResult(StopReason.TIME_LIMIT, Coverage.PARTIAL, null, null);
                 }
-                if (handle(context, item, config)) {
+                if (handle(context, item, config, null)) {
                     toRead++;
                 }
             }
@@ -271,17 +298,118 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
                         + "nor a delta link"));
             }
             return new DiscoveryResult(StopReason.COMPLETED, listsEverything ? Coverage.FULL_LISTING : Coverage.INCREMENTAL,
-                    null, cursorOf(delta));
+                    null, cursorOf(delta), null, Microsoft365FolderScope.wholeLibrarySignature(driveId));
         }
     }
 
+    /** A folder still to be listed. */
+    private record Folder(String id, String chain, String label) {
+    }
+
     /**
-     * One delta item.
+     * Lists the folders in scope, breadth-first.
      *
+     * <p>
+     * {@code maxFiles} counts files to download, as for {@code delta}: files
+     * already ingested cost nothing, so a scope larger than one run gets further
+     * every run, without a cursor. The runs before the last are partial and
+     * conclude nothing about deletions.
+     */
+    private DiscoveryResult discoverFolders(DiscoveryContext context, Microsoft365FilesSource config, String driveId)
+            throws SourceException {
+        SourceContext source = context.source();
+        Microsoft365FolderScope scope = Microsoft365FolderScope.resolve(
+                (operation, path) -> get(source, driveId, operation, path), config, driveId, context.resolvedScope().orElse(null));
+        String resolved = scope.recordedState();
+        if (resolved != null) {
+            context.recordResolvedScope(resolved);
+        }
+        for (String warning : scope.warnings()) {
+            LOGGER.warnf("Source '%s': %s", LogSanitizer.sanitize(source.source().getName()), LogSanitizer.sanitize(warning));
+        }
+        Deque<Folder> queue = new ArrayDeque<>();
+        Set<String> visited = new HashSet<>();
+        for (Microsoft365FolderScope.Root root : scope.roots()) {
+            if (visited.add(root.id())) {
+                queue.add(new Folder(root.id(), root.chain(), root.label()));
+            }
+        }
+        int toRead = 0;
+        String incomplete = null;
+        while (!queue.isEmpty()) {
+            Folder folder = queue.poll();
+            String link = "/drives/" + id(driveId) + "/items/" + id(folder.id()) + "/children?$top=200&$select=" + CHILD_FIELDS;
+            Set<String> links = new HashSet<>();
+            while (link != null) {
+                StopReason stop = stopReason(context);
+                if (stop != null) {
+                    return new DiscoveryResult(stop, Coverage.PARTIAL, null, null);
+                }
+                if (!links.add(link)) {
+                    incomplete = "Graph repeated a page while listing " + folder.label();
+                    break;
+                }
+                JsonNode page;
+                try {
+                    page = get(source, driveId, "sharepoint.children", link);
+                } catch (SourceException e) {
+                    SourceError.Kind kind = e.error().kind();
+                    if (kind == SourceError.Kind.AUTH || kind == SourceError.Kind.THROTTLED) {
+                        throw e;
+                    }
+                    context.reportFailure(null, folder.label(), e.error());
+                    incomplete = folder.label() + " could not be listed: " + e.error().reason();
+                    break;
+                }
+                for (JsonNode item : page.path("value")) {
+                    stop = stopReason(context);
+                    if (stop != null) {
+                        return new DiscoveryResult(stop, Coverage.PARTIAL, null, null);
+                    }
+                    if (item.has("remoteItem") || item.has("package")) {
+                        // A shortcut into another library, or a OneNote notebook: neither is
+                        // a folder of this one.
+                        continue;
+                    }
+                    if (item.has("folder")) {
+                        String child = item.path("id").asText(null);
+                        if (config.isIncludeSubfolders() && child != null && !child.isBlank() && !scope.excluded().contains(child)
+                                && visited.add(child)) {
+                            queue.add(new Folder(id(child), folder.chain() + child + "/", folder.label() + "/" + item.path("name").asText("")));
+                        }
+                    } else if (handle(context, item, config, folder.chain())) {
+                        toRead++;
+                    }
+                }
+                String next = page.path("@odata.nextLink").asText(null);
+                link = next == null || next.isBlank() ? null : next;
+                if (toRead >= config.maxFilesOrDefault() && (link != null || !queue.isEmpty())) {
+                    return new DiscoveryResult(StopReason.PAGE_LIMIT, Coverage.PARTIAL,
+                            "maxFiles (" + config.maxFilesOrDefault() + ") reached", null);
+                }
+            }
+        }
+        return new DiscoveryResult(StopReason.COMPLETED, incomplete == null ? Coverage.FULL_LISTING : Coverage.PARTIAL, incomplete,
+                null, null, scope.signature());
+    }
+
+    private static StopReason stopReason(DiscoveryContext context) {
+        if (context.isCancelled()) {
+            return StopReason.CANCELLED;
+        }
+        return Instant.now().isAfter(context.deadline()) ? StopReason.TIME_LIMIT : null;
+    }
+
+    /**
+     * One listed item.
+     *
+     * @param chain
+     *            the ids of the folders above it, or null when the listing does not
+     *            know them ({@code delta})
      * @return whether a document was handed over that has to be downloaded — new,
      *         or changed by its cTag
      */
-    private boolean handle(DiscoveryContext context, JsonNode item, Microsoft365FilesSource config) {
+    private boolean handle(DiscoveryContext context, JsonNode item, Microsoft365FilesSource config, String chain) {
         String id = item.path("id").asText(null);
         if (id == null || id.isBlank()) {
             return false;
@@ -321,12 +449,15 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         putIfText(hints, HINT_AUTHOR, item.path("lastModifiedBy").path("user").path("displayName"));
         String parent = parentPath(item.path("parentReference").path("path").asText(null));
         hints.put(HINT_PATH, parent == null ? name : parent + "/" + name);
+        if (chain != null) {
+            hints.put(HINT_FOLDER_IDS, chain);
+        }
         String version = versionOf(item);
         boolean unchanged = version != null && context.knownVersion(id).map(known -> version.equals(known.versionToken())).orElse(false);
         // With its citation: a renamed file keeps its quickXorHash and is not
         // downloaded,
         // and only the listing knows its new name and link.
-        context.accept(WorkItem.upsert(id, version, context.partition(), hints, new WorkItem.Citation(name, hints.get(HINT_WEB_URL))));
+        context.accept(WorkItem.upsert(id, version, context.partition(), hints, new WorkItem.Citation(name, hints.get(HINT_WEB_URL), chain)));
         return !unchanged;
     }
 
@@ -414,6 +545,9 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         metadata.put(SourceMetadataKeys.MIME_TYPE, mimeType);
         metadata.put(SourceMetadataKeys.MODIFIED_AT, item.hints().get(HINT_MODIFIED_AT));
         metadata.put(SourceMetadataKeys.AUTHOR, item.hints().get(HINT_AUTHOR));
+        if (item.hints().containsKey(HINT_FOLDER_IDS)) {
+            metadata.put(SourceMetadataKeys.FOLDER_IDS, item.hints().get(HINT_FOLDER_IDS));
+        }
         metadata.put(SourceMetadataKeys.PARTITION_ID, driveId);
         metadata.put(SourceMetadataKeys.PROVIDER, IngestionSource.TYPE_MICROSOFT_365_FILES);
         return new SourceDocument(item.documentId(), new Content.FileBytes(content, mimeType), item.versionToken(), null, false, metadata);
@@ -435,6 +569,9 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
     private static final Pattern GRAPH_ID = Pattern.compile("^(?!\\.+$)[A-Za-z0-9!_.,-]{1,200}$");
 
     private static final int MAX_DRIVE_PAGES = 20;
+
+    private static final String CHILD_FIELDS = "id,name,size,file,folder,package,remoteItem,webUrl,cTag,eTag,"
+            + "lastModifiedDateTime,lastModifiedBy,parentReference";
 
     private JsonNode get(SourceContext context, String driveId, String operation, String pathOrLink) throws SourceException {
         try {

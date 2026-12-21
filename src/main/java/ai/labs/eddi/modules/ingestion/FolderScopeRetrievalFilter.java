@@ -18,8 +18,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Applies the current folder scope of a knowledge base's Google Drive sources
- * at retrieval time.
+ * Applies the current folder scope of a knowledge base's Google Drive and
+ * SharePoint sources at retrieval time.
  *
  * <p>
  * Taking a folder out of a source's scope, or excluding one, removes its
@@ -56,8 +56,7 @@ public class FolderScopeRetrievalFilter {
             return new Scopes(scopes);
         }
         for (IngestionSource source : knowledgeBase.getSources()) {
-            if (source == null || !IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.getType())
-                    || source.getGoogleDrive() == null) {
+            if (!hasFolders(source)) {
                 continue;
             }
             String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
@@ -70,12 +69,26 @@ public class FolderScopeRetrievalFilter {
                 LOGGER.warnf(e, "Could not read the resolved folder scope of source '%s'",
                         LogSanitizer.sanitize(source.getName()));
             }
-            DriveRetrievalScope scope = DriveRetrievalScope.of(source.getGoogleDrive(), recorded);
+            DriveRetrievalScope scope = source.getGoogleDrive() != null && IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.getType())
+                    ? DriveRetrievalScope.of(source.getGoogleDrive(), recorded)
+                    : DriveRetrievalScope.of(source.getMicrosoft365Files(), recorded);
             if (scope.restricts()) {
                 scopes.put(sourceKey, scope);
             }
         }
         return new Scopes(scopes);
+    }
+
+    /** Whether a source is of a type that has a folder scope to apply. */
+    private static boolean hasFolders(IngestionSource source) {
+        if (source == null) {
+            return false;
+        }
+        if (IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.getType())) {
+            return source.getGoogleDrive() != null;
+        }
+        return IngestionSource.TYPE_MICROSOFT_365_FILES.equals(source.getType()) && source.getMicrosoft365Files() != null
+                && source.getMicrosoft365Files().hasFolderScope();
     }
 
     /** The folder scopes of one knowledge base. */

@@ -6,14 +6,17 @@ package ai.labs.eddi.modules.ingestion.drive;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource.DriveFolder;
 import ai.labs.eddi.configs.rag.model.IngestionSource.GoogleDriveSource;
+import ai.labs.eddi.configs.rag.model.IngestionSource.Microsoft365FilesSource;
 
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * A Google Drive source's folder scope as retrieval applies it: which chunks of
- * the source may be returned, judged by the folder chain each chunk carries.
+ * A Google Drive or SharePoint source's folder scope as retrieval applies it:
+ * which chunks of the source may be returned, judged by the folder chain each
+ * chunk carries.
  *
  * <p>
  * Built from the source's <em>current</em> configuration and the folder ids its
@@ -30,7 +33,8 @@ import java.util.Set;
  * scope was just narrowed to it.
  *
  * @param driveId
- *            the Shared Drive, the folder of a file at its top level
+ *            the Shared Drive (or {@link #LIBRARY_ROOT}), the folder of a file
+ *            at its top level
  * @param roots
  *            folder ids a chunk must lie under, or null for no restriction
  * @param excluded
@@ -41,6 +45,9 @@ import java.util.Set;
  */
 public record DriveRetrievalScope(String driveId, Set<String> roots, Set<String> excluded, Set<String> parents) {
 
+    /** Stands for a SharePoint library's root folder. */
+    static final String LIBRARY_ROOT = "root";
+
     /**
      * The scope of a source.
      *
@@ -49,29 +56,56 @@ public record DriveRetrievalScope(String driveId, Set<String> roots, Set<String>
      *            null
      */
     public static DriveRetrievalScope of(GoogleDriveSource drive, String recordedState) {
+        return of(drive.getSharedDriveId(), drive.includedFolders(), drive.getExcludeFolders(), drive.isIncludeSubfolders(), recordedState);
+    }
+
+    /**
+     * The scope of a SharePoint or OneDrive source, whose chunks carry the same
+     * kind of chain. The library's root is in no chain, so {@value #LIBRARY_ROOT}
+     * stands for it.
+     */
+    public static DriveRetrievalScope of(Microsoft365FilesSource files, String recordedState) {
+        return of(LIBRARY_ROOT, files.getFolders(), files.getExcludeFolders(), files.isIncludeSubfolders(), recordedState);
+    }
+
+    /**
+     * The key a configured path's folder id is recorded under in the source's
+     * resolved scope.
+     */
+    public static String recordedKey(DriveFolder folder, boolean include) {
+        return (include ? DriveScope.INCLUDE : DriveScope.EXCLUDE) + DriveScope.nfc(safePath(folder));
+    }
+
+    /** The folder ids a source's runs recorded, by {@link #recordedKey}. */
+    public static Map<String, String> recordedFolders(String recordedState) {
+        return DriveScope.recordedPaths(recordedState);
+    }
+
+    private static DriveRetrievalScope of(String rootId, List<DriveFolder> included, List<DriveFolder> excludedFolders,
+                                          boolean includeSubfolders, String recordedState) {
         Map<String, String> recorded = DriveScope.recordedPaths(recordedState);
         Set<String> excluded = new LinkedHashSet<>();
-        for (DriveFolder folder : drive.getExcludeFolders()) {
+        for (DriveFolder folder : excludedFolders) {
             if (folder.getId() != null && !folder.getId().isBlank()) {
                 excluded.add(folder.getId());
             } else if (folder.getPath() != null) {
-                String id = recorded.get(DriveScope.EXCLUDE + DriveScope.nfc(safePath(folder)));
+                String id = recorded.get(recordedKey(folder, false));
                 if (id != null) {
                     excluded.add(id);
                 }
             }
         }
         Set<String> roots = null;
-        if (drive.hasConfiguredFolders()) {
+        if (!included.isEmpty()) {
             roots = new LinkedHashSet<>();
-            for (DriveFolder folder : drive.includedFolders()) {
+            for (DriveFolder folder : included) {
                 if (folder.getId() != null && !folder.getId().isBlank()) {
                     roots.add(folder.getId());
                     continue;
                 }
                 String id = folder.getPath() == null
                         ? null
-                        : recorded.get(DriveScope.INCLUDE + DriveScope.nfc(safePath(folder)));
+                        : recorded.get(recordedKey(folder, true));
                 if (id == null) {
                     roots = null;
                     break;
@@ -80,12 +114,12 @@ public record DriveRetrievalScope(String driveId, Set<String> roots, Set<String>
             }
         }
         Set<String> parents = null;
-        if (!drive.isIncludeSubfolders()) {
-            parents = roots == null && !drive.hasConfiguredFolders()
-                    ? Set.of(drive.getSharedDriveId())
+        if (!includeSubfolders) {
+            parents = roots == null && included.isEmpty()
+                    ? Set.of(rootId)
                     : roots;
         }
-        return new DriveRetrievalScope(drive.getSharedDriveId(), roots == null ? null : Set.copyOf(roots),
+        return new DriveRetrievalScope(rootId, roots == null ? null : Set.copyOf(roots),
                 Set.copyOf(excluded), parents == null ? null : Set.copyOf(parents));
     }
 

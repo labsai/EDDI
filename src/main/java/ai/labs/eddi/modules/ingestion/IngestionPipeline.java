@@ -1169,20 +1169,29 @@ public class IngestionPipeline {
      * A source that never recorded a signature (its state predates folder scoping,
      * or this is its first run) is not treated as changed: there is no earlier
      * scope to compare with, and fast-tracking its first reconciliation would only
-     * drop the miss grace of documents that are simply missing.
+     * drop the miss grace of documents that are simply missing. The exception is a
+     * SharePoint source with a folder scope: a library read whole never recorded a
+     * signature, and its chunks carry no folder chain for retrieval to judge, so
+     * without this the documents just scoped out would keep answering for the whole
+     * grace.
      */
     private boolean scopeChanged(IngestionSource source, String sourceKey, SourceRun sourceRun) {
         if (sourceRun.scopeSignature() == null) {
             return false;
         }
         String applied = stateStore.scopeSignature(sourceKey).orElse(null);
-        if (applied == null || applied.equals(sourceRun.scopeSignature())) {
+        if (applied == null && !firstFolderScope(source) || sourceRun.scopeSignature().equals(applied)) {
             return false;
         }
         LOGGER.infof("The scope of source '%s' changed since its last completed listing; documents this listing did "
                 + "not see are removed now, not after tombstoneAfterMissedRuns runs",
                 LogSanitizer.sanitize(source.getName()));
         return true;
+    }
+
+    private static boolean firstFolderScope(IngestionSource source) {
+        return IngestionSource.TYPE_MICROSOFT_365_FILES.equals(source.getType()) && source.getMicrosoft365Files() != null
+                && source.getMicrosoft365Files().hasFolderScope();
     }
 
     /**

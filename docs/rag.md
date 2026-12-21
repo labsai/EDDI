@@ -1859,7 +1859,10 @@ resume from Graph's change feed and read only what changed.
 | `site` | — | `host:/server/relative/path` (`contoso.sharepoint.com:/sites/HR`), or a bare host for the root site. Give `site` or `driveId`, not both |
 | `driveName` | `Documents` | The library on `site`, matched case-insensitively. Looked up on every run, so a renamed library is found again and a deleted one fails the run. The default library's name is localized (`Dokumente`, `Documentos`, …), so name it in a tenant that is not in English |
 | `driveId` | — | The library's drive id (`b!…`) instead of `site`. Needed when the grant does not reach the site (below) |
-| `startFromLatest` | `false` | A source that has never ingested anything starts from Graph's `token=latest`, so only files changed from then on are ingested. Once it holds documents, a missing cursor (a reset, an expired link, a resync) always lists the library in full, so no change is skipped |
+| `folders` | — | Folders of the library to read, each by `path` from the library's root (`{"path": "Policies/HR"}`) or by `id` (its Graph item id), with an optional `label`. At most 50. Empty reads the whole library ([folder scope](#reading-only-some-folders-of-a-library)) |
+| `excludeFolders` | — | Folders, by `path` or `id`, whose whole subtree is not read. Exclusion wins over `folders` at any depth. At most 50 |
+| `includeSubfolders` | `true` | Read the subfolders of the named folders (or, with none named, of the library) |
+| `startFromLatest` | `false` | Not allowed with a folder scope. A source that has never ingested anything starts from Graph's `token=latest`, so only files changed from then on are ingested. Once it holds documents, a missing cursor (a reset, an expired link, a resync) always lists the library in full, so no change is skipped |
 | `maxFiles` | `2000` | Files one run hands over to be downloaded (queued in the [work table](#the-work-table)); files unchanged since the last run do not count. Checked at the end of each delta page, so a run finishes the page on which it reaches the limit and may read up to one page more. A larger library is read over several runs, each resuming where the last stopped |
 | `maxFileBytes` | `25 MB` | A larger file is skipped without being downloaded. At most 50 MB |
 | `captureAcl` | — | Refused when `true`: per-document access control is not built yet (below) |
@@ -1933,10 +1936,44 @@ names both grants.
     the time Graph named, and the rest stay queued for the next run.
   - A download may take 30 seconds plus one second per 256 KB of `maxFileBytes`.
 
+#### Reading only some folders of a library
+
+```json
+"microsoft365Files": {
+  "connection": "graph-app",
+  "site": "contoso.sharepoint.com:/sites/HR",
+  "folders": [{ "path": "Policies" }],
+  "excludeFolders": [{ "path": "Policies/Drafts" }]
+}
+```
+
+With `folders`, `excludeFolders` or `includeSubfolders: false`, the source lists its folders one by
+one on **every run** instead of following `delta`. Graph's change feed covers only a whole library,
+reports no folder paths, and does not return the files below a folder that was renamed.
+
+- **Cost.** One request per folder and per 200 items in it, on every run. Unchanged files are
+  recognised by their version and not downloaded. For most of a large library, the change feed of a
+  source without a folder scope is cheaper.
+- **Paths are resolved once.** The folder's id is recorded in the source's ingestion state, so a
+  renamed or moved folder stays in scope, or stays excluded.
+- **A missing folder.** A folder to read that is gone fails the run and removes nothing. An excluded
+  folder that was never found fails it too. One that was found before and is gone stays excluded.
+- **Changing the scope.** The next complete run removes the files that left it. Retrieval applies the
+  scope at once to every chunk that carries its folder, which is every chunk this mode wrote. Chunks
+  ingested while the library was read whole carry none, so after a first narrowing they stay
+  retrievable until that run completes. To hide them immediately, purge the source instead.
+- **A file moved out of the scope** is removed after `tombstoneAfterMissedRuns` complete runs, like a
+  deleted one: a listing has no deletion records.
+- **`maxFiles`** counts files to download. A scope with more new files than that is read over several
+  runs, and nothing is removed until one run lists it all. Files that cannot be read count again on
+  every run, so keep `maxFiles` above their number.
+- **Removing the scope again** clears the folder from the chunks. pgvector and the in-memory store do
+  that in place; on any other vector store every file of the source is embedded once more.
+- **It is not access control.** The folders limit what EDDI indexes. The connection can still read
+  whatever its grant covers.
+
 **Not in this version.**
 
-- **Folder scope.** The whole library is read. Graph documents `delta` on a drive's root only, and
-  it does not report item paths, so scoping needs a folder index.
 - **Absence across runs.** A full listing reconciles deletions by absence only when it finishes
   within one run. A library whose first listing spans several runs relies on the change feed's own
   deletions until a full resync fits one run; with a version on every file, a re-listing of an
