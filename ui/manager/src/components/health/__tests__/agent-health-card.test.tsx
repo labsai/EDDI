@@ -115,6 +115,17 @@ describe("AgentHealthCard (dashboard)", () => {
     expect(screen.queryByTestId("dashboard-health-alerts")).toBeNull();
   });
 
+  it("does not declare all clear when the portfolio is capped: an agent that was not assessed may need attention", async () => {
+    server.use(
+      http.get("*/health/agents", () => HttpResponse.json(portfolio([row("a1", "HEALTHY")], { agentsTruncated: true }))),
+      http.get("*/alerts/events", () => HttpResponse.json({ total: 0, index: 0, limit: 1, events: [] })),
+    );
+    renderCard();
+    const partial = await screen.findByTestId("dashboard-health-all-clear-partial");
+    expect(partial).toHaveTextContent(/not assessed/i);
+    expect(screen.queryByTestId("dashboard-health-all-clear")).toBeNull();
+  });
+
   it("does not call agents without a status 'all clear' on a backend that calculates none", async () => {
     serve(portfolio([row("a1", null), row("a2", null)]));
     renderCard();

@@ -4273,6 +4273,7 @@
       "unrated": "Les statuts ne sont pas encore calculés sur ce déploiement.",
       "allClear": "Aucun agent n'a besoin d'attention pour le moment.",
       "needsLook": "À examiner",
+      "allClearPartial": "Aucun des agents évalués jusqu'ici ne demande d'attention. D'autres agents n'ont pas été évalués.",
       "alertsIncomplete": "Certaines alertes de santé ouvertes n'ont pas pu être chargées ; le nombre affiché peut être trop bas.",
       "openAlerts_one": "{{count}} alerte de santé ouverte",
       "openAlerts_many": "{{count}} d'alertes de santé ouvertes",

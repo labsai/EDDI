@@ -4237,6 +4237,7 @@
       "unrated": "이 배포에서는 아직 상태가 계산되지 않습니다.",
       "allClear": "지금은 주의가 필요한 에이전트가 없습니다.",
       "needsLook": "확인 필요",
+      "allClearPartial": "지금까지 평가된 에이전트 중 주의가 필요한 에이전트는 없습니다. 평가되지 않은 에이전트가 더 있습니다.",
       "alertsIncomplete": "열려 있는 상태 알림 일부를 불러오지 못해 표시된 개수가 실제보다 적을 수 있습니다.",
       "openAlerts_one": "열린 상태 알림 {{count}}개",
       "openAlerts_other": "열린 상태 알림 {{count}}개"

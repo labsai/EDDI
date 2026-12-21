@@ -4237,6 +4237,7 @@
       "unrated": "Status werden auf dieser Installation noch nicht berechnet.",
       "allClear": "Gerade braucht kein Agent Aufmerksamkeit.",
       "needsLook": "Bitte ansehen",
+      "allClearPartial": "Keiner der bisher bewerteten Agenten braucht Aufmerksamkeit. Weitere Agenten wurden nicht bewertet.",
       "alertsIncomplete": "Einige offene Gesundheitsalarme konnten nicht geladen werden, die Anzahl kann daher zu niedrig sein.",
       "openAlerts_one": "{{count}} offener Gesundheitsalarm",
       "openAlerts_other": "{{count}} offene Gesundheitsalarme"

@@ -128,9 +128,11 @@ function AgentHealthCardBody({ mayAlerts, isAdmin }: { mayAlerts: boolean; isAdm
             </ul>
 
             {attention.length === 0 ? (
-              <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="dashboard-health-all-clear">
+              <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid={lowerBound ? "dashboard-health-all-clear-partial" : "dashboard-health-all-clear"}>
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                {t("dashboard.health.allClear", "No agent needs attention right now.")}
+                {lowerBound
+                  ? t("dashboard.health.allClearPartial", "None of the agents assessed so far needs attention. More agents were not assessed.")
+                  : t("dashboard.health.allClear", "No agent needs attention right now.")}
               </p>
             ) : (
               <div>
