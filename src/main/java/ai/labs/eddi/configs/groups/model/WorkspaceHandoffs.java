@@ -188,8 +188,9 @@ public class WorkspaceHandoffs {
      * {@code description} with a closing paragraph naming {@code documents}, so the
      * receiving team's run knows what to open; at most
      * {@link SharedTaskList#MAX_AGENT_TASK_DESCRIPTION_LENGTH} characters (the
-     * description is shortened, never the list). Server-written: it names only
-     * documents the engine put into the team's library.
+     * description is shortened, never the list). Server-written: it lists only the
+     * owner-qualified names of documents the engine put into the team's library,
+     * never their titles.
      */
     public static String withDocuments(String description, List<HandoffDocument> documents) {
         String text = description == null ? "" : description;
@@ -202,10 +203,10 @@ public class WorkspaceHandoffs {
             if (document == null || document.name() == null) {
                 continue;
             }
+            // The name only: its slug and team path are engine-made. The title is the
+            // uploader's text and stays on the origin — appended here it would reach the
+            // receiving team's prompt after admission screening and a reviewer's accept.
             block.append("\n- ").append(document.name());
-            if (document.title() != null && !document.title().isBlank()) {
-                block.append(" (\"").append(document.title()).append("\")");
-            }
         }
         int room = SharedTaskList.MAX_AGENT_TASK_DESCRIPTION_LENGTH - block.length();
         if (room <= 0) {

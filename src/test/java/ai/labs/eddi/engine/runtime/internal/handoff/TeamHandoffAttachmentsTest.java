@@ -318,6 +318,20 @@ class TeamHandoffAttachmentsTest {
     }
 
     @Test
+    @DisplayName("added, then the write fails: the result says the files stay in the team library; no SHARED_ONWARD record")
+    void addedButNotFiled() throws Exception {
+        workspaces.failWrites = true;
+        String result = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), byUser());
+        assertTrue(result.startsWith("The handoff could not be saved right now."), result);
+        assertTrue(result.contains("These files were added to the document library of team engineering all the same, and stay there: "
+                + "'handbook.pdf' as team:engineering/handbook."), result);
+        assertEquals(OwnerScope.TEAM, store.getLibraryEntry(ENG.ownerKey(), FILE).orElseThrow().scope());
+        ArgumentCaptor<AuditEntry> captor = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(ledger, atLeastOnce()).submit(captor.capture());
+        assertEquals(List.of("TEAM_LIBRARY_ADDED"), captor.getAllValues().stream().map(e -> e.input().get("action")).toList());
+    }
+
+    @Test
     @DisplayName("no attachments, or an empty list: an ordinary handoff, no confirmation needed")
     void noFiles() throws Exception {
         TeamHandoffTool tool = tool(files());

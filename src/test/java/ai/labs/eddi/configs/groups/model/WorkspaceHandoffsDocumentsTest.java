@@ -90,7 +90,8 @@ class WorkspaceHandoffsDocumentsTest {
     void describedInTheTask() {
         String text = WorkspaceHandoffs.withDocuments("Review the handbook.", DOCS);
         assertTrue(text.startsWith("Review the handbook.\n\nDocuments in the team library"), text);
-        assertTrue(text.contains("\n- team:engineering/handbook (\"Handbook\")"), text);
+        assertTrue(text.contains("\n- team:engineering/handbook"), text);
+        assertFalse(text.contains("Handbook"), "the title is the uploader's text: never rendered into the task");
         assertTrue(text.contains("\n- team:engineering/q3-report"), text);
         assertEquals("plain", WorkspaceHandoffs.withDocuments("plain", List.of()));
         assertEquals("plain", WorkspaceHandoffs.withDocuments("plain", null));

@@ -319,6 +319,12 @@ class TeamHandoffFilesProviderTest {
             env.identity = identity("root-admin");
             assertTrue(bind(memory, filesTask()).offered(), "the snapshot carries the resume");
 
+            // The user approving their own call: the approver binding carries no teams
+            // (WP-5b.0), so the token must not be re-read and the snapshot overwritten.
+            env.identity = identity("alice");
+            assertTrue(bind(memory, filesTask()).offered(), "the user's own approval resumes on the snapshot");
+            assertEquals(List.of(TEAM), memory.getCurrentStep().getData(HandoffFileSupport.KEY_MEMBERSHIP).getResult());
+
             // A fresh step: no snapshot. An approver who IS in the team does not count.
             env.identity = identity("bob", TEAM);
             assertFalse(bind(memory(CONV_2, "alice"), filesTask()).offered());

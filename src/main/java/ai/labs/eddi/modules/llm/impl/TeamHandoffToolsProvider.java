@@ -220,7 +220,8 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
         try {
             JsonNode args = JSON.readTree(arguments == null || arguments.isBlank() ? "{}" : arguments);
             JsonNode team = args != null ? args.get("team") : null;
-            return team != null && team.isTextual() ? team.asText() : null;
+            // Read as the executor reads it, so the rule and the tool resolve one target.
+            return team == null || team.isNull() ? null : team.asText();
         } catch (Exception e) {
             return null;
         }

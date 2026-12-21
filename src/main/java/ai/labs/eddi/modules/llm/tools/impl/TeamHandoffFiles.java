@@ -166,6 +166,15 @@ public final class TeamHandoffFiles {
      * not go ahead at all (too many files).
      */
     public Prepared prepare(List<String> names) {
+        return prepare(names, library);
+    }
+
+    /**
+     * @param counting
+     *            the library whose refusal meter counts a name that resolves to
+     *            nothing; {@code null} counts nothing (the approver's summary)
+     */
+    private Prepared prepare(List<String> names, DocumentLibraryService counting) {
         if (caller == null) {
             return new Prepared(List.of(), Map.of(), refusedEverywhere);
         }
@@ -178,7 +187,7 @@ public final class TeamHandoffFiles {
         Map<String, ConversationListing.Entry> roots = new LinkedHashMap<>();
         Map<String, String> notFound = new LinkedHashMap<>();
         for (String name : names) {
-            LibrarySaveTool.Lookup lookup = LibrarySaveTool.lookup(library, name, listing, "Not attached");
+            LibrarySaveTool.Lookup lookup = LibrarySaveTool.lookup(counting, name, listing, "Not attached");
             if (lookup.refusal() != null) {
                 notFound.put(LibraryTools.echo(name), lookup.refusal());
             } else {
@@ -197,7 +206,7 @@ public final class TeamHandoffFiles {
             return List.of();
         }
         try {
-            return prepare(names.size() > maxFiles ? names.subList(0, maxFiles) : names).roots().stream()
+            return prepare(names.size() > maxFiles ? names.subList(0, maxFiles) : names, null).roots().stream()
                     .map(ConversationListing.Entry::displayName).toList();
         } catch (RuntimeException e) {
             return List.of();
