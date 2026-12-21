@@ -2583,7 +2583,7 @@ connector reports.
     in the next run is reconciled as usual.
 
   `eddi.ingestion.cursor.resets{reason}` counts each: `invalid`, `resync`, `partition_removed`,
-  `operator`.
+  `drain-failure` (a queued document could not be settled after the feed moved past it), `operator`.
 - **A resumed listing is `INCREMENTAL`, not `FULL_LISTING`**, whatever the connector reports: the
   framework downgrades it. A backfill that spans runs saw only part of the partition in any one of
   them, so it reconciles deletions through explicit `DELETE` items only. Absence is reconciled only

@@ -34,9 +34,9 @@ from the stored token and queue only what changed.
   deletion, only for a document the source holds. A folder that left the scope deletes the documents
   below it; one that entered (or moved within) it has its subtree listed; a rename in place lists
   nothing. A configured folder, or one above it, gone from the drive fails the run. Any lookup failure
-  but "gone" abandons the page with nothing applied: a passing one (5xx, throttle) keeps the cursor
-  before it; one that would repeat every run resets the feed to a full listing, and a subtree over
-  `maxFiles` owes one — so neither can stall the feed for good.
+  but "gone" does not stall the feed: a passing one (5xx, throttle) stops the page and keeps the cursor
+  before it, so it is read again; one that would repeat every run sets that entry aside and owes a full
+  listing, the cursor moving on (see No stalls below), and a subtree over `maxFiles` owes one too.
 - **Drain.** A queued deletion claimed while the embedding provider's cooldown runs is applied, not
   released.
 - **`DriveApi`.** `getStartPageToken` and `listChanges` (`driveId`, `includeItemsFromAllDrives`,
@@ -101,8 +101,8 @@ cursor moved before the work is queued — each fails its test. The listing-only
 The backfill frontier (§5.1) — a full listing that does not fit in one run's time budget still starts
 over — the `rag_ingestion_folders` index and `MAX_FOLDERS` 500 (§5.3, §5.7), scope-change `DELETE`
 rows instead of the immediate reconciliation S already does, and `maxFiles` on the feed. Deletions
-are not claimed ahead of an ingest backlog. `documentsUnderFolder` is an unindexed scan per folder
-or removed entry. Unverified against Google: the status of an expired token (400/404/410 are all
+are not claimed ahead of an ingest backlog. `documentsUnderFolder` is an indexed lookup (a GIN index on
+`folder_ids in PostgreSQL, `{sourceId, folderIds}` in MongoDB), run once per folder the feed decides. Unverified against Google: the status of an expired token (400/404/410 are all
 treated as one) and the unit cost of `changes.list` (100 assumed). A folder
 reached only through a shortcut is judged by the path the listing took while its files stay put; a
 file inside it that moves is judged by its real ancestry.
@@ -118,3 +118,4 @@ file inside it that moves is judged by its real ancestry.
 - *Merged onto the phase F cursors.* The Drive feed now stores its cursor through the per-partition cursor store (`checkpoint`/`commitCursor` write the fenced partition cursor), no longer through its own single change cursor. A change feed's final cursor that owes a listing is stored even when a document of the run was reported failed. A state-store outage while a queued deletion clears the indexed version no longer counts as a failed attempt, and a cooling-down drain checks the run's deadline between deletions.
 - *Second merge round.* A poisoned upsert still counts as held work for folder membership, so a folder that leaves the scope replaces it with a deletion. A cursor cleared for its size is not stored again at the end of the run.
 - *Feed switched off over a stored cursor.* A connector that never asked for the stored cursor keeps its full-listing coverage, so the run still reconciles deletions.
+- *Review round 4.* A deletion still buffered when the same document is discovered live again is no longer read as unchanged, so the live discovery replaces it. A blank-page withdrawal or unreadable-file cleanup that fails is retried by the work table instead of being completed, and a citation update that fails after the feed moved past the document drops the cursors, so the next run lists in full (reason `drain-failure`).
