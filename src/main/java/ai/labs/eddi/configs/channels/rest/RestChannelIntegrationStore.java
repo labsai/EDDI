@@ -350,9 +350,16 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 if (allowlistNow.isEmpty() || SenderPatterns.matchesAny(row.recipient(), allowlistNow)) {
                     // Nothing to write, but the judgement holds only for the version it was
                     // made on: a save since (one that closes the allowlist, say) is the same
-                    // 409 the write would have met.
-                    if (currentVersion(id) != readVersion) {
-                        throw integrationChangedWhileDeciding();
+                    // 409 the write would have met. Checked and released under the lock the
+                    // saves take, so none on this node lands in between; another node's can,
+                    // and then only this mail is released, as runOnce would release it.
+                    synchronized (uniquenessLock) {
+                        if (currentVersion(id) != readVersion) {
+                            throw integrationChangedWhileDeciding();
+                        }
+                        if (!heldMail().release(row, decision, note, now)) {
+                            throw decidedMeanwhile(null);
+                        }
                     }
                     warnings.add(allowlistNow.isEmpty() ? HELD_ALLOWLIST_OPEN : HELD_SENDER_ALREADY_ALLOWED);
                 } else {
@@ -366,12 +373,12 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                         allowlistVersion = result.version();
                         warnings.addAll(result.warnings());
                     }
-                }
-                if (!heldMail().release(row, decision, note, now)) {
-                    throw decidedMeanwhile(allowlistVersion != null
-                            ? "The sender was added to the allowlist (version " + allowlistVersion
-                                    + "), but the mail had been decided (or had expired) meanwhile and was not released."
-                            : null);
+                    if (!heldMail().release(row, decision, note, now)) {
+                        throw decidedMeanwhile(allowlistVersion != null
+                                ? "The sender was added to the allowlist (version " + allowlistVersion
+                                        + "), but the mail had been decided (or had expired) meanwhile and was not released."
+                                : null);
+                    }
                 }
             }
             default -> {

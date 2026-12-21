@@ -494,6 +494,7 @@ describe("ChannelDetailPage", () => {
     });
     // The save answered; its version is still loading. The user goes on typing.
     await user.type(screen.getByTestId("channel-name-input"), " renamed");
+    await user.type(screen.getByTestId("target-trigger-input-0"), "half-typed");
     expect(guard.dirty).toBe(true);
 
     releaseV2();
@@ -501,7 +502,40 @@ describe("ChannelDetailPage", () => {
     await waitFor(() => expect(v2Served).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(screen.getByTestId("channel-name-input")).toHaveValue(`${savedName} renamed`);
+    expect(screen.getByTestId("target-trigger-input-0")).toHaveValue("half-typed");
     expect(guard.dirty).toBe(true);
+  });
+
+  it("keeps a half-typed trigger when the saved version loads over an unchanged draft", async () => {
+    let releaseV2: () => void = () => {};
+    let v2Requested = false;
+    let v2Served = false;
+    const v2Gate = new Promise<void>((resolve) => {
+      releaseV2 = resolve;
+    });
+    server.use(
+      http.put("*/channelstore/channels/:id", () =>
+        HttpResponse.json({ location: "/channelstore/channels/ch1?version=2" }, { status: 200 }),
+      ),
+      http.get("*/channelstore/channels/ch1", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") !== "2") return undefined;
+        v2Requested = true;
+        await v2Gate;
+        v2Served = true;
+        return undefined;
+      }),
+    );
+    renderChannelDetail("ch1", 1);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("save-channel-btn"));
+    // The URL has moved to version 2 and its GET is pending: the form is up.
+    await waitFor(() => expect(v2Requested).toBe(true));
+    await user.type(await screen.findByTestId("target-trigger-input-0"), "half-typed");
+
+    releaseV2();
+    await waitFor(() => expect(v2Served).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(screen.getByTestId("target-trigger-input-0")).toHaveValue("half-typed");
   });
 
   it("lets the navigation after a delete through the unsaved-changes guard", async () => {

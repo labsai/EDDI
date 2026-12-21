@@ -73,6 +73,23 @@ function nextTargetKey(): string {
   return `target-${targetKeySeq}`;
 }
 
+/**
+ * Keys for the cards of a re-seeded draft: a target already on screen keeps its
+ * key, and with it its card's local state (a half-typed trigger, collapsed or
+ * not).
+ */
+function keysFor(shown: ChannelTarget[], keys: string[], next: ChannelTarget[]): string[] {
+  const free = new Set(shown.map((_, i) => i));
+  const claim = (matches: (target: ChannelTarget) => boolean) => {
+    const found = [...free].find((i) => matches(shown[i]!));
+    if (found === undefined) return undefined;
+    free.delete(found);
+    return keys[found];
+  };
+  const exact = next.map((target) => claim((other) => JSON.stringify(other) === JSON.stringify(target)));
+  return next.map((target, i) => exact[i] ?? claim((other) => !!target.name && other.name === target.name) ?? nextTargetKey());
+}
+
 function TargetCard({
   target, index, isDefault, onUpdate, onRemove, onSetDefault, eventTriggers = false, mailTriggers = false,
 }: {
@@ -513,23 +530,29 @@ export function ChannelDetailPage() {
       // The version this page just saved, and something was typed while it loaded.
       const editedWhileLoading =
         savedVersionKey.current === key && previous !== null && draftRef.current !== null && JSON.stringify(draftRef.current) !== previous;
+      const ownSave = savedVersionKey.current === key;
       // Cleared on every seed: a marker left from a version never seeded would else merge
       // edits made on another version into it when the user returns.
       savedVersionKey.current = null;
+      // The cards on screen, for the keys of the seeded ones: kept only when this page's own
+      // save or sender change wrote the version, never across channels or a version switch.
+      const shown = sameChannel && (ownSave || adopts) ? (draftRef.current?.targets ?? []) : [];
+      const reseedKeys = (next: ChannelTarget[]) => setTargetKeys((keys) => keysFor(shown, keys, next));
       if (sameChannel && (adopts || editedWhileLoading) && previous !== null) {
         // The version a sender-list change wrote, or the one this page's save wrote
         // while the user kept typing: every field takes its stored value, except one
         // the user edited on this page since it was seeded (or saved). The baseline is
         // the stored version, so those edits stay unsaved for the guard.
         const base = JSON.parse(previous) as typeof config;
-        setDraft((prev) => prev ? adoptStoredVersion(prev, base, config) : { ...config });
+        const merged = draftRef.current ? adoptStoredVersion(draftRef.current, base, config) : { ...config };
+        setDraft(merged);
         setBaseline(JSON.stringify(config));
-        setTargetKeys(config.targets.map(() => nextTargetKey()));
+        reseedKeys(merged.targets);
         return;
       }
       setDraft({ ...config });
       setBaseline(JSON.stringify(config));
-      setTargetKeys(config.targets.map(() => nextTargetKey()));
+      reseedKeys(config.targets);
     }
   }, [config, id, version, resolvedVersion, pendingSenderVersion]);
 

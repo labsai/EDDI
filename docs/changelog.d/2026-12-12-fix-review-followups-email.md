@@ -81,5 +81,15 @@ Fixes for defects found in the email-channel pull requests after they had merged
 
 ### Review follow-up (2026-12-21)
 
-- A held group reply's cached content is sent only through the relay and signing it was composed for: a retry whose current relay origin or login connection differs, or whose signing was relaxed, fails the row (`TRANSPORT_CHANGED`) instead of sending the old reply through the new transport.
+- A held group reply's cached content is sent only from the mailbox and through the relay and signing it was composed for: a retry whose current mailbox address, relay origin or login connection differs, or whose signing was relaxed, fails the row (`TRANSPORT_CHANGED`) instead of sending the old reply through the new transport.
 - `decide_held_email` reports a conflict as a `CONFLICT` answer carrying the store's message, which says whether the allowlist was written, instead of a generic failure.
+
+## Email: held-mail release and Manager target cards (2026-12-21)
+
+**Repo:** EDDI (`fix/review-followups-email`)
+
+- `runAndAllow` with nothing to write checks the integration's version and releases the mail under the lock the saves
+  take, so no save on the same node lands in between. Another node's save still can, as for the other save checks.
+- Manager channel page: re-seeding the form keeps the key of a target already on screen, so a half-typed trigger
+  survives the load of the saved version.
+

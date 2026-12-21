@@ -1278,6 +1278,24 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("a held group reply is not sent as a mailbox address the integration was changed to after it was composed")
+        void heldGroupReplyNeverGoesAsAnotherMailbox() throws Exception {
+            LedgerEntry inbound = storedInbound(State.DONE);
+            String user = EmailUserIdentity.perSender(INTEGRATION, SENDER);
+            transport.failures.add(new MailSendException(MailSendException.Category.SIGNING, false, "smime_unavailable: expired", null));
+            var row = sender.onGroupCompleted(INTEGRATION, settings(), inbound, "gc-1", user, mail(), "The panel recommends B.", NOW)
+                    .orElseThrow();
+
+            integration(Map.of("address", "sales@contoso.com"));
+            sender.sweep(ledger.findById(row.id()).orElseThrow().nextAttemptAt().plusSeconds(1));
+
+            LedgerEntry after = ledger.findById(row.id()).orElseThrow();
+            assertEquals(State.FAILED, after.state());
+            assertTrue(after.lastError().startsWith("TRANSPORT_CHANGED"), after.lastError());
+            assertTrue(transport.recipients.isEmpty());
+        }
+
+        @Test
         @DisplayName("past the end of its hold, a node without the content leaves the writing node's last retry")
         @SuppressWarnings("unchecked")
         void nodeWithoutContentDoesNotEndTheHoldFirst() throws Exception {
@@ -1360,7 +1378,7 @@ class EmailReplySenderTest {
         }
 
         @Test
-        @DisplayName("a group reply's retry is rendered again: a changed address is its From, under the same Message-ID")
+        @DisplayName("a group reply's retry is rendered again: a changed sender name is on its From, under the same Message-ID")
         void retryRendersWithTheCurrentAddress() throws Exception {
             LedgerEntry inbound = storedInbound(State.DONE);
             String user = EmailUserIdentity.perSender(INTEGRATION, SENDER);
@@ -1368,12 +1386,12 @@ class EmailReplySenderTest {
 
             var row = sender.onGroupCompleted(INTEGRATION, settings(), inbound, "gc-1", user, mail(), "The panel recommends B.", NOW)
                     .orElseThrow();
-            integration(Map.of("address", "orders@contoso.com")); // the mailbox moved
+            integration(Map.of("fromName", "Order Desk"));
             sender.sweep(ledger.findById(row.id()).orElseThrow().nextAttemptAt().plusSeconds(1));
 
             assertEquals(List.of(SENDER), transport.recipients);
             var sent = parse(transport.messages.get(0));
-            assertEquals("orders@contoso.com", ((InternetAddress) sent.getFrom()[0]).getAddress());
+            assertEquals("Order Desk", ((InternetAddress) sent.getFrom()[0]).getPersonal());
             assertEquals(row.messageId(), sent.getMessageID());
             assertTrue(sent.getContent().toString().contains("The panel recommends B."));
             assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());

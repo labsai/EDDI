@@ -149,7 +149,7 @@ public class EmailReplySender {
     static final String THREAD_BUDGET = "THREAD_BUDGET: maxRepliesPerThreadPerHour reached";
     static final String NOT_CONVERSATION_MODE = "NOT_CONVERSATION_MODE: the integration no longer replies";
     static final String PAUSE_RESOLVED = "PAUSE_RESOLVED: the pause was decided before the notice went out";
-    static final String TRANSPORT_CHANGED = "TRANSPORT_CHANGED: the relay or the signing changed after the reply was composed";
+    static final String TRANSPORT_CHANGED = "TRANSPORT_CHANGED: the mailbox, the relay or the signing changed after the reply was composed";
     static final String CONTENT_UNAVAILABLE = "CONTENT_UNAVAILABLE: the reply cannot be rebuilt here";
     static final String RECIPIENT_REFUSED = "RECIPIENT_REFUSED: ";
 
@@ -1782,15 +1782,18 @@ public class EmailReplySender {
     }
 
     /**
-     * Whether {@code now} sends mail through the relay and login {@code composed}
-     * did, and signs wherever {@code composed} was to: the content of a held group
-     * reply may go on only through the transport it was composed for.
+     * Whether {@code now} sends mail as the same mailbox through the relay and
+     * login {@code composed} did, and signs wherever {@code composed} was to: the
+     * content of a held group reply may go on only through the transport it was
+     * composed for.
      */
     static boolean sameTransport(EmailChannelSettings composed, EmailChannelSettings now) {
         if (composed == null || now == null) {
             return true;
         }
-        return Objects.equals(composed.smtpOrigin(), now.smtpOrigin()) && Objects.equals(composed.connection(), now.connection())
+        String address = composed.address();
+        return (address == null ? now.address() == null : address.equalsIgnoreCase(now.address()))
+                && Objects.equals(composed.smtpOrigin(), now.smtpOrigin()) && Objects.equals(composed.connection(), now.connection())
                 && (!composed.wantsSignature() || now.wantsSignature())
                 && (composed.smimeSign() != EmailControl.SignMode.REQUIRED || now.smimeSign() == EmailControl.SignMode.REQUIRED);
     }
@@ -1840,8 +1843,7 @@ public class EmailReplySender {
             // What every other reply gets on a retry: the recipient is chosen again under
             // the current settings (honorReplyTo switched off since, say), a reply whose
             // recipient that changes or refuses is not sent, and the mail is rendered
-            // again - with the current address as its From, which the transport also
-            // uses for the envelope and the login - under the row's own Message-ID.
+            // again, with the current sender name, under the row's own Message-ID.
             EmailReplyRecipients.Decision decision = EmailReplyRecipients.decide(row.integrationId(), settings, request.inbound(),
                     request.stepMail(), request.userId(),
                     EmailReplyAudience.readEveryReply(ledger, row.conversationId(), request.inbound().id()));
