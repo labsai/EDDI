@@ -233,7 +233,7 @@ describe("version compare", () => {
       ),
     );
     renderWithProviders(<CompareDialog open onClose={() => {}} agentId="a1" latestVersion={2} />);
-    await screen.findByText(/v1: 2026-12-05/);
+    await screen.findByTestId("health-compare-windows");
     expect(screen.queryByTestId("health-compare-table")).toBeNull();
   });
 
@@ -307,7 +307,7 @@ describe("version compare", () => {
     );
     renderWithProviders(<CompareDialog open onClose={() => {}} agentId="a1" latestVersion={8} />);
     // No deltas, so no table: the loaded windows line is the signal that the answer arrived.
-    await screen.findByText(/v6: 2026-10-01/);
+    await screen.findByTestId("health-compare-windows");
     expect(screen.queryByTestId("health-compare-no-turns")).toBeNull();
   });
 });

@@ -60,6 +60,8 @@ function AgentHealthCardBody({ mayAlerts, isAdmin }: { mayAlerts: boolean; isAdm
   const agentsWithAlerts = isAdmin
     ? []
     : perAgent.flatMap((q, i) => ((q.data?.total ?? 0) > 0 ? [attention[i]!.agentId] : []));
+  // A failed alert query is not "no alerts": the total is then a lower bound, and the card says so.
+  const alertsIncomplete = mayAlerts && (isAdmin ? allAlerts.isError : perAgent.some((q) => q.isError));
   const openAlerts = isAdmin ? (allAlerts.data?.total ?? 0) : perAgent.reduce((sum, q) => sum + (q.data?.total ?? 0), 0);
   // The inbox shows one agent at a time to an editor: open it on that agent when only one has alerts.
   const alertsLink =
@@ -153,6 +155,12 @@ function AgentHealthCardBody({ mayAlerts, isAdmin }: { mayAlerts: boolean; isAdm
               </div>
             )}
           </>
+        )}
+
+        {alertsIncomplete && (
+          <p className="text-xs text-muted-foreground" role="status" data-testid="dashboard-health-alerts-incomplete">
+            {t("dashboard.health.alertsIncomplete", "Some open health alerts could not be loaded, so the count may be too low.")}
+          </p>
         )}
 
         {mayAlerts && openAlerts > 0 && (

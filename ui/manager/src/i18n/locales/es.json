@@ -4273,6 +4273,7 @@
       "unrated": "Los estados aún no se calculan en este despliegue.",
       "allClear": "Ningún agente necesita atención ahora mismo.",
       "needsLook": "Requiere revisión",
+      "alertsIncomplete": "No se pudieron cargar algunas alertas de salud abiertas, por lo que el recuento puede ser demasiado bajo.",
       "openAlerts_one": "{{count}} alerta de salud abierta",
       "openAlerts_many": "{{count}} de alertas de salud abiertas",
       "openAlerts_other": "{{count}} alertas de salud abiertas"

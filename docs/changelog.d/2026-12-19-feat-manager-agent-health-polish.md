@@ -42,6 +42,9 @@ firing) turned up these, all fixed here:
   outcome mapping) rendered their content flush against the dialog edges; they
   are padded now. Compare drew an empty table header under "v1 has no turns"
   when the backend answers `deltas: []`; it draws no table then.
+- **Review follow-ups.** The overview's status tiles count an agent once even when pagination repeats it,
+  the dashboard card says so when an alert query failed (the total is then a lower bound, not zero), and the
+  compare dialog's loaded windows line carries a `data-testid` for the tests to wait on.
 - **Dev proxy.** `npm run dev` did not proxy `/health` or `/alerts`, so the
   overview showed "Unexpected non-JSON response" in dev mode.
 

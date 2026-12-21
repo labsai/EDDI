@@ -182,7 +182,7 @@ export function CompareDialog({
           {compare.isError && <p className="text-sm text-destructive" role="alert">{getErrorMessage(compare.error)}</p>}
           {compare.data && (
             <>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground" data-testid="health-compare-windows">
                 {[compare.data.from, compare.data.to]
                   .map((side) => `v${side.version}: ${side.window.from} – ${side.window.to}`)
                   .join(" · ")}

@@ -4278,6 +4278,7 @@
       "unrated": "Statuses are not calculated on this deployment yet.",
       "allClear": "No agent needs attention right now.",
       "needsLook": "Needs a look",
+      "alertsIncomplete": "Some open health alerts could not be loaded, so the count may be too low.",
       "openAlerts_one": "{{count}} open health alert",
       "openAlerts_other": "{{count}} open health alerts"
     }

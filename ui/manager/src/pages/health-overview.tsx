@@ -146,7 +146,12 @@ export function HealthOverviewPage() {
   // backend says whether statuses are calculated: until H4 every agent's `status` is null. It also
   // feeds the status tiles, so their counts do not shrink to the filter just chosen.
   const unfiltered = useHealthPortfolio(period, sort, []);
-  const unfilteredItems = unfiltered.data?.pages.flatMap((p) => p.items) ?? [];
+  // The cursor is an offset into an order recomputed per page, so a page may repeat an agent: the first occurrence wins,
+  // here as in the list below, or a tile would count that agent twice.
+  const seenUnfiltered = new Set<string>();
+  const unfilteredItems = (unfiltered.data?.pages.flatMap((p) => p.items) ?? []).filter(
+    (i) => !seenUnfiltered.has(i.agentId) && seenUnfiltered.add(i.agentId),
+  );
   const statusesUncalculated = unfilteredItems.length > 0 && unfilteredItems.every((i) => i.status === null);
   const counts = countByStatus(unfilteredItems);
   const countsLowerBound = unfiltered.hasNextPage === true || unfiltered.data?.pages[0]?.agentsTruncated === true;

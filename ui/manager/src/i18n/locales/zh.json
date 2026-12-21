@@ -4237,6 +4237,7 @@
       "unrated": "此部署尚未计算状态。",
       "allClear": "目前没有需要关注的代理。",
       "needsLook": "需要查看",
+      "alertsIncomplete": "部分未处理的健康告警无法加载，因此显示的数量可能偏低。",
       "openAlerts_one": "{{count}} 条未处理的健康告警",
       "openAlerts_other": "{{count}} 条未处理的健康告警"
     }

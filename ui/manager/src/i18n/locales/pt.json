@@ -4273,6 +4273,7 @@
       "unrated": "Os estados ainda não são calculados nesta instalação.",
       "allClear": "Nenhum agente precisa de atenção neste momento.",
       "needsLook": "A rever",
+      "alertsIncomplete": "Não foi possível carregar alguns alertas de saúde abertos, por isso a contagem pode estar abaixo do real.",
       "openAlerts_one": "{{count}} alerta de saúde aberto",
       "openAlerts_many": "{{count}} de alertas de saúde abertos",
       "openAlerts_other": "{{count}} alertas de saúde abertos"

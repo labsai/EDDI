@@ -188,6 +188,22 @@ describe("AgentHealthCard (dashboard)", () => {
     expect(alertCalls.map((r) => new URLSearchParams(r.split("?")[1]).get("agentId")).sort()).toEqual(["a1", "a2"]);
   });
 
+  it("marks an editor's alert total as incomplete when one agent's query fails, instead of counting it as zero", async () => {
+    server.use(
+      http.get("*/health/agents", () =>
+        HttpResponse.json(portfolio([row("a1", "NEEDS_ATTENTION", "Bad"), row("a2", "WATCH", "Drifting")])),
+      ),
+      http.get("*/alerts/events", ({ request }) => {
+        const agentId = new URL(request.url).searchParams.get("agentId");
+        if (agentId === "a2") return HttpResponse.json({ message: "boom" }, { status: 500 });
+        return HttpResponse.json({ total: 2, index: 0, limit: 1, events: [] });
+      }),
+    );
+    renderCard(as(["eddi-editor"]));
+    expect(await screen.findByTestId("dashboard-health-alerts")).toHaveTextContent("2");
+    expect(await screen.findByTestId("dashboard-health-alerts-incomplete")).toBeInTheDocument();
+  });
+
   it("sends an editor no alert request when no agent needs a look", async () => {
     serve(portfolio([row("a1", "HEALTHY")]));
     serveScopedAlerts({});

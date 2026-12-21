@@ -182,6 +182,28 @@ describe("HealthOverviewPage", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  it("counts an agent repeated by the next page once in the status tiles", async () => {
+    server.use(
+      http.get("*/health/agents", ({ request }) => {
+        const items = portfolioFixture("H4").items;
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        return cursor
+          ? HttpResponse.json({ items: [items[items.length - 1]!], platformIncidents: [], nextCursor: null, agentsTruncated: false })
+          : HttpResponse.json({ items, platformIncidents: [], nextCursor: String(items.length), agentsTruncated: false });
+      }),
+    );
+    renderWithProviders(<HealthOverviewPage />);
+    const first = await screen.findAllByTestId("health-overview-row");
+    await userEvent.click(screen.getByTestId("health-overview-more"));
+    await waitFor(() => expect(screen.queryByTestId("health-overview-more")).toBeNull());
+    const total = (["HEALTHY", "WATCH", "NEEDS_ATTENTION", "NOT_ENOUGH_DATA"] as const)
+      .map((s) => Number(screen.getByTestId(`health-status-count-${s}`).textContent))
+      .reduce((a, b) => a + b, 0);
+    // The repeated agent is on both pages but counted once: the tiles add up to the rated agents of the first page.
+    expect(total).toBe(portfolioFixture("H4").items.filter((i) => i.status !== null).length);
+    expect(first.length).toBeGreaterThan(0);
+  });
+
   it("counts agents per status in the tiles, which double as the status filter (H4)", async () => {
     server.use(healthPortfolioHandler("H4"));
     renderWithProviders(<HealthOverviewPage />);
