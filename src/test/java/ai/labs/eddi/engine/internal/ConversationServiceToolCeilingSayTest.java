@@ -113,6 +113,10 @@ class ConversationServiceToolCeilingSayTest {
     private final List<IConversationOutputRenderer> renderers = new ArrayList<>();
     /** The ceiling bound inside the pipeline, per turn. */
     private final List<Set<String>> boundInPipeline = new ArrayList<>();
+    /**
+     * Whether the memory carried the A2A peer mark when the pipeline ran, per turn.
+     */
+    private final List<Boolean> peerInPipeline = new ArrayList<>();
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -134,6 +138,7 @@ class ConversationServiceToolCeilingSayTest {
         doAnswer(inv -> {
             IConversationMemory memory = builtOver.getLast();
             boundInPipeline.add(TurnToolCeiling.current() == null ? null : new TreeSet<>(TurnToolCeiling.current()));
+            peerInPipeline.add(memory.isA2aPeer());
             memory.setConversationState(ConversationState.READY);
             renderers.getLast().renderOutput(memory);
             return null;
@@ -226,7 +231,7 @@ class ConversationServiceToolCeilingSayTest {
         say(new HashMap<>(Map.of(A2AConversations.CONTEXT_TASK_ID, new Context(Context.ContextType.string, "task-1"))));
         runQueuedTurn();
 
-        assertTrue(builtOver.getFirst().isA2aPeer(), "the library tools assembled in the turn see it");
+        assertTrue(peerInPipeline.getFirst(), "the library tools assembled in the turn see it: set before the pipeline ran");
         assertEquals(Boolean.TRUE, persistedSnapshot().getA2aPeer());
     }
 
@@ -240,7 +245,7 @@ class ConversationServiceToolCeilingSayTest {
         say(new HashMap<>());
         runQueuedTurn();
 
-        assertTrue(builtOver.getFirst().isA2aPeer());
+        assertTrue(peerInPipeline.getFirst());
         assertEquals(Boolean.TRUE, persistedSnapshot().getA2aPeer());
     }
 

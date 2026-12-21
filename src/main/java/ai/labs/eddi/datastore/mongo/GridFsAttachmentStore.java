@@ -1335,8 +1335,25 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * still stored. A retry that finds no files reaches the same check.
      */
     private void requireNoPendingBlobs(String ownerKey) {
-        if (tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey)) == 0) {
+        if (!sweepOwnerTombstones(ownerKey)) {
             return;
+        }
+        long pending = tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey));
+        if (pending > 0) {
+            throw new IllegalStateException(
+                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
+                            .formatted(sanitize(ownerKey), pending));
+        }
+    }
+
+    /**
+     * Makes the owner's blob tombstones due and sweeps them, batch by batch.
+     *
+     * @return whether the owner had any tombstone to begin with
+     */
+    private boolean sweepOwnerTombstones(String ownerKey) {
+        if (tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey)) == 0) {
+            return false;
         }
         tombstonesCollection.updateMany(
                 Filters.and(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey), Filters.exists(TOMBSTONE_CLAIMED_UNTIL, false)),
@@ -1345,12 +1362,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             // The owner's markers only, so those of others cannot use up the batch; until
             // it comes back short.
         }
-        long pending = tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey));
-        if (pending > 0) {
-            throw new IllegalStateException(
-                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
-                            .formatted(sanitize(ownerKey), pending));
-        }
+        return true;
     }
 
     /** Sweep batches an erasure runs to reach its own tombstones. */
@@ -2807,32 +2819,52 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         // owner condition, so a document moved to another owner meanwhile is skipped,
         // not deleted by the old owner's sweep. One lock at a time: no ordering to
         // keep.
-        for (GridFSFile candidate : primaryReadBucket.find(filter)) {
-            List<String[]> held = new ArrayList<>();
+        try {
+            for (GridFSFile candidate : primaryReadBucket.find(filter)) {
+                List<String[]> held = new ArrayList<>();
+                try {
+                    lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, canonicalRef(candidate))), held);
+                    GridFSFile root = primaryReadBucket.find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey)))
+                            .first();
+                    if (root == null) {
+                        continue;
+                    }
+                    String ref = canonicalRef(root);
+                    // The views first, the root last: a view that fails to delete leaves the
+                    // root, which this sweep and the reaper still find, instead of views
+                    // nothing points to.
+                    for (GridFSFile derived : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, ref))) {
+                        deleteFile(derived, retired);
+                    }
+                    deleteFile(root, retired);
+                    grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, ref));
+                    roots.add(rootDeleted(root, ref));
+                } catch (AttachmentStoreException e) {
+                    throw new RuntimeException("Failed to delete library documents", e);
+                } finally {
+                    releaseAll(held);
+                }
+            }
+        } finally {
+            // Also when a later document failed: what was already deleted still gets its
+            // blobs discarded and its memory cards and views told, so an erasure that
+            // stops part way leaves nothing behind for the documents it did remove.
+            if (!roots.isEmpty()) {
+                LOGGER.debugf("Deleted %d library documents", roots.size());
+            }
+            discardAll(retired);
+            DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
+            // A retry of an erasure whose blobs a backend could not delete yet reaches its
+            // own tombstones here, so the bytes do not wait for another write to sweep
+            // them on an otherwise idle deployment.
             try {
-                lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, canonicalRef(candidate))), held);
-                GridFSFile root = primaryReadBucket.find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey))).first();
-                if (root == null) {
-                    continue;
+                if (storageRef == null) {
+                    sweepOwnerTombstones(ownerKey);
                 }
-                String ref = canonicalRef(root);
-                deleteFile(root, retired);
-                for (GridFSFile derived : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, ref))) {
-                    deleteFile(derived, retired);
-                }
-                grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, ref));
-                roots.add(rootDeleted(root, ref));
-            } catch (AttachmentStoreException e) {
-                throw new RuntimeException("Failed to delete library documents", e);
-            } finally {
-                releaseAll(held);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Sweeping the library owner's tombstones failed: %s", e.getClass().getSimpleName());
             }
         }
-        if (!roots.isEmpty()) {
-            LOGGER.debugf("Deleted %d library documents", roots.size());
-        }
-        discardAll(retired);
-        DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
         return roots.size();
     }
 

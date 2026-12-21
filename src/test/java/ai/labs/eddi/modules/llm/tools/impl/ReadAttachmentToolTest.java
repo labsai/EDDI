@@ -83,6 +83,16 @@ class ReadAttachmentToolTest {
     }
 
     @Test
+    void aFileNameIsMatchedAsTheListingShowsIt_withoutSurroundingWhiteSpace() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("r1", "notes.txt ", "text/plain", 12)));
+        when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+
+        assertTrue(tool.listAttachments().contains("1. notes.txt ["), "listed without the trailing space");
+        assertTrue(tool.readAttachment("notes.txt", 0).contains("the notes"));
+        assertTrue(tool.readAttachment("  NOTES.txt", 0).contains("the notes"));
+    }
+
+    @Test
     void withheldFiles_areNeitherListedNorRead() throws Exception {
         var withheld = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV, Set.of("r-blocked"));
         when(store.listAccessible(CONV)).thenReturn(List.of(

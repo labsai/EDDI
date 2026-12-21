@@ -258,13 +258,16 @@ public class ReadAttachmentTool {
                 return a;
             }
         }
+        // The listing shows a file name with its surrounding white space removed, so
+        // both sides are compared the same way.
+        String wanted = nameOrRef.strip();
         for (Attachment a : attachments) {
-            if (nameOrRef.equals(a.filename())) {
+            if (a.filename() != null && wanted.equals(a.filename().strip())) {
                 return a;
             }
         }
         for (Attachment a : attachments) {
-            if (a.filename() != null && a.filename().equalsIgnoreCase(nameOrRef)) {
+            if (a.filename() != null && a.filename().strip().equalsIgnoreCase(wanted)) {
                 return a;
             }
         }

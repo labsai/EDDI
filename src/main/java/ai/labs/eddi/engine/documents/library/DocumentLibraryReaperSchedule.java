@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.library;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import io.quarkus.runtime.StartupEvent;
@@ -41,7 +42,7 @@ public class DocumentLibraryReaperSchedule {
     }
 
     void onStart(@Observes StartupEvent event) {
-        ensure();
+        OrgJobs.run("startup:DocumentLibraryReaperSchedule.onStart", this::ensure);
     }
 
     /**
@@ -51,7 +52,7 @@ public class DocumentLibraryReaperSchedule {
      */
     @Scheduled(every = "15m", delayed = "15m", identity = "document-library-reaper-install", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void recheck() {
-        ensure();
+        OrgJobs.run("job:DocumentLibraryReaperSchedule.recheck", this::ensure);
     }
 
     /**
