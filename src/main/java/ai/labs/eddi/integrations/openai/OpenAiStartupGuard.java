@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.openai;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -55,6 +56,10 @@ public class OpenAiStartupGuard {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:OpenAiStartupGuard.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         if (!config.isEnabled()) {
             return;
         }

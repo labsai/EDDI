@@ -158,6 +158,11 @@ final class TextObservingEventSink implements ConversationEventSink {
     }
 
     @Override
+    public void onAttachmentProgress(String fileName, String state, int pagesDone, int pagesTotal) {
+        forward(() -> delegate.onAttachmentProgress(fileName, state, pagesDone, pagesTotal));
+    }
+
+    @Override
     public void onTaskFailed(TaskId taskId, String taskType, long durationMs, String errorType, String errorSummary) {
         forward(() -> delegate.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary));
     }

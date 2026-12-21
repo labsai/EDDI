@@ -70,9 +70,8 @@ interface EnumField {
  *
  * Two rules hold the section together:
  * - **Only keys in `live-keys.ts` get a control.** The server refuses any other
- *   key at save, so a control for it could only produce a refused save. The
- *   controls for `images.pageRender`, `images.renderDpi` and `tables.image` are
- *   built but stay hidden until those keys are listed there.
+ *   key at save, so a control for it could only produce a refused save. A
+ *   control built ahead of its key stays hidden until the key is listed there.
  * - **A field the author did not touch stays absent.** Nothing is written for a
  *   default: an absent key takes the deployment's default, which may differ from
  *   the built-in one, and an untouched task must save byte-identical. Keys the

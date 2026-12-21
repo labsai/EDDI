@@ -42,6 +42,12 @@ describe("documents live keys", () => {
     }
   });
 
+  it("makes the WP-2b.4 page-render keys available", () => {
+    for (const key of ["images.pageRender", "images.renderDpi", "tables.image"]) {
+      expect(isLiveDocumentsKey(key), key).toBe(true);
+    }
+  });
+
   it("makes the WP-2b.5 keys available", () => {
     for (const key of ["unitForm", "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx"]) {
       expect(isLiveDocumentsKey(key), key).toBe(true);

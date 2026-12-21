@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.health.HealthChangeMarkers;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -401,7 +402,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 }
             }
         } catch (Exception e) {
-            var unavailable = tenantQuotaService.agentCountUnavailable(tenantQuotaService.getDefaultTenantId());
+            var unavailable = tenantQuotaService.agentCountUnavailable(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()));
             if (!unavailable.allowed()) {
                 log.warnf("Agent quota check: could not determine the deployed-agent count, refusing deploy of %s: %s", sanitize(agentId),
                         sanitize(e.getMessage()));
@@ -417,7 +418,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             return;
         }
 
-        var result = tenantQuotaService.checkAgentQuota(tenantQuotaService.getDefaultTenantId(), deployedAgentIds.size());
+        var result = tenantQuotaService.checkAgentQuota(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), deployedAgentIds.size());
         if (!result.allowed()) {
             log.warnf("Denying deployment of Agent %s to %s: %s", agentId, environment, result.reason());
             // A store that could not answer is a 503, not a 429 — same split as the

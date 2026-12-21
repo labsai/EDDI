@@ -182,6 +182,7 @@
     "GET /connectionstore/settings",
     "GET /conversations/{conversationId}/attachments",
     "GET /conversations/{conversationId}/attachments/{storageRef}",
+    "GET /conversations/{conversationId}/attachments/{storageRef}/structure",
     "GET /conversationstore/conversations",
     "GET /conversationstore/conversations/active/{agentId}",
     "GET /conversationstore/conversations/search",

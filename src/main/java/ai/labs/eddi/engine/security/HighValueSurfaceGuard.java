@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.LaunchMode;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
@@ -84,6 +85,10 @@ public class HighValueSurfaceGuard {
      */
     void onStart(@Observes
     @Priority(Interceptor.Priority.PLATFORM_BEFORE + 1) StartupEvent event) {
+        OrgJobs.run("startup:HighValueSurfaceGuard.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         LaunchMode mode = getLaunchMode();
         if (mode == LaunchMode.DEVELOPMENT || mode == LaunchMode.TEST) {
             return;

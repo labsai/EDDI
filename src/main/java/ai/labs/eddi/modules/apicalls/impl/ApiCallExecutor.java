@@ -1065,8 +1065,15 @@ public class ApiCallExecutor implements IApiCallExecutor {
             BuiltRequest built = buildRequest(targetServerUrl, call, templateDataObjects, secretAccessOf(memory), conversationPropertiesOf(memory),
                     secretContextOf(memory), guard, true);
             var requestMap = built.request().toMap();
-            var headers = requestMap.get(IRequest.KEY_HEADERS) instanceof Map<?, ?> h ? (Map<String, ?>) h : Map.<String, Object>of();
+            var headers = withCallerReferencesUnresolved(
+                    requestMap.get(IRequest.KEY_HEADERS) instanceof Map<?, ?> h ? (Map<String, ?>) h : Map.<String, Object>of(),
+                    built.callerResolvedHeaders());
             var queryParams = normalizeQueryParams(requestMap.get(IRequest.KEY_QUERY_PARAMS));
+            built.callerResolvedQueryParams().forEach((name, unresolved) -> {
+                if (queryParams.containsKey(name)) {
+                    queryParams.put(name, List.of(unresolved));
+                }
+            });
             Object body = requestMap.get(IRequest.KEY_BODY);
 
             // The RAW body goes in: ResolvedRequest redacts it for display itself,
@@ -1140,6 +1147,30 @@ public class ApiCallExecutor implements IApiCallExecutor {
             throw new LifecycleException(
                     "could not resolve the request for ApiCall '" + LogSanitizer.sanitize(call.getName()) + "'", e);
         }
+    }
+
+    /**
+     * The headers with every value a ${caller:...} reference was resolved into put
+     * back in its unresolved form, for the HITL pin: whose token or user id a call
+     * carries is authentication's business, not part of what an approval binds to.
+     * The approver is routinely not the user whose turn raised the pause, and an
+     * approved call runs with the approver's identity, so a header resolved from
+     * ${caller:userId} differed on every cross-user approval and the call was
+     * refused as changed. Everything else in such a header is still pinned.
+     */
+    private static Map<String, Object> withCallerReferencesUnresolved(Map<String, ?> headers, Map<String, String> callerResolved) {
+        var result = new LinkedHashMap<String, Object>(headers);
+        if (callerResolved == null || callerResolved.isEmpty()) {
+            return result;
+        }
+        for (var entry : callerResolved.entrySet()) {
+            for (String name : headers.keySet()) {
+                if (name != null && name.equalsIgnoreCase(entry.getKey())) {
+                    result.put(name, entry.getValue());
+                }
+            }
+        }
+        return result;
     }
 
     /**
@@ -1669,7 +1700,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
      *            the secret plaintexts substituted into this request, which every
      *            redaction of its debug record, errors and response masks
      */
-    record BuiltRequest(IRequest request, Set<String> connectionOwnedHeaders, Set<String> resolvedSecrets) {
+    record BuiltRequest(IRequest request, Set<String> connectionOwnedHeaders, Set<String> resolvedSecrets,
+            Map<String, String> callerResolvedHeaders, Map<String, String> callerResolvedQueryParams) {
+
+        BuiltRequest(IRequest request, Set<String> connectionOwnedHeaders, Set<String> resolvedSecrets) {
+            this(request, connectionOwnedHeaders, resolvedSecrets, Map.of(), Map.of());
+        }
     }
 
     private static String stringOf(Object value) {
@@ -1991,6 +2027,11 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // never decide, because one side of it is a credential.
         var claimedHeaders = new HashMap<String, Boolean>();
         var connectionOwnedHeaders = new HashSet<String>();
+        // Header and query values a ${caller:...} reference was resolved into, as they
+        // read before that resolution: the HITL pin (resolve) fingerprints these, so
+        // WHOSE identity a call carries never changes what an approval binds to.
+        var callerResolvedHeaders = new HashMap<String, String>();
+        var callerResolvedQueryParams = new HashMap<String, String>();
         // Whether ANY header carries a RESOLVED credential — a connection reference, a
         // vault secret, or a caller token/identity. These are the highest-value
         // secrets (a live vault value, the end user's own token), so for them we do
@@ -2045,6 +2086,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             if (!Objects.equals(beforeCallerResolution, headerValue)) {
                 // A ${caller:token}/${caller:userId} was resolved into this header.
                 headerCarriesCredential = true;
+                callerResolvedHeaders.put(headerName, beforeCallerResolution);
             }
             // Connections resolve last, and only in a header. A ${connection:name}
             // resolves to a credential bound to THIS caller and THIS moment, so
@@ -2149,7 +2191,11 @@ public class ApiCallExecutor implements IApiCallExecutor {
             callerIdentityResolver.rejectTokenReference(qpValue, "a query parameter");
             SecretContextReferences.rejectOutsideHeader(qpValue, "a query parameter");
             rejectConnectionReference(qpValue, "a query parameter");
+            String beforeCallerResolution = qpValue;
             qpValue = callerIdentityResolver.resolveValue(qpValue, targetUri);
+            if (!Objects.equals(beforeCallerResolution, qpValue)) {
+                callerResolvedQueryParams.put(queryParam, beforeCallerResolution);
+            }
             rejectExpiredSecretContext(qpValue, "query parameter '" + queryParam + "'");
             request.setQueryParam(queryParam, qpValue);
         }
@@ -2165,7 +2211,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
         if (vaultHostAllowlist != null) {
             vaultHostAllowlist.requireAllowed(resolvedSecrets.vaultReferences(), targetUri.toString(), "API call '" + call.getName() + "'");
         }
-        return new BuiltRequest(request, Set.copyOf(connectionOwnedHeaders), Set.copyOf(resolvedSecrets));
+        return new BuiltRequest(request, Set.copyOf(connectionOwnedHeaders), Set.copyOf(resolvedSecrets), Map.copyOf(callerResolvedHeaders),
+                Map.copyOf(callerResolvedQueryParams));
     }
 
     /**

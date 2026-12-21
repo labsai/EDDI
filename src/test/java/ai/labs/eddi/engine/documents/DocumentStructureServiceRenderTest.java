@@ -49,7 +49,7 @@ class DocumentStructureServiceRenderTest {
         return new EffectiveDocumentsConfig.Images(null, render, 20, 1568, 48, dpi);
     }
 
-    private static final EffectiveDocumentsConfig.Tables TABLES = new EffectiveDocumentsConfig.Tables(TableImage.LOW_CONFIDENCE,
+    private static final EffectiveDocumentsConfig.Tables TABLES = new EffectiveDocumentsConfig.Tables(TableImage.ALWAYS,
             TableFormat.MARKDOWN, 60);
     private static final EffectiveDocumentsConfig.Tables NO_TABLES = new EffectiveDocumentsConfig.Tables(TableImage.NEVER,
             TableFormat.MARKDOWN, 60);

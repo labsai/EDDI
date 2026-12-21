@@ -7,6 +7,8 @@ package ai.labs.eddi.modules.llm.tools.impl;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.documents.DocumentCard;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.agent.tool.P;
@@ -17,6 +19,7 @@ import org.jboss.logging.Logger;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -51,6 +54,14 @@ public class ReadAttachmentTool {
     private final String conversationId;
     private final Set<String> withheldRefs;
     private final Supplier<ConversationListing> listing;
+    /**
+     * {@code eddi.attachments.max-size-bytes}: a PDF larger than this is answered
+     * with its card instead of being loaded.
+     */
+    private long memoryGuardBytes = DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+    /** Whether the agent has the document tools, which the card then names. */
+    private boolean documentTools;
+    private BooleanSupplier filesCanBeHandedOn = () -> false;
 
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
             String conversationId) {
@@ -88,6 +99,32 @@ public class ReadAttachmentTool {
                 : () -> ConversationListing.of(this.conversationId, this.attachmentStore, this.withheldRefs, List.of());
     }
 
+    /**
+     * How a file too large to load is answered: its card, naming the document tools
+     * when the agent has them, else the fixed "too large" note. Returns this tool.
+     *
+     * @param memoryGuardBytes
+     *            {@code eddi.attachments.max-size-bytes}; not positive keeps the
+     *            default
+     */
+    public ReadAttachmentTool withLargeDocuments(long memoryGuardBytes, boolean documentTools) {
+        if (memoryGuardBytes > 0) {
+            this.memoryGuardBytes = memoryGuardBytes;
+        }
+        this.documentTools = documentTools;
+        return this;
+    }
+
+    /**
+     * Whether this task can hand a file to another agent this turn
+     * ({@code FileHandOn}): only then does {@code listAttachments} offer it. Read
+     * at each call. Returns this tool.
+     */
+    public ReadAttachmentTool withFileHandOn(BooleanSupplier filesCanBeHandedOn) {
+        this.filesCanBeHandedOn = filesCanBeHandedOn != null ? filesCanBeHandedOn : () -> false;
+        return this;
+    }
+
     /** The conversation's attachments, minus the withheld ones. */
     private List<Attachment> accessible() {
         List<Attachment> attachments = attachmentStore.listAccessible(conversationId);
@@ -108,14 +145,23 @@ public class ReadAttachmentTool {
             return "No attachments are available in this conversation.";
         }
         StringBuilder sb = new StringBuilder("Attachments in this conversation:\n");
+        // Handing on is offered only when this task has converseWithAgent with files.
+        boolean handOn = filesCanBeHandedOn.getAsBoolean();
         int number = 0;
         for (ConversationListing.Entry e : entries) {
             sb.append(++number).append(". ").append(e.displayName());
-            if (e.derived()) {
+            if (e.derived() && isImage(e.mimeType())) {
+                // A figure extractDocumentImages recorded: no tool reads it as text. It is
+                // shown to a model on a delegate's turn or a later turn of this one.
+                sb.append(" [image from a file of this conversation (").append(e.mimeType()).append("); no tool reads it as text")
+                        .append(handOn ? ": hand it to another agent by this name; it" : "; it")
+                        .append(" may be shown to you on a later turn]\n");
+            } else if (e.derived()) {
                 // A recorded part: its label and pages are in its name. No reference: it
                 // is the source file's, which has its own line.
                 sb.append(" [part of a file of this conversation (").append(e.mimeType())
-                        .append("); read it with readDocumentUnit, or hand it to another agent by this name]\n");
+                        .append("); read it with readDocumentUnit").append(handOn ? ", or hand it to another agent by this name" : "")
+                        .append("]\n");
             } else {
                 sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]")
                         .append(" ref=").append(e.selector().storageRef()).append("\n");
@@ -136,9 +182,16 @@ public class ReadAttachmentTool {
             return "No attachment named '" + nameOrRef + "' was found in this conversation. "
                     + "Call listAttachments to see what is available.";
         }
+        String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
+        boolean pdf = mime.startsWith("application/pdf");
+        if (pdf && match.sizeBytes() > memoryGuardBytes) {
+            // A PDF too large to load: the card, without reading a byte of the file — the
+            // same answer the forwarder gives it. Other files keep the streamed read up
+            // to MAX_READ_BYTES below.
+            return largeCard(match, mime);
+        }
         try {
             byte[] bytes = IAttachmentStore.loadUpTo(attachmentStore, match.storageRef(), conversationId, MAX_READ_BYTES);
-            String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
 
             String text;
             if (mime.startsWith("application/pdf") && page > 0) {
@@ -165,6 +218,15 @@ public class ReadAttachmentTool {
                 return "Attachment '" + display(match) + "' contains no extractable text.";
             }
             return "Content of '" + display(match) + "' (" + match.mimeType() + "):\n" + text;
+        } catch (IAttachmentStore.AttachmentTooLargeForMemoryException e) {
+            // Too large to read whole after all: above this tool's own read cap
+            // (MAX_READ_BYTES), as the store measures it. A PDF gets its card; any other
+            // file the refusal below.
+            if (pdf) {
+                return largeCard(match, mime);
+            }
+            LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
+            return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
         } catch (IAttachmentStore.AttachmentStoreException e) {
             LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
@@ -172,6 +234,15 @@ public class ReadAttachmentTool {
             LOGGER.debugf("readAttachment extraction failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not extract text from '" + display(match) + "': " + e.getMessage();
         }
+    }
+
+    /**
+     * The card of a file too large to load: for a PDF and an agent with the
+     * document tools, the card that names them; otherwise the fixed note.
+     */
+    private String largeCard(Attachment match, String mime) {
+        boolean tools = documentTools && mime.startsWith("application/pdf");
+        return DocumentCard.of(display(match), match.mimeType(), match.sizeBytes()).tools(tools).text();
     }
 
     private Attachment resolve(String nameOrRef) {
@@ -215,5 +286,9 @@ public class ReadAttachmentTool {
 
     private static String display(Attachment a) {
         return a.filename() != null ? a.filename() : a.storageRef();
+    }
+
+    private static boolean isImage(String mimeType) {
+        return mimeType != null && mimeType.strip().toLowerCase(Locale.ROOT).startsWith("image/");
     }
 }

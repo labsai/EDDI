@@ -93,7 +93,7 @@ EDDI cannot replace these algorithms. It can only restrict, refuse or report the
 
 | Where | Today | Proposed |
 |---|---|---|
-| `connections/oauth/SigningKey` (RS256 JWT assertions, `private_key_jwt`) | RSA ≥ 2048 | Warn below 3072 in the connection validator. A config `eddi.connections.jwt.min-rsa-bits` (default 2048) for operators who want to refuse. RS256 stays the only algorithm, because the token endpoint dictates it |
+| `connections/oauth/SigningKey` (RS256 JWT assertions, `private_key_jwt`) | RSA ≥ 2048 | Warn below 3072 in the connection validator. A config `eddi.connections.jwt.min-rsa-bits` (default 2048) for operators who want to refuse. The algorithm is RSA because the token endpoint dictates it: RS256, or PS256 per connection (`oauth.clientAssertionAlgorithm`, added 2026-12-07); ML-DSA once a provider accepts it |
 | `engine/mail/SmimeSigner` and `SmimeCertificateCheck` | RSA, or EC on any curve; the digest is always SHA-256 (`SHA256withRSA` / `SHA256withECDSA`) | The certificate check reports the curve or size. Warn on P-256 and RSA < 3072. An `emailControl.smime` minimum (default: accept everything accepted today). Pair the digest with the key: SHA-384 for P-384 (`SHA384withECDSA`), because P-384 with SHA-256 is not CNSA. New algorithm strings go into the inventory and `CryptoInventoryTest` in the same change |
 
 ### 3.4 PQ-5 — Crypto-agile agent signing

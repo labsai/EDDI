@@ -8,9 +8,13 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.SelectorText;
+import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
@@ -18,12 +22,16 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
+import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -32,8 +40,10 @@ import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -106,6 +116,11 @@ public class DocumentTools {
     private final SplitConfig split;
     private final TurnCounter reads;
     private final int maxReadsPerTurn;
+    /** Large documents: {@code null} reads every document in the turn. */
+    private DocumentProcessing processing;
+    private EffectiveDocumentsConfig.Large large;
+    private long memoryGuardBytes;
+    private BooleanSupplier filesCanBeHandedOn = () -> false;
 
     /**
      * @param memory
@@ -136,6 +151,30 @@ public class DocumentTools {
         this.maxReadsPerTurn = maxReadsPerTurn;
     }
 
+    /**
+     * How large documents are read: a document above {@code memoryGuardBytes}
+     * ({@code eddi.attachments.max-size-bytes}) or over the task's {@code large}
+     * threshold is described from what a background job stored, and the job is
+     * requested on first use; its unit text comes from the job's text parts.
+     * Without this the tools read every document in the turn. Returns this object.
+     */
+    public DocumentTools withLargeDocuments(DocumentProcessing processing, EffectiveDocumentsConfig.Large large, long memoryGuardBytes) {
+        this.processing = processing;
+        this.large = large;
+        this.memoryGuardBytes = memoryGuardBytes;
+        return this;
+    }
+
+    /**
+     * Whether this task can hand a file to another agent this turn
+     * ({@code FileHandOn}): only then is it offered for a figure. Read at each
+     * call. Returns these tools.
+     */
+    public DocumentTools withFileHandOn(BooleanSupplier filesCanBeHandedOn) {
+        this.filesCanBeHandedOn = filesCanBeHandedOn != null ? filesCanBeHandedOn : () -> false;
+        return this;
+    }
+
     @Tool("Shows the structure of a PDF in this conversation: its chapters (units) with page ranges and size estimates. "
             + "Use it before readDocumentUnit to pick a unit, or to hand one chapter to another agent "
             + "as \"<file>#<unit>\" (for example \"report.pdf#u3\").")
@@ -145,11 +184,19 @@ public class DocumentTools {
             return lookup.refusal();
         }
         ConversationListing.Entry root = lookup.root();
+        if (processing != null && isLarge(root)) {
+            String large = describeLarge(root);
+            if (large != null) {
+                return large;
+            }
+            // Background processing is not available for this file (a library PDF) and it
+            // fits the memory guard: describe it here, as before large documents existed.
+        }
         DocumentManifest manifest;
         try {
             manifest = structure.manifest(root.rootRef(), memory.getConversationId(), split);
         } catch (SelectorException e) {
-            return "Could not describe '" + root.displayName() + "': " + e.getMessage() + ".";
+            return "Could not describe '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
         } catch (RuntimeException e) {
             LOGGER.warnf("describeDocument failed in conversation '%s': %s", LogSanitizer.sanitize(memory.getConversationId()),
                     e.getClass().getSimpleName());
@@ -169,6 +216,7 @@ public class DocumentTools {
             return lookup.refusal();
         }
         ConversationListing.Entry root = lookup.root();
+        boolean largeDocument = processing != null && isLarge(root);
         String requested = unit != null && !unit.isBlank() ? unit : lookup.partText();
         Part part = parsePart(requested);
         if (part == null) {
@@ -182,12 +230,22 @@ public class DocumentTools {
         // Counted before the file is loaded: a refusal below still cost a lookup.
         reads.increment();
         String conversationId = memory.getConversationId();
+        if (largeDocument && part.unit() != null && tooLargeToLoad(root) && !structureStored(root)) {
+            // A unit becomes pages through the structure, which only the background job
+            // can produce for a file this large: never try to extract it in the turn.
+            return notReadYet(root, "its units are not known yet");
+        }
         AttachmentSelector selector;
         try {
             // The only place a unit becomes pages.
             selector = structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split);
         } catch (SelectorException e) {
-            return "Could not read " + echo(requested) + " of '" + root.displayName() + "': " + e.getMessage() + ".";
+            if (largeDocument && e.reason() == SelectorException.Reason.NOT_FOUND) {
+                // The listing found the file, so "not found" here is the file being too
+                // large to open: its units are known once the background job has read it.
+                return notReadYet(root, "its units are not known yet");
+            }
+            return "Could not read " + echo(requested) + " of '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
         } catch (RuntimeException e) {
             LOGGER.warnf("readDocumentUnit could not resolve a part in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
@@ -198,10 +256,32 @@ public class DocumentTools {
         }
         SelectorResolver.PageRange range = SelectorResolver.parsePages(selector.pages());
         int maxChars = textExtractor.getDefaultMaxChars();
-        String text;
+        String text = largeDocument ? storedText(root.rootRef(), range, maxChars) : null;
+        // Stored text covers a window the job could not read as an empty window: say
+        // so,
+        // never report those pages as pages without text. A window whose outcome is not
+        // recorded yet (its text is stored, its scan is not) or cannot be looked up is
+        // not
+        // a finished read: the stored text is not used.
+        List<int[]> unread = List.of();
+        if (text != null) {
+            Optional<List<int[]>> windows = DocumentParts.unreadWindows(store, root.rootRef(), conversationId, range.from(), range.to());
+            if (windows.isPresent()) {
+                unread = windows.get();
+            } else {
+                text = null;
+            }
+        }
+        if (text == null && largeDocument && tooLargeToLoad(root)) {
+            // Too large to load: only a background job's text parts can be read.
+            return notReadYet(root, "those pages have not been read yet");
+        }
         try {
-            byte[] bytes = store.load(root.rootRef(), conversationId);
-            text = textExtractor.extractPdfText(bytes, range.from(), range.to(), maxChars);
+            if (text == null) {
+                byte[] bytes = store.load(root.rootRef(), conversationId);
+                // Reading order, as the part form's blocks give the same pages.
+                text = textExtractor.extractPdfTextInReadingOrder(bytes, range.from(), range.to(), maxChars);
+            }
         } catch (IAttachmentStore.AttachmentStoreException e) {
             LOGGER.debugf("readDocumentUnit could not load a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
@@ -220,8 +300,14 @@ public class DocumentTools {
         }
         out.append(". Sharing a part lets the other agent read the whole file.\n");
         out.append("Only text is shown here; figures, tables drawn as images and page layout are not visible in this result.\n");
+        if (!unread.isEmpty()) {
+            out.append("Not read: ").append(unreadPagesText(unread))
+                    .append(" could not be read by the background job, so nothing of them is shown here.\n");
+        }
         if (text == null || text.isBlank()) {
-            out.append("These pages have no extractable text (they may be scanned images).");
+            if (unread.isEmpty()) {
+                out.append("These pages have no extractable text (they may be scanned images).");
+            }
             return out.toString();
         }
         out.append(DATA_HEADER).append('\n');
@@ -232,6 +318,152 @@ public class DocumentTools {
                     .append(") to see the rest.");
         }
         return out.toString();
+    }
+
+    /** "pages 51-100" or "pages 3 and 51-100", for the unread windows of a read. */
+    private static String unreadPagesText(List<int[]> unread) {
+        StringBuilder text = new StringBuilder(unread.size() == 1 && unread.getFirst()[0] == unread.getFirst()[1] ? "page " : "pages ");
+        for (int i = 0; i < unread.size(); i++) {
+            int[] range = unread.get(i);
+            if (i > 0) {
+                text.append(i == unread.size() - 1 ? " and " : ", ");
+            }
+            text.append(range[0] == range[1] ? String.valueOf(range[0]) : range[0] + "-" + range[1]);
+        }
+        return text.toString();
+    }
+
+    // --- large documents ---
+
+    /**
+     * Whether a document is read as a large one: above the memory guard, or over
+     * the task's threshold (more pages than {@code thresholdPages} when the count
+     * is recorded, or more bytes than {@code thresholdBytes}).
+     */
+    private boolean isLarge(ConversationListing.Entry root) {
+        if (tooLargeToLoad(root)) {
+            return true;
+        }
+        if (large == null) {
+            return false;
+        }
+        if (root.sizeBytes() > large.thresholdBytes()) {
+            return true;
+        }
+        try {
+            Integer pages = store.pageCount(root.rootRef(), memory.getConversationId());
+            return pages != null && pages > large.thresholdPages();
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Whether a file is above the memory guard and so cannot be loaded at all. */
+    private boolean tooLargeToLoad(ConversationListing.Entry root) {
+        return memoryGuardBytes > 0 && root.sizeBytes() > memoryGuardBytes;
+    }
+
+    /**
+     * Whether the structure under this task's split can be had without opening the
+     * file.
+     */
+    private boolean structureStored(ConversationListing.Entry root) {
+        try {
+            return structure.availableManifest(root.rootRef(), memory.getConversationId(), split).isPresent();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * {@code describeDocument} for a large document: its structure as a background
+     * job stored it, with where the job stands; before that, the job is requested
+     * and the answer says so in one sentence. The file is never read in the turn.
+     * {@code null} when processing is not available for a file small enough to
+     * load: the caller describes it in the turn.
+     */
+    private String describeLarge(ConversationListing.Entry root) {
+        String conversationId = memory.getConversationId();
+        Optional<DocumentManifest> manifest;
+        try {
+            manifest = structure.availableManifest(root.rootRef(), conversationId, split);
+        } catch (SelectorException e) {
+            return "Could not describe '" + root.displayName() + "': " + e.getMessage() + ".";
+        } catch (RuntimeException e) {
+            LOGGER.warnf("describeDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
+                    e.getClass().getSimpleName());
+            return "Could not describe '" + root.displayName() + "': the document could not be read.";
+        }
+        if (manifest.isPresent()) {
+            Status status = processing.status(root.rootRef());
+            recordStatus(root, status);
+            return render(root.displayName(), manifest.get()) + "\nProcessing: " + status.sentence();
+        }
+        if (!tooLargeToLoad(root)) {
+            Status status = processing.request(root.rootRef(), conversationId, memory.getUserId());
+            if (status.phase() == DocumentProcessing.Phase.UNAVAILABLE) {
+                return null;
+            }
+            recordStatus(root, status);
+            return "'" + root.displayName() + "' is a large document, read in the background rather than in this turn, and "
+                    + "its structure is not known yet. Processing: " + status.sentence()
+                    + (status.phase().terminal() ? "" : " Try again in a later turn.");
+        }
+        return notReadYet(root, "its structure is not known yet");
+    }
+
+    /**
+     * The answer for a large document whose structure or text is not there yet:
+     * processing is requested (or, when a job exists, its state is read), and one
+     * sentence says where it stands.
+     */
+    private String notReadYet(ConversationListing.Entry root, String what) {
+        Status status = processing.request(root.rootRef(), memory.getConversationId(), memory.getUserId());
+        recordStatus(root, status);
+        return "'" + root.displayName() + "' is a large document, read in the background rather than in this turn, and " + what
+                + ". Processing: " + status.sentence()
+                + (status.phase().terminal() ? "" : " Try again in a later turn.");
+    }
+
+    /**
+     * Records the state in {@code attachments:processing}, so that a later turn
+     * notices when it finishes.
+     */
+    private void recordStatus(ConversationListing.Entry root, Status status) {
+        if (status.phase() == DocumentProcessing.Phase.UNAVAILABLE) {
+            return;
+        }
+        DocumentProcessing.recordRows(memory.getCurrentStep(),
+                Map.of(root.rootRef(), DocumentProcessing.row(root.rootRef(), root.displayName(), status)));
+    }
+
+    /**
+     * The text of pages a background job stored, cut at {@code maxChars} plus one
+     * character (so the caller sees that it was cut); {@code null} when the stored
+     * parts do not cover the range.
+     */
+    private String storedText(String rootRef, SelectorResolver.PageRange range, int maxChars) {
+        Optional<List<Block>> blocks = DocumentParts.text(store, rootRef, memory.getConversationId(), range.from(), range.to());
+        if (blocks.isEmpty()) {
+            return null;
+        }
+        StringBuilder text = new StringBuilder();
+        for (Block stored : blocks.get()) {
+            // Text parts hold text blocks and the extractor's notes ("read stopped at
+            // page N"): without a note the text would end early without saying so.
+            String blockText = stored instanceof TextBlock block ? block.text() : stored instanceof NoteBlock note ? note.text() : null;
+            if (blockText == null || blockText.isBlank()) {
+                continue;
+            }
+            if (!text.isEmpty()) {
+                text.append('\n');
+            }
+            text.append(blockText);
+            if (text.length() > maxChars) {
+                return text.substring(0, maxChars + 1);
+            }
+        }
+        return text.toString();
     }
 
     // --- rendering ---
@@ -383,6 +615,13 @@ public class DocumentTools {
                     + "Call listAttachments to see what is available.");
         }
         ConversationListing.Entry found = entry.get();
+        if (found.derived() && found.mimeType() != null && found.mimeType().strip().toLowerCase(Locale.ROOT).startsWith("image/")) {
+            // A figure extractDocumentImages recorded: it has no units and no text.
+            return new Lookup(null, null, "'" + found.displayName() + "' is an image, not a document: no tool reads it as text. "
+                    + (filesCanBeHandedOn.getAsBoolean()
+                            ? "Hand it to another agent by this name (converseWithAgent attachments)."
+                            : "It may be shown to you on a later turn."));
+        }
         ConversationListing.Entry root = found.derived() ? listing.entryForRoot(found.rootRef()).orElse(null) : found;
         if (root == null) {
             return new Lookup(null, null, "No file named '" + echo(file) + "' was found in this conversation. "

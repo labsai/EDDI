@@ -46,6 +46,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.health.HealthTurnRecorder;
+import ai.labs.eddi.engine.hitl.HitlCrashRecoveryObserver;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
@@ -1729,6 +1730,18 @@ public class ConversationService implements IConversationService, UserErasurePar
     @Inject
     Instance<StandaloneDynamicAgents> standaloneDynamicAgents;
 
+    /**
+     * The HITL crash recovery, for its re-arm of a pause another writer restored
+     * while a resume of it ran. Looked up lazily: the recovery depends on this
+     * service. Field-injected; null in tests built with {@code new}.
+     */
+    @Inject
+    Instance<HitlCrashRecoveryObserver> hitlCrashRecoveryObserver;
+
+    HitlCrashRecoveryObserver hitlCrashRecovery() {
+        return hitlCrashRecoveryObserver != null && hitlCrashRecoveryObserver.isResolvable() ? hitlCrashRecoveryObserver.get() : null;
+    }
+
     void tearDownStandaloneSubAgents(String conversationId) {
         if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
             standaloneDynamicAgents.get().cleanup(conversationId);
@@ -2240,6 +2253,11 @@ public class ConversationService implements IConversationService, UserErasurePar
             @Override
             public void onGuardrailTriggered(String type, String phase, String action, String taskId) {
                 streamingHandler.onGuardrailTriggered(type, phase, action, taskId);
+            }
+
+            @Override
+            public void onAttachmentProgress(String fileName, String state, int pagesDone, int pagesTotal) {
+                streamingHandler.onAttachmentProgress(fileName, state, pagesDone, pagesTotal);
             }
 
             @Override
@@ -3436,6 +3454,11 @@ public class ConversationService implements IConversationService, UserErasurePar
         @Override
         public void onGuardrailTriggered(String type, String phase, String action, String taskId) {
             delegate.onGuardrailTriggered(type, phase, action, taskId);
+        }
+
+        @Override
+        public void onAttachmentProgress(String fileName, String state, int pagesDone, int pagesTotal) {
+            delegate.onAttachmentProgress(fileName, state, pagesDone, pagesTotal);
         }
 
         @Override
@@ -4722,6 +4745,12 @@ public class ConversationService implements IConversationService, UserErasurePar
         // registered in flight. The registration alone left a window in which a turn
         // already committed to running was invisible here.
         if (admittedTurnsByConversation.containsKey(conversationId) || inFlightConversations.containsKey(conversationId)) {
+            return true;
+        }
+        // A resume claiming its pause: from just before its AWAITING_HUMAN ->
+        // IN_PROGRESS
+        // compare-and-set until it is registered in flight above.
+        if (conversationHitlService != null && conversationHitlService.hasResumeClaimInProgress(conversationId)) {
             return true;
         }
         if (leaseManager == null || !leaseManager.isClustered()) {
