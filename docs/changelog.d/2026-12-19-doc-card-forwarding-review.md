@@ -20,3 +20,9 @@ Repo: EDDI, branch `feat/doc-card-forwarding`.
 
 - Merged `origin/main`: the `large.*` and `audio.*` keys sit side by side in the supported-key list and the keys table.
 - `@eddi/core`: `SSEEventType` names the `attachment_progress` event the stream now sends, so `stream-events.review.test.ts` (which compares the type to the Java) passes.
+
+## Card forwarding: unfinished windows (2026-12-21)
+
+Repo: EDDI, branch `feat/doc-card-forwarding`.
+
+- `readDocumentUnit` no longer certifies a window as read when the job has stored its text but not yet its scan (the outcome record), or when the scan parts cannot be looked up: the stored text is not used, and the answer is the state or an in-turn read. `DocumentParts.unreadWindows` returns an optional: empty means unknown.

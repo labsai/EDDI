@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -134,6 +135,8 @@ class DocumentToolsLargeTest {
                 false);
         store.storeDerived(DocumentParts.encodeText(window), DocumentParts.MIME, DocumentParts.textFileName(1, 4),
                 Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(1, 4)), CONV);
+        store.storeDerived(DocumentParts.encodeScan(window), DocumentParts.MIME, DocumentParts.scanFileName(1, 4),
+                Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, DocumentParts.windowUnit(1, 4)), CONV);
 
         String answer = tools(TINY_GUARD).readDocumentUnit("book.pdf", "p1-2");
 
@@ -164,13 +167,14 @@ class DocumentToolsLargeTest {
         String mixed = tools(TINY_GUARD).readDocumentUnit("book.pdf", "p3-6");
         assertTrue(mixed.contains("Not read: pages 5-6"), mixed);
         assertTrue(mixed.contains("<<<document text>>>"), mixed);
+        assertTrue(mixed.contains("Stored text of page three"), mixed);
     }
 
     @Test
     @DisplayName("a library PDF over the large-document threshold is still described in the turn when no job can be requested")
     void libraryPdfIsDescribedInTheTurn() throws Exception {
         store.setPageCount(BOOK, 12);
-        org.mockito.Mockito.doReturn(new IAttachmentStore.OwnerRef(OwnerScope.USER, "tenant-1", "user-1")).when(store).ownerOf(eq(BOOK), any());
+        doReturn(new IAttachmentStore.OwnerRef(OwnerScope.USER, "tenant-1", "user-1")).when(store).ownerOf(eq(BOOK), any());
         var lowThreshold = new EffectiveDocumentsConfig.Large(5, EffectiveDocumentsConfig.defaults().large().thresholdBytes(), false,
                 EffectiveDocumentsConfig.defaults().large().onReady(), EffectiveDocumentsConfig.defaults().large().summary());
         var tools = new DocumentTools(memory, store, structure, new AttachmentTextExtractor(50_000), SplitConfig.defaults(),
@@ -181,6 +185,20 @@ class DocumentToolsLargeTest {
 
         assertTrue(answer.startsWith("Structure of 'book.pdf'"), answer);
         verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("a window whose text is stored but whose scan is not yet is not a finished read")
+    void unfinishedWindowIsNotRead() throws Exception {
+        store.setPageCount(BOOK, 12);
+        var empty = WindowPart.unreadable(1, 4);
+        store.storeDerived(DocumentParts.encodeText(empty), DocumentParts.MIME, DocumentParts.textFileName(1, 4),
+                Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(1, 4)), CONV);
+
+        String answer = tools(TINY_GUARD).readDocumentUnit("book.pdf", "p1-2");
+
+        assertTrue(answer.contains("those pages have not been read yet"), answer);
+        assertFalse(answer.contains("no extractable text"), answer);
     }
 
     @Test

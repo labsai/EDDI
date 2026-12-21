@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ConversationRecallTool;
+import ai.labs.eddi.modules.llm.tools.FileHandOn;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.UserMemoryTool;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
@@ -397,7 +398,7 @@ class ContextualToolsProvider implements ToolSourceProvider {
      * would answer that no file had ever been shared.
      */
     void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory) {
-        addReadAttachmentToolIfEnabled(tools, memory, null);
+        addReadAttachmentToolIfEnabled(tools, memory, (String) null);
     }
 
     /**
@@ -417,9 +418,23 @@ class ContextualToolsProvider implements ToolSourceProvider {
 
     /**
      * As above, for {@code task}: whether it has the document tools decides whether
-     * the card of a file too large to load names them.
+     * the card of a file too large to load names them, and its id decides whether
+     * {@code listAttachments} offers handing a file on ({@code FileHandOn}).
      */
     void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task) {
+        addReadAttachmentToolIfEnabled(tools, memory, task, task != null ? task.getId() : null);
+    }
+
+    /**
+     * As above, for LLM task {@code taskId}: {@code listAttachments} offers handing
+     * a file on only when the task's {@code converseWithAgent} can take files
+     * ({@code FileHandOn}).
+     */
+    void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, String taskId) {
+        addReadAttachmentToolIfEnabled(tools, memory, null, taskId);
+    }
+
+    private void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task, String taskId) {
         if (attachmentStore == null || attachmentTextExtractor == null) {
             return;
         }
@@ -454,7 +469,8 @@ class ContextualToolsProvider implements ToolSourceProvider {
         // Built per listAttachments call: a part readDocumentUnit records later in
         // this turn is listed too.
         var tool = new ReadAttachmentTool(store, attachmentTextExtractor, conversationId, withheld,
-                () -> ConversationListing.of(conversationId, store, withheld, AttachmentContextExtractor.recordedDerived(memory)));
+                () -> ConversationListing.of(conversationId, store, withheld, AttachmentContextExtractor.recordedDerived(memory)))
+                .withFileHandOn(FileHandOn.of(memory, taskId));
         DocumentSettings settings = documentSettings != null ? documentSettings : DocumentSettings.none();
         tool.withLargeDocuments(settings.attachmentMaxSizeBytes(), hasDocumentTools(task, settings));
         tools.add(tool);

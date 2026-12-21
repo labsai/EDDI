@@ -19,6 +19,7 @@ import org.jboss.logging.Logger;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -60,6 +61,7 @@ public class ReadAttachmentTool {
     private long memoryGuardBytes = DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
     /** Whether the agent has the document tools, which the card then names. */
     private boolean documentTools;
+    private BooleanSupplier filesCanBeHandedOn = () -> false;
 
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
             String conversationId) {
@@ -113,6 +115,16 @@ public class ReadAttachmentTool {
         return this;
     }
 
+    /**
+     * Whether this task can hand a file to another agent this turn
+     * ({@code FileHandOn}): only then does {@code listAttachments} offer it. Read
+     * at each call. Returns this tool.
+     */
+    public ReadAttachmentTool withFileHandOn(BooleanSupplier filesCanBeHandedOn) {
+        this.filesCanBeHandedOn = filesCanBeHandedOn != null ? filesCanBeHandedOn : () -> false;
+        return this;
+    }
+
     /** The conversation's attachments, minus the withheld ones. */
     private List<Attachment> accessible() {
         List<Attachment> attachments = attachmentStore.listAccessible(conversationId);
@@ -133,14 +145,23 @@ public class ReadAttachmentTool {
             return "No attachments are available in this conversation.";
         }
         StringBuilder sb = new StringBuilder("Attachments in this conversation:\n");
+        // Handing on is offered only when this task has converseWithAgent with files.
+        boolean handOn = filesCanBeHandedOn.getAsBoolean();
         int number = 0;
         for (ConversationListing.Entry e : entries) {
             sb.append(++number).append(". ").append(e.displayName());
-            if (e.derived()) {
+            if (e.derived() && isImage(e.mimeType())) {
+                // A figure extractDocumentImages recorded: no tool reads it as text. It is
+                // shown to a model on a delegate's turn or a later turn of this one.
+                sb.append(" [image from a file of this conversation (").append(e.mimeType()).append("); no tool reads it as text")
+                        .append(handOn ? ": hand it to another agent by this name; it" : "; it")
+                        .append(" may be shown to you on a later turn]\n");
+            } else if (e.derived()) {
                 // A recorded part: its label and pages are in its name. No reference: it
                 // is the source file's, which has its own line.
                 sb.append(" [part of a file of this conversation (").append(e.mimeType())
-                        .append("); read it with readDocumentUnit, or hand it to another agent by this name]\n");
+                        .append("); read it with readDocumentUnit").append(handOn ? ", or hand it to another agent by this name" : "")
+                        .append("]\n");
             } else {
                 sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]")
                         .append(" ref=").append(e.selector().storageRef()).append("\n");
@@ -265,5 +286,9 @@ public class ReadAttachmentTool {
 
     private static String display(Attachment a) {
         return a.filename() != null ? a.filename() : a.storageRef();
+    }
+
+    private static boolean isImage(String mimeType) {
+        return mimeType != null && mimeType.strip().toLowerCase(Locale.ROOT).startsWith("image/");
     }
 }
