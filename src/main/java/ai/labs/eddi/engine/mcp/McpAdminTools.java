@@ -1955,8 +1955,23 @@ public class McpAdminTools {
         if (decision == null || decision.isBlank())
             return errorJson("decision is required: discard, runOnce or runAndAllow");
         try {
-            Response response = getRestStore(IRestChannelIntegrationStore.class).decideHeldEmail(integrationId, rowId.trim(),
-                    new EmailHeldMailView.DecisionRequest(decision.trim(), note));
+            Response response;
+            try {
+                response = getRestStore(IRestChannelIntegrationStore.class).decideHeldEmail(integrationId, rowId.trim(),
+                        new EmailHeldMailView.DecisionRequest(decision.trim(), note));
+            } catch (WebApplicationException refused) {
+                if (refused.getResponse() == null || refused.getResponse().getStatus() != Response.Status.CONFLICT.getStatusCode()) {
+                    throw refused;
+                }
+                // A conflict is a decision answer, not a failure: nothing was released, and the
+                // message says whether the allowlist was written (a runAndAllow whose release
+                // was
+                // lost to another decision has changed the sender list), so the caller must be
+                // told.
+                Object detail = entityOf(refused.getResponse());
+                return errorJson("CONFLICT: nothing was released. " + (detail == null ? refused.getMessage() : detail)
+                        + " Read list_email_senders and list_held_email again before retrying.", "CONFLICT", null);
+            }
             var result = new LinkedHashMap<String, Object>();
             result.put("integrationId", integrationId);
             result.put("status", response.getStatus());

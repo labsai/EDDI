@@ -1257,6 +1257,27 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("a held group reply is not sent through a relay the integration was moved to after it was composed")
+        @SuppressWarnings("unchecked")
+        void heldGroupReplyNeverGoesThroughAReplacementRelay() throws Exception {
+            LedgerEntry inbound = storedInbound(State.DONE);
+            String user = EmailUserIdentity.perSender(INTEGRATION, SENDER);
+            transport.failures.add(new MailSendException(MailSendException.Category.SIGNING, false, "smime_unavailable: expired", null));
+            var row = sender.onGroupCompleted(INTEGRATION, settings(), inbound, "gc-1", user, mail(), "The panel recommends B.", NOW)
+                    .orElseThrow();
+            assertEquals(State.PENDING, ledger.findById(row.id()).orElseThrow().state(), "held for its signature");
+
+            // An editor points the integration at another relay while the reply waits.
+            integration(Map.of("smtpHost", "smtp.elsewhere.example"));
+            sender.sweep(ledger.findById(row.id()).orElseThrow().nextAttemptAt().plusSeconds(1));
+
+            LedgerEntry after = ledger.findById(row.id()).orElseThrow();
+            assertEquals(State.FAILED, after.state());
+            assertTrue(after.lastError().startsWith("TRANSPORT_CHANGED"), after.lastError());
+            assertTrue(transport.recipients.isEmpty(), "nothing went through either relay");
+        }
+
+        @Test
         @DisplayName("past the end of its hold, a node without the content leaves the writing node's last retry")
         @SuppressWarnings("unchecked")
         void nodeWithoutContentDoesNotEndTheHoldFirst() throws Exception {

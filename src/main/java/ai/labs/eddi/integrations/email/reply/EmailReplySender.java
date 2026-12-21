@@ -65,6 +65,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -148,6 +149,7 @@ public class EmailReplySender {
     static final String THREAD_BUDGET = "THREAD_BUDGET: maxRepliesPerThreadPerHour reached";
     static final String NOT_CONVERSATION_MODE = "NOT_CONVERSATION_MODE: the integration no longer replies";
     static final String PAUSE_RESOLVED = "PAUSE_RESOLVED: the pause was decided before the notice went out";
+    static final String TRANSPORT_CHANGED = "TRANSPORT_CHANGED: the relay or the signing changed after the reply was composed";
     static final String CONTENT_UNAVAILABLE = "CONTENT_UNAVAILABLE: the reply cannot be rebuilt here";
     static final String RECIPIENT_REFUSED = "RECIPIENT_REFUSED: ";
 
@@ -1779,6 +1781,20 @@ public class EmailReplySender {
         return attempted;
     }
 
+    /**
+     * Whether {@code now} sends mail through the relay and login {@code composed}
+     * did, and signs wherever {@code composed} was to: the content of a held group
+     * reply may go on only through the transport it was composed for.
+     */
+    static boolean sameTransport(EmailChannelSettings composed, EmailChannelSettings now) {
+        if (composed == null || now == null) {
+            return true;
+        }
+        return Objects.equals(composed.smtpOrigin(), now.smtpOrigin()) && Objects.equals(composed.connection(), now.connection())
+                && (!composed.wantsSignature() || now.wantsSignature())
+                && (composed.smimeSign() != EmailControl.SignMode.REQUIRED || now.smimeSign() == EmailControl.SignMode.REQUIRED);
+    }
+
     void retry(LedgerEntry row, Instant now) {
         Optional<EmailIntegration> integration = directory.find(row.integrationId());
         if (integration.isEmpty() || !integration.get().settings().replies()) {
@@ -1812,6 +1828,13 @@ public class EmailReplySender {
             }
             if (request == null) {
                 failTerminal(row, settings, CONTENT_UNAVAILABLE, now);
+                return;
+            }
+            // The cached content was composed for the relay and the signing it was queued
+            // under: an administrator who moved the integration to another relay (or
+            // account), or relaxed signing, has not decided that old content goes there.
+            if (!sameTransport(request.settings(), settings)) {
+                failTerminal(row, settings, TRANSPORT_CHANGED, now);
                 return;
             }
             // What every other reply gets on a retry: the recipient is chosen again under
