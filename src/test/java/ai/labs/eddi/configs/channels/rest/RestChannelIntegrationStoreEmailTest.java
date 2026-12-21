@@ -561,6 +561,19 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
+    @DisplayName("target names that differ only by surrounding spaces are one name, so a consultable entry cannot resolve to another target")
+    void namesDifferingBySpacesAreDuplicates() {
+        var config = email(Map.of());
+        var intake = config.getTargets().get(0);
+        intake.setConsultable(List.of(" legal "));
+        config.setTargets(List.of(intake, second("legal"), second(" legal ")));
+
+        var refused = assertThrows(BadRequestException.class, () -> sut.createChannel(config));
+
+        assertTrue(refused.getMessage().contains("Duplicate target name"), refused.getMessage());
+    }
+
+    @Test
     @DisplayName("consultable: a save warns when the integration's owner may not use a consulted agent, and not when it may")
     void consultOwnerWarning() {
         when(support.warnings(any())).thenReturn(List.of());

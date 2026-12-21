@@ -1603,7 +1603,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (target.getName() == null || target.getName().isBlank()) {
                 throw new BadRequestException("Every target must have a name.");
             }
-            if (!usedNames.add(target.getName().toLowerCase(Locale.ROOT))) {
+            // Trimmed: names differing only by surrounding spaces are one name, so a
+            // consultable
+            // entry (matched trimmed) can never resolve to a different target than the one
+            // named.
+            if (!usedNames.add(target.getName().trim().toLowerCase(Locale.ROOT))) {
                 throw new BadRequestException(
                         "Duplicate target name: '" + target.getName()
                                 + "'. Each target must have a unique name.");
