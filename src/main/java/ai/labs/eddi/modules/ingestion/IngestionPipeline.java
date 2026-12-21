@@ -100,6 +100,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -363,7 +364,9 @@ public class IngestionPipeline {
             signature.append(";companion=").append(companion.getProvider().trim())
                     .append('|').append(companion.modelName())
                     .append('|').append(companion.instructionsOrDefault())
-                    .append('|').append(companion.maxOutputTokensOrDefault());
+                    .append('|').append(companion.maxOutputTokensOrDefault())
+                    // The provider parameters too (temperature, for one): they shape the caption.
+                    .append('|').append(companion.getParameters() == null ? Map.of() : new TreeMap<>(companion.getParameters()));
         }
         return ContentHashes.sha256(signature.toString()).substring(0, 16);
     }
@@ -4546,9 +4549,12 @@ public class IngestionPipeline {
                 // would fail the same way. The run fails with the reason, as for a spent
                 // embedding account, and this document keeps what it had.
                 if (providerRefused == null) {
-                    providerRefused = "The companion model cannot be used: " + e.getMessage();
-                    LOGGER.warnf("Ingestion of source '%s' stopped: %s", LogSanitizer.sanitize(source.getName()),
-                            LogSanitizer.sanitize(providerRefused));
+                    // What reaches run history is fixed text: the provider's own message can carry
+                    // request details, so it stays in the log.
+                    providerRefused = "The companion model cannot be used: its key, model or settings were refused. "
+                            + "The server log has the provider's answer.";
+                    LOGGER.warnf(e, "Ingestion of source '%s' stopped: the companion model cannot be used (%s)",
+                            LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(e.getMessage()));
                 }
                 ownershipUnverified(documentId, existing.isPresent());
                 return;
@@ -5364,6 +5370,9 @@ public class IngestionPipeline {
          * since what the source is configured to index no longer includes it.
          */
         private void onMediaOff(SourceDocument document, MediaModality modality) {
+            // Settled only once there is nothing left to remove or the removal is
+            // confirmed: a
+            // transient failure below leaves the work to be retried, not completed.
             workOutcome = WorkOutcome.DONE_OUTCOME;
             skipped++;
             LOGGER.infof("Media '%s' of source '%s' was skipped: settings.media does not read %s",
@@ -5386,11 +5395,21 @@ public class IngestionPipeline {
                 LOGGER.warnf(e, "Could not clear the indexed version of media '%s' of source '%s'; its vectors stay",
                         LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;
+                workOutcome = WorkOutcome.retry(describe(e));
                 return;
             }
             try {
                 store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(document.documentId())
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
+            } catch (SecretResolver.SecretNotGrantedException e) {
+                // Refused before any delete was sent: nothing was removed, so the row goes back
+                // to
+                // describing the vectors that stay, and the run ends with the refusal.
+                restoreContentVersion(document.documentId(), known.get());
+                inconclusive++;
+                recordGrantRefusal(e);
+                workOutcome = WorkOutcome.RELEASE;
+                return;
             } catch (UnsupportedFeatureException e) {
                 // The store refuses the deletion: the vectors stay, so the row goes back to
                 // describing them rather than retiring an image that is still retrievable.
@@ -5404,6 +5423,7 @@ public class IngestionPipeline {
                 LOGGER.warnf(e, "Could not remove the vectors of media '%s' of source '%s'",
                         LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;
+                workOutcome = WorkOutcome.retry(describe(e));
                 stateStore.recordUnreachable(sourceKey, document.documentId(), runId);
                 return;
             }
