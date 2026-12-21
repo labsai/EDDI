@@ -160,6 +160,11 @@ public final class EmailConsults {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("target", target.getName());
             entry.put("agentId", target.getTargetId());
+            // The consulted target's own approval policy: the child starts under it, as a
+            // direct
+            // mail to that target would (see DynamicAgentToolsProvider#emailScope).
+            entry.put("approvalPolicy", target.effectiveApprovalPolicy().json());
+            entry.put("readOnlyTools", target.getReadOnlyTools() == null ? List.of() : new ArrayList<>(target.getReadOnlyTools()));
             maps.add(entry);
         }
         return maps;
@@ -187,6 +192,31 @@ public final class EmailConsults {
             }
         }
         return ids;
+    }
+
+    /**
+     * The approval policy of each consulted target, by agent id: {@code policy} and
+     * {@code readOnlyTools} as the processor recorded them with the consultation.
+     * An entry that cannot be read is absent, and the consultation then starts
+     * under the strictest gate ({@code actions}, nothing read-only).
+     */
+    public static Map<String, Map<String, Object>> consultGates(IConversationMemory memory) {
+        Map<String, Map<String, Object>> gates = new LinkedHashMap<>();
+        Map<?, ?> mail = currentMail(memory);
+        if (mail == null || !(mail.get(CONSULT_REQUESTED_KEY) instanceof Collection<?> requested)) {
+            return gates;
+        }
+        for (Object entry : requested) {
+            if (entry instanceof Map<?, ?> map && map.get("agentId") instanceof String agentId && !agentId.isBlank()) {
+                Map<String, Object> gate = new LinkedHashMap<>();
+                gate.put("policy", map.get("approvalPolicy") instanceof String policy ? policy : null);
+                gate.put("readOnlyTools", map.get("readOnlyTools") instanceof Collection<?> tools
+                        ? tools.stream().filter(String.class::isInstance).map(String.class::cast).toList()
+                        : List.<String>of());
+                gates.put(agentId, gate);
+            }
+        }
+        return gates;
     }
 
     /**

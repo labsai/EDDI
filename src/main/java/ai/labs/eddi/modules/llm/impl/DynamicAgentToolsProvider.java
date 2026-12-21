@@ -31,6 +31,7 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.setup.AgentSetupService;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.integrations.email.EmailConsults;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
@@ -53,6 +54,7 @@ import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -672,6 +674,31 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
     static final int EMAIL_MAX_DELEGATION_DEPTH = 1;
 
     /**
+     * The start context of each consulted agent: the approval gate of the target
+     * the mail named, as direct mail to that target would run under it.
+     * {@code policy} comes from the processor's record of the consultation; an
+     * entry whose policy cannot be read gets the strictest gate (actions, nothing
+     * read-only) rather than none.
+     */
+    static Map<String, Map<String, Context>> consultGateContexts(IConversationMemory memory, Set<String> only) {
+        Map<String, Map<String, Context>> contexts = new HashMap<>();
+        if (only == null || only.isEmpty()) {
+            return contexts;
+        }
+        Map<String, Map<String, Object>> gates = EmailConsults.consultGates(memory);
+        for (String agentId : only) {
+            Map<String, Object> gate = gates.get(agentId);
+            Object recorded = gate == null ? null : gate.get("policy");
+            String policy = recorded instanceof String text && !text.isBlank() ? text : EmailApprovalGate.POLICY_ACTIONS;
+            @SuppressWarnings("unchecked")
+            List<String> readOnly = gate == null ? List.of() : (List<String>) gate.get("readOnlyTools");
+            contexts.put(agentId, Map.of(EmailApprovalGate.CONTEXT_KEY,
+                    EmailApprovalGate.contextValue(policy, readOnly, false, null, null)));
+        }
+        return contexts;
+    }
+
+    /**
      * How a turn a mail started delegates (email v2 plan §10.3), or {@code null}
      * for every other caller:
      * <ul>
@@ -734,7 +761,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         String delegate = EmailUserIdentity.addressOf(userId).or(() -> EmailConsults.consultSender(memory))
                 .map(address -> EmailUserIdentity.consult(integrationId, address))
                 .orElseGet(() -> EmailUserIdentity.consult(integrationId));
-        return new ConverseWithAgentTool.CallerScope(delegate, accessPrincipal, only, true);
+        return new ConverseWithAgentTool.CallerScope(delegate, accessPrincipal, only, true, consultGateContexts(memory, only));
     }
 
     /**

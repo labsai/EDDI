@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -296,6 +297,48 @@ class DynamicAgentToolsProviderEmailConsultTest {
         tool(turn(SENDER, LEGAL)).converseWithAgent(LEGAL, "Is clause 4 fine?", null);
 
         verify(conversations).startConversation(any(), eq(LEGAL), eq(EmailUserIdentity.consult("int1", "alice@supplier.com")), any());
+    }
+
+    @Test
+    @DisplayName("a consulted target runs under its own approval gate; one the processor recorded no policy for gets the strictest")
+    void consultedTargetKeepsItsOwnGate() throws Exception {
+        var memory = turn(SENDER, LEGAL);
+        @SuppressWarnings("unchecked")
+        var requested = (List<Map<String, Object>>) ((Map<String, Object>) ((Context) memory.getCurrentStep().getData("context:mail").getResult())
+                .getValue()).get("consultRequested");
+        requested.get(0).put("approvalPolicy", "everyTurn");
+        requested.get(0).put("readOnlyTools", List.of("lookup"));
+
+        tool(memory).converseWithAgent(LEGAL, "Is clause 4 fine?", null);
+
+        var start = startContext();
+        verify(conversations).startConversation(any(), eq(LEGAL), anyString(), start.capture());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> gate = (Map<String, Object>) start.getValue().get("emailApproval").getValue();
+        assertEquals("everyTurn", gate.get("policy"));
+        assertEquals(List.of("lookup"), gate.get("readOnlyTools"));
+
+        clearInvocations(conversations);
+        tool(turn(SENDER, LEGAL)).converseWithAgent(LEGAL, "again", null);
+        var unrecorded = startContext();
+        verify(conversations).startConversation(any(), eq(LEGAL), anyString(), unrecorded.capture());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> strictest = (Map<String, Object>) unrecorded.getValue().get("emailApproval").getValue();
+        assertEquals("actions", strictest.get("policy"), "no recorded policy: fail closed, not open");
+    }
+
+    @Test
+    @DisplayName("a group member's delegation is not ended after its answer: the delegate may have armed a next phase")
+    void groupMemberDelegationStaysOpen() throws Exception {
+        emailHoldsUse = true;
+        var member = turn(SENDER);
+        DynamicAgentConfig groupPolicy = DynamicAgentToolsProvider.createDefaultDynamicConfig();
+        member.getCurrentStep().storeData(new Data<>(DynamicAgentToolsProvider.CONTEXT_DYNAMIC_AGENT_CONFIG,
+                new Context(Context.ContextType.object, groupPolicy)));
+
+        tool(member).converseWithAgent(HR, "hi", null);
+
+        verify(conversations, never()).endConversation(anyString(), anyString(), anyString());
     }
 
     @Test

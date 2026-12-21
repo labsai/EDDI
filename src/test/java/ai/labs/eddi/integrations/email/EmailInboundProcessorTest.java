@@ -1270,7 +1270,8 @@ class EmailInboundProcessorTest {
                 processor.process(conversationContext(intake, finance, legal), mail.polled(1), Instant.now());
 
                 assertEquals(List.of("conv-A"), sayConversations, "A stays the owner");
-                assertEquals(List.of(Map.of("target", "legal", "agentId", LEGAL)), mailContext(0).get("consultRequested"));
+                assertEquals(List.of(Map.of("target", "legal", "agentId", LEGAL, "approvalPolicy", "none", "readOnlyTools", List.of())),
+                        mailContext(0).get("consultRequested"));
                 assertFalse(((Map<?, ?>) mailContext(0).get("route")).containsKey("redirectRefused"));
             }
 
@@ -1329,7 +1330,8 @@ class EmailInboundProcessorTest {
                 processor.process(conversationContext(target("intake", AGENT), finance, legal), mail.polled(1), Instant.now());
 
                 verify(conversations).startConversation(any(), eq(FINANCE), anyString(), any());
-                assertEquals(List.of(Map.of("target", "legal", "agentId", LEGAL)), mailContext(0).get("consultRequested"));
+                assertEquals(List.of(Map.of("target", "legal", "agentId", LEGAL, "approvalPolicy", "none", "readOnlyTools", List.of())),
+                        mailContext(0).get("consultRequested"));
             }
 
             @Test

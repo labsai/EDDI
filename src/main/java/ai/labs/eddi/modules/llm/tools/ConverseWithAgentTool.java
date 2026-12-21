@@ -285,9 +285,23 @@ public class ConverseWithAgentTool {
      *            delegate conversation of another identity can never be this
      *            caller's to continue
      */
-    public record CallerScope(String delegateUserId, String accessPrincipal, Set<String> onlyTargets, boolean newConversationsOnly) {
+    public record CallerScope(String delegateUserId, String accessPrincipal, Set<String> onlyTargets, boolean newConversationsOnly,
+            Map<String, Map<String, Context>> startContextByAgent) {
         public CallerScope {
             onlyTargets = onlyTargets == null ? null : Set.copyOf(onlyTargets);
+            startContextByAgent = startContextByAgent == null ? Map.of() : Map.copyOf(startContextByAgent);
+        }
+
+        public CallerScope(String delegateUserId, String accessPrincipal, Set<String> onlyTargets, boolean newConversationsOnly) {
+            this(delegateUserId, accessPrincipal, onlyTargets, newConversationsOnly, null);
+        }
+
+        /**
+         * Whether the conversation is one the caller's mail asked for (a consultation
+         * of a target the processor named), as opposed to a group member's delegation.
+         */
+        boolean isConsultation() {
+            return onlyTargets != null;
         }
     }
 
@@ -477,6 +491,13 @@ public class ConverseWithAgentTool {
             // The caller's remaining allowance rides the same way, on both the start and
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
+            // A consulted target runs under its own email approval gate, as direct mail to
+            // it
+            // would: the caller's policy authorizes the delegation call, not what the child
+            // does.
+            if (scope != null && scope.startContextByAgent().containsKey(agentId)) {
+                delegationContext.putAll(scope.startContextByAgent().get(agentId));
+            }
 
             // --- Start new conversation if no conversationId provided ---
             boolean startedHere = false;
@@ -643,7 +664,11 @@ public class ConverseWithAgentTool {
                 if (paused) {
                     return refuseScopedPause(agentId, convId, hold);
                 }
-                if (!endQuietly(convId, "consult_answered") && !endQuietly(convId, "consult_answered_retry")) {
+                // Only a consultation the mail asked for is ended: a group member's delegation
+                // keeps
+                // its conversation open, since the delegate may have armed a next phase of
+                // work.
+                if (scope.isConsultation() && !endQuietly(convId, "consult_answered") && !endQuietly(convId, "consult_answered_retry")) {
                     LOGGER.warnf("[CONVERSE] Consultation conversation '%s' of agent '%s' answered but could not be ended; "
                             + "its answer is still returned", sanitize(convId), sanitize(agentId));
                 }

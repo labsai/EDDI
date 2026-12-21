@@ -422,6 +422,12 @@ refused on every other channel type. Absent or empty, nothing changes: a named t
 Anything else stays as before: on a continued conversation, `mail.route.redirectRefused` (a role with a `tools` ceiling
   therefore gets the refusal even when both targets admit the sender).
 
+**The consulted agent keeps its own gate.** The consultation starts under the approval policy and `readOnlyTools` of the
+named target, as direct mail to that target would (a target without a recorded policy gets the strictest gate, `actions`
+with nothing read-only). A consultation that pauses for an approval is ended and refused: approving it belongs on the
+caller's own `converse_with_agent`. A consulted agent cannot book a check-back into its own conversation, which ends
+once it has answered; it can book one that starts a fresh conversation.
+
 **The agent needs the tool.** The consulting agent's LLM task needs `enableBuiltInTools: true` and
 `converse_with_agent` in `builtInToolsWhitelist`; the save warns `email.consult-not-enabled` otherwise. Tell the
 agent in its prompt to call `converseWithAgent` with the `agentId` from `mail.consultRequested`.

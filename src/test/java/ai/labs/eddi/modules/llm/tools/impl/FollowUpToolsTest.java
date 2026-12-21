@@ -286,6 +286,15 @@ class FollowUpToolsTest {
     }
 
     @Test
+    void aConsultedAgentCannotBookACheckBackIntoItsOwnConversation_onlyAFreshOne() throws Exception {
+        var consulted = new FollowUpTools(new FollowUpTools.Booker("agent-1", "email-consult:int1:0123abcd", "conv-1", false, List.of()), null, store,
+                CLOCK);
+
+        assertFalse(parse(consulted.scheduleFollowup(SOON, "again", null)).get("booked").asBoolean(), "its conversation ends once it has answered");
+        assertTrue(parse(consulted.scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
+    }
+
+    @Test
     void theHorizonIsEnforcedAndNeverBeyondNinetyDays() throws Exception {
         assertTrue(parse(tools().scheduleFollowup("2026-12-04T12:00:00Z", "m", null)).get("booked").asBoolean(), "30 days is the default limit");
         assertFalse(parse(tools().scheduleFollowup("2026-12-04T12:00:01Z", "m", null)).get("booked").asBoolean());

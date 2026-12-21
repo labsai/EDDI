@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.tools.impl;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfig;
@@ -225,7 +226,11 @@ public class FollowUpTools {
         if (!ownConversation && !"agent".equalsIgnoreCase(target.strip())) {
             return refused("target must be 'conversation' or 'agent'.");
         }
-        if (ownConversation && (booker.inGroupDiscussion() || isBlank(booker.conversationId()))) {
+        // A consultation is ended once it has answered, so a check-back booked into its
+        // conversation could only land in a replacement without the context it
+        // promised.
+        if (ownConversation && (booker.inGroupDiscussion() || isBlank(booker.conversationId())
+                || EmailUserIdentity.isConsultIdentity(booker.userId()))) {
             return refused("This conversation cannot be continued by a check-back; use target 'agent' to start a fresh conversation.");
         }
         if (isBlank(booker.agentId()) || isBlank(booker.userId())) {
