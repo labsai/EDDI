@@ -1720,9 +1720,8 @@ public class IngestionSource {
         private Integer maxSegmentsPerRun = 20_000;
 
         /**
-         * Optional rate used to price a run's embedding: what a thousand segments cost.
-         * Takes precedence over the model price catalog, as an explicit price does
-         * everywhere else in EDDI.
+         * Optional rate used to report a run's cost when the embedding model has no
+         * token price: what a thousand segments cost. It prices no ceiling.
          */
         private Double costPerThousandSegments;
 

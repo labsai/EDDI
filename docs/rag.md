@@ -2277,10 +2277,10 @@ monthly cost budget are described with the settings above; three more are off un
 - **Reserved, so two nodes cannot overspend.** The run's and the day's counters live in
   `rag_ingestion_budgets` (on both datastores): one counter per source and day, and one per run chain.
   A document's estimate is reserved with one conditional write that only succeeds while the total stays
-  within the ceiling, so two runs on two nodes asking for the last of a budget cannot both get it. The
+  within the ceiling, so two runs on two nodes asking for the last of a budget cannot both get it. The reservation is the estimate, four characters a token: text that costs more per character (CJK) overshoots a ceiling by what the estimate missed, once per node, since a settlement adds what the provider reported even past the ceiling. The
   reservation is settled at the real cost once the provider answers, or handed back when no call was
   paid for. Drive units are reserved the same way and are not handed back, since Drive counts the
-  request either way. Changing a ceiling takes effect at the next reservation. The month's counter and
+  request either way. A raised ceiling is picked up by the next reservation; a source held until midnight by a spent day starts again then, or at once on **Run now**. The month's counter and
   the tenant's budget are checked before each document and charged after it, but not reserved.
 - **A budget stop is never a failure.** When a document does not fit, it is not sent: the run stops
   with `stopReason: BUDGET_EXHAUSTED`, its `status` stays `COMPLETED` — even when the only other document

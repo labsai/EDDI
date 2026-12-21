@@ -197,7 +197,7 @@ export interface IngestionRun {
   error?: string | null;
   /** Documents with no text worth embedding. Absent from servers older than this field. */
   documentsSkipped?: number;
-  /** The stop reason (`COMPLETED`, `PAGE_LIMIT`, `TIME_LIMIT`, `THROTTLED`, `BUDGET`, …), once the run ended. */
+  /** The stop reason (`COMPLETED`, `PAGE_LIMIT`, `TIME_LIMIT`, `THROTTLED`, `BUDGET_EXHAUSTED`, …), once the run ended. */
   stopReason?: string | null;
   /** What started the run; absent on runs recorded before it was. */
   trigger?: "MANUAL" | "SCHEDULED" | "CONTINUATION" | null;
@@ -209,7 +209,7 @@ export interface IngestionRun {
   /**
    * When the provider said it takes calls again, on a run with stop reason
    * `THROTTLED`; when the daily budget's day is over, on a run with stop reason
-   * `BUDGET` (absent for a run's own ceiling).
+   * `BUDGET_EXHAUSTED` (absent for a run's own ceiling).
    */
   resumeAfter?: string | null;
   /**

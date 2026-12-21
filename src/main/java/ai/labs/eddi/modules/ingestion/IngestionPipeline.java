@@ -3579,7 +3579,14 @@ public class IngestionPipeline {
                 reservations.add(reserved.get());
             }
             if (perDay != null) {
-                var reserved = budgets.reserveDailyUsd(sourceKey, estimate, perDay, now);
+                Optional<IngestionBudgets.Reservation> reserved;
+                try {
+                    reserved = budgets.reserveDailyUsd(sourceKey, estimate, perDay, now);
+                } catch (RuntimeException e) {
+                    // A ledger that fails must not leave the run's reservation behind.
+                    releaseReservations();
+                    throw e;
+                }
                 if (reserved.isEmpty()) {
                     releaseReservations();
                     return BUDGET_DAY;
@@ -3596,10 +3603,13 @@ public class IngestionPipeline {
         private String exceedsWholeBudget(double estimate) {
             Double perRun = source.settings().getMaxCostPerRunUsd();
             Double perDay = source.settings().getMaxCostPerDayUsd();
-            if (perRun != null && estimate > perRun) {
+            // Compared as the ledger compares: an estimate rounded up against a ceiling
+            // rounded down, so a document this passes can fit an empty window.
+            long micros = IngestionBudgets.micros(estimate);
+            if (perRun != null && micros > IngestionBudgets.limitMicros(perRun)) {
                 return "maxCostPerRunUsd ($" + perRun + ")";
             }
-            return perDay != null && estimate > perDay ? "maxCostPerDayUsd ($" + perDay + ")" : null;
+            return perDay != null && micros > IngestionBudgets.limitMicros(perDay) ? "maxCostPerDayUsd ($" + perDay + ")" : null;
         }
 
         /**
@@ -3654,7 +3664,7 @@ public class IngestionPipeline {
             chainId = runId;
             if (trigger == IngestionRun.Trigger.CONTINUATION) {
                 try {
-                    for (IngestionRun earlier : stateStore.listRuns(sourceKey, 50)) {
+                    for (IngestionRun earlier : stateStore.listRuns(sourceKey, 200)) {
                         if (!runId.equals(earlier.runId()) && earlier.trigger() != IngestionRun.Trigger.CONTINUATION) {
                             chainId = earlier.runId();
                             break;
@@ -3710,9 +3720,6 @@ public class IngestionPipeline {
             if (!(usd > 0) || !Double.isFinite(usd)) {
                 return;
             }
-            if (budgets != null) {
-                budgets.reportSpend("rag:" + ragConfigId + ":" + source.effectiveId(), usd, inputTokens);
-            }
             // The provider has been paid: nothing here may throw, or the spend goes
             // unrecorded and the document is embedded, and paid for, again next run.
             tokenSpend += usd;
@@ -3740,6 +3747,11 @@ public class IngestionPipeline {
             if (tenantQuota != null) {
                 try {
                     tenantQuota.recordCost(tenantQuota.getDefaultTenantId(), usd);
+                    // Only what the tenant counter took reaches the spend sinks, as for every
+                    // other kind of spend.
+                    if (budgets != null) {
+                        budgets.reportSpend("rag:" + ragConfigId + ":" + source.effectiveId(), usd, inputTokens);
+                    }
                 } catch (RuntimeException e) {
                     LOGGER.warnf(e, "Could not record the embedding spend of source '%s' against the tenant budget",
                             LogSanitizer.sanitize(source.getName()));
@@ -5365,8 +5377,8 @@ public class IngestionPipeline {
         }
 
         /**
-         * When the documents left over can go again: the later of a budget window's end
-         * and the provider's resume time.
+         * When the documents left over can go again: the budget window's end when a
+         * budget stopped the run, otherwise the provider's resume time.
          */
         private Instant reportedResumeAfter() {
             // The stop the run reports: a budget stop's window end (none for a run's own
@@ -5398,8 +5410,8 @@ public class IngestionPipeline {
      * @param resumeAfter
      *            when the provider said it would take calls again, for a
      *            {@link Outcome#THROTTLED} run, or when the budget window that
-     *            stopped a run with stop reason {@code BUDGET} is over; null
-     *            otherwise, or when it did not say
+     *            stopped a run with stop reason {@code BUDGET_EXHAUSTED} is over;
+     *            null otherwise, or when it did not say
      */
     public record IngestionReport(
             String runId,
