@@ -1,6 +1,6 @@
 ## feat(documents): INDEX stage, semantic searchDocument, chunk erasure and re-keying (2026-12-20)
 
-**Repo:** EDDI (`feat/doc-index-stage`, target branch `main`; stacked on `feat/doc-lexical-search` (WP-4.4b), which sits on `feat/doc-card-forwarding` (#1697), until those merge). Work package WP-6.2 of the PDF documents plan; the plan names the branch `feat/doc-semantic-search`.
+**Repo:** EDDI (`feat/doc-index-stage`, target branch `main`; stacked on `feat/doc-lexical-search` (WP-4.4b, #1738) until it merges; WP-4.4a (#1697) is merged, and this branch was rebased onto 4.4b after 4.4b was rebased onto `main`). Work package WP-6.2 of the PDF documents plan; the plan names the branch `feat/doc-semantic-search`.
 
 ### What changed and why
 
