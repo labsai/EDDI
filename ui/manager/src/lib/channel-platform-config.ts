@@ -104,7 +104,6 @@ const APPROVAL_FIELDS = ["approvalPolicy", "readOnlyTools", "rejectedReply", "se
 function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedTargets: unknown, identity?: TargetIdentity): unknown {
   if (!Array.isArray(draftTargets) || !Array.isArray(storedTargets)) return draftTargets;
   type Row = Record<string, unknown>;
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const find = (rows: unknown, target: Row): Row | undefined =>
     Array.isArray(rows)
       ? (rows as Row[]).find((row) => row.name === target.name && row.type === target.type && row.targetId === target.targetId)
