@@ -20,6 +20,9 @@ The document library (personal, WP-5a.5; team, WP-5b.1/5b.2) was reachable from 
 - **`search_library_document` searches titles, names and file names, lexically.** The plan's "lexical until 6.2" assumed WP-4.4b's lexical `searchDocument`, which is not on this base, and the only stored-text reader (`DocumentParts.text`) is keyed by a conversation's grant. A conversation-less text reader would have been a second authorization path, so the tool is the REST `query` match (audited as `searched`, without its words) and says so in its description and its result (`"search": "lexical"`). Searching document text over MCP waits for 4.4b/6.2.
 - **`read_library_document` returns the details, not the bytes** — the REST `readLibraryDocument`. Downloading stays on REST (`…/{ref}/content`, with its safe headers); restoring stays in the Manager and on REST.
 - **`list_library_documents` takes no query**, so a listing is never a search record; `search_library_document` requires one.
+- **Search is also an admin-action entry over MCP.** REST records the add and remove (POST/DELETE, `AdminActionAuditFilter`) but not a search (GET); the MCP search is `@McpAudited` as well, so MCP records slightly more than REST.
+- **The documented count is 141, the listed count can be 136**: with authorization off and no self-asserted opt-in (the default local setup) the filter leaves the five tools out of `tools/list`.
+- **The authorization matrix gains the MCP path** (`DocumentLibraryAuthorizationMatrixTest`): the personal REST rows for list, read, search, add and remove, and the team rows for the same actions, through the tools.
 - **No new property** for "library disabled": there is no deployment-wide personal-library switch, so the filter derives availability from the conditions under which REST answers everyone 404.
 
 ### Not verified
