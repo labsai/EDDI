@@ -133,14 +133,14 @@ class DocumentsConfigValidatorTest {
     }
 
     @Test
-    @DisplayName("WP-1.2 makes the four delegation-sharing keys live; handoff stays unavailable")
+    @DisplayName("WP-1.2 makes the four delegation-sharing keys live; WP-7.4 adds sharing.handoff")
     void delegationSharingKeysAreLive() {
         // containsAll, not equals: LIVE_KEYS is append-only, and later packages add to
         // it.
         assertTrue(DocumentsConfigValidator.LIVE_KEYS
                 .containsAll(Set.of("sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
-        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
     }
 
     @Test

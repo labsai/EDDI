@@ -23,16 +23,27 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffRequest;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffResult;
 import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.hitl.tools.ApproverRule;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
+import ai.labs.eddi.modules.llm.tools.impl.LibraryTeamAddTool;
+import ai.labs.eddi.modules.llm.tools.impl.TeamHandoffFiles;
 import ai.labs.eddi.modules.llm.tools.impl.TeamHandoffTool;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -57,6 +68,16 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * </ul>
  * The source identity (agent id, or the live discussion's group id) is read
  * from the engine's own state here, never from a tool argument.
+ * <p>
+ * <b>Files (WP-7.4).</b> In a 1:1 conversation whose effective
+ * {@code documents.sharing.handoff} is on, {@link HandoffFileSupport} decides
+ * which targets may take files; when any may, the tool gains an
+ * {@code attachments} argument and {@link #mandatoryApprovals} gates every call
+ * that carries files to such a target for the conversation user's own
+ * confirmation (reason {@value LibraryTeamAddTool#REASON_TEAM_LIBRARY_ADD},
+ * {@code CONVERSATION_USER}) — whatever the agent's {@code exempt} patterns
+ * say. A group member's turn never pauses for a person, so a handoff from a
+ * discussion carries no files.
  *
  * @since 6.7.0
  */
@@ -69,14 +90,37 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
     /** Step-data key counting a standalone conversation's filed handoffs. */
     static final String FILED_KEY = "handoff:filed";
 
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     private final LiveDiscussionRegistry liveDiscussionRegistry;
     private final IAgentGroupStore groupStore;
     private final TeamHandoffService service;
+    private final HandoffFileSupport fileSupport;
+
+    /**
+     * The handoff tool's files and targets this instance offered on its last
+     * {@link #contribute}, for {@link #mandatoryApprovals}.
+     */
+    private volatile FilesOffer filesOffer;
+
+    record FilesOffer(TeamHandoffFiles files, List<HandoffTarget> targets) {
+    }
 
     TeamHandoffToolsProvider(LiveDiscussionRegistry liveDiscussionRegistry, IAgentGroupStore groupStore, TeamHandoffService service) {
+        this(liveDiscussionRegistry, groupStore, service, null);
+    }
+
+    /**
+     * @param fileSupport
+     *            decides which targets may take files; {@code null} means handoffs
+     *            carry no files
+     */
+    TeamHandoffToolsProvider(LiveDiscussionRegistry liveDiscussionRegistry, IAgentGroupStore groupStore, TeamHandoffService service,
+            HandoffFileSupport fileSupport) {
         this.liveDiscussionRegistry = liveDiscussionRegistry;
         this.groupStore = groupStore;
         this.service = service;
+        this.fileSupport = fileSupport;
     }
 
     @Override
@@ -103,9 +147,83 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
             return ToolContribution.empty();
         }
         TeamHandoffTool tool = new TeamHandoffTool(service, toolContext);
+        if (toolContext.files() != null && toolContext.files().offered()) {
+            filesOffer = new FilesOffer(toolContext.files(), toolContext.targets());
+        }
         return new ToolContribution(List.of(tool.specification()), Map.of(TeamHandoffTool.TOOL_NAME, tool.executor()),
                 Map.of(TeamHandoffTool.TOOL_NAME, TeamHandoffTool.SOURCE_TAG), Map.of(), List.of(),
                 Map.of(TeamHandoffTool.TOOL_NAME, TeamHandoffTool.TOOL_NAME));
+    }
+
+    /**
+     * Every {@code handoff_to_team} call that carries files to a target that may
+     * take them needs the conversation user's own confirmation — whatever the
+     * agent's {@code exempt} patterns say (WP-0.2). A call whose files cannot be
+     * read is gated too (fail closed); one whose target takes no files is not: no
+     * file can move, and the tool says why.
+     */
+    @Override
+    public List<MandatoryApprovalRule> mandatoryApprovals(ToolAssemblyContext ctx) {
+        FilesOffer offer = filesOffer;
+        if (offer == null) {
+            return List.of();
+        }
+        return List.of(request -> filesApproval(offer, request));
+    }
+
+    private static Optional<MandatoryApproval> filesApproval(FilesOffer offer, ToolExecutionRequest request) {
+        if (request == null || !TeamHandoffTool.TOOL_NAME.equals(request.name())) {
+            return Optional.empty();
+        }
+        List<String> names;
+        try {
+            names = TeamHandoffTool.fileNames(request.arguments());
+        } catch (IllegalArgumentException e) {
+            return Optional.of(approval(null, List.of(), 0));
+        }
+        if (names.isEmpty()) {
+            return Optional.empty();
+        }
+        HandoffTarget target = HandoffPolicies.findTarget(offer.targets(), aliasOf(request.arguments()));
+        Optional<TeamSpace> space = offer.files().spaceFor(target);
+        if (space.isEmpty()) {
+            return Optional.empty();
+        }
+        List<String> resolved = offer.files().resolvedNames(names);
+        return Optional.of(approval(space.get(), resolved, names.size()));
+    }
+
+    /**
+     * The approver's sentence, from server-resolved values only: the team the
+     * receiving group is filed in, the files as this conversation lists them. Model
+     * text never reaches it.
+     */
+    static MandatoryApproval approval(TeamSpace team, List<String> resolvedFiles, int named) {
+        String teamText = team != null ? "the team " + team.path() : "a team";
+        String fileText;
+        if (resolvedFiles.isEmpty()) {
+            fileText = "files of this conversation";
+        } else {
+            fileText = resolvedFiles.stream().map(name -> "'" + LibraryToolsProvider.bounded(name) + "'").collect(Collectors.joining(", "));
+            int unresolved = named - resolvedFiles.size();
+            if (unresolved > 0) {
+                fileText += " (and " + unresolved + " name(s) that match no file here)";
+            }
+        }
+        return new MandatoryApproval(LibraryTeamAddTool.REASON_TEAM_LIBRARY_ADD, ApproverRule.CONVERSATION_USER,
+                "Hands work off to " + teamText + " and adds " + fileText + " to that team's document library, where every member of the team "
+                        + "can read them; they move out of this conversation into the team library. Only the user of this conversation (or "
+                        + "an administrator for them, with a reason) can confirm this.");
+    }
+
+    private static String aliasOf(String arguments) {
+        try {
+            JsonNode args = JSON.readTree(arguments == null || arguments.isBlank() ? "{}" : arguments);
+            JsonNode team = args != null ? args.get("team") : null;
+            return team != null && team.isTextual() ? team.asText() : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ------------------------------------------------------------- standalone
@@ -119,13 +237,14 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
         List<HandoffTarget> targets = usable(policy.targets());
         int alreadyFiled = countFiled(memory);
         var quota = new ConversationRunQuota(alreadyFiled, policy.maxPerConversation());
+        TeamHandoffFiles files = fileSupport != null && !targets.isEmpty() ? fileSupport.bind(memory, ctx.task(), targets) : null;
         return new TeamHandoffTool.Context(SourceKind.AGENT, memory.getAgentId(), memory.getAgentVersion(), memory.getConversationId(), null,
                 memory.getUserId(), targets, policy.maxPerTurn(), policy.maxDescriptionChars(), 0, List.of(), quota, null, outcome -> {
                     if (outcome.result().outcome() == HandoffResult.Outcome.FILED
                             || outcome.result().outcome() == HandoffResult.Outcome.QUEUED_FOR_REVIEW) {
                         recordFiled(memory, outcome.result().handoffId());
                     }
-                });
+                }, files);
     }
 
     static int countFiled(IConversationMemory memory) {

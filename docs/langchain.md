@@ -1586,7 +1586,7 @@ An LLM task can carry a `documents` block that says how the agent treats PDF doc
 **Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), the page-render keys `images.pageRender`, `images.renderDpi` and `tables.image` ([Document Handover](document-handover.md)), the table keys `tables.format` and `tables.maxInlineRows` ([Tables](document-handover.md#tables)), and the personal library's `library.enabled`, `library.promote`, `library.scopes` (`self`, `global`) and `library.retentionDays` ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
-langchain.task[0].documents.sharing.handoff is not available in this version
+langchain.task[0].documents.embeddedFiles.mimeTypes is not available in this version
 ```
 
 An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and change nothing. An agent that configures nothing behaves exactly as before, including for large PDFs.
@@ -1633,6 +1633,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `large.thresholdPages`, `large.thresholdBytes`, `large.processOnUpload`, `large.onReady` (`NONE`, `NOTE`) | 6.8.0 |
 | `audio.extract`, `audio.maxFiles`, `audio.maxPerUnit`, `audio.maxDurationSeconds` | 6.8.0 |
 | `bridge` (`images`, `audio`, `maxCostPerTurn`) | 6.8.0 |
+| `sharing.handoff` — files with `handoff_to_team`, through the receiving team's library ([Cross-Team Handoff](team-handoff.md#files-with-a-handoff)) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 

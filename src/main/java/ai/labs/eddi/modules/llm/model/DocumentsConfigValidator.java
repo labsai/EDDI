@@ -92,8 +92,11 @@ public final class DocumentsConfigValidator {
             // --- WP-8.2: the modality bridge (figure descriptions, audio transcripts) ---
             "bridge.maxCostPerTurn", "bridge.images.type", "bridge.images.parameters", "bridge.images.inputPricePer1M",
             "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.audio.type", "bridge.audio.parameters",
-            "bridge.audio.pricePerMinute"
-    // --- end WP-8.2 ---
+            "bridge.audio.pricePerMinute",
+            // --- end WP-8.2 ---
+            // --- WP-7.4: handoff_to_team(…, attachments) through the team library ---
+            "sharing.handoff"
+    // --- end WP-7.4 ---
     );
 
     /**

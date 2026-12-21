@@ -133,11 +133,31 @@ A rule files a handoff when the discussion **completes** with a matching structu
 
 ## The tool
 
-`handoff_to_team(team, subject, description, priority?, reference?)`, approval source **`team`**.
+`handoff_to_team(team, subject, description, priority?, reference?, hypothesis?, metric?, target?, reviewDate?, attachments?)`, approval source **`team`**. The bet fields file the work as a bet; `attachments` exists only when files may go with a handoff ([Files with a handoff](#files-with-a-handoff)).
 
 - `team` is a JSON-schema **enum of the aliases** the source declared; the id is resolved server-side. The model cannot address a team nobody listed.
 - `reference` is a free-text pointer (a shared artifact name or the decision it came from); inside a group it is resolved against the discussion's artifacts to an `artifactId` for provenance.
 - The reply is one sentence written for the model, e.g. *"Handed off as "X"; it is waiting for that team's review."*, *"Already handed off earlier (status PENDING) — not filed again."* (an idempotent success, so a retry after a timeout is safe), or a refusal with its cause (not accepted, daily limit with reset time, inbox full, loop, too long) phrased so that it does not invite a blind retry.
+
+### Files with a handoff
+
+A handoff is picked up later — usually by the receiving team's token-less cadence, possibly for other people — so a file cannot stay the sending conversation's (it would dangle) or go into the user's personal library (the wrong owner). A file goes with a handoff **only into the receiving team's [document library](document-handover.md#team-libraries-in-a-conversation)**, with the user's own confirmation, and the handoff records the document's library name. There is no handoff-owned storage, and no run acts as the person who filed it.
+
+```json
+"documents": {
+  "library": { "enabled": true, "promote": "TOOL", "scopes": ["self", "team"], "teams": ["team:engineering"] },
+  "sharing": { "handoff": true }
+}
+```
+
+- **When the argument appears.** Only for a standalone agent (a 1:1 conversation) whose task sets `documents.sharing.handoff: true` (default `false`), and only when at least one target can take files: a target can when its group is **filed in a team space** and the turn could [`addToTeamLibrary`](document-handover.md#team-libraries-in-a-conversation) that team — team libraries enabled, a verified user who is a member by the current token, `library.enabled` with `promote: TOOL`, `team` in `library.scopes` (and allowed by the operator), and `library.teams` naming the team. With `sharing.handoff` off the tool's specification is exactly the one without files. A group member's turn never gets the argument: it cannot pause for the user.
+- **`attachments`** lists names of files of the conversation, as `listAttachments` shows them (a part names its whole file), at most `sharing.maxFilesPerShare` (5).
+- **The user's confirmation.** Every call that carries files to a target that can take them is paused by a [mandatory approval](hitl.md#mandatory-approvals) with reason `team-library-add` that only the conversation's user — or an administrator on their behalf, with a reason — can give, whatever the agent's `exempt` patterns say. The approver reads which team and which files, from server-resolved values only. The tool itself refuses to move a file without that confirmation.
+- **Nothing moves before the handoff can be filed.** The files are added to the team library after the consent, loop, text, cap, admission, duplicate and capacity checks have passed, and at most once (a lost compare-and-set retries the write, not the add). A handoff refused by any of those checks moves no file and says so; one refused only after the add (a rare concurrent duplicate) says the files stayed in the team library.
+- **What is recorded.** The handoff's origin keeps the documents' names (`team:<path>/<slug>`) and titles under `documents` — never a storage reference, which the intake view (`GET …/handoffs`) would otherwise show to everyone with VIEW on the receiving group. The service refuses to record anything that is not a document of the receiving team's library. The task the receiving team's run reads names the documents in a closing paragraph; for a `REVIEW` handoff that paragraph is added when a person accepts it, so editing the description cannot drop it.
+- **The pickup.** The receiving team opens a document with `openLibraryDocument("team:<path>/<slug>")` under the team library's own admission: a standing team's cadence run reads it only when its group is filed in the space, and its agent must have `library.enabled` and name the team in `library.teams` or be filed in the space.
+- **Otherwise the handoff carries no file, and says why** — the receiving group is not filed in a team space, the agent's `library.teams` does not name the team, the user is not a member, team libraries are off — and is filed without it. A name that matches no file is reported the same way.
+- **Audit.** The add is the team library's `TEAM_LIBRARY_ADDED` record (with `approvedBy` / `onBehalfOf`); a filed handoff adds one `TEAM_LIBRARY_SHARED_ONWARD` record per document, naming the handoff and the receiving group ([audit ledger](audit-ledger.md#team-library-records)).
 
 ## Safety rails
 
