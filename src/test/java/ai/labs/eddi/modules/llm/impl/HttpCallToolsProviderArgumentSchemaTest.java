@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -193,6 +194,29 @@ class HttpCallToolsProviderArgumentSchemaTest {
         var executor = discover(call(null, null)).executors().get(TOOL);
         assertTrue(((ToolArgumentValidator) executor).argumentViolations(toolCall("{\"nonsense\":1}")).isEmpty(),
                 "no schema, nothing refused");
+    }
+
+    @Test
+    void withoutASchemaArgumentsThatDoNotParseAreRefusedBeforeTheGateAndNotSent() throws Exception {
+        // rt681 hitl N1: single quotes and a comment — langchain4j hands the raw string
+        // over, the parse failed, and the call ran with no parameters after an approver
+        // had been shown arguments that never reached the request.
+        var executor = discover(call(null, null)).executors().get(TOOL);
+        var request = toolCall("{'teamId': 7, /* the team */ 'requestBody': '{}'}");
+
+        assertEquals(List.of(HttpCallToolsProvider.UNPARSEABLE_ARGUMENTS), ((ToolArgumentValidator) executor).argumentViolations(request));
+        String result = executor.execute(request, "m");
+        assertEquals("NOT_EXECUTED", MAPPER.readTree(result).get("status").asText());
+        assertFalse(result.contains("teamId"), "the refusal quotes no argument");
+        verify(apiCallExecutor, never()).execute(any(), any(), any(), anyString());
+    }
+
+    @Test
+    void withoutASchemaJsonThatIsNoObjectIsRefusedToo() throws Exception {
+        var validator = (ToolArgumentValidator) discover(call(null, null)).executors().get(TOOL);
+        assertEquals(List.of(HttpCallToolsProvider.UNPARSEABLE_ARGUMENTS), validator.argumentViolations(toolCall("[1,2]")));
+        assertEquals(List.of(HttpCallToolsProvider.UNPARSEABLE_ARGUMENTS), validator.argumentViolations(toolCall("null")));
+        assertTrue(validator.argumentViolations(toolCall("   ")).isEmpty(), "no arguments at all is a call without parameters");
     }
 
     @Test
