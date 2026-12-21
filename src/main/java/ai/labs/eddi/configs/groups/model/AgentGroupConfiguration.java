@@ -199,10 +199,9 @@ public class AgentGroupConfiguration {
      * <p>
      * {@code null} or {@code enabled != true}: the split does not run (a switch,
      * not a defaults block). Keys whose behaviour has not shipped yet —
-     * {@code assign: "BID"}, {@code merge.*}, {@code maxCostPerUnit},
-     * {@code onUnitFailure}, {@code retryOnOtherMember} — exist in the model so a
-     * client may send the full shape, but are refused at save until their package
-     * makes them available.
+     * {@code assign: "BID"}, {@code merge.strategy: "HIERARCHICAL"},
+     * {@code merge.maxInputTokens} — exist in the model so a client may send the
+     * full shape, but are refused at save until their package makes them available.
      *
      * @param enabled
      *            {@code true} turns the split on; anything else leaves it off
@@ -228,14 +227,19 @@ public class AgentGroupConfiguration {
      *            computed (default {@code true}); today the structure is always
      *            computed inline
      * @param merge
-     *            how the results are merged (not available yet)
+     *            how the results are merged: {@code strategy}
+     *            {@code MODERATOR_SYNTHESIS} (default: the moderator synthesizes
+     *            the results in document order) or {@code CONCATENATE} (the results
+     *            in document order are the answer, with no model call)
      * @param maxCostPerUnit
-     *            dollar ceiling for one chapter (not available yet)
+     *            dollar bound on one chapter over all its attempts (default 0.40,
+     *            above 0); a chapter that reaches it gets no further attempt
      * @param onUnitFailure
-     *            {@code NOTE_GAP} or {@code FAIL} (not available yet)
+     *            {@code NOTE_GAP} (default: the merge names the missing chapter) or
+     *            {@code FAIL} (the discussion fails)
      * @param retryOnOtherMember
-     *            whether a failed chapter is retried once on another member (not
-     *            available yet)
+     *            whether a failed chapter is retried once on another member
+     *            (default {@code true})
      * @since 6.7.0
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -251,7 +255,10 @@ public class AgentGroupConfiguration {
         public record Split(String strategy, Integer pagesPerUnit, Integer maxUnitTokens, Integer minUnitTokens, Integer maxUnits) {
         }
 
-        /** How chapter results are merged (WP 3.3; not available yet). */
+        /**
+         * How chapter results are merged (WP 3.3). {@code HIERARCHICAL} and
+         * {@code maxInputTokens} are not available yet.
+         */
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public record Merge(String strategy, Integer maxInputTokens) {
         }
@@ -2159,6 +2166,21 @@ public class AgentGroupConfiguration {
          */
         private List<String> allowedDelegationTargets;
 
+        /**
+         * Group ids this group's members may start a discussion with through
+         * {@code delegate_to_group}. {@code null} or empty means <em>none</em>: the
+         * tool is not assembled at all. Unlike {@link #allowedDelegationTargets},
+         * absence never means "any" — starting a whole discussion is a larger step than
+         * consulting one agent, so it is offered only for groups named here.
+         * <p>
+         * Bounded at save by {@link #MAX_ALLOWED_GROUP_TARGETS}. A configuration stored
+         * before the field existed has none, and so keeps working as before: no tool.
+         */
+        private List<String> allowedGroupTargets;
+
+        /** How many entries {@link #allowedGroupTargets} may hold, checked at save. */
+        public static final int MAX_ALLOWED_GROUP_TARGETS = 50;
+
         /** Allowed LLM providers for created agents. Null = inherit parent. */
         private List<String> allowedProviders;
         /**
@@ -2232,6 +2254,12 @@ public class AgentGroupConfiguration {
         }
         public void setAllowedDelegationTargets(List<String> allowedDelegationTargets) {
             this.allowedDelegationTargets = allowedDelegationTargets;
+        }
+        public List<String> getAllowedGroupTargets() {
+            return allowedGroupTargets;
+        }
+        public void setAllowedGroupTargets(List<String> allowedGroupTargets) {
+            this.allowedGroupTargets = allowedGroupTargets;
         }
         public List<String> getAllowedProviders() {
             return allowedProviders;

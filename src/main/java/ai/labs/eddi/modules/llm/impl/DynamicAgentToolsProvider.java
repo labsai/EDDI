@@ -30,16 +30,21 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentAndFilesTool;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
 import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
+import ai.labs.eddi.modules.llm.tools.DelegateToGroupAndFilesTool;
+import ai.labs.eddi.modules.llm.tools.DelegateToGroupTool;
 import ai.labs.eddi.modules.llm.tools.DelegationBudget;
 import ai.labs.eddi.modules.llm.tools.FindAgentsByCapabilityTool;
+import ai.labs.eddi.modules.llm.tools.GroupDiscussionLauncher;
 import ai.labs.eddi.modules.llm.tools.RecruitAgentTool;
 import ai.labs.eddi.modules.llm.tools.TeardownAgentTool;
+import ai.labs.eddi.modules.llm.tools.FileHandOn;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -164,6 +169,23 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      * task makes it.
      */
     static final String KEY_SHARES = "documents:shares";
+
+    /** The dispatch name of {@code delegateToGroup}. */
+    static final String DELEGATE_TO_GROUP_TOOL = "delegateToGroup";
+
+    /** The whitelist slug of {@code delegateToGroup}. */
+    static final String DELEGATE_TO_GROUP_SLUG = "delegate_to_group";
+
+    /**
+     * Starts the group discussions of {@code delegate_to_group}; {@code null}
+     * (hand- built tests) means the tool is never assembled.
+     */
+    private GroupDiscussionLauncher groupLauncher;
+
+    DynamicAgentToolsProvider withGroupLauncher(GroupDiscussionLauncher groupLauncher) {
+        this.groupLauncher = groupLauncher;
+        return this;
+    }
 
     /**
      * What handing files on through {@code converseWithAgent} needs. Absent (or
@@ -342,8 +364,12 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             return ToolContribution.empty();
         }
         List<Object> tools = new ArrayList<>();
+        // The execution timeout ToolExecutionService will hold delegateToGroup to: the
+        // tool's own wait must end inside it, or its "still running" answer is lost.
+        int toolTimeoutMs = ToolLoopRunner.resolveToolTimeoutMs(ctx.task().getToolTimeoutsMs(), DELEGATE_TO_GROUP_TOOL,
+                DELEGATE_TO_GROUP_SLUG, ToolLoopRunner.defaultToolTimeoutMs(ctx.task()));
         addDynamicAgentTools(tools, ctx.builtInToolsWhitelist(), ctx.memory(), ctx.groupConversationId(), ctx.task().getId(),
-                ctx.task().getDocuments(), ctx.task().getMaxContextTokens());
+                ctx.task().getDocuments(), ctx.task().getMaxContextTokens(), toolTimeoutMs);
         if (tools.isEmpty()) {
             return ToolContribution.empty();
         }
@@ -399,6 +425,17 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      */
     void addDynamicAgentTools(List<Object> tools, List<String> whitelist, IConversationMemory memory, String groupConversationId,
                               String taskId, DocumentsConfig documents, Integer maxContextTokens) {
+        addDynamicAgentTools(tools, whitelist, memory, groupConversationId, taskId, documents, maxContextTokens,
+                ToolLoopRunner.DEFAULT_TOOL_TIMEOUT_MS);
+    }
+
+    /**
+     * As above, with the execution timeout {@code ToolExecutionService} applies to
+     * {@code delegateToGroup} ({@code toolTimeoutMs}; non-positive means none): the
+     * tool's own wait for the discussion is cut to end inside it.
+     */
+    void addDynamicAgentTools(List<Object> tools, List<String> whitelist, IConversationMemory memory, String groupConversationId,
+                              String taskId, DocumentsConfig documents, Integer maxContextTokens, int toolTimeoutMs) {
         // V7. An omitted whitelist means "all built-in tools" everywhere else —
         // docs/langchain.md says so ("Omitting builtInToolsWhitelist enables all
         // available built-in tools") and BuiltinToolsProvider implements exactly
@@ -533,7 +570,10 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                     resolveDelegationCeiling(memory), delegations, delegationBudget, shareBinding);
             // Exactly one of the two classes (I8): the files argument exists only when
             // delegation may hand files on and memory shows a stored file to hand on.
-            if (shareBinding != null && dynamicConfig.isEnabled() && dynamicConfig.isAllowDelegation() && hasStoredFile(memory)) {
+            boolean withFiles = shareBinding != null && dynamicConfig.isEnabled() && dynamicConfig.isAllowDelegation() && hasStoredFile(memory);
+            // Read by the tools that tell the model what it can do with a file.
+            FileHandOn.mark(memory, taskId, withFiles);
+            if (withFiles) {
                 tools.add(new ConverseWithAgentAndFilesTool(converse));
                 LOGGER.debugf("[DYNAMIC] ConverseWithAgentTool enabled with files for agent='%s' at delegation depth %d",
                         sanitize(parentAgentId), delegationDepth);
@@ -543,6 +583,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                         sanitize(parentAgentId), delegationDepth);
             }
         }
+        addDelegateToGroupTool(tools, whitelist, whitelistOmitted, memory, taskId, documents, maxContextTokens, toolTimeoutMs,
+                dynamicConfig);
         // Finding I4: allowRecruitment was documented as an enforced cap but was
         // never read. Capability lookup is the recruitment entry point, so it is
         // gated here.
@@ -622,6 +664,132 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             currentStep.storeData(new Data<>(KEY_DYNAMIC_RETAINED_AGENT_IDS, sharedRetainedIds));
             currentStep.storeData(new Data<>(KEY_DYNAMIC_TORN_DOWN_AGENT_IDS, sharedTornDownIds));
         }
+    }
+
+    /**
+     * {@code delegate_to_group} (WP-7.5), assembled only when every gate holds —
+     * gate by absence (I8):
+     * <ul>
+     * <li>the whitelist allows {@value #DELEGATE_TO_GROUP_SLUG} and a launcher is
+     * wired;</li>
+     * <li>a group policy governs this turn, its {@code enabled} and
+     * {@code allowDelegation} are on and its {@code allowedGroupTargets} names at
+     * least one group. A standalone conversation gets the permissive default, whose
+     * list is empty, so it never gets the tool: no configuration surface could have
+     * allowed it;</li>
+     * <li>the depth of the discussion this turn belongs to is known
+     * ({@code context:groupDepth}) and one more level still fits
+     * {@code eddi.groups.max-depth} — the tool is offered inside a member turn only
+     * where a nested group could run.</li>
+     * </ul>
+     * The files variant needs, as for {@code converseWithAgent}, the effective
+     * {@code documents.sharing.delegation} and a stored file in memory.
+     */
+    private void addDelegateToGroupTool(List<Object> tools, List<String> whitelist, boolean whitelistOmitted, IConversationMemory memory,
+                                        String taskId, DocumentsConfig documents, Integer maxContextTokens, int toolTimeoutMs,
+                                        DynamicAgentConfig dynamicConfig) {
+        GroupDiscussionLauncher launcher = groupLauncher;
+        if (!allows(whitelist, whitelistOmitted, DELEGATE_TO_GROUP_SLUG) || launcher == null || !hasGroupPolicy(memory)
+                || !dynamicConfig.isEnabled() || !dynamicConfig.isAllowDelegation() || !hasGroupTargets(dynamicConfig)) {
+            return;
+        }
+        Integer groupDepth = resolveGroupDepth(memory);
+        if (groupDepth == null) {
+            LOGGER.warnf("[DYNAMIC] delegate_to_group withheld for agent='%s': the turn's group depth is unknown",
+                    sanitize(memory.getAgentId()));
+            return;
+        }
+        if (groupDepth + 1 > launcher.maxDepth()) {
+            LOGGER.debugf("[DYNAMIC] delegate_to_group withheld for agent='%s': group depth %d leaves no room under %d",
+                    sanitize(memory.getAgentId()), groupDepth, launcher.maxDepth());
+            return;
+        }
+        TurnCounter delegations = TurnCounter.onStep(memory, KEY_DELEGATIONS_PREFIX + (taskId != null ? taskId : "default"));
+        AttachmentShareBinding shareBinding = shareBinding(memory, documents, maxContextTokens);
+        var tool = new DelegateToGroupTool(launcher, memory.getUserId(), memory.getConversationId(), dynamicConfig, groupDepth,
+                resolveContextString(memory, "context:" + ClientContextGuard.KEY_GROUP_ID), useCheck, delegations, shareBinding,
+                groupWaitMillis(dynamicConfig, toolTimeoutMs));
+        if (shareBinding != null && hasStoredFile(memory)) {
+            tools.add(new DelegateToGroupAndFilesTool(tool));
+        } else {
+            tools.add(tool);
+        }
+        LOGGER.debugf("[DYNAMIC] DelegateToGroupTool enabled for agent='%s' at group depth %d", sanitize(memory.getAgentId()),
+                groupDepth);
+    }
+
+    /** Whether the policy names at least one non-blank group. */
+    static boolean hasGroupTargets(DynamicAgentConfig config) {
+        List<String> targets = config.getAllowedGroupTargets();
+        return targets != null && targets.stream().anyMatch(t -> t != null && !t.isBlank());
+    }
+
+    /**
+     * How long {@code delegateToGroup} waits for the discussion: the policy's
+     * {@code delegationTimeoutSeconds}, cut to end before the tool's execution
+     * timeout ({@code toolTimeoutMs}; non-positive means none) with a margin, so
+     * the tool can still answer with the discussion's id.
+     */
+    static long groupWaitMillis(DynamicAgentConfig config, int toolTimeoutMs) {
+        long wait = config.getDelegationTimeoutSeconds() * 1000L;
+        if (toolTimeoutMs > 0) {
+            long margin = Math.min(5_000L, toolTimeoutMs / 2L);
+            wait = Math.min(wait, Math.max(1L, toolTimeoutMs - margin));
+        }
+        return wait;
+    }
+
+    /**
+     * The depth of the group discussion this turn belongs to
+     * ({@code context:groupDepth}): the current step first, then the deepest
+     * earlier step — or {@code null} when no step carries a readable value. Exact
+     * key reads, like every reserved key here.
+     */
+    static Integer resolveGroupDepth(IConversationMemory memory) {
+        String key = "context:" + ClientContextGuard.KEY_GROUP_DEPTH;
+        var currentStep = memory.getCurrentStep();
+        if (currentStep != null) {
+            Integer depth = parseDelegationDepth(currentStep.getData(key));
+            if (depth != null) {
+                return depth;
+            }
+        }
+        var allSteps = memory.getAllSteps();
+        List<IData<Object>> entries = allSteps != null ? allSteps.getExactDataPerStep(key) : null;
+        Integer deepest = null;
+        if (entries != null) {
+            for (IData<Object> entry : entries) {
+                Integer depth = parseDelegationDepth(entry);
+                if (depth != null) {
+                    deepest = deepest == null ? depth : Math.max(deepest, depth);
+                }
+            }
+        }
+        return deepest;
+    }
+
+    /**
+     * A string context value: the current step first, then the most recent earlier
+     * step; {@code null} when none.
+     */
+    private static String resolveContextString(IConversationMemory memory, String key) {
+        var currentStep = memory.getCurrentStep();
+        if (currentStep != null && currentStep.getData(key) != null && currentStep.getData(key).getResult() instanceof Context ctx
+                && ctx.getValue() instanceof String value && !value.isBlank()) {
+            return value;
+        }
+        var allSteps = memory.getAllSteps();
+        List<IData<Object>> entries = allSteps != null ? allSteps.getExactDataPerStep(key) : null;
+        if (entries != null) {
+            for (int i = entries.size() - 1; i >= 0; i--) {
+                IData<Object> entry = entries.get(i);
+                if (entry != null && entry.getResult() instanceof Context ctx && ctx.getValue() instanceof String value
+                        && !value.isBlank()) {
+                    return value;
+                }
+            }
+        }
+        return null;
     }
 
     /**

@@ -109,9 +109,14 @@ public class GroupConversation {
     // by reference and rebuilds a part as the whole file — for this pod too, since
     // the list is gone. The bump makes such a pod refuse the document. Identity
     // hop: a v6 document has no list and rebuilds as it did before.
-    // v8: memberShares (the member-share ledger and its count). Resume-consumed: a
-    // pod that drops it loses pending deliveries and resets the share cap. Identity
-    // hop: a v7 document has none.
+    // v8: delegated (delegate_to_group). Resume-consumed: chargesTeamBudget()
+    // decides team-budget metering on every leg, so a pod that drops the flag
+    // would stop charging the target team. Identity hop: a v7 document was never
+    // delegated and reads false. Also v8: inheritedShareDepth(Max), the file hop
+    // state members inherit; resume-consumed, null reads as no files handed on.
+    // Also v8 (same release): memberShares (the member-share ledger and its
+    // count). Resume-consumed: a pod that drops it loses pending deliveries and
+    // resets the share cap. Identity hop: a v7 document has none.
     public static final int CURRENT_SCHEMA_VERSION = 8;
     /**
      * The version a stored document claims when its JSON carries no
@@ -240,6 +245,15 @@ public class GroupConversation {
      */
     private Integer inheritedMaxTurns;
     /**
+     * File-share hop state of the files {@code delegate_to_group} handed to this
+     * discussion (and, passed on, its sub-groups): the hops they have travelled and
+     * the ceiling they arrived with. Every member turn is given them, so a member's
+     * share policy starts from them instead of from 0 under its own limit.
+     * {@code null}: no files were handed on. Resume-consumed (schema 8).
+     */
+    private Integer inheritedShareDepth;
+    private Integer inheritedShareDepthMax;
+    /**
      * The running leg's turn counter and its current cap — runtime only, never
      * persisted. Lets a nested GROUP member's turn hand the parent's remaining
      * budget to its child and charge the child's turns back.
@@ -261,6 +275,14 @@ public class GroupConversation {
      */
     private HandoffRunState handoffState;
     private int depth;
+    /**
+     * True for a discussion a {@code delegate_to_group} call started: it runs at
+     * depth &gt; 0 but has no parent discussion paying for it, so it is admitted
+     * against, capped by and charged to its own team like a root discussion. A
+     * GROUP member's nested discussion leaves this false and stays inside its
+     * parent's budget.
+     */
+    private boolean delegated;
     /**
      * The origin taint ({@code TurnOrigin#EMAIL}) of the discussion, or
      * {@code null}: a mail, or a turn a mail started, started it. Every member
@@ -1667,6 +1689,22 @@ public class GroupConversation {
         return answeredRounds != null ? answeredRounds > 0 : round > 1;
     }
 
+    public Integer getInheritedShareDepth() {
+        return inheritedShareDepth;
+    }
+
+    public void setInheritedShareDepth(Integer inheritedShareDepth) {
+        this.inheritedShareDepth = inheritedShareDepth;
+    }
+
+    public Integer getInheritedShareDepthMax() {
+        return inheritedShareDepthMax;
+    }
+
+    public void setInheritedShareDepthMax(Integer inheritedShareDepthMax) {
+        this.inheritedShareDepthMax = inheritedShareDepthMax;
+    }
+
     public Integer getInheritedMaxTurns() {
         return inheritedMaxTurns;
     }
@@ -1795,6 +1833,22 @@ public class GroupConversation {
             negotiation = new NegotiationState();
         }
         return negotiation;
+    }
+
+    public boolean isDelegated() {
+        return delegated;
+    }
+
+    public void setDelegated(boolean delegated) {
+        this.delegated = delegated;
+    }
+
+    /**
+     * Whether this discussion is the root of its own team-budget accounting: a root
+     * discussion or a delegated one, never a nested GROUP member's turn.
+     */
+    public boolean chargesTeamBudget() {
+        return depth == 0 || delegated;
     }
 
     public int getDepth() {

@@ -73,7 +73,8 @@ public final class AnswerToolConfigValidator {
             DiscoverToolsTool.class,
             UserMemoryTool.class, ConversationRecallTool.class, ConverseWithAgentTool.class, ConverseWithAgentAndFilesTool.class,
             CreateSubAgentTool.class,
-            FindAgentsByCapabilityTool.class, RecruitAgentTool.class, TeardownAgentTool.class);
+            FindAgentsByCapabilityTool.class, RecruitAgentTool.class, TeardownAgentTool.class, DelegateToGroupTool.class,
+            DelegateToGroupAndFilesTool.class);
 
     private static volatile Set<String> engineToolNames;
 

@@ -21,8 +21,11 @@ import java.io.OutputStream;
 import java.io.StringWriter;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * The one {@link PDFTextStripper} EDDI reads PDF text with: the ingestion
@@ -74,6 +77,11 @@ public final class BoundedTextStripper extends PDFTextStripper {
 
     /** How many content-stream operators run between deadline checks. */
     static final int OPERATORS_PER_DEADLINE_CHECK = 256;
+
+    /**
+     * {@link #getTextInReadingOrder}'s note on a page in columns, after "[Page N ".
+     */
+    static final String COLUMNS_NOTE = "has text in columns; its text follows the order the file stores it, usually a column at a time.";
 
     /** What the ingestion path tells the user when a file runs out of time. */
     static final String TOO_LONG = "This PDF took too long to read. Split it into smaller files and upload those.";
@@ -130,6 +138,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
     private boolean stopped;
 
     private LineListener listener;
+    private GlyphListener glyphListener;
     private final StringBuilder line = new StringBuilder();
     private float lineX;
     private float lineXEnd;
@@ -204,6 +213,34 @@ public final class BoundedTextStripper extends PDFTextStripper {
     /** Reports every laid-out line to {@code listener}; null to stop. */
     public void setLineListener(LineListener listener) {
         this.listener = listener;
+    }
+
+    /**
+     * Reports every glyph written to {@code listener}, with its box; null to stop.
+     * Observes only: the text extracted is the same with or without it.
+     */
+    public void setGlyphListener(GlyphListener listener) {
+        this.glyphListener = listener;
+    }
+
+    /** One glyph as it is written out, in points from the page's top-left. */
+    @FunctionalInterface
+    public interface GlyphListener {
+        /**
+         * @param page
+         *            1-based page number
+         * @param text
+         *            the glyph's text (one character, or a few for a ligature)
+         * @param x
+         *            its left edge
+         * @param right
+         *            its right edge
+         * @param top
+         *            its top
+         * @param bottom
+         *            its baseline
+         */
+        void glyph(int page, String text, float x, float right, float top, float bottom);
     }
 
     /**
@@ -395,6 +432,47 @@ public final class BoundedTextStripper extends PDFTextStripper {
         super.processOperator(operator, operands);
     }
 
+    /**
+     * The text of the pages {@link #setStartPage}..{@link #setEndPage}, each page's
+     * lines in reading order — top to bottom, left to right within a row — as the
+     * blocks of a document's parts give them ({@code PageLayout.readingOrder}),
+     * rather than in the order the content stream draws them: a generated PDF that
+     * draws a table's bottom row first reads here as it is printed. A page set in
+     * columns is the exception: sorting its lines by height would interleave the
+     * columns line by line, while the content stream usually draws a column at a
+     * time, so such a page keeps the stream order, behind a note that says so.
+     * Lines end in {@code \n} and blank ones are left out. Every bound of
+     * {@link #getText} holds: the lines are the ones it lays out.
+     */
+    public String getTextInReadingOrder(PDDocument document) throws IOException {
+        LineListener previous = listener;
+        Map<Integer, List<PageLayout.Line>> pages = new TreeMap<>();
+        setLineListener((page, text, x, xEnd, top, fontSize, runs) -> pages.computeIfAbsent(page, p -> new ArrayList<>())
+                .add(new PageLayout.Line(text, x, xEnd, top, fontSize, runs)));
+        try {
+            getText(document);
+        } finally {
+            setLineListener(previous);
+        }
+        StringBuilder out = new StringBuilder();
+        for (Map.Entry<Integer, List<PageLayout.Line>> page : pages.entrySet()) {
+            List<PageLayout.Line> lines = page.getValue();
+            List<PageLayout.Line> ordered = lines;
+            if (PageLayout.multiColumn(lines, PageLayout.bodySize(lines))) {
+                out.append("[Page ").append(page.getKey()).append(' ').append(COLUMNS_NOTE).append("]\n");
+            } else {
+                ordered = PageLayout.readingOrder(lines);
+            }
+            for (PageLayout.Line line : ordered) {
+                String text = line.text().strip();
+                if (!text.isEmpty()) {
+                    out.append(text).append('\n');
+                }
+            }
+        }
+        return out.toString();
+    }
+
     @Override
     public String getText(PDDocument document) throws IOException {
         String text = super.getText(document);
@@ -417,6 +495,14 @@ public final class BoundedTextStripper extends PDFTextStripper {
     protected void writeString(String text, List<TextPosition> textPositions) throws IOException {
         if (listener != null) {
             observe(text, textPositions);
+        }
+        if (glyphListener != null) {
+            for (TextPosition position : textPositions) {
+                float x = position.getXDirAdj();
+                float bottom = position.getYDirAdj();
+                glyphListener.glyph(getCurrentPageNo(), position.getUnicode(), x, x + position.getWidthDirAdj(),
+                        bottom - position.getHeightDir(), bottom);
+            }
         }
         super.writeString(text, textPositions);
     }

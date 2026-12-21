@@ -640,6 +640,39 @@ class MemberTurnExecutorTest {
     }
 
     /**
+     * Files handed to a discussion by delegate_to_group keep their hop state: every
+     * member turn is given the consumed depth and the ceiling, so the member's
+     * share policy does not start from 0 under its own limit.
+     */
+    @Test
+    void executeAgentTurn_membersInheritTheFileHopState() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        var sent = new InputData[1];
+        doAnswer(inv -> {
+            sent[0] = inv.getArgument(6);
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        gc.setInheritedShareDepth(1);
+        gc.setInheritedShareDepthMax(2);
+        var executor = new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), Mockito.mock(GroupConversationService.class),
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        assertEquals("1", sent[0].getContext().get("attachmentShareDepth").getValue());
+        assertEquals("2", sent[0].getContext().get("attachmentShareDepthMax").getValue());
+    }
+
+    /**
      * WP 3.4: the first turn is given the discussion's files; every later turn is
      * given the files other members shared since, and never the first-turn set
      * again.

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.slack;
 
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
@@ -192,6 +194,12 @@ public class SlackPauseNotifier {
     }
 
     void onGroupPauseCommitted(@ObservesAsync GroupHitlPauseCommittedEvent event) {
+        // asynchronous: no request bound this thread; the event carries the org (plan
+        // §6.3)
+        OrgContext.runAs(event.org(), () -> onGroupPauseCommittedBound(event));
+    }
+
+    private void onGroupPauseCommittedBound(GroupHitlPauseCommittedEvent event) {
         try {
             notifyGroupPause(event.groupConversationId(), event.pauseId());
         } catch (RuntimeException e) {
@@ -649,6 +657,10 @@ public class SlackPauseNotifier {
     @Scheduled(every = "${eddi.slack.hitl.notify.sweep-interval:60s}", delayed = "60s", identity = "slack-hitl-card-sweeper",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweep() {
+        OrgJobs.run("job:SlackPauseNotifier.sweep", () -> sweepBound());
+    }
+
+    private void sweepBound() {
         try {
             sweepOnce();
         } catch (RuntimeException e) {

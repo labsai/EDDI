@@ -274,6 +274,54 @@ class ConnectionConfigurationSignedJwtValidationTest {
         }
 
         @Test
+        @DisplayName("clientAssertionAlgorithm: RS256 by default, PS256 accepted, anything else refused at save time")
+        void assertionAlgorithm() {
+            var byDefault = privateKeyJwt(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+            assertEquals(ClientAssertionAlgorithm.RS256.jwsName(), byDefault.getOauth().getClientAssertionAlgorithm());
+            assertDoesNotThrow(byDefault::validate);
+
+            for (AuthType flow : List.of(AuthType.OAUTH2_CLIENT_CREDENTIALS, AuthType.OAUTH2_AUTHORIZATION_CODE)) {
+                var ps256 = privateKeyJwt(flow);
+                ps256.getOauth().setClientAssertionAlgorithm(ClientAssertionAlgorithm.PS256.jwsName());
+                assertDoesNotThrow(ps256::validate, flow.name());
+            }
+
+            var unset = privateKeyJwt(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+            unset.getOauth().setClientAssertionAlgorithm(null);
+            assertDoesNotThrow(unset::validate);
+
+            for (String bad : List.of("ps256", "RS512", "ES256", "none", "HS256")) {
+                var connection = privateKeyJwt(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+                connection.getOauth().setClientAssertionAlgorithm(bad);
+                String message = refusal(connection);
+                assertTrue(message.contains("oauth.clientAssertionAlgorithm must be one of [RS256, PS256]"), message);
+                assertTrue(message.contains(bad), message);
+            }
+        }
+
+        @Test
+        @DisplayName("PS256 is refused where no client assertion is signed: a client secret, or a JWT bearer grant")
+        void assertionAlgorithmOnlyForPrivateKeyJwt() {
+            var secret = privateKeyJwt(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+            secret.getOauth().setClientAuthMethod(OAuthConfig.CLIENT_AUTH_BASIC);
+            secret.getOauth().setClientSecret("${vault:secret}");
+            secret.getOauth().setPrivateKey(null);
+            secret.getOauth().setCertificateThumbprint(null);
+            assertDoesNotThrow(secret::validate, "the stored default RS256 is tolerated");
+            secret.getOauth().setClientAssertionAlgorithm(null);
+            assertDoesNotThrow(secret::validate);
+            secret.getOauth().setClientAssertionAlgorithm(ClientAssertionAlgorithm.PS256.jwsName());
+            assertTrue(refusal(secret).contains("oauth.clientAssertionAlgorithm must not be set"));
+
+            var grant = jwtBearer();
+            assertDoesNotThrow(grant::validate);
+            grant.getOauth().setClientAssertionAlgorithm(ClientAssertionAlgorithm.PS256.jwsName());
+            String message = refusal(grant);
+            assertTrue(message.contains("oauth.clientAssertionAlgorithm must not be set"), message);
+            assertTrue(message.contains("always RS256"), message);
+        }
+
+        @Test
         @DisplayName("hex and base64url spell the same thumbprint")
         void thumbprintForms() {
             String fromHex = ConnectionConfiguration.canonicalThumbprint(SHA256_HEX, OAuthConfig.THUMBPRINT_X5T_S256);
@@ -325,6 +373,12 @@ class ConnectionConfigurationSignedJwtValidationTest {
             assertEquals(OAuthConfig.CLIENT_AUTH_PRIVATE_KEY_JWT, copy.getOauth().getClientAuthMethod());
             assertEquals(SHA256_HEX, copy.getOauth().getCertificateThumbprint());
             assertEquals(OAuthConfig.THUMBPRINT_X5T_S256, copy.getOauth().getCertificateThumbprintHeader());
+            assertEquals(ClientAssertionAlgorithm.RS256.jwsName(), copy.getOauth().getClientAssertionAlgorithm());
+
+            var ps256 = privateKeyJwt(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+            ps256.getOauth().setClientAssertionAlgorithm(ClientAssertionAlgorithm.PS256.jwsName());
+            assertEquals(ClientAssertionAlgorithm.PS256.jwsName(),
+                    ConnectionReadRedactor.redactLegacyLiterals(ps256).getOauth().getClientAssertionAlgorithm());
         }
     }
 }

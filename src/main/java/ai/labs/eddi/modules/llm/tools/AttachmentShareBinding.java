@@ -174,6 +174,49 @@ public final class AttachmentShareBinding {
     }
 
     /**
+     * For a group discussion this turn is about to start
+     * ({@code delegate_to_group}): resolves the named files of the calling
+     * conversation against its listing and applies every rule of {@link #shareTo}
+     * except the grant — the discussion does not exist yet, and its start grants
+     * what it receives. The model only ever names files; the references returned
+     * here are built by server code from the listing (I1).
+     *
+     * @return the files that may go to the discussion (parts resolved to pages) and
+     *         the ones refused, in text the model may read
+     */
+    public ShareResult vetForGroup(List<String> names) {
+        List<String> requested = names == null
+                ? List.of()
+                : names.stream().filter(n -> n != null && !n.isBlank()).toList();
+        if (requested.isEmpty()) {
+            return new ShareResult(List.of(), List.of());
+        }
+        String source = memory.getConversationId();
+        ConversationListing listing = ConversationListing.of(source, store,
+                AttachmentContextExtractor.withheldStorageRefs(memory, store),
+                AttachmentContextExtractor.recordedDerived(memory));
+        Resolution resolution = service.resolveNames(listing, requested);
+        ShareResult vetted = service.vet(source, listing, resolution.selectors(), ShareReason.GROUP_DELEGATION, policy);
+        List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
+        refused.addAll(vetted.refused());
+        return new ShareResult(vetted.shared(), refused);
+    }
+
+    /**
+     * Counts, meters and audits the vetted files that reached the group
+     * conversation {@code groupConversationId}, and records them on the current
+     * step under {@link MemoryKeys#ATTACHMENTS_SHARED}.
+     */
+    public void recordGroupDelivered(String groupConversationId, List<ShareResult.Shared> delivered) {
+        if (delivered == null || delivered.isEmpty()) {
+            return;
+        }
+        ShareParties parties = new ShareParties(memory.getUserId(), memory.getAgentId(), memory.getAgentVersion(), null, null);
+        service.recordDelivered(memory.getConversationId(), groupConversationId, ShareReason.GROUP_DELEGATION, delivered, policy, parties);
+        recordShared(new ShareResult(delivered, List.of()).toStepRecords(null, ShareReason.GROUP_DELEGATION));
+    }
+
+    /**
      * Every named file refused for one reason, without reading the store: for a
      * target that may not receive files.
      */

@@ -51,6 +51,18 @@ public final class DocumentBounds {
     /** The designer path {@link #MAX_SHARED_PER_DISCUSSION_PROPERTY} bounds. */
     public static final String MAX_SHARED_PER_DISCUSSION_PATH = "attachmentConfig.maxSharedPerDiscussion";
     // --- end WP-3.4 ---
+    // --- WP-4.4a: card-only forwarding ---
+    /**
+     * Bound on {@code large.thresholdPages}, and the value an agent that sets none
+     * gets; built-in 80. A designer may only lower it.
+     */
+    public static final String LARGE_THRESHOLD_PAGES_PROPERTY = "eddi.documents.large.threshold-pages";
+    /**
+     * Bound on {@code large.thresholdBytes}, and the value an agent that sets none
+     * gets; built-in 10485760. A designer may only lower it.
+     */
+    public static final String LARGE_THRESHOLD_BYTES_PROPERTY = "eddi.documents.large.threshold-bytes";
+    // --- end WP-4.4a ---
     // --- WP-2b.4: page and region rendering ---
     /** Bound on {@code images.renderDpi}; built-in 200. */
     public static final String MAX_RENDER_DPI_PROPERTY = "eddi.documents.render.max-dpi";
@@ -73,6 +85,10 @@ public final class DocumentBounds {
             // --- WP-3.4: shareWithGroup ---
             Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, MAX_SHARED_PER_DISCUSSION_PROPERTY),
             // --- end WP-3.4 ---
+            // --- WP-4.4a: card-only forwarding ---
+            Map.entry("large.thresholdPages", LARGE_THRESHOLD_PAGES_PROPERTY),
+            Map.entry("large.thresholdBytes", LARGE_THRESHOLD_BYTES_PROPERTY),
+            // --- end WP-4.4a ---
             // --- WP-2b.4: page and region rendering ---
             Map.entry("images.renderDpi", MAX_RENDER_DPI_PROPERTY),
             // --- end WP-2b.4 ---
@@ -93,6 +109,9 @@ public final class DocumentBounds {
             // --- WP-3.4: shareWithGroup ---
             Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, "20"),
             // --- end WP-3.4 ---
+            // --- WP-4.4a: card-only forwarding ---
+            Map.entry("large.thresholdPages", "80"), Map.entry("large.thresholdBytes", "10485760"),
+            // --- end WP-4.4a ---
             // --- WP-2b.4: page and region rendering ---
             Map.entry("images.renderDpi", "200"),
             // --- end WP-2b.4 ---
@@ -187,6 +206,10 @@ public final class DocumentBounds {
             // --- WP-3.4 ---
             case MAX_SHARED_PER_DISCUSSION_PROPERTY -> config.getOptionalValue(MAX_SHARED_PER_DISCUSSION_PROPERTY, String.class);
             // --- end WP-3.4 ---
+            // --- WP-4.4a ---
+            case LARGE_THRESHOLD_PAGES_PROPERTY -> config.getOptionalValue(LARGE_THRESHOLD_PAGES_PROPERTY, String.class);
+            case LARGE_THRESHOLD_BYTES_PROPERTY -> config.getOptionalValue(LARGE_THRESHOLD_BYTES_PROPERTY, String.class);
+            // --- end WP-4.4a ---
             // --- WP-2b.4 ---
             case MAX_RENDER_DPI_PROPERTY -> config.getOptionalValue(MAX_RENDER_DPI_PROPERTY, String.class);
             // --- end WP-2b.4 ---

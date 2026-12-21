@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.compliance;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -76,6 +77,10 @@ public class ComplianceStartupChecks {
     }
 
     void onStartup(@Observes StartupEvent event) {
+        OrgJobs.run("startup:ComplianceStartupChecks.onStartup", () -> onStartupBound(event));
+    }
+
+    private void onStartupBound(StartupEvent event) {
         if (event != null) {
             LOGGER.debug("Compliance startup checks running.");
         }

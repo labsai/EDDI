@@ -28,21 +28,33 @@ import java.util.Map;
  *            {@link AudioBlock#audioId()}: a derived {@code AUDIO} blob of the
  *            file, on the same terms
  * @param errors
- *            one sentence per image or audio file that could not be kept, for
- *            the caller to add to the turn's {@code attachments:errors}; never
- *            text from the document beyond its file name
+ *            one sentence per image, audio file or table file that could not be
+ *            kept, for the caller to add to the turn's
+ *            {@code attachments:errors}; never text from the document beyond
+ *            its file name
+ * @param tableRefs
+ *            the storage reference of the derived {@code TABLE} file (CSV) of
+ *            each table longer than {@code tables.maxInlineRows}, by
+ *            {@code TableBlock#tableId()}; never shown to a model
  */
-public record UnitBlocks(List<Block> blocks, Map<String, String> imageRefs, Map<String, String> audioRefs, List<String> errors) {
+public record UnitBlocks(List<Block> blocks, Map<String, String> imageRefs, Map<String, String> audioRefs, List<String> errors,
+        Map<String, String> tableRefs) {
 
     public UnitBlocks {
         blocks = List.copyOf(blocks);
         imageRefs = Map.copyOf(imageRefs);
         audioRefs = Map.copyOf(audioRefs);
         errors = List.copyOf(errors);
+        tableRefs = tableRefs == null ? Map.of() : Map.copyOf(tableRefs);
     }
 
-    /** Blocks without audio. */
+    /** Blocks without table files. */
+    public UnitBlocks(List<Block> blocks, Map<String, String> imageRefs, Map<String, String> audioRefs, List<String> errors) {
+        this(blocks, imageRefs, audioRefs, errors, Map.of());
+    }
+
+    /** Blocks without audio or table files. */
     public UnitBlocks(List<Block> blocks, Map<String, String> imageRefs, List<String> errors) {
-        this(blocks, imageRefs, Map.of(), errors);
+        this(blocks, imageRefs, Map.of(), errors, Map.of());
     }
 }

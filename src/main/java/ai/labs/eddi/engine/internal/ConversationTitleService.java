@@ -13,6 +13,8 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor.TitleSource;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.pricing.SpendEvent;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
@@ -173,13 +175,14 @@ public class ConversationTitleService {
             return;
         }
         try {
-            executor.execute(() -> {
+            // the turn's org carries on to the title model call and its charge (plan §6.3)
+            executor.execute(OrgPropagation.wrap(() -> {
                 try {
                     generate(request);
                 } finally {
                     generationSlots.release();
                 }
-            });
+            }));
         } catch (RejectedExecutionException e) {
             generationSlots.release();
             count("llm_busy");
@@ -198,7 +201,7 @@ public class ConversationTitleService {
                 count("llm_refused_unpriced");
                 return;
             }
-            String tenantId = tenantQuotaService.getDefaultTenantId();
+            String tenantId = OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId());
             if (!tenantQuotaService.checkCostBudget(tenantId, 0.0).allowed()) {
                 count("llm_refused_budget");
                 return;
@@ -245,7 +248,7 @@ public class ConversationTitleService {
         if (!Double.isFinite(usd) || !(usd > 0.0)) {
             return 0.0;
         }
-        String tenantId = tenantQuotaService.getDefaultTenantId();
+        String tenantId = OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId());
         try {
             QuotaCheckResult recorded = tenantQuotaService.recordCost(tenantId, usd);
             if (recorded != null && recorded.accountingUnavailable()) {

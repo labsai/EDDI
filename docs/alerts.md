@@ -121,8 +121,9 @@ Rules are written in the Manager under **Alerts** (rule editor and event inbox),
 
 | Field | Default | Meaning |
 | --- | --- | --- |
+| `enabled` | `false` | A rule saved without `enabled: true` is stored disabled and never fires |
 | `scope` | — | `allAgents: true`, or `agentIds` (at most 100) |
-| `source` | — | `RATING`, `CONVERSATION_ERROR` or `OUTPUT_MATCH` |
+| `source` | — | `RATING`, `CONVERSATION_ERROR`, `OUTPUT_MATCH` or `HEALTH` |
 | `condition` | — | See below; a rule that sets another source's fields is refused |
 | `delivery` | `[]` | Up to 5 Slack / webhook targets. The Manager inbox is always a target |
 | `throttle.windowMinutes` | `60` | 1–1440. Fixed windows aligned to the epoch |
