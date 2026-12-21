@@ -2251,7 +2251,11 @@ public class IngestionPipeline {
             discovery.storeFinal(result.nextCursor(), result.changeFeed() != null);
         }
         collector.changeFeed = result.changeFeed();
-        if (discovery.cursor != null && result.changeFeed() == null
+        // Only a cursor the connector actually read counts as resumed from: one it
+        // never asked for (a
+        // change feed switched off over a stored cursor) leaves a full listing a full
+        // listing.
+        if (discovery.cursorServed && result.changeFeed() == null
                 && (result.coverage() == Coverage.FULL_LISTING || result.coverage() == Coverage.FULL_TRAVERSAL)) {
             // A discovery that resumed from a cursor saw only what came after it, however
             // the connector labels it. Counting it as a full listing would count every
@@ -2574,6 +2578,8 @@ public class IngestionPipeline {
          * moves no further.
          */
         private boolean acceptUnsettled;
+        /** The connector was handed a stored cursor by {@link #cursor()}. */
+        private boolean cursorServed;
         /**
          * A cursor was cleared because it was too long to store; none is stored after
          * it this run.
@@ -2737,7 +2743,11 @@ public class IngestionPipeline {
          */
         @Override
         public Optional<String> cursor() {
-            return cursor != null && !collector.reembedAll ? Optional.of(cursor) : Optional.empty();
+            if (cursor != null && !collector.reembedAll) {
+                cursorServed = true;
+                return Optional.of(cursor);
+            }
+            return Optional.empty();
         }
 
         @Override

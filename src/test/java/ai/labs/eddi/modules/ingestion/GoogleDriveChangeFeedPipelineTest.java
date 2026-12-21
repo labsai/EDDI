@@ -693,6 +693,20 @@ class GoogleDriveChangeFeedPipelineTest {
     }
 
     @Test
+    @DisplayName("switching the feed off over a stored cursor still reconciles deletions: the full listing keeps its coverage")
+    void feedSwitchedOffStillReconciles() {
+        backfill();
+        assertTrue(cursor().isPresent());
+        config.setChangeFeed(false);
+        drive.delete("l1");
+
+        IngestionReport report = run();
+
+        assertEquals(1, report.documentsTombstoned(), String.valueOf(report));
+        assertFalse(live("l1"), "the file deleted in Drive is no longer retrievable");
+    }
+
+    @Test
     @DisplayName("a preview takes no token and records no cursor")
     void previewKeepsNoCursor() {
         pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.PREVIEW);
