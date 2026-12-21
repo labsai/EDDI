@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
+import ai.labs.eddi.modules.ingestion.extract.document.TableBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.UnitBudgetFitter;
 import ai.labs.eddi.modules.ingestion.extract.document.UnitBudgetFitter.Section;
@@ -186,6 +187,13 @@ import java.util.TreeSet;
  * are in the rendering. What to render is decided during the text read; the
  * renders run after it, once the document is closed, on the render executor and
  * its own copy of the document. The file-path read does not render.
+ *
+ * <p>
+ * With {@link BlockOptions#tables()} set, both reads find the unit's tables
+ * ({@link PageTables}, {@link TableDetector}) from the same text pass and the
+ * same graphics pass: a sure table becomes a {@link TableBlock} at its reading
+ * position and its lines leave the text flow; a table continued on the next
+ * page is one block; a table that is not sure stays text.
  */
 @ApplicationScoped
 public class PdfStructureExtractor {
@@ -1361,6 +1369,8 @@ public class PdfStructureExtractor {
         /** The open document and the window's regions, while a window is read. */
         private PDDocument document;
         private Map<Integer, RuledRegionFinder.PageRegions> regions = Map.of();
+        /** The unit's tables, or null when tables are not detected. */
+        private final PageTables tables;
 
         /**
          * @throws UnreadableDocumentException
@@ -1384,6 +1394,7 @@ public class PdfStructureExtractor {
             this.pageCount = pageCount;
             this.audioAllowance = new PdfEmbeddedFileCollector.Allowance(limits.maxDecodedBytes());
             this.renders = canRender && options.renders() != null && options.renders().any() ? options.renders() : null;
+            this.tables = options.tables() != null ? new PageTables(options.tables()) : null;
         }
 
         /** The last page that may be read: the unit's, or the page cap's. */
@@ -1413,14 +1424,16 @@ public class PdfStructureExtractor {
                     : new UnitImages(document, from, to, options.images(), deadline, normalizer, imageAllowance);
             int windowStart = blocks.size();
             this.document = document;
-            this.regions = renders != null
-                    && (renders.tableRegions() || renders.pages().includes(BlockOptions.Pages.VECTOR))
-                            ? RuledRegionFinder.find(document, from, to, deadline)
-                            : Map.of();
+            boolean regionsForRenders = renders != null
+                    && (renders.tableRegions() || renders.pages().includes(BlockOptions.Pages.VECTOR));
+            this.regions = regionsForRenders || tables != null ? RuledRegionFinder.find(document, from, to, deadline) : Map.of();
             var stripper = new BoundedTextStripper(deadline);
             List<Line> lines = new ArrayList<>();
             stripper.setLineListener((page, text, x, xEnd, top, fontSize, segments) -> lines
                     .add(new Line(text, x, xEnd, top, fontSize, segments)));
+            if (tables != null) {
+                stripper.setGlyphListener((page, text, x, right, top, bottom) -> tables.glyph(text, x, right, top, bottom));
+            }
             // One pass over the page tree for these pages, as for the manifest: each
             // page's allowance is what the unit has left of the character cap, plus
             // slack for the whitespace the blocks drop.
@@ -1586,17 +1599,26 @@ public class PdfStructureExtractor {
             // starts where its chapter starts, above its own heading, and this read
             // cannot see the chapter's title to say so.
             String noteTitle = page == unit.firstPage() && unit.parentId() == null ? unit.title() : null;
-            List<Block> pageBlocks = pageBlocks(page, lines, noteTitle);
+            PageTables.Result found = tables == null ? PageTables.Result.untouched(lines) : pageTables(page, lines);
+            List<Block> pageBlocks = pageBlocks(page, found.textLines(), noteTitle);
             for (Block block : pageBlocks) {
                 characters += textLength(block);
+            }
+            for (TableBlock table : found.tables()) {
+                characters += textLength(table);
+            }
+            if (found.joined() != null) {
+                characters += found.joinedCharacters();
+                replaceTable(found.joined());
             }
             // The page's images need its lines for their captions, so the lines are
             // cleared only after them. A page rendered whole takes none of its embedded
             // images: they are in the rendering.
-            List<Block> rendered = renders == null ? List.of() : renderBlocks(page, lines);
+            List<Block> rendered = renders == null ? List.of() : renderBlocks(page, lines, found);
             boolean wholePage = !rendered.isEmpty() && rendered.getFirst() instanceof ImageBlock first
                     && first.origin() == ImageBlock.Origin.PAGE_RENDER;
             List<Block> extra = new ArrayList<>(rendered);
+            extra.addAll(found.tables());
             if (images != null && !wholePage) {
                 extra.addAll(images.page(page, lines));
             }
@@ -1610,13 +1632,33 @@ public class PdfStructureExtractor {
             return true;
         }
 
+        /** The page's tables, from its glyphs, lines and ruled regions. */
+        private PageTables.Result pageTables(int page, List<Line> lines) {
+            PDPage pdPage = document.getPage(page - 1);
+            PDRectangle crop = pdPage.getCropBox();
+            return tables.page(page, lines, regions.get(page), crop.getWidth(), crop.getHeight(), pdPage.getRotation() % 360 != 0);
+        }
+
+        /** Puts a table joined with its continuation where its first part stands. */
+        private void replaceTable(TableBlock joined) {
+            for (int i = blocks.size() - 1; i >= 0; i--) {
+                if (blocks.get(i) instanceof TableBlock table && table.tableId().equals(joined.tableId())) {
+                    blocks.set(i, new TableBlock(table.page(), table.y(), table.order(), joined.tableId(), joined.rows(), joined.confidence(),
+                            joined.firstPage(), joined.lastPage()));
+                    return;
+                }
+            }
+        }
+
         /**
          * The renderings one page gets, as blocks at their positions: an
          * {@link ImageBlock} for each one kept already or asked for (its size the one
          * it will be rendered at), a placeholder for each one past the cap or while
-         * rendering is unavailable. A page rendered whole comes first.
+         * rendering is unavailable. A page rendered whole comes first. A ruled region
+         * that became a sure table is left out under {@code LOW_CONFIDENCE}; an unruled
+         * table that was not sure gets its region rendered.
          */
-        private List<Block> renderBlocks(int page, List<Line> lines) {
+        private List<Block> renderBlocks(int page, List<Line> lines, PageTables.Result found) {
             PDPage pdPage = document.getPage(page - 1);
             // A scan: no text layer, and something drawn from an XObject (the scanned
             // image, or a form holding it). A blank page is no scan.
@@ -1644,9 +1686,21 @@ public class PdfStructureExtractor {
                 }
             }
             if (renders.tableRegions()) {
-                for (int n = 0; n < pageRegions.tables().size(); n++) {
+                // With tables detected and LOW_CONFIDENCE asked for, a table that became a
+                // grid needs no picture; one that did not still gets its rendering.
+                boolean onlyUnsure = tables != null && options.tables().renderOnlyUnsure();
+                int n = 0;
+                for (; n < pageRegions.tables().size(); n++) {
+                    if (onlyUnsure && found.sureRuled().contains(n)) {
+                        continue;
+                    }
                     wanted.add(pageRegions.tables().get(n));
                     ids.add("t-" + page + "-" + (n + 1));
+                }
+                for (PdfPageRenderer.Region region : found.unsure()) {
+                    n++;
+                    wanted.add(region);
+                    ids.add("t-" + page + "-" + n);
                 }
             }
             if (wanted.isEmpty()) {
@@ -1824,6 +1878,7 @@ public class PdfStructureExtractor {
         return switch (block) {
             case TextBlock text -> text.text().length();
             case NoteBlock note -> note.text().length();
+            case TableBlock table -> (int) Math.min(Integer.MAX_VALUE, PageTables.charge(table.rows()));
             // Media count no characters: an audio file's name is not text of the page.
             case AudioBlock audio -> 0;
             default -> 0;

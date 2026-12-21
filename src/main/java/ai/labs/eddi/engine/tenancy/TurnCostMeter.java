@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.pricing.SpendEvents;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -106,7 +107,7 @@ public class TurnCostMeter {
     private void releaseHolds(IConversationMemory memory) {
         try {
             if (memory != null && memory.getTenantCostHolds() != null) {
-                tenantQuotaService.releaseHolds(tenantQuotaService.getDefaultTenantId(), memory.getTenantCostHolds());
+                tenantQuotaService.releaseHolds(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), memory.getTenantCostHolds());
             }
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Releasing the cost holds of conversation %s failed — they expire on their own",
@@ -134,7 +135,7 @@ public class TurnCostMeter {
                 return 0.0;
             }
 
-            String tenantId = tenantQuotaService.getDefaultTenantId();
+            String tenantId = OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId());
             QuotaCheckResult result = tenantQuotaService.recordCost(tenantId, charge);
             // Either way this step's cost is now accounted for: charged, or pending.
             step.storeData(new Data<>(MemoryKeys.AUDIT_METERED_COST, cost));
