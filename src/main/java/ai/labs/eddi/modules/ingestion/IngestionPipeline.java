@@ -155,6 +155,7 @@ public class IngestionPipeline {
      */
     static final String CURSOR_RESET_INVALID = "invalid";
     static final String CURSOR_RESET_RESYNC = "resync";
+    static final String CURSOR_RESET_DRAIN_FAILURE = "drain-failure";
     static final String CURSOR_RESET_PARTITION_REMOVED = "partition_removed";
     static final String CURSOR_RESET_OPERATOR = "operator";
 
@@ -669,6 +670,11 @@ public class IngestionPipeline {
                 // drain then meets — a throttle, the deadline — says nothing about which
                 // documents exist.
                 drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
+                if (collector.owesListing) {
+                    // A drained document the feed will not report again could not be settled.
+                    stateStore.clearCursors(sourceKey);
+                    collector.cursorReset(CURSOR_RESET_DRAIN_FAILURE);
+                }
                 sourceRun = afterDrain(sourceRun, collector);
                 armContinuation(ragConfigId, source, sourceKey, collector);
             }
@@ -3071,6 +3077,16 @@ public class IngestionPipeline {
          * Listed documents not yet written to the work table; see {@link #flushQueue}.
          */
         private final List<WorkRequest> pendingWork = new ArrayList<>();
+        /**
+         * Documents whose last buffered work is a deletion, not yet written: a later
+         * live discovery of one must not read it as unchanged, or the deletion would
+         * stand.
+         */
+        private final Set<String> bufferedDeletes = new HashSet<>();
+        /**
+         * Set when a queued document could not be settled after the feed moved past it.
+         */
+        private boolean owesListing;
         /** Whether the listing armed its safety continuation. */
         private boolean safetyNetArmed;
         /** Queued documents this run poisoned. */
@@ -3208,6 +3224,7 @@ public class IngestionPipeline {
                     // the version its validators name would keep chunks cited by a
                     // failed update for as long as it stayed there.
                     .filter(state -> !state.tombstoned() && !state.deletionPending()
+                            && !bufferedDeletes.contains(documentId)
                             && !CITATION_PENDING.equals(state.citationHash()))
                     .map(state -> new KnownVersion(state.contentHash(), state.etag(), state.lastModified()));
         }
@@ -3663,6 +3680,11 @@ public class IngestionPipeline {
             }
             pendingWork.add(new WorkRequest(item.documentId(), queueToken(item), payload,
                     item.citation() == null ? null : item.citation().folderIds()));
+            if (item.action() == WorkItem.Action.DELETE) {
+                bufferedDeletes.add(item.documentId());
+            } else {
+                bufferedDeletes.remove(item.documentId());
+            }
             if (pendingWork.size() >= IngestionWorkQueue.MAX_ENQUEUE_BATCH) {
                 flushQueue();
             }
@@ -3681,6 +3703,7 @@ public class IngestionPipeline {
             }
             List<WorkRequest> page = new ArrayList<>(pendingWork);
             pendingWork.clear();
+            bufferedDeletes.clear();
             try {
                 for (EnqueueOutcome outcome : stateStore.enqueueWork(sourceKey, runId, page, clock.get())) {
                     if (outcome != EnqueueOutcome.FENCED) {
@@ -3738,9 +3761,11 @@ public class IngestionPipeline {
             // so the update may have landed — whether or not the source still reports a
             // citation, the document is fetched and embedded again, as knownVersion says.
             return stateStore.lookup(sourceKey, documentId)
-                    // A queued deletion is not unchanged: the file came back, and its row must
-                    // get ingest work that replaces the deletion before the drain reaches it.
+                    // A queued deletion, persisted or still buffered, is not unchanged: the file
+                    // came back, and its row must get ingest work that replaces the deletion
+                    // before the drain reaches it.
                     .filter(known -> !known.tombstoned() && !known.deletionPending()
+                            && !bufferedDeletes.contains(documentId)
                             && !known.hasChanged(versionToken) && !CITATION_PENDING.equals(known.citationHash()));
         }
 
@@ -3997,9 +4022,17 @@ public class IngestionPipeline {
          * pending or still holds the old fingerprint).
          */
         private void onCitationPending(String documentId) {
-            // Settled for this run, not retried by the work table's backoff: the row's
-            // version is untouched, so the next listing queues the document again.
+            // Settled for this run: the row's version is untouched, so the next listing
+            // queues the
+            // document again. A queued document whose cursor has already moved past it is
+            // not
+            // reported again by a change feed, so the cursors are dropped at the end of the
+            // run
+            // and the next run lists in full.
             workOutcome = WorkOutcome.DONE_OUTCOME;
+            if (draining) {
+                owesListing = true;
+            }
             failed++;
             inconclusive++;
             // A change feed does not report this document again, so the cursor must not
@@ -4349,6 +4382,7 @@ public class IngestionPipeline {
                         LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;
                 unsettled++;
+                workOutcome = WorkOutcome.retry(describe(e));
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
                 return;
             }
@@ -4660,6 +4694,7 @@ public class IngestionPipeline {
                 // cursor stays behind it: a change feed would not report the page again.
                 inconclusive++;
                 unsettled++;
+                workOutcome = WorkOutcome.retry(describe(e));
                 LOGGER.warnf(e, "Could not withdraw a document of source '%s' that now has no text; the next run tries again",
                         LogSanitizer.sanitize(source.getName()));
                 return;
@@ -4689,6 +4724,7 @@ public class IngestionPipeline {
             } catch (RuntimeException e) {
                 inconclusive++;
                 unsettled++;
+                workOutcome = WorkOutcome.retry(describe(e));
                 LOGGER.warnf(e, "Could not remove the chunks of a document of source '%s' that now has no text; the next run tries "
                         + "again", LogSanitizer.sanitize(source.getName()));
                 return;
