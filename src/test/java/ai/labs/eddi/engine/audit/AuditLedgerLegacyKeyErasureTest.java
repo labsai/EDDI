@@ -199,6 +199,22 @@ class AuditLedgerLegacyKeyErasureTest {
         assertEquals(AuditVerificationStatus.AGENT_KEY_LEGACY, service.verifyEntry(redacted));
     }
 
+    @Test
+    @DisplayName("the redacted row stays legacy when new agent signatures are switched off")
+    void theRedactedRowStaysLegacyWithAgentSigningOff() throws Exception {
+        supersedeTheEd25519Key();
+        AuditEntry redacted = erased(stored);
+        var signingOff = new AuditLedgerService(auditStore, true, 60, Optional.of("master-key"), "deadletter-off.jsonl", false, TENANT,
+                AuditLedgerService.DEFAULT_MAX_QUEUE_SIZE, true, 500, new SimpleMeterRegistry(), null,
+                new AuditAgentSigner(signingService, new AgentConfigurationCache(agentStore), agentStore), new ObjectMapper());
+        signingOff.init();
+        try {
+            assertEquals(AuditVerificationStatus.AGENT_KEY_LEGACY, signingOff.verifyEntry(redacted));
+        } finally {
+            signingOff.shutdown();
+        }
+    }
+
     /**
      * The marker is inside what the HMAC covers, so its record cannot be edited.
      */

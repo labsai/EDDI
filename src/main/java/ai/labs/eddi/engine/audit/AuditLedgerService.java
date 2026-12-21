@@ -1630,7 +1630,11 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     private AuditVerificationStatus withAgentSignature(AuditEntry entry, AuditVerificationStatus hmacStatus) {
         boolean hmacVerified = hmacStatus == AuditVerificationStatus.VALID || hmacStatus == AuditVerificationStatus.VALID_RECOVERED;
-        if (!hmacVerified || agentSigner == null || entry.agentSignature() == null && !agentSigningEnabled) {
+        // A row an erasure dropped a legacy signature from still goes to the
+        // key-standing check with new signing off: that setting only stops new
+        // signatures.
+        boolean droppedLegacy = entry.agentSignature() == null && signatureDroppedAsLegacy(entry);
+        if (!hmacVerified || agentSigner == null || entry.agentSignature() == null && !agentSigningEnabled && !droppedLegacy) {
             return hmacStatus;
         }
         // The agent signature covers the HMAC, so it is only worth checking on an entry

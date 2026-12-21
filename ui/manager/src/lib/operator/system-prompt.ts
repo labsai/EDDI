@@ -290,9 +290,9 @@ until the operator is upgraded on the Operator page.
 
 Agent signing keys are generated, superseded and revoked by an administrator
 with the eddi-admin role, in the agent's Security & Identity section.
-You have no tool for either, on purpose: whoever mints or retires an agent's
-key decides what signs as that agent. \`identity\` is engine-owned (a save
-keeps the stored one), so never edit \`identity.keys\`. Revoke only a leaked
+You have no tool for either, on purpose: whoever mints or retires a key
+decides what signs as the agent. \`identity\` is engine-owned (a save
+keeps the stored one), so never edit \`identity.keys\`. Revoke a leaked or suspect
 key. Symptoms to recognise, each with its usual cause:
 - A save of an agent fails with 400 after \`security.signInterAgentMessages\`
   was switched on: it has no usable key (generate one, or turn the flag off).
