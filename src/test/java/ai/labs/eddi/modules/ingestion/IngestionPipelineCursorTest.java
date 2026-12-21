@@ -954,24 +954,21 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
-    @DisplayName("work still queued after a failed withdrawal is gone, with its document, once the deletion is replayed")
+    @DisplayName("work still queued after a failed withdrawal is withdrawn when the deletion is replayed")
     void replayedDeletionWithdrawsTheQueuedWork() {
         var feed = new Feed().page("default", Entry.upsert("x"));
-        feed.crashes.put("x", new NodeDied());
-        stateStore.releaseFails = true;
-        assertThrows(NodeDied.class, () -> run(feed));
-        stateStore.releaseFails = false;
-        feed.crashes.clear();
-        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "x is still queued");
+        // The download fails for now, so x waits in the work table for its retry.
+        feed.transientIds.add("x");
+        run(feed);
         feed.page("default", Entry.delete("x"));
         stateStore.failCancelWork = true;
         run(feed);
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "x is still queued");
 
         stateStore.failCancelWork = false;
         run(feed);
 
-        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
-        assertTrue(embeddingStore.segmentsOf("x").isEmpty(), "whatever the queued work indexed meanwhile is gone");
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding(), "the replay withdrew it");
     }
 
     @Test

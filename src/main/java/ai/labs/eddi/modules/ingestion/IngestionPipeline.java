@@ -4065,7 +4065,8 @@ public class IngestionPipeline {
             // document again once the cursor has passed its deletion. Withdrawn before
             // the vectors go. A failure holds the cursor, so the next listing replays the
             // page, deletion included, and withdraws the work then. The chunks still go now
-            // rather than staying retrievable until that listing.
+            // rather than staying retrievable until that listing, unless the row cannot be
+            // cleared either (below).
             pendingWork.removeIf(request -> request.documentId().equals(documentId));
             boolean withdrawn = true;
             try {
