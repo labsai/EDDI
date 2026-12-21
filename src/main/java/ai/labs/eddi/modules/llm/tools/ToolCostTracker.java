@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.cluster.ISharedKv;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.cluster.ClusterConfig;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.event.Observes;
@@ -109,6 +110,10 @@ public class ToolCostTracker {
      * startup event also creates the bean then.
      */
     void logConfigurationWarnings(@Observes StartupEvent event) {
+        OrgJobs.run("startup:ToolCostTracker.logConfigurationWarnings", this::warnAboutUnusableConfiguration);
+    }
+
+    private void warnAboutUnusableConfiguration() {
         String warning = invalidWebSearchPriceWarning(configuredWebSearchPrice());
         if (warning != null) {
             LOGGER.warn(warning);
