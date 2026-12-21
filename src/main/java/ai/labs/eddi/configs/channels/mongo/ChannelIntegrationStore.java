@@ -21,10 +21,13 @@ import org.jboss.logging.Logger;
  * via {@link IResourceStorageFactory}.
  * <p>
  * Every successful write fires {@link ChannelIntegrationsChanged}, so the
- * channel router serves the new integration on this node at once rather than
- * after its 60-second refresh. Fired here, not in the REST layer, so that every
- * writer — REST, MCP, import, sync, the connector migration, the email sender
- * lists — is covered.
+ * channel router on this node re-reads the integrations on its next lookup
+ * rather than waiting for its 60-second refresh. Best effort: the router finds
+ * integrations through their descriptors, which are written after the resource,
+ * so a lookup between the two writes can still serve the old settings until the
+ * next refresh. Fired here, not in the REST layer, so that every writer — REST,
+ * MCP, import, sync, the connector migration, the email sender lists — is
+ * covered.
  *
  * @since 6.1.0
  */

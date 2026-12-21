@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -19,11 +20,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -82,6 +86,56 @@ class DescriptorStoreRewriteMatchingTest {
 
         assertThrows(IResourceStore.ResourceStoreException.class, () -> store.rewriteMatching(OWNER, PSEUDONYMIZE));
     }
+
+    @Test
+    void aGuardedWriteLandsOnlyWhileTheStampIsUnchanged() throws Exception {
+        when(storage.findResourceIdsContainingAny(eq("ownerId"), anyCollection())).thenReturn(List.of(id(1)), List.of());
+        when(storage.read(ID, 1)).thenReturn(resource(ID, 1, "owner=alice;stamp=111"));
+        when(storage.findHistoryResourceIdsContainingAny(eq("ownerId"), anyCollection())).thenReturn(List.of());
+
+        long rewritten = store.rewriteMatching(OWNER, PSEUDONYMIZE, STAMP);
+
+        assertEquals(1, rewritten);
+        verify(storage).storeIfFieldEquals(resourceWith("owner=gdpr-erased:k1:aa;stamp=111"), eq("lastModifiedOn"), eq(111L));
+        verify(storage, never()).storeIfCurrentVersion(any(), anyInt());
+    }
+
+    @Test
+    void aRevokeThatKeepsTheVersionIsReadAgainNotOverwritten() throws Exception {
+        // Round 1 read stamp 111; before the write a revocation rewrote the row at the
+        // same version and stamped it 222, so the guarded write is refused. Round 2
+        // reads the row as stored now (grant already gone) and rewrites that.
+        when(storage.findResourceIdsContainingAny(eq("ownerId"), anyCollection())).thenReturn(List.of(id(1)), List.of(id(1)), List.of());
+        when(storage.read(ID, 1)).thenReturn(resource(ID, 1, "owner=alice;grant=bob;stamp=111"),
+                resource(ID, 1, "owner=alice;stamp=222"));
+        doThrow(new IResourceStore.ResourceModifiedException("stamp moved")).when(storage)
+                .storeIfFieldEquals(any(), eq("lastModifiedOn"), eq(111L));
+        when(storage.findHistoryResourceIdsContainingAny(eq("ownerId"), anyCollection())).thenReturn(List.of());
+
+        long rewritten = store.rewriteMatching(OWNER, PSEUDONYMIZE, STAMP);
+
+        assertEquals(1, rewritten);
+        verify(storage).storeIfFieldEquals(resourceWith("owner=gdpr-erased:k1:aa;stamp=222"), eq("lastModifiedOn"), eq(222L));
+        // The stale snapshot was offered once and refused; only the fresh one landed.
+        verify(storage, times(2)).storeIfFieldEquals(any(), eq("lastModifiedOn"), anyLong());
+    }
+
+    @Test
+    void aRowWithoutAStampMustStillHaveNone() throws Exception {
+        when(storage.findResourceIdsContainingAny(eq("ownerId"), anyCollection())).thenReturn(List.of(id(1)), List.of());
+        when(storage.read(ID, 1)).thenReturn(resource(ID, 1, "owner=alice"));
+        when(storage.findHistoryResourceIdsContainingAny(eq("ownerId"), anyCollection())).thenReturn(List.of());
+
+        assertEquals(1, store.rewriteMatching(OWNER, PSEUDONYMIZE, STAMP));
+
+        verify(storage).storeIfFieldsEqual(resourceWith("owner=gdpr-erased:k1:aa"), argThat(m -> m.size() == 1 && m.containsKey("lastModifiedOn")
+                && m.get("lastModifiedOn") == null));
+    }
+
+    private static final Function<String, Long> STAMP = data -> {
+        int at = data.indexOf("stamp=");
+        return at < 0 ? null : Long.valueOf(data.substring(at + 6));
+    };
 
     private static IResourceStore.IResourceId id(int version) {
         return new IResourceStore.IResourceId() {

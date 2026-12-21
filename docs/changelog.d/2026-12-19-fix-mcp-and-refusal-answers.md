@@ -31,7 +31,7 @@ Fixes from the pre-release live test (rt681), each replayed before and after on 
   (continue, approve) still maps as an execution failure. The Slack and Discord group listeners do not post
   the error text.
   `docs/group-conversations.md`.
-- **A channel integration save reaches the router at once** (channels L2). `ChannelIntegrationStore` fires
+- **A channel integration save signals the router** (channels L2; best effort, see the review follow-up below). `ChannelIntegrationStore` fires
   `ChannelIntegrationsChanged` after every create, update, delete and permanent delete — every writer goes
   through it, REST via `RestVersionInfo`, MCP via the REST store, the connector migration directly — and `ChannelTargetRouter` marks its maps stale under the same lock and generation counter as
   the vault-secret invalidation. Other cluster replicas still pick a change up within their 60 s refresh;
@@ -76,3 +76,11 @@ once (one mutant per fix, 11 together) each of these tests fails. The streaming 
   like `discuss`: REST `continue` returns 409 with the amounts and `Location` (it returned 502), and
   `continue_group_discussion` returns `CONFLICT` with `groupConversationId` (it returned `INTERNAL`). The
   document states that this covers the discussion's own refusal only, not a nested child's.
+- Erasure's descriptor rewrite is a compare-and-set on the row's `lastModifiedOn` stamp
+  (`DescriptorStore.rewriteMatching(…, stamp)`; `storeIfFieldEquals` on both backends), not only on the
+  version: a share revoked, or a PATCH saved, between the rewrite's read and its write moves the stamp, the
+  write is refused, and the next round re-reads the row. The same class in the sharing and PATCH writers
+  themselves is tracked in #1736.
+- The router signal after a channel integration save is documented as best effort: a lookup between the
+  resource write and the descriptor write can still serve the previous settings until the next refresh
+  (60 s). `docs/slack-integration.md` says so.
