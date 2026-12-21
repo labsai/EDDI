@@ -31,5 +31,5 @@ The document library (personal, WP-5a.5; team, WP-5b.1/5b.2) was reachable from 
 
 ### Open questions
 
-- `POST /documentlibrary/documents` with `team` does not refuse agent-originated requests (an agent `httpcall` with a released `${caller:token}`). The MCP tool does; REST should probably get the same check (`AgentOriginatedRequestFilter` or in `RestDocumentLibrary.addDocument`).
+- REST now refuses agent-originated team writes itself (WP-5b.2, `RestDocumentLibrary.refuseAgentTeamWrite`), so the MCP tool's own check is a second, earlier refusal with its own message rather than the only one.
 - Whether the Platform Operator should learn the five tools: they are MCP-only (the operator calls REST), so no revision note was added.
