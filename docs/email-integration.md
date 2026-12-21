@@ -289,7 +289,7 @@ email-only, refused on any other channel type:
 | `triggers` | Words matched against the **plus-tag** of the mailbox address (`invoices+urgent@contoso.com` → `urgent`) and against **words of the subject** (letters and digits, case-insensitive) |
 | `mentions` | Handles that address this target when written as `@handle` in the sender's own text ([Mentions](#mentions)): `[a-z0-9][a-z0-9_-]{0,39}`, without the `@`, case-insensitive, at most 10 per target, unique across the integration's targets. Unlike `triggers` they never match a subject word |
 | `addresses` | Full addresses that address this target in `To` or `Cc`, e.g. `finance-agent@contoso.com`. Each must be in `aliases` or be a plus-address of `address` — otherwise the mailbox never receives it — and may address one target only |
-| `allowedSenders` | Sender patterns (the `senderAllowlist` syntax). When set, only an **authenticated** sender matching one may start a conversation with this target, by any path, the default included ([Per-target senders](#per-target-senders)) |
+| `allowedSenders` | Sender patterns (the `senderAllowlist` syntax). When set, only an **authenticated** sender matching one may start a conversation with this target, by any path, the default included; a send-out recipient's answer is the one exception ([Per-target senders](#per-target-senders)) |
 
 `observeMode` targets are refused. A `GROUP` target starts a group discussion with the rendered input as its question
 (no attachments). Which target a mail goes to is the [routing order](#routing-order).
@@ -377,6 +377,12 @@ a target for some senders only, give it `allowedSenders`. Then a mail routed to 
 included — runs only when its sender is **authenticated** and matches one of the patterns; otherwise it is refused
 `blocked:target_not_allowed`. There is **no fallback** to the default target: that would turn a refusal into a
 silent reroute. The patterns apply on top of the integration's `senderAllowlist`, never instead of it.
+
+**One exception:** the answer of a [send-out](#send-out-to-third-parties) recipient reaches the agent that sent the
+mail even when that agent's target names `allowedSenders` which do not match the recipient. The recipient is a third
+party that the send's approval chose, not one of the senders the list is about. The answer is bound to that one
+address, has no tools and waits for a person before the agent runs. If a restricted agent must not be reached by
+third parties at all, set `sendOut.allowReplies: false`.
 
 A mail that **continues** a conversation runs in that conversation, with its agent, whatever the route says. So the
 routed target does not decide; the conversation's agent does. The sender passes when any target of that agent admits
@@ -542,6 +548,9 @@ cost); an unpriced model counts as zero.
   approvals.
 - Prefer `requireAuthentication: true` and a `senderAllowlist`. Without authentication the allowlist only matches a
   claim: anyone can write `From: billing@supplier-a.com`.
+- With `sendOut.allowReplies`, the authenticated recipient of an approved send reaches the sending agent even though
+  neither `senderAllowlist` nor the target's `allowedSenders` names them: no tools, no memory, and every answer waits
+  for a person first ([Send-out](#send-out-to-third-parties)).
 - The model never chooses a recipient: trigger mode sends nothing at all, and conversation mode answers only the
   authenticated sender, or with `honorReplyTo` that mail's single `Reply-To` ([Who gets a reply](#who-gets-a-reply)).
 - Sockets go through `SafeSocketConnector`'s author policy: DNS names only, no private, loopback, link-local or
@@ -1235,8 +1244,10 @@ is not S/MIME-signed in this version.
 **The recipient's answer** runs in a **separate conversation** and never in the requester's, which holds internal
 context and `sendMail`. A mail is an answer only when its `In-Reply-To` (or, failing that, the last id of its
 `References` that EDDI sent) is a sent `SENDOUT` row of this integration, its authenticated `From` is **exactly** that
-row's recipient, and it arrives within `replyWindow`. That replaces the allowlist check only; loop, blocklist,
-authentication and replay checks still run. Anyone else carrying the Message-ID — the requester answering all
+row's recipient, and it arrives within `replyWindow`. That replaces the allowlist check, and the agent's target
+[`allowedSenders`](#per-target-senders) do not apply either; loop, blocklist, authentication and replay checks still
+run. An answer that arrives before the send is recorded as sent waits (`sendout_pending`) while the send's
+five-minute lease runs. Anyone else carrying the Message-ID — the requester answering all
 included — is an ordinary mail. The answer:
 
 - runs as `email-sendout:<integrationId>:<sha256(Message-ID of the sent mail)>` — a reserved identity with **no
@@ -1401,7 +1412,7 @@ What the reason means. The category is the part before the first `:`:
 | `parse_error:<reason>` | `REFUSED` | The MIME could not be parsed |
 | `failed:<exception>` | `REFUSED` or `RECEIVED` | Submitting the turn failed; retried with back-off, then refused |
 | `stranded`, `stranded:not_in_mailbox` | `REFUSED` | A node stopped mid-turn; see the crash table above (owners get the `lost` notice) |
-| `auth_temporary`, `budget`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget` and `throttled`, on the next UTC day |
+| `auth_temporary`, `budget`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `sendout_pending`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget` and `throttled`, on the next UTC day |
 | `requeued_stale_claim` | `RECEIVED` | A claim outlived its node; the next poll processes the mail |
 | `unauthenticated:unsigned_message_id`, `duplicate:replayed_signature` | `REFUSED` | *Coming with the inbound-mail hardening (signed headers only):* a mail whose signature covers no `Message-ID`, or a replay of a signature already seen. Its marker rows (`signature_seen`) are hidden from the log |
 
