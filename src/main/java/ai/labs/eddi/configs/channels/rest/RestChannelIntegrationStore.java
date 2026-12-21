@@ -574,7 +574,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
     @Override
     public ChannelIntegrationConfiguration readChannel(String id, Integer version) {
-        ChannelIntegrationConfiguration stored = restVersionInfo.read(id, version);
+        return asCallerReads(restVersionInfo.read(id, version));
+    }
+
+    private ChannelIntegrationConfiguration asCallerReads(ChannelIntegrationConfiguration stored) {
         // An administrator sees the document as stored, so a plaintext credential can
         // be found and moved into the vault; everyone else admitted here reads a copy
         // with literals redacted (M1 of the 2026-10-17 review) - see
@@ -1233,7 +1236,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     public EmailPolicySummary.View readEmailPolicy(String id) {
         restVersionInfo.requireViewAccess(id);
         int version = currentVersion(id);
-        return EmailPolicySummary.of(version, readEmailIntegration(id, version));
+        // Built from the copy the caller may read, so a name or pattern that carries a
+        // credential is redacted in the summary as in the document itself.
+        return EmailPolicySummary.of(version, asCallerReads(readEmailIntegration(id, version)));
     }
 
     @Override

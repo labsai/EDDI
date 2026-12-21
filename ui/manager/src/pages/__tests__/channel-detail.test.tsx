@@ -9,6 +9,7 @@ import { createTestQueryClient, renderPage, userEvent } from "@eddi/app-kit/test
 import { NavigationGuardDialog } from "@eddi/app-kit/components/shared/navigation-guard-dialog";
 import { Link, Route, RouterProvider, Routes, createMemoryRouter, useNavigate } from "react-router-dom";
 import { ChannelDetailPage } from "@/pages/channel-detail";
+import { withEmailFixedKeys } from "@/lib/email-channel";
 
 const guard = vi.hoisted(() => ({ allowNextNavigation: vi.fn(), dirty: vi.fn() }));
 vi.mock("@eddi/app-kit/hooks/use-unsaved-changes-guard", async (importOriginal) => {
@@ -717,6 +718,60 @@ describe("ChannelDetailPage — email integration", () => {
     await waitFor(() => expect(saved).toBeDefined());
     expect(saved?.platformConfig?.host).toBe("stored-host.example.com");
     expect(saved?.platformConfig?.senderAllowlist).toBe("alice@partner.com");
+  });
+
+  it("keeps an applied approval policy after a save that removed a target while the form was edited", async () => {
+    // Version 1 is seeded; each PUT stores the next version, once the test lets it finish.
+    const versions: Record<string, unknown>[] = [
+      // As the page itself stores one: with the fixed keys, so undoing an edit makes the form clean.
+      { ...emailChannel, platformConfig: withEmailFixedKeys(emailChannel.platformConfig) },
+    ];
+    let finish: () => void = () => {};
+    installHandlers(
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+        return HttpResponse.json(versions[version - 1]);
+      }),
+      http.put("*/channelstore/channels/:id", async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        await new Promise<void>((resolve) => { finish = () => { finish = () => {}; resolve(); }; });
+        versions.push(body);
+        return new HttpResponse(null, { status: 200, headers: { Location: `/channelstore/channels/mail1?version=${versions.length}` } });
+      }),
+    );
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    const settle = async (count: number) => {
+      await waitFor(() => { finish(); expect(versions).toHaveLength(count); });
+    };
+
+    // Save without the first target, and edit the name while the PUT runs.
+    await user.click(await screen.findByTestId("remove-target-0"));
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await user.type(screen.getByTestId("channel-name-input"), "X");
+    await settle(2);
+    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    // Undone: the form is what was stored.
+    await user.type(screen.getByTestId("channel-name-input"), "{Backspace}");
+
+    // Apply a policy, and rename the target in Settings while that runs.
+    await user.click(screen.getByTestId("channel-tab-mail-control"));
+    const tab = await screen.findByTestId("mail-control-tab");
+    await waitFor(() => expect(within(tab).getByTestId("target-approval-policy-0")).toBeEnabled());
+    await user.selectOptions(within(tab).getByTestId("target-approval-policy-0"), "everyTurn");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    await user.type(screen.getByTestId("target-name-0"), "2");
+    await settle(3);
+    expect((versions[2]!.targets as Record<string, unknown>[])[0]).toMatchObject({ name: "urgent", approvalPolicy: "everyTurn" });
+    await waitFor(() => expect(screen.getByText(/^v3 ·/)).toBeInTheDocument());
+
+    // The next save must not write the policy from before the Apply back.
+    await waitFor(() => expect(screen.getByTestId("save-channel-btn")).toBeEnabled());
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await settle(4);
+    expect((versions[3]!.targets as Record<string, unknown>[])[0]).toMatchObject({ name: "urgent2", approvalPolicy: "everyTurn" });
   });
 
   it("guards leaving the page while sender entries are added but not applied", async () => {

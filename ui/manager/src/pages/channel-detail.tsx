@@ -586,6 +586,7 @@ export function ChannelDetailPage() {
       toSave = { ...draft, targets: draft.targets.map(withoutEmailTargetRules) };
     }
     const sentDraft = JSON.stringify(draft);
+    const sentKeys = targetKeysRef.current;
     const sentRoute = routeRef.current;
     const sentGeneration = seedGeneration.current;
     try {
@@ -620,6 +621,9 @@ export function ChannelDetailPage() {
       }
       if (!editedSinceSent && toSave !== draft) setDraft(toSave);
       setBaseline(JSON.stringify(toSave));
+      // The cards of what was stored, not those of an edit made meanwhile: the baseline's
+      // targets and their keys describe the same list.
+      baseTargetKeys.current = sentKeys;
       toast.success(t("channelDetail.saveSuccess", "Channel saved"), {
         // The router reads the integrations on a timer, not on every save.
         description: t("channelDetail.routerRefreshNote", "The message router picks up changes within about a minute."),

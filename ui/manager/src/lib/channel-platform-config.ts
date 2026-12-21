@@ -121,7 +121,9 @@ function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedT
       const key = identity.draftKeys[index];
       const baseIndex = key === undefined ? -1 : identity.baseKeys.indexOf(key);
       const seeded = baseIndex >= 0 && Array.isArray(baseTargets) ? (baseTargets as Row[])[baseIndex] : undefined;
-      if (!seeded) return target;
+      // Another agent on the same card is another subject: a policy stored for the old agent
+      // was not decided for the new one, so the card keeps what the user sees on it.
+      if (!seeded || seeded.type !== target.type || seeded.targetId !== target.targetId) return target;
       return mergeApproval(target, seeded, find(storedTargets, seeded));
     }
     let base = find(baseTargets, target);

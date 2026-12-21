@@ -123,6 +123,22 @@ class RestChannelIntegrationStoreEmailPolicyTest {
     }
 
     @Test
+    @DisplayName("a viewer reads names redacted as in the document, in the fields, the parameters and the text; an administrator as stored")
+    void redactsForAViewer() throws Exception {
+        var stored = email();
+        stored.getTargets().get(0).setName("https://bot:hunter2pass@desk.example.com");
+        when(channelStore.read(ID, 3)).thenReturn(stored);
+
+        String viewer = String.valueOf(sut.readEmailPolicy(ID));
+        assertFalse(viewer.contains("hunter2pass"), viewer);
+        assertTrue(viewer.contains("desk.example.com"), viewer);
+        assertTrue(stored.getTargets().get(0).getName().contains("hunter2pass"), "the stored document is untouched");
+
+        when(guard.isAdmin()).thenReturn(true);
+        assertTrue(String.valueOf(sut.readEmailPolicy(ID)).contains("hunter2pass"));
+    }
+
+    @Test
     @DisplayName("without view access nothing is read")
     void refusedWithoutAccess() throws Exception {
         doThrow(new ForbiddenException()).when(guard).requireAccess(eq(ID), eq(AccessLevel.VIEW), anyString());

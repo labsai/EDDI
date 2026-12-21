@@ -157,6 +157,17 @@ describe("adoptStoredVersion — the approval gate is applied on its own", () =>
     expect(mergedRenamed.targets[0]).toMatchObject({ name: "help", approvalPolicy: "everyTurn" });
   });
 
+  it("copies no stored policy onto a card whose agent the user changed", () => {
+    const base = config([target({ approvalPolicy: "everyTurn" })]);
+    const stored = config([target({ approvalPolicy: "none", readOnlyTools: ["kb_search"] })]);
+    const otherAgent = config([target({ targetId: "another-agent", approvalPolicy: "everyTurn" })]);
+    const merged = adoptStoredVersion(otherAgent, base, stored, { baseKeys: ["k0"], draftKeys: ["k0"] }) as unknown as {
+      targets: Record<string, unknown>[];
+    };
+    expect(merged.targets[0]).toMatchObject({ targetId: "another-agent", approvalPolicy: "everyTurn" });
+    expect(merged.targets[0]).not.toHaveProperty("readOnlyTools");
+  });
+
   it("follows the channel type the save writes: a stored type change drops the approval fields of an edited draft", () => {
     const base = { ...config([target({ approvalPolicy: "none" })]), channelType: "email" };
     const draft = { ...config([target({ approvalPolicy: "actions", triggers: ["help"] })]), channelType: "email" };
