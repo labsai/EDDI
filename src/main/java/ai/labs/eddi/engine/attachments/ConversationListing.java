@@ -121,8 +121,9 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
 
     /**
      * The display name of a part of a file:
-     * {@code "<file> — <unit>, p.<from>–<to>"}, leaving out what the selector does
-     * not carry; the file's own name for a whole file.
+     * {@code "<file> — <unit>, p.<from>–<to>"} ({@code p.<page>} for one page),
+     * leaving out what the selector does not carry; the file's own name for a whole
+     * file.
      */
     public static String partName(String fileName, AttachmentSelector selector) {
         String base = fileName != null && !fileName.isBlank() ? fileName.strip() : UNNAMED;
@@ -137,9 +138,21 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
             if (!part.isEmpty()) {
                 part.append(", ");
             }
-            part.append("p.").append(selector.pages().replace("-", "–"));
+            part.append("p.").append(pagesLabel(selector.pages()));
         }
         return part.isEmpty() ? base : base + " — " + part;
+    }
+
+    /**
+     * {@code 4-9} as {@code 4–9}, and a single page ({@code 7-7}) as {@code 7}: the
+     * selector always carries a range, the name says what a reader would.
+     */
+    private static String pagesLabel(String pages) {
+        int dash = pages.indexOf('-');
+        if (dash > 0 && pages.substring(0, dash).equals(pages.substring(dash + 1))) {
+            return pages.substring(0, dash);
+        }
+        return pages.replace("-", "–");
     }
 
     /** A listing with no entries. */

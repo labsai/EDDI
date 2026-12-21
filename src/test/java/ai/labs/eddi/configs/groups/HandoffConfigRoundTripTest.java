@@ -57,11 +57,26 @@ class HandoffConfigRoundTripTest {
         var handoff = group.getHandoffConfig();
         assertEquals("MODERATOR", handoff.toolParticipants());
         assertTrue(handoff.onDecision().get(0).requireWinner());
+        assertNull(handoff.onDecision().get(0).topN(), "a rule stored before topN existed keeps filing only the winner");
         assertEquals(IntakeMode.REVIEW, handoff.accept().ruleFor("agent:abc").mode());
         assertEquals(IntakeMode.AUTO, handoff.accept().ruleFor("group:def").mode());
 
         AgentGroupConfiguration again = json.deserialize(json.serialize(group), AgentGroupConfiguration.class);
         assertEquals(handoff, again.getHandoffConfig());
+    }
+
+    @Test
+    void aRankedDecisionRuleKeepsItsTopNThroughTheProductionSerializer() throws Exception {
+        AgentGroupConfiguration group = json.deserialize("""
+                {"name":"Radar","handoffConfig":{
+                  "targets":[{"alias":"desk","groupId":"g-desk"}],
+                  "onDecision":[{"target":"desk","decisionTypes":["VOTE"],"topN":5,
+                                 "subjectTemplate":"#{decision.rank} {decision.candidate}"}]}}
+                """, AgentGroupConfiguration.class);
+        assertEquals(5, group.getHandoffConfig().onDecision().get(0).topN());
+
+        AgentGroupConfiguration again = json.deserialize(json.serialize(group), AgentGroupConfiguration.class);
+        assertEquals(group.getHandoffConfig(), again.getHandoffConfig());
     }
 
     @Test
