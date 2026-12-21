@@ -157,6 +157,26 @@ class EgressGateTest {
         }
 
         @Test
+        @DisplayName("a part named as it was spelled before 6.8.0 (p.7–7) is the part now named p.7")
+        void legacyPartSpelling() {
+            Attachment part = new Attachment("application/pdf", "report.pdf — p.7", 7, PDF);
+            part.getMetadata().put(AttachmentSelector.META_DERIVED, "true");
+            part.getMetadata().put(AttachmentSelector.META_PAGES, "7-7");
+            part.getMetadata().put(AttachmentSelector.META_ROOT, PDF);
+            doReturn(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(part))).when(step).getData(MemoryKeys.ATTACHMENTS);
+
+            EgressGate.Outcome current = clearApproved(List.of("report.pdf — p.7"), OPEN);
+            EgressGate.Outcome legacy = clearApproved(List.of("report.pdf — p.7–7"), OPEN);
+
+            assertEquals(current.files().stream().map(EgressGate.ClearedFile::displayName).toList(),
+                    legacy.files().stream().map(EgressGate.ClearedFile::displayName).toList());
+            assertEquals(current.refused().stream().map(ShareResult.Refused::reason).toList(),
+                    legacy.refused().stream().map(ShareResult.Refused::reason).toList());
+            assertTrue(current.files().size() + current.refused().size() == 1, current.refusalText());
+            assertFalse(legacy.refusalText() != null && legacy.refusalText().contains("not found"), legacy.refusalText());
+        }
+
+        @Test
         @DisplayName("without the designer's opt-in nothing is read and nothing is cleared")
         void noOptIn() {
             IAttachmentStore spyStore = spy(store);
