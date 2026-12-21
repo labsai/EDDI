@@ -9,10 +9,11 @@ Phase L of `planning/rag-large-scale-multimodal-ingestion-plan.md` (branch
 It takes `changes.getStartPageToken` before the first listing, and later runs read `changes.list`
 from the stored token and queue only what changed.
 
-- **Cursor storage.** `IIngestionStateStore.changeCursor` / `recordChangeCursor(expected, next)`, a
-  compare-and-set on `rag_ingestion_sources.change_cursor` (PostgreSQL) and the source document's
-  `changeCursor` (MongoDB), dropped by `purgeSource`. A reaped run cannot move the cursor of the run
-  that replaced it.
+- **Cursor storage.** The feed's cursor is the connector's per-partition cursor, stored through the
+  fenced partition cursor store (`IIngestionStateStore.saveCursor` / `cursors`, the same one every
+  connector's `checkpoint` writes), dropped by `purgeSource`. A reaped run cannot move the cursor of the
+  run that replaced it. The older single-cursor methods (`changeCursor`, `recordChangeCursor`) remain
+  in the stores for a later cleanup but the feed no longer uses them.
 - **Durable before the cursor moves.** `DiscoveryContext.keepsCursor()` and `commitCursor(next)`: the
   framework flushes the queued work first, then moves the cursor, and refuses when anything was fenced
   or the run lost its source. A document processed in place rather than queued that did not settle
@@ -116,3 +117,4 @@ file inside it that moves is judged by its real ancestry.
 - *Two more.* A file moved into scope is no longer removed when the folder it left is trashed later on the same change page, and a queued deletion reads run ownership again after acquiring the vector store, just before it removes anything.
 - *Merged onto the phase F cursors.* The Drive feed now stores its cursor through the per-partition cursor store (`checkpoint`/`commitCursor` write the fenced partition cursor), no longer through its own single change cursor. A change feed's final cursor that owes a listing is stored even when a document of the run was reported failed. A state-store outage while a queued deletion clears the indexed version no longer counts as a failed attempt, and a cooling-down drain checks the run's deadline between deletions.
 - *Second merge round.* A poisoned upsert still counts as held work for folder membership, so a folder that leaves the scope replaces it with a deletion. A cursor cleared for its size is not stored again at the end of the run.
+- *Feed switched off over a stored cursor.* A connector that never asked for the stored cursor keeps its full-listing coverage, so the run still reconciles deletions.
