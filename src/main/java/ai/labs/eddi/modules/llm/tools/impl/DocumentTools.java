@@ -24,6 +24,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -34,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -106,6 +108,7 @@ public class DocumentTools {
     private final SplitConfig split;
     private final TurnCounter reads;
     private final int maxReadsPerTurn;
+    private BooleanSupplier filesCanBeHandedOn = () -> false;
 
     /**
      * @param memory
@@ -136,6 +139,16 @@ public class DocumentTools {
         this.maxReadsPerTurn = maxReadsPerTurn;
     }
 
+    /**
+     * Whether this task can hand a file to another agent this turn
+     * ({@code FileHandOn}): only then is it offered for a figure. Read at each
+     * call. Returns these tools.
+     */
+    public DocumentTools withFileHandOn(BooleanSupplier filesCanBeHandedOn) {
+        this.filesCanBeHandedOn = filesCanBeHandedOn != null ? filesCanBeHandedOn : () -> false;
+        return this;
+    }
+
     @Tool("Shows the structure of a PDF in this conversation: its chapters (units) with page ranges and size estimates. "
             + "Use it before readDocumentUnit to pick a unit, or to hand one chapter to another agent "
             + "as \"<file>#<unit>\" (for example \"report.pdf#u3\").")
@@ -149,7 +162,7 @@ public class DocumentTools {
         try {
             manifest = structure.manifest(root.rootRef(), memory.getConversationId(), split);
         } catch (SelectorException e) {
-            return "Could not describe '" + root.displayName() + "': " + e.getMessage() + ".";
+            return "Could not describe '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
         } catch (RuntimeException e) {
             LOGGER.warnf("describeDocument failed in conversation '%s': %s", LogSanitizer.sanitize(memory.getConversationId()),
                     e.getClass().getSimpleName());
@@ -187,7 +200,7 @@ public class DocumentTools {
             // The only place a unit becomes pages.
             selector = structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split);
         } catch (SelectorException e) {
-            return "Could not read " + echo(requested) + " of '" + root.displayName() + "': " + e.getMessage() + ".";
+            return "Could not read " + echo(requested) + " of '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
         } catch (RuntimeException e) {
             LOGGER.warnf("readDocumentUnit could not resolve a part in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
@@ -201,7 +214,8 @@ public class DocumentTools {
         String text;
         try {
             byte[] bytes = store.load(root.rootRef(), conversationId);
-            text = textExtractor.extractPdfText(bytes, range.from(), range.to(), maxChars);
+            // Reading order, as the part form's blocks give the same pages.
+            text = textExtractor.extractPdfTextInReadingOrder(bytes, range.from(), range.to(), maxChars);
         } catch (IAttachmentStore.AttachmentStoreException e) {
             LOGGER.debugf("readDocumentUnit could not load a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
@@ -383,6 +397,13 @@ public class DocumentTools {
                     + "Call listAttachments to see what is available.");
         }
         ConversationListing.Entry found = entry.get();
+        if (found.derived() && found.mimeType() != null && found.mimeType().strip().toLowerCase(Locale.ROOT).startsWith("image/")) {
+            // A figure extractDocumentImages recorded: it has no units and no text.
+            return new Lookup(null, null, "'" + found.displayName() + "' is an image, not a document: no tool reads it as text. "
+                    + (filesCanBeHandedOn.getAsBoolean()
+                            ? "Hand it to another agent by this name (converseWithAgent attachments)."
+                            : "It may be shown to you on a later turn."));
+        }
         ConversationListing.Entry root = found.derived() ? listing.entryForRoot(found.rootRef()).orElse(null) : found;
         if (root == null) {
             return new Lookup(null, null, "No file named '" + echo(file) + "' was found in this conversation. "
