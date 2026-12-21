@@ -150,6 +150,8 @@ class IngestionBudgetPipelineTest {
         boolean budgetSpentWhileListing;
         /** The access check before any listing is refused for a spent Drive budget. */
         boolean budgetSpentOnAccessCheck;
+        /** Listing the partitions itself is refused for a spent Drive budget. */
+        boolean budgetSpentOnPartitions;
         /**
          * The listing's refusal is reported as a source throttle, as the change feed
          * does.
@@ -170,7 +172,10 @@ class IngestionBudgetPipelineTest {
         }
 
         @Override
-        public List<Partition> listPartitions(SourceContext context) {
+        public List<Partition> listPartitions(SourceContext context) throws SourceException {
+            if (budgetSpentOnPartitions) {
+                throw new SourceException(new SourceError.BudgetSpent("the daily units are spent", Duration.ofHours(15)));
+            }
             return List.of(Partition.IMPLICIT);
         }
 
@@ -490,6 +495,20 @@ class IngestionBudgetPipelineTest {
         assertEquals(clock.plus(Duration.ofHours(15)), report.resumeAfter());
         assertEquals(Optional.of(clock.plus(Duration.ofHours(15))), pipeline().throttledUntil(KB, source),
                 "the gate holds scheduled runs, rather than every fire failing until the day is over");
+    }
+
+    @Test
+    @DisplayName("Drive's daily units spent before the partitions are listed: a budget stop, not a failed run")
+    void driveUnitsSpentOnThePartitionListing() {
+        list("a", "b");
+        listing.budgetSpentOnPartitions = true;
+
+        IngestionReport report = run(source(null, null));
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), "never a failed run");
+        assertEquals(0, report.documentsFailed());
+        assertTrue(embedded.isEmpty());
     }
 
     @Test
