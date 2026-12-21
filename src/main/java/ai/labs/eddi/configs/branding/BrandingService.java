@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.branding.model.BrandUpdate;
 import ai.labs.eddi.configs.branding.model.BrandViolation;
 import ai.labs.eddi.configs.branding.model.BrandingView;
 import ai.labs.eddi.configs.branding.model.ResolvedBrand;
+import ai.labs.eddi.engine.org.OrgJobs;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.quarkus.runtime.StartupEvent;
@@ -111,6 +112,10 @@ public class BrandingService {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:BrandingService.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         // Constructing this bean validated the seed; reaching here means it is valid.
         for (String warning : BrandValidator.contrastWarnings(resolveColors(seed.colors()))) {
             LOGGER.warnf("eddi.branding.color.*: %s", warning);

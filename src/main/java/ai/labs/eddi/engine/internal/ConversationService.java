@@ -2256,6 +2256,11 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
 
             @Override
+            public void onAttachmentProgress(String fileName, String state, int pagesDone, int pagesTotal) {
+                streamingHandler.onAttachmentProgress(fileName, state, pagesDone, pagesTotal);
+            }
+
+            @Override
             public void onTurnStarted(String streamingClientDisconnect) {
                 streamingHandler.onTurnStarted(streamingClientDisconnect);
             }
@@ -3449,6 +3454,11 @@ public class ConversationService implements IConversationService, UserErasurePar
         @Override
         public void onGuardrailTriggered(String type, String phase, String action, String taskId) {
             delegate.onGuardrailTriggered(type, phase, action, taskId);
+        }
+
+        @Override
+        public void onAttachmentProgress(String fileName, String state, int pagesDone, int pagesTotal) {
+            delegate.onAttachmentProgress(fileName, state, pagesDone, pagesTotal);
         }
 
         @Override

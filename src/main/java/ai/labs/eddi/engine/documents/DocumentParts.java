@@ -25,8 +25,10 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -307,6 +309,45 @@ public final class DocumentParts {
             LOGGER.debugf("A document's text parts could not be read: %s", LogSanitizer.sanitize(e.getMessage()));
             return Optional.empty();
         }
+    }
+
+    /**
+     * The page ranges, within {@code first..last}, of windows a job recorded as
+     * unread: windows that could not be read, whose text part is stored empty.
+     * Empty (unknown) when the parts cannot be read, or when a text part in the
+     * range has no scan part yet: the worker writes the text before the scan that
+     * records the window's outcome, so such a window is unfinished, not complete.
+     */
+    public static Optional<List<int[]>> unreadWindows(IAttachmentStore store, String rootRef, String conversationId, int first, int last) {
+        List<int[]> unread = new ArrayList<>();
+        try {
+            Set<String> scanned = new HashSet<>();
+            for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
+                int[] range = range(part.filename(), "scan-");
+                if (range == null || range[1] < first || range[0] > last) {
+                    continue;
+                }
+                Optional<WindowPart> window = decodeScan(store.load(part.storageRef(), conversationId));
+                if (window.isEmpty() || window.get().firstPage() != range[0] || window.get().lastPage() != range[1]) {
+                    continue;
+                }
+                scanned.add(range[0] + "-" + range[1]);
+                if (window.get().unread()) {
+                    unread.add(new int[]{Math.max(first, range[0]), Math.min(last, range[1])});
+                }
+            }
+            for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.TEXT_PART, conversationId)) {
+                int[] range = range(part.filename(), "text-");
+                if (range != null && range[1] >= first && range[0] <= last && !scanned.contains(range[0] + "-" + range[1])) {
+                    return Optional.empty();
+                }
+            }
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("A document's scan parts could not be read: %s", LogSanitizer.sanitize(e.getMessage()));
+            return Optional.empty();
+        }
+        unread.sort(Comparator.comparingInt(range -> range[0]));
+        return Optional.of(unread);
     }
 
     /** The page range a part's file name names, or null. */

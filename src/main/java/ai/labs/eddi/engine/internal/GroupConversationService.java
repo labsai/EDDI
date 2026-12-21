@@ -507,6 +507,8 @@ public class GroupConversationService implements IGroupConversationService, User
             if (pauseId == null) {
                 return; // no pause time: nothing an observer could match against
             }
+            // org-carried: the event records the org it was fired under; its observer
+            // binds it
             groupHitlPauseCommittedEvent.fireAsync(new GroupHitlPauseCommittedEvent(groupConversationId, pauseId));
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not announce the committed pause of group conversation %s: %s", LogSanitizer.sanitize(groupConversationId),
