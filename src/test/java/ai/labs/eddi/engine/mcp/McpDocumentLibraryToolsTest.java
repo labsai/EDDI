@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.rest.RestDocumentLibrary;
 import ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture;
 import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
@@ -18,6 +19,8 @@ import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkiverse.mcp.server.ToolManager.ToolInfo;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -30,6 +33,7 @@ import java.security.Principal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -47,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -308,6 +313,18 @@ class McpDocumentLibraryToolsTest {
             JsonNode view = json(tools.addLibraryDocument(CAROL_CONV, CAROL_FILE, null, null, null));
             assertEquals(CAROL_FILE, view.path("ref").asText(), view.toString());
             assertEquals("self", view.path("scope").asText());
+        }
+
+        @Test
+        @DisplayName("a withheld file or a full library keeps REST's 409 as CONFLICT, with REST's message")
+        void conflictsKeepTheirStatus() throws Exception {
+            RestDocumentLibrary rest = mock(RestDocumentLibrary.class);
+            String message = "This file was part of a message that was refused, so it cannot be saved to the library.";
+            when(rest.addDocument(eq(Surface.MCP), any()))
+                    .thenThrow(new WebApplicationException(Response.status(409).entity(Map.of("error", message, "code", "WITHHELD")).build()));
+            String result = tools(rest, Set.of("eddi-user")).addLibraryDocument(CAROL_CONV, CAROL_FILE, null, null, null);
+            assertEquals("CONFLICT", errorCode(result));
+            assertEquals(message, json(result).path("error").asText());
         }
 
         @Test

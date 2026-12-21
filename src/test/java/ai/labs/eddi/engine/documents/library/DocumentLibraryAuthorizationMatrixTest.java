@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.engine.documents.library;
 
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
+import ai.labs.eddi.engine.mcp.McpDocumentLibraryTools;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.security.identity.SecurityIdentity;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
@@ -53,13 +59,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
  * The library authorization matrix (plan §3.4), path = <b>tool</b> (and, in
- * {@link RestPath}, <b>REST</b>), created by WP-5a.2. REST joins in WP-5a.5,
- * team actors in WP-5b.1/5b.2, MCP in WP-5b.4.
+ * {@link RestPath}, <b>REST</b>, and in {@link McpPath}, <b>MCP</b>), created
+ * by WP-5a.2. REST joins in WP-5a.5, team actors in WP-5b.1/5b.2, MCP in
+ * WP-5b.4.
  * <p>
  * One row per actor × action, read against D§12.2/12.3 for the personal
  * library: only the verified owner reaches their documents; a self-asserted
@@ -72,7 +80,7 @@ import static org.mockito.Mockito.when;
  * <p>
  * Ids are realistic 24-hex ids; mutations recorded in the PR description.
  */
-@DisplayName("Library authorization matrix — tool and REST paths")
+@DisplayName("Library authorization matrix — tool, REST and MCP paths")
 class DocumentLibraryAuthorizationMatrixTest {
 
     private static final String OWNER_CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
@@ -498,6 +506,183 @@ class DocumentLibraryAuthorizationMatrixTest {
                 default -> {
                     // Reads change nothing.
                 }
+            }
+        }
+    }
+
+    /**
+     * An MCP caller with {@code eddi-user} (the library tier), over the real
+     * {@link McpDocumentLibraryTools}, around a {@link RestDocumentLibrary}. The
+     * role gate runs only where authorization is enforced, as in the deployment.
+     */
+    private static McpDocumentLibraryTools mcp(RestDocumentLibrary rest, boolean authorization) {
+        SecurityIdentity identity = mock(SecurityIdentity.class);
+        when(identity.isAnonymous()).thenReturn(false);
+        when(identity.hasRole(anyString())).thenAnswer(i -> "eddi-user".equals(i.getArgument(0)));
+        return new McpDocumentLibraryTools(rest, mock(AgentOriginatedRequests.class), new JsonSerialization(MAPPER), identity, authorization);
+    }
+
+    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
+
+    /**
+     * 404 for a tool error whose code is {@code NOT_FOUND}, 200 for a result; any
+     * other error fails the cell.
+     */
+    private static int mcpStatus(String result) throws Exception {
+        if (!result.startsWith("{\"error\":")) {
+            return 200;
+        }
+        String code = MAPPER.readTree(result).path("errorCode").asText();
+        assertEquals("NOT_FOUND", code, result);
+        return 404;
+    }
+
+    private static List<String> mcpRefs(String result) throws Exception {
+        List<String> refs = new ArrayList<>();
+        for (JsonNode item : MAPPER.readTree(result).path("items")) {
+            refs.add(item.path("ref").asText());
+        }
+        return refs;
+    }
+
+    /**
+     * Path = <b>MCP</b> (WP-5b.4), personal library: the REST rows, through the MCP
+     * tools — list, read, search, add and (soft) remove. Download, restore, move
+     * and settings are not MCP actions. Every refusal is the one {@code NOT_FOUND};
+     * a stranger's listing and search are their own empty library.
+     */
+    @Nested
+    @DisplayName("path MCP")
+    class McpPath {
+
+        enum McpAction {
+            LIST, READ, SEARCH, ADD, REMOVE
+        }
+
+        static Stream<Arguments> mcpMatrix() {
+            List<Arguments> rows = new ArrayList<>();
+            for (McpAction action : McpAction.values()) {
+                boolean listing = action == McpAction.LIST || action == McpAction.SEARCH;
+                rows.add(Arguments.of(RestPath.RestActor.SELF_ASSERTED_OWNER, action, RestPath.RestOutcome.NOT_FOUND));
+                rows.add(Arguments.of(RestPath.RestActor.SELF_ASSERTED_OWNER_OPTED_IN, action, RestPath.RestOutcome.ALLOWED));
+                rows.add(Arguments.of(RestPath.RestActor.VERIFIED_OWNER, action, RestPath.RestOutcome.ALLOWED));
+                RestPath.RestOutcome stranger = listing ? RestPath.RestOutcome.NOTHING_LISTED : RestPath.RestOutcome.NOT_FOUND;
+                rows.add(Arguments.of(RestPath.RestActor.NON_MEMBER, action, stranger));
+                rows.add(Arguments.of(RestPath.RestActor.ADMINISTRATOR, action, stranger));
+                rows.add(Arguments.of(RestPath.RestActor.TOKEN_LESS, action, RestPath.RestOutcome.NOT_FOUND));
+            }
+            return rows.stream();
+        }
+
+        @ParameterizedTest(name = "{0} × {1} → {2}")
+        @MethodSource("mcpMatrix")
+        void cell(RestPath.RestActor actor, McpAction action, RestPath.RestOutcome expected) throws Exception {
+            McpDocumentLibraryTools tools = mcp(new RestPath().rest(actor), actor.authorization);
+            boolean allowed = expected == RestPath.RestOutcome.ALLOWED;
+            int expectedStatus = expected == RestPath.RestOutcome.NOT_FOUND ? 404 : 200;
+            switch (action) {
+                case LIST -> {
+                    String result = tools.listLibraryDocuments(null, null, null, null, null);
+                    assertEquals(expectedStatus, mcpStatus(result), result);
+                    if (expectedStatus == 200) {
+                        List<String> refs = mcpRefs(result);
+                        assertEquals(allowed, refs.contains(GLOBAL_DOC) && refs.contains(SELF_DOC), refs.toString());
+                        assertEquals(allowed ? 2 : 0, refs.size());
+                    }
+                }
+                case READ -> {
+                    String result = tools.readLibraryDocument(GLOBAL_DOC, null);
+                    assertEquals(expectedStatus, mcpStatus(result), result);
+                    if (expectedStatus == 200) {
+                        assertEquals(GLOBAL_DOC, MAPPER.readTree(result).path("ref").asText());
+                    }
+                }
+                case SEARCH -> {
+                    String result = tools.searchLibraryDocument("book", null, null, null);
+                    assertEquals(expectedStatus, mcpStatus(result), result);
+                    if (expectedStatus == 200) {
+                        assertEquals(allowed ? List.of(GLOBAL_DOC) : List.of(), mcpRefs(result));
+                    }
+                }
+                case ADD -> {
+                    String result = tools.addLibraryDocument(ACTING_CONV, NEW_UPLOAD, null, null, null);
+                    assertEquals(allowed ? 200 : 404, mcpStatus(result), result);
+                    assertEquals(allowed, store.libraryEntries().containsKey(NEW_UPLOAD), "moved only for the owner");
+                }
+                case REMOVE -> {
+                    String result = tools.deleteLibraryDocument(GLOBAL_DOC, null);
+                    assertEquals(expectedStatus, mcpStatus(result), result);
+                    assertEquals(allowed, store.libraryEntries().get(GLOBAL_DOC).removed());
+                }
+            }
+        }
+    }
+
+    /**
+     * Path MCP, team actors (WP-5b.4): the REST team rows for the actions MCP
+     * offers, on the engineering library. A member lists, reads and searches; the
+     * contributor or an administrator removes; only a verified member adds (an
+     * administrator outside the team does not). Everyone else gets NOT_FOUND and
+     * changes nothing.
+     */
+    @Nested
+    @DisplayName("path MCP, team actors")
+    class TeamMcpPath {
+
+        enum TeamMcpAction {
+            LIST, READ, SEARCH, ADD, REMOVE
+        }
+
+        static Stream<Arguments> teamMcpMatrix() {
+            List<Arguments> rows = new ArrayList<>();
+            for (TeamMcpAction action : TeamMcpAction.values()) {
+                boolean view = action == TeamMcpAction.LIST || action == TeamMcpAction.READ || action == TeamMcpAction.SEARCH;
+                boolean own = action == TeamMcpAction.REMOVE;
+                rows.add(Arguments.of(TeamRestPath.TeamActor.CONTRIBUTOR, action, view || own || action == TeamMcpAction.ADD ? 200 : 404));
+                rows.add(Arguments.of(TeamRestPath.TeamActor.MEMBER, action, view ? 200 : 404));
+                rows.add(Arguments.of(TeamRestPath.TeamActor.ADMINISTRATOR, action, view || own ? 200 : 404));
+                rows.add(Arguments.of(TeamRestPath.TeamActor.NON_MEMBER, action, 404));
+                rows.add(Arguments.of(TeamRestPath.TeamActor.CONTRIBUTOR_WHO_LEFT, action, 404));
+                rows.add(Arguments.of(TeamRestPath.TeamActor.SELF_ASSERTED_MEMBER, action, 404));
+                rows.add(Arguments.of(TeamRestPath.TeamActor.TEAM_LIBRARY_OFF, action, 404));
+            }
+            return rows.stream();
+        }
+
+        @ParameterizedTest(name = "{0} × {1} → {2}")
+        @MethodSource("teamMcpMatrix")
+        void cell(TeamRestPath.TeamActor actor, TeamMcpAction action, int expected) throws Exception {
+            TeamLibraryRestFixture f = new TeamLibraryRestFixture();
+            f.as(actor.principal, actor.groups);
+            f.admin = actor.admin;
+            f.authorization = actor.authorization;
+            f.teamLibraryEnabled = actor.enabled;
+            McpDocumentLibraryTools tools = mcp(f.rest, actor.authorization);
+            String team = "team:engineering";
+            String doc = TeamLibraryRestFixture.ENG_DOC;
+            String result = switch (action) {
+                case LIST -> tools.listLibraryDocuments(team, null, null, null, null);
+                case READ -> tools.readLibraryDocument(doc, team);
+                case SEARCH -> tools.searchLibraryDocument("handbook", team, null, null);
+                case ADD -> tools.addLibraryDocument(TeamLibraryRestFixture.CAROL_CONV, TeamLibraryRestFixture.CAROL_FILE, null, null, team);
+                case REMOVE -> tools.deleteLibraryDocument(doc, team);
+            };
+            assertEquals(expected, mcpStatus(result), result);
+            boolean changed = expected == 200;
+            switch (action) {
+                case LIST, SEARCH -> {
+                    if (changed) {
+                        assertTrue(mcpRefs(result).contains(doc), result);
+                    }
+                }
+                case READ -> {
+                    if (changed) {
+                        assertEquals(doc, MAPPER.readTree(result).path("ref").asText());
+                    }
+                }
+                case ADD -> assertEquals(changed, f.store.getLibraryEntry(TeamLibraryRestFixture.ENG.ownerKey(), TeamLibraryRestFixture.CAROL_FILE)
+                        .isPresent(), "added only when allowed");
+                case REMOVE -> assertEquals(changed, f.store.libraryEntries().get(doc).removed(), "removed only when allowed");
             }
         }
     }
