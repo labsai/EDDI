@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
@@ -59,7 +60,8 @@ final class LoopSideCallSpend {
         }
         try {
             return tenantQuotaService
-                    .checkCostBudget(tenantQuotaService.getDefaultTenantId(), Math.max(0.0, LlmSpendGate.unmeteredStepCost(memory) + unsettled))
+                    .checkCostBudget(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()),
+                            Math.max(0.0, LlmSpendGate.unmeteredStepCost(memory) + unsettled))
                     .allowed() ? null : TENANT_BUDGET;
         } catch (RuntimeException e) {
             // Fail closed, as every other tenant check.

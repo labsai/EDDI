@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.cluster;
 
 import ai.labs.eddi.engine.cluster.lease.NatsLeaseManager;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -78,6 +79,10 @@ public class ClusterBootstrap {
 
     void onStart(@Observes
     @Priority(50) StartupEvent event) {
+        OrgJobs.run("startup:ClusterBootstrap.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         config.validate();
         for (String removed : REMOVED_PROPERTIES) {
             if (rawConfig.getOptionalValue(removed, String.class).isPresent()) {

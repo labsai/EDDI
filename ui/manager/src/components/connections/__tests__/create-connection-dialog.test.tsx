@@ -156,6 +156,23 @@ describe("CreateConnectionDialog — templates", () => {
     await waitFor(() => expect(sent).not.toBeNull());
     expect(sent!.baseUrlAllowlist).toEqual(["https://www.googleapis.com"]);
   });
+
+  it("the Entra template starts a new connection on PS256 with an x5t#S256 header", async () => {
+    const user = userEvent.setup();
+    await renderDialog();
+
+    const name = screen.getByTestId("create-connection-name");
+    await user.type(name, "graph");
+    const chooser = screen.getByTestId("create-connection-preset");
+    await user.selectOptions(
+      chooser,
+      within(chooser).getByTestId("create-connection-preset-option-entra-app-certificate"),
+    );
+    await user.click(screen.getByTestId("create-connection-next"));
+
+    expect(await screen.findByTestId("create-connection-assertion-algorithm")).toHaveValue("PS256");
+    expect(screen.getByTestId("create-connection-thumbprint-header")).toHaveValue("x5t#S256");
+  });
 });
 
 describe("CreateConnectionDialog — template labels come from the locale", () => {

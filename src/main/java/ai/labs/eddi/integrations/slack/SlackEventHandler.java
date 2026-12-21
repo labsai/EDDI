@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
@@ -449,7 +450,7 @@ public class SlackEventHandler {
             return Admission.DUPLICATE;
         }
         try {
-            executorService.submit(() -> runAdmitted(eventId, event, botUserId, effectiveOrigin));
+            executorService.submit(OrgPropagation.wrap((Runnable) () -> runAdmitted(eventId, event, botUserId, effectiveOrigin)));
         } catch (RejectedExecutionException e) {
             // Shutting down: same outcome as a full queue, so Slack retries elsewhere.
             admittedEvents.release();
@@ -1679,7 +1680,7 @@ public class SlackEventHandler {
             // Only register for follow-up routing in expanded mode (compact has no
             // channel-level messages)
             if (listener.isExpandedMode()) {
-                executorService.submit(() -> registerAgentThreadMappings(listener, resolved, channelId));
+                executorService.submit(OrgPropagation.wrap((Runnable) () -> registerAgentThreadMappings(listener, resolved, channelId)));
             }
 
         } catch (Exception e) {
@@ -2446,18 +2447,23 @@ public class SlackEventHandler {
         // notice is in flight; armed after, a turn that finished past the window but
         // during the post was already complete and was posted as if in time.
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(window);
+        // org-carried: its completion below runs under the captured org
         CompletableFuture<SimpleConversationMemorySnapshot> bounded = pending.copy().orTimeout(window, TimeUnit.SECONDS);
         // The notice first: a turn that finishes in the next instant must not post its
         // answer ahead of the line that says one is coming, so the outcome is handled
         // only once the notice has been attempted.
         postMessage(channelId, threadTs, lateAnswerPendingNotice(slackConfig.getRequestTimeoutSeconds()), botToken);
+        // The late answer is delivered on another thread and may re-send the turn to a
+        // fresh conversation: capture the org while this thread still has it (plan
+        // §6.2).
+        OrgPropagation.Captured org = OrgPropagation.capture();
         bounded.whenComplete((snapshot, error) -> {
             // Runs on whichever thread completed the turn (or the delay scheduler):
             // hand the work to a virtual thread at once.
             try {
                 executorService.execute(() -> {
                     try {
-                        completeLateAnswer(snapshot, error, window, deadlineNanos, channelId, threadTs, botToken, delivery);
+                        org.run(() -> completeLateAnswer(snapshot, error, window, deadlineNanos, channelId, threadTs, botToken, delivery));
                     } finally {
                         pendingLateAnswers.decrementAndGet();
                     }

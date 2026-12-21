@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.cluster.NodeIdentity;
@@ -164,6 +165,10 @@ public class DocumentWorkDir {
      * is made on first use, which sweeps it too.
      */
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:DocumentWorkDir.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         if (!Files.isDirectory(base.resolve(DIRECTORY_PREFIX + nodeId), LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
