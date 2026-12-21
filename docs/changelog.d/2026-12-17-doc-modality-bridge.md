@@ -28,3 +28,5 @@
 - **CI fix.** The bridge's worker hand-off now carries the org binding (`OrgPropagation.wrap`), as `OrgHandOffGuardTest` requires since main added the guard.
 
 - **Tenant cost holds.** A bridge call is admitted with a tenant cost hold (`DocumentSpendGate.admit(owner, estimate, holds)`) and gives it back once charged, so concurrent bridge calls cannot together pass the tenant's hard ceiling when cost reservations are on.
+
+- **Review round.** The pass deadline is read again after the owner lookup, admission and loading, so a call is not started past it. The handover page now qualifies the statements the bridge changes (an image is loaded for a description, audio can be transcribed, the PDF-size fallback) and states that the per-turn cost cap is checked against estimates and the prompt text budget is a bounded overshoot.

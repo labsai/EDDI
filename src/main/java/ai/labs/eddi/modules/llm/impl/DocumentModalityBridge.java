@@ -386,13 +386,20 @@ public class DocumentModalityBridge {
                             return Bridged.refused("it could not be loaded");
                         }
                         String mime = image ? imageMime(loaded) : audio.mimeType();
+                        // Owner lookup, admission and loading took time: the allowance is read again.
+                        long callNanos = deadlineNanos - System.nanoTime();
+                        if (callNanos <= 0) {
+                            budgetSpent = "the bridge's time for this request was used up";
+                            refused("BRIDGE_PASS_DEADLINE");
+                            return Bridged.refused(budgetSpent);
+                        }
                         ModelAnswer answer;
                         addCall();
                         try {
                             answer = call(image
                                     ? () -> describer.describe(model, loaded.bytes(), mime, access)
                                     : () -> new ModelAnswer(transcriber.transcribe(model, loaded.bytes(), mime, access), null),
-                                    Math.min(CALL_TIMEOUT.toNanos(), remainingNanos));
+                                    Math.min(CALL_TIMEOUT.toNanos(), callNanos));
                         } catch (TimeoutException e) {
                             stop(image);
                             refused("BRIDGE_TIMEOUT");
