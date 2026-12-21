@@ -197,6 +197,12 @@ class DocumentSummaryServiceTest {
             assertEquals(new SummaryModel.Reference(LLM, null), SummaryModel.parse(LLM));
             assertThrows(SummaryModel.Unusable.class, () -> SummaryModel.parse("eddi://ai.labs.rag/ragstore/rags/" + LLM));
             assertThrows(SummaryModel.Unusable.class, () -> SummaryModel.parse("gpt-4o"));
+            // PostgreSQL deployments mint UUID ids
+            String uuid = "3f2b8c1e-9a4d-4e7f-b6c5-1d2e3f4a5b6c";
+            assertEquals(new SummaryModel.Reference(uuid, null), SummaryModel.parse(uuid));
+            assertEquals(new SummaryModel.Reference(uuid, 3), SummaryModel.parse("eddi://ai.labs.llm/llmstore/llms/" + uuid + "?version=3"));
+            SummaryModel pinned = new SummaryModel(uuid + "@3", "openai", "gpt-4o-mini", Map.of());
+            assertEquals(new SummaryModel.Reference(uuid, 3), SummaryModel.parse(pinned.pinnedReference()));
             assertThrows(SummaryModel.Unusable.class, () -> SummaryModel.parse(" "));
         }
 

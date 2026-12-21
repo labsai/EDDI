@@ -52,7 +52,8 @@ new stage 3 `SUMMARY`, which works only from the stored text.
   delimited data; the document text (or the input summaries) into the content slot between markers;
   any marker inside the data is broken up. A test asserts the exact prompt sent to a fake model for a
   PDF and a focus that both carry injection text. The tool's answer breaks up markers in the summary
-  text too, so a summary that repeats one cannot close its own data section.
+  text too, so a summary that repeats one cannot close its own data section. A partial summary is cut at 50,000
+  characters, saying so.
 - **Settings.** Live keys `large.summary.llm`, `.leafOutputTokens`, `.reduceFanIn`, `.maxLevels`,
   `.maxParallelUnits`, `.maxCostPerDocument`, `.images=CAPTIONS` (`KEY` and `ALL` stay refused until
   the modality bridge). Operator bounds for the five numbers (`eddi.documents.summary.*`), which are

@@ -266,6 +266,23 @@ class DocumentSummaryToolsTest {
     }
 
     @Test
+    @DisplayName("a partial summary is cut at MAX_PARTIAL_CHARS, saying so")
+    void partialIsCapped() throws Exception {
+        SummaryRequest request = template(LLM, 5.0);
+        when(structure.availableManifest(anyString(), anyString(), any())).thenReturn(Optional.of(manifest(3)));
+        SummaryModel model = summaries.model(request);
+        Plan plan = DocumentSummaryService.plan(manifest(3), request);
+        DocumentSummaryService.store(store, BOOK, CONV, DocumentSummaryService.key(request, model, plan, plan.leaves().getFirst()),
+                "x".repeat(DocumentSummaryTools.MAX_PARTIAL_CHARS + 10));
+        when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING, request, null)));
+
+        String answer = tools(request).summarizeDocument("book.pdf", null, null);
+
+        assertTrue(answer.contains("(The partial summary was cut at 50000 characters; summarize fewer units to see the rest.)"), answer);
+        assertTrue(answer.length() < DocumentSummaryTools.MAX_PARTIAL_CHARS + 2_000, String.valueOf(answer.length()));
+    }
+
+    @Test
     @DisplayName("one call per turn: the second is refused before anything is looked up")
     void onePerTurn() {
         store.setPageCount(BOOK, 10);

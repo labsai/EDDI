@@ -75,6 +75,13 @@ public class DocumentSummaryTools {
 
     private static final Pattern UNIT = Pattern.compile("u[0-9]+(?:\\.[0-9]+)*");
 
+    /**
+     * The most characters of a partial summary one answer carries, as much as one
+     * read of a unit returns by default
+     * ({@code eddi.attachments.extraction.max-chars}).
+     */
+    static final int MAX_PARTIAL_CHARS = 50_000;
+
     private final IConversationMemory memory;
     private final IAttachmentStore store;
     private final DocumentStructureService structure;
@@ -279,6 +286,15 @@ public class DocumentSummaryTools {
         }
         return head + "\nPartial summary of '" + name + "' so far: it covers pages " + String.join(", ", sofar.covered())
                 + (sofar.missing().isEmpty() ? "" : "; not yet covered: pages " + String.join(", ", sofar.missing())) + ".\n"
-                + DocumentTools.DATA_HEADER + "\n<<<summary>>>\n" + SummaryPrompts.neutralized(sofar.text()) + "\n<<<end of summary>>>";
+                + DocumentTools.DATA_HEADER + "\n<<<summary>>>\n" + SummaryPrompts.neutralized(capped(sofar.text())) + "\n<<<end of summary>>>";
+    }
+
+    /** A partial summary cut at {@link #MAX_PARTIAL_CHARS}, saying so. */
+    static String capped(String text) {
+        if (text.length() <= MAX_PARTIAL_CHARS) {
+            return text;
+        }
+        return text.substring(0, MAX_PARTIAL_CHARS) + "\n(The partial summary was cut at " + MAX_PARTIAL_CHARS
+                + " characters; summarize fewer units to see the rest.)";
     }
 }
