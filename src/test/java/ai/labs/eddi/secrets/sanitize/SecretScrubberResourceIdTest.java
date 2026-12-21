@@ -64,7 +64,13 @@ class SecretScrubberResourceIdTest {
     @Test
     @DisplayName("a MongoDB ObjectId in an id field survives")
     void objectIdSurvives() {
-        String json = "{\"id\":\"6b264c9a4ccdb4ee6d585586\"}";
+        // A value that scores over the entropy threshold (3.9 bits/char): the first
+        // assertion is the control that it is scrubbed outside an id field, so the
+        // second proves the ObjectId exemption and not a low score.
+        String objectId = "5f3a9c1e7b2d48a06c9e1f37";
+        String control = scrubber.scrubJson("{\"valid\":\"" + objectId + "\"}");
+        assertTrue(control.contains(SecretScrubber.REDACTED), control);
+        String json = "{\"id\":\"" + objectId + "\"}";
         assertEquals(json, scrubber.scrubJson(json));
     }
 
