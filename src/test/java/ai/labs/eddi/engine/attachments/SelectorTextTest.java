@@ -90,4 +90,19 @@ class SelectorTextTest {
         assertEquals(new SelectorText.Parsed("report.pdf", null, null), SelectorText.parse("  report.pdf \n", NONE));
         assertEquals(new SelectorText.Parsed("", null, null), SelectorText.parse(null, null));
     }
+
+    @Test
+    void legacySinglePageSpelling_isAnAliasOfTheCurrentOne() {
+        assertEquals("a.pdf — p.7", SelectorText.currentSpelling("a.pdf — p.7–7"));
+        assertEquals("a.pdf — u2, p.7", SelectorText.currentSpelling("a.pdf — u2, p.7–7"));
+        assertEquals("a.pdf — p.7–8", SelectorText.currentSpelling("a.pdf — p.7–8"));
+        assertEquals("a.pdf — p.7", SelectorText.currentSpelling("a.pdf — p.7"));
+        assertEquals("price p.7–7", SelectorText.currentSpelling("price p.7–7"));
+
+        var parsed = SelectorText.parse("a.pdf — p.7–7", List.of("a.pdf", "a.pdf — p.7"));
+        assertEquals("a.pdf — p.7", parsed.name());
+        assertFalse(parsed.hasPart());
+        // A file really named so wins over the alias.
+        assertEquals("x — p.7–7", SelectorText.parse("x — p.7–7", List.of("x — p.7–7", "x — p.7")).name());
+    }
 }

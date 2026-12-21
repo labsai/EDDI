@@ -360,6 +360,11 @@ public class EgressGate {
             String wanted = raw.strip();
             List<ConversationListing.Entry> matches = listing.entries().stream().filter(e -> e.displayName().equals(wanted)).toList();
             if (matches.isEmpty()) {
+                // A part named as it was spelled before 6.8.0 (p.7–7 for p.7).
+                String current = SelectorText.currentSpelling(wanted);
+                matches = listing.entries().stream().filter(e -> e.displayName().equals(current)).toList();
+            }
+            if (matches.isEmpty()) {
                 boolean part = SelectorText.parse(raw, displayNames).hasPart();
                 refused.add(new ShareResult.Refused(name, (part ? Refusal.PART : Refusal.NOT_FOUND).text()));
                 continue;

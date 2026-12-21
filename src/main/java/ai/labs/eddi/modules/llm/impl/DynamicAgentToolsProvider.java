@@ -40,6 +40,7 @@ import ai.labs.eddi.modules.llm.tools.DelegationBudget;
 import ai.labs.eddi.modules.llm.tools.FindAgentsByCapabilityTool;
 import ai.labs.eddi.modules.llm.tools.RecruitAgentTool;
 import ai.labs.eddi.modules.llm.tools.TeardownAgentTool;
+import ai.labs.eddi.modules.llm.tools.FileHandOn;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -533,7 +534,10 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                     resolveDelegationCeiling(memory), delegations, delegationBudget, shareBinding).markPeerOrigin(memory.isA2aPeer());
             // Exactly one of the two classes (I8): the files argument exists only when
             // delegation may hand files on and memory shows a stored file to hand on.
-            if (shareBinding != null && dynamicConfig.isEnabled() && dynamicConfig.isAllowDelegation() && hasStoredFile(memory)) {
+            boolean withFiles = shareBinding != null && dynamicConfig.isEnabled() && dynamicConfig.isAllowDelegation() && hasStoredFile(memory);
+            // Read by the tools that tell the model what it can do with a file.
+            FileHandOn.mark(memory, taskId, withFiles);
+            if (withFiles) {
                 tools.add(new ConverseWithAgentAndFilesTool(converse));
                 LOGGER.debugf("[DYNAMIC] ConverseWithAgentTool enabled with files for agent='%s' at delegation depth %d",
                         sanitize(parentAgentId), delegationDepth);
