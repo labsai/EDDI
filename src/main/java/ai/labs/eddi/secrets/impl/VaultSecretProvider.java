@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.secrets.impl;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SealedDataRotationParticipant;
 import ai.labs.eddi.secrets.VaultStartupBanner;
@@ -246,6 +247,10 @@ public class VaultSecretProvider implements ISecretProvider {
      */
     void onStartup(@Observes
     @Priority(Interceptor.Priority.APPLICATION) StartupEvent event) {
+        OrgJobs.run("startup:VaultSecretProvider.onStartup", () -> onStartupBound(event));
+    }
+
+    private void onStartupBound(StartupEvent event) {
         if (masterKeyConfig.isEmpty() || masterKeyConfig.get().isBlank()) {
             VaultStartupBanner.printDisabled();
             return;

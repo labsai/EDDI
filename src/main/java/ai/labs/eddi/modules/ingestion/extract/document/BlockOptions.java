@@ -20,22 +20,39 @@ import java.util.Set;
  * @param renders
  *            which pages and regions to render as images, or null for none:
  *            then nothing is rendered and no graphics pass runs
+ * @param tables
+ *            how to find tables, or null for none: then table text flows as
+ *            text
  */
-public record BlockOptions(Images images, Audio audio, Renders renders) {
+public record BlockOptions(Images images, Audio audio, Renders renders, Tables tables) {
 
-    private static final BlockOptions TEXT_ONLY = new BlockOptions(null, null, null);
+    private static final BlockOptions TEXT_ONLY = new BlockOptions(null, null, null, null);
 
-    /** Embedded images only: no audio, nothing rendered. */
+    /** Embedded images only: no audio, nothing rendered, no tables. */
     public BlockOptions(Images images) {
-        this(images, null, null);
+        this(images, null, null, null);
+    }
+
+    /** Embedded images, audio and renders; no table detection. */
+    public BlockOptions(Images images, Audio audio, Renders renders) {
+        this(images, audio, renders, null);
     }
 
     /**
      * Text, the embedded images {@code images} allows (null for none) and the
-     * renders {@code renders} asks for (null for none); no audio.
+     * renders {@code renders} asks for (null for none); no audio, no tables.
      */
     public static BlockOptions of(Images images, Renders renders) {
-        return images == null && renders == null ? TEXT_ONLY : new BlockOptions(images, null, renders);
+        return images == null && renders == null ? TEXT_ONLY : new BlockOptions(images, null, renders, null);
+    }
+
+    /**
+     * Text, the embedded images {@code images} allows, the renders {@code renders}
+     * asks for and the tables {@code tables} detects (each null for none); no
+     * audio.
+     */
+    public static BlockOptions of(Images images, Renders renders, Tables tables) {
+        return images == null && renders == null && tables == null ? TEXT_ONLY : new BlockOptions(images, null, renders, tables);
     }
 
     /** Text blocks only. */
@@ -45,12 +62,12 @@ public record BlockOptions(Images images, Audio audio, Renders renders) {
 
     /** Text, and the embedded images {@code images} allows. */
     public static BlockOptions withImages(Images images) {
-        return new BlockOptions(Objects.requireNonNull(images, "images"), null, null);
+        return new BlockOptions(Objects.requireNonNull(images, "images"), null, null, null);
     }
 
     /** These options, plus the embedded audio files {@code audio} allows. */
     public BlockOptions withAudio(Audio audio) {
-        return new BlockOptions(images, Objects.requireNonNull(audio, "audio"), renders);
+        return new BlockOptions(images, Objects.requireNonNull(audio, "audio"), renders, tables);
     }
 
     /**
@@ -158,6 +175,41 @@ public record BlockOptions(Images images, Audio audio, Renders renders) {
             return pages != Pages.NONE || tableRegions;
         }
     }
+
+    // --- WP-8.3: structural tables ---
+
+    /**
+     * Whether and how a unit's tables are found ({@code TableDetector}): a table
+     * found with at least {@code minConfidence} becomes a {@link TableBlock} and
+     * its lines leave the text flow; one below it stays text. A ruled region's
+     * rendering ({@link Renders#tableRegions()}) then goes beside a table only when
+     * {@code renderOnlyUnsure} is false, or the table was not sure enough.
+     *
+     * @param minConfidence
+     *            0 to 1
+     * @param renderOnlyUnsure
+     *            {@code tables.image: LOW_CONFIDENCE}
+     * @param maxRows
+     *            rows of one table, joined parts included
+     * @param maxColumns
+     *            columns of one table
+     * @param maxCells
+     *            cells of one table on one page
+     * @param maxCellChars
+     *            characters of one cell
+     * @param maxTables
+     *            tables one read turns into blocks; past it, text
+     */
+    public record Tables(float minConfidence, boolean renderOnlyUnsure, int maxRows, int maxColumns, int maxCells, int maxCellChars,
+            int maxTables) {
+
+        /** The built-in bounds. */
+        public static Tables defaults(float minConfidence, boolean renderOnlyUnsure) {
+            return new Tables(minConfidence, renderOnlyUnsure, 1_000, 64, 20_000, 2_000, 100);
+        }
+    }
+
+    // --- end WP-8.3 ---
 
     /**
      * Which pages, or parts of pages, are rendered. Each includes the ones before
