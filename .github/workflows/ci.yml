@@ -1426,11 +1426,35 @@ jobs:
         # the UIs are built. They have their own ui-* jobs, and the image is built
         # once, by Build Image. The resource tests that read the SPA shells use the
         # stand-ins under src/test/resources.
-        # -Dsurefire.forkCount=3: the ~37k unit tests ran in one JVM on a 4-vCPU
-        # runner (13.5 min of pure test time). Three forks share the classes between
-        # them; tests that touch <working dir>/tmp are serialised across forks by
+        # -Dsurefire.forkCount=2: the ~37k unit tests ran in one JVM on a 4-vCPU
+        # runner (13.5 min of pure test time). Two forks share the classes between
+        # them (three no longer fit in memory, see below); tests that touch <working dir>/tmp are serialised across forks by
         # @SharedWorkingDirTmp (see the surefire.forkCount property in pom.xml).
-        run: ./mvnw clean test -DskipUi=true -B -Dsurefire.forkCount=3
+        # -Dsurefire.heapArgs=-XX:MaxRAMPercentage=22: a JVM's default maximum heap is
+        # a quarter of the machine, so each of the three forks was allowed 4 GB of a
+        # 16 GB runner that also hosts Maven, the Docker daemon and the Testcontainers
+        # databases; the sampler below measured forks at 3.5-4.4 GB RSS and 278 MB
+        # left before the runner was killed. Three forks at 15% (2.4 GB) then ran one
+        # out of heap under the Jazzer fuzz agent with 868 MB of the runner still
+        # left, so it is two forks at 22% each, about 3.5 GB of heap.
+        # pom.xml adds the property to surefire's argLine after JaCoCo's agent. A
+        # command-line -DargLine does not work: jacoco:prepare-agent rebuilds argLine
+        # from the project's value and the flag never reached the forks.
+        # The `RUNNER-MON` lines are a sampler: "The runner has received a shutdown
+        # signal" killed this step on 2026-12-17, 10-16 minutes in, at a different
+        # test each time (five attempts, four PRs and a merge-group run), with no
+        # OutOfMemoryError, "forked VM terminated" or "No space left" before it. The
+        # runner agent itself was taken down, which is what a hosted runner out of
+        # memory looks like, but nothing in the log said so. A step that is killed
+        # leaves no later step to print anything, so the samples go to this step's own
+        # output: the last RUNNER-MON line before a kill is the runner's state.
+        # mem_avail and swap are in MB, disk_avail in GB, rss_top in MB.
+        run: |
+          (while true; do
+            echo "RUNNER-MON $(date -u +%H:%M:%S) mem_avail=$(free -m | awk '/^Mem:/{print $7}') swap_used=$(free -m | awk '/^Swap:/{print $3}') disk_avail=$(df -BG --output=avail / | tail -1 | tr -dc 0-9) rss_top=$(ps -eo rss=,comm= --sort=-rss | head -4 | awk '{printf "%s:%d ", $2, $1/1024}')"
+            sleep 10
+          done) &
+          ./mvnw clean test -DskipUi=true -B -Dsurefire.forkCount=2 -Dsurefire.heapArgs=-XX:MaxRAMPercentage=22
 
       # Coverage Gate restores this instead of running the unit tests again: the
       # merged 90/80 coverage gate needs their execution data, not a second run.

@@ -103,3 +103,5 @@ resume of an approved send through `ToolLoopResumer` end to end (the executor's 
 - An approver's amendment never changes the recipient, whatever the send's own approval need; the `SENDOUT` row's
   source is `sendout:<agentId>` (no conversation id); GDPR erasure of an address resets its cap count and "known"
   status, documented as the stricter side. The Manager validates `maxPerDay`.
+
+- `PUT /channelstore/channels/{id}/email-send-out` answers a save that another node landed after its version check with the documented 409 and the current send-out settings, as `email-roles` does, instead of a generic error.

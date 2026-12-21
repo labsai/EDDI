@@ -162,6 +162,10 @@ Create and update answer `400` when `name` violates the `[a-z0-9_]+` pattern.
 | `index` | `0` | Pagination offset |
 | `limit` | `20` | Max results |
 
+### Over MCP
+
+The same operations are MCP tools for the same two roles: `list_prompt_snippets`, `read_prompt_snippet`, `create_prompt_snippet`, `update_prompt_snippet` and `delete_prompt_snippet`. They call these endpoints, so validation, access checks and cache invalidation are the same. See [MCP Server → Prompt Snippet Tools](mcp-server.md#prompt-snippet-tools-5).
+
 ---
 
 ## Model Reference

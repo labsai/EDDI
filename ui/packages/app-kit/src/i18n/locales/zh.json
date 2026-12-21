@@ -1156,6 +1156,7 @@
       "problemRole": "请填写可以移交的角色。",
       "problemRuleSubject": "决策规则 {{n}}：必须填写主题。",
       "problemRuleTarget": "决策规则 {{n}}：请从上面列出的团队中选择一个。",
+      "problemRuleTopN": "决策规则 {{n}}：排名移交需要在决策类型中包含 VOTE、填写 1 到 10 之间的数字，并在主题的前 100 个字符内使用 {decision.candidate}。",
       "problemRuleTypes": "决策规则 {{n}}：请至少选择一种决策类型。",
       "problemSource": "接受的来源 {{n}} 必须是 agent:<id> 或 group:<id>（确切的 ID，不能用通配符）。",
       "problemSourceTwice": "接受的来源 {{n}} 重复列出。",
@@ -1168,7 +1169,8 @@
       "subjectTemplate": "主题，例如 调研账户：{decision.winner}",
       "targets": "本组可以移交给的团队",
       "teamPerDay": "全团队每天",
-      "title": "跨团队移交"
+      "title": "跨团队移交",
+      "topN": "移交得票最高的前 N 个选项（VOTE，1-10；留空 = 仅获胜者）"
     }
   },
   "feedback": {
