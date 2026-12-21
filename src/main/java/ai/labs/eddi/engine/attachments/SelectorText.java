@@ -40,6 +40,31 @@ public final class SelectorText {
     }
 
     /**
+     * A part name in today's spelling: a single page named {@code p.7–7}, as names
+     * were written before 6.8.0 settled on {@code p.7}, becomes
+     * {@code report.pdf — p.7} (or {@code report.pdf — u2, p.7}). A model still
+     * holding the old name from an earlier turn's history then names the same part.
+     * Any other text is returned unchanged.
+     */
+    public static String currentSpelling(String name) {
+        if (name == null) {
+            return null;
+        }
+        int dash = name.lastIndexOf('–');
+        int p = name.lastIndexOf("p.");
+        if (dash < 0 || p < 0 || p > dash || !name.contains(" — ")) {
+            return name;
+        }
+        String from = name.substring(p + 2, dash);
+        String to = name.substring(dash + 1);
+        boolean marked = name.startsWith(" — ", p - 3) || name.startsWith(", ", p - 2);
+        if (!marked || from.isEmpty() || from.length() > 9 || !from.equals(to) || !from.chars().allMatch(Character::isDigit)) {
+            return name;
+        }
+        return name.substring(0, p + 2) + from;
+    }
+
+    /**
      * A parsed name.
      *
      * @param name
@@ -71,6 +96,10 @@ public final class SelectorText {
         String trimmed = text == null ? "" : text.strip();
         if (knownNames != null && knownNames.contains(trimmed)) {
             return new Parsed(trimmed, null, null);
+        }
+        String current = currentSpelling(trimmed);
+        if (knownNames != null && !current.equals(trimmed) && knownNames.contains(current)) {
+            return new Parsed(current, null, null);
         }
         int hash = trimmed.lastIndexOf('#');
         if (hash <= 0 || hash == trimmed.length() - 1) {

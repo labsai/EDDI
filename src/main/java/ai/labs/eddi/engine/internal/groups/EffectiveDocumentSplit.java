@@ -44,15 +44,20 @@ import java.util.Set;
  * @param waitForStructure
  *            whether to wait for a structure still being computed
  * @param mergeStrategy
- *            WP 3.3; always the default until it is available
+ *            how chapter results are merged (WP 3.3):
+ *            {@code MODERATOR_SYNTHESIS} (default) or {@code CONCATENATE};
+ *            {@code HIERARCHICAL} is not available yet and resolves to the
+ *            default
  * @param mergeMaxInputTokens
- *            WP 3.3; always the default until it is available
+ *            for {@code HIERARCHICAL}; always the default until it is available
  * @param maxCostPerUnit
- *            WP 3.3; always the default until it is available
+ *            what one chapter may cost over all its attempts, in USD, above 0
+ *            (WP 3.3)
  * @param onUnitFailure
- *            WP 3.3; always the default until it is available
+ *            what a chapter that fails for good does to the run (WP 3.3)
  * @param retryOnOtherMember
- *            WP 3.3; always the default until it is available
+ *            whether a failed chapter is retried once on another member (WP
+ *            3.3)
  * @param warnings
  *            what was ignored or clamped, and why
  * @since 6.7.0
@@ -131,19 +136,23 @@ public record EffectiveDocumentSplit(boolean runs, SplitConfig split, String per
                 DEFAULT_MAX_PARALLEL_UNITS, DocumentSplitConfigValidator.MAX_PARALLEL_UNITS, warnings);
         Boolean wait = live("waitForStructure", c.waitForStructure(), liveKeys, warnings);
 
-        // --- WP-3.3 seams: read once their keys are live; their defaults until then
-        // ---
+        // --- WP-3.3: live except merge.strategy=HIERARCHICAL and merge.maxInputTokens,
+        // which resolve to their defaults until their follow-up ---
         var merge = c.merge() != null ? c.merge() : new DocumentSplitConfig.Merge(null, null);
         MergeStrategy mergeStrategy = enumValue("merge.strategy", merge.strategy(), MergeStrategy.class, MergeStrategy.MODERATOR_SYNTHESIS,
                 liveKeys, warnings);
         Integer mergeMax = live("merge.maxInputTokens", merge.maxInputTokens(), liveKeys, warnings);
         Double costPerUnit = live("maxCostPerUnit", c.maxCostPerUnit(), liveKeys, warnings);
+        if (costPerUnit != null && !(Double.isFinite(costPerUnit) && costPerUnit > 0)) {
+            warnings.add(DocumentSplitConfigValidator.FIELD + ".maxCostPerUnit must be above 0; the default applies");
+            costPerUnit = null;
+        }
         UnitFailure onFailure = enumValue("onUnitFailure", c.onUnitFailure(), UnitFailure.class, UnitFailure.NOTE_GAP, liveKeys, warnings);
         Boolean retry = live("retryOnOtherMember", c.retryOnOtherMember(), liveKeys, warnings);
 
         return new EffectiveDocumentSplit(runs, split, instruction, assignment, maxUnitsPerMember, maxParallelUnits, wait == null || wait,
                 mergeStrategy, mergeMax != null && mergeMax > 0 ? mergeMax : DEFAULT_MERGE_MAX_INPUT_TOKENS,
-                costPerUnit != null && Double.isFinite(costPerUnit) && costPerUnit >= 0 ? costPerUnit : DEFAULT_MAX_COST_PER_UNIT, onFailure,
+                costPerUnit != null ? costPerUnit : DEFAULT_MAX_COST_PER_UNIT, onFailure,
                 retry == null || retry, warnings);
     }
 

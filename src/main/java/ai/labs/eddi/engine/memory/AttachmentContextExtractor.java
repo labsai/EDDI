@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.StringUtilities;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
@@ -355,7 +356,7 @@ public final class AttachmentContextExtractor {
                         if (refusal != null) {
                             used++;
                             errors.add("Stored attachment '" + att.getStorageRef() + "': the requested part was not sent: "
-                                    + refusal + ".");
+                                    + StringUtilities.endSentence(refusal));
                             continue;
                         }
                     }
