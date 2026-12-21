@@ -45,6 +45,7 @@ import ai.labs.eddi.modules.llm.tools.UrlValidationUtils.HostResolver;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.data.message.AudioContent;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.Content;
@@ -67,6 +68,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -396,6 +398,9 @@ public class AttachmentForwarder {
         boolean vision = capabilityService.supportsVision(provider, model, visionOverride);
         List<Attachment> reinline = new ArrayList<>();
         List<Attachment> noteOnly = new ArrayList<>();
+        // The note names files, not parts: parts of one file sent on several turns are
+        // distinct earlier attachments, but one file of the conversation.
+        Set<String> notedFiles = new HashSet<>();
         for (Attachment att : earlier) {
             String mime = att.getMimeType() == null ? "" : att.getMimeType().toLowerCase(Locale.ROOT);
             if (vision && mime.startsWith("image/") && reinline.size() < MAX_EARLIER_IMAGES_REINLINED) {
@@ -407,7 +412,7 @@ public class AttachmentForwarder {
                 // again is the same: it is listed by listAttachments, and noting dozens
                 // of them would crowd real files out of the note.
                 continue;
-            } else {
+            } else if (notedFiles.add(att.getStorageRef())) {
                 noteOnly.add(att);
             }
         }
@@ -1105,7 +1110,8 @@ public class AttachmentForwarder {
     }
 
     private static Content partNote(List<String> errors, String part, String reason) {
-        String msg = "[Attachment: " + part + " — not forwarded: " + reason + ". No other part of the file was sent instead.]";
+        String msg = "[Attachment: " + part + " — not forwarded: " + StringUtilities.endSentence(reason)
+                + " No other part of the file was sent instead.]";
         errors.add(msg);
         return TextContent.from(msg);
     }
@@ -1286,8 +1292,8 @@ public class AttachmentForwarder {
     }
 
     private Content note(List<String> errors, String name, String mime, long sizeBytes, String reason) {
-        String msg = "[Attachment: %s (%s, %d bytes) — not forwarded: %s. Use the readAttachment tool to read it.]"
-                .formatted(name, safeMime(mime), sizeBytes, reason);
+        String msg = "[Attachment: %s (%s, %d bytes) — not forwarded: %s Use the readAttachment tool to read it.]"
+                .formatted(name, safeMime(mime), sizeBytes, StringUtilities.endSentence(reason));
         errors.add(msg);
         return TextContent.from(msg);
     }

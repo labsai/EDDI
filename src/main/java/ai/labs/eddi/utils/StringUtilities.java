@@ -47,6 +47,43 @@ public final class StringUtilities {
         return sb.toString();
     }
 
+    /** What {@link #endSentence} gives for a reason that says nothing. */
+    public static final String UNKNOWN_REASON = "the reason is unknown.";
+
+    /**
+     * {@code text} ended as a sentence, for a reason that may end a sentence of its
+     * own — an exception message such as "This file could not be read as a PDF." —
+     * spliced into a longer one, which would otherwise end in "..":
+     * <ul>
+     * <li>text already ending in {@code .}, {@code !}, {@code ?} or {@code …} is
+     * kept, also when closing marks follow ({@code (see the log.)},
+     * {@code "done."});</li>
+     * <li>a trailing {@code :}, {@code ;} or {@code ,} becomes the period;</li>
+     * <li>anything else gets a period, after closing marks
+     * ({@code (HTTP 400).});</li>
+     * <li>{@code null}, blank, or nothing but punctuation gives
+     * {@value #UNKNOWN_REASON}</li>
+     * </ul>
+     * Trailing white space is dropped.
+     */
+    public static String endSentence(String text) {
+        String s = text == null ? "" : text.strip();
+        while (!s.isEmpty() && ":;,".indexOf(s.charAt(s.length() - 1)) >= 0) {
+            s = s.substring(0, s.length() - 1).stripTrailing();
+        }
+        if (s.chars().noneMatch(Character::isLetterOrDigit)) {
+            return UNKNOWN_REASON;
+        }
+        int i = s.length() - 1;
+        while (i >= 0 && ")]}\"'”’»".indexOf(s.charAt(i)) >= 0) {
+            i--;
+        }
+        if (i >= 0 && ".!?…".indexOf(s.charAt(i)) >= 0) {
+            return s;
+        }
+        return s + ".";
+    }
+
     public static String joinStrings(String delimiter, Collection<?> values) {
         return joinStrings(delimiter, values.toArray());
     }
