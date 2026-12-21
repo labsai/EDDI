@@ -858,6 +858,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean clearCursorsOwnedBy(String sourceId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        // The fence saveCursor applies: the run that owns the source row.
+        return translating("clear a source's cursors", () -> sources.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId)),
+                Updates.combine(Updates.unset(FIELD_CURSORS), Updates.set(FIELD_REVISION, newToken())))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
     public List<PendingCleanup> pendingCleanups(String ragConfigId) {
         return translating("list a knowledge base's pending cleanups",
                 () -> readPendingCleanups(Filters.eq(FIELD_RAG_CONFIG_ID, ragConfigId),

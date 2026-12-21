@@ -1090,7 +1090,7 @@ public class IngestionPipeline {
         }
         stateStore.markTombstoned(sourceKey, sweptOrphans ? withMarker(removedIds) : removedIds);
         if (removalFailed) {
-            forgetCursorsForRetry(source, sourceKey, collector);
+            forgetCursorsForRetry(source, sourceKey, runId, collector);
         }
         if (allRemoved) {
             // Only once every document the new scope dropped has really gone: a
@@ -1106,10 +1106,12 @@ public class IngestionPipeline {
      * listing's final cursor is already saved, and from it the next runs are
      * incremental: a change feed does not report those documents again, and an
      * incremental run reconciles nothing, so their vectors would stay retrievable
-     * until a scheduled full resync. Forgetting the cursors makes the next run list
-     * in full, and that complete listing tries the removal again.
+     * until a scheduled full resync. Forgetting the cursors makes the next listing
+     * start in full, and that complete listing tries the removal again. The clear
+     * is fenced on the run, so a reap after the ownership check cannot discard the
+     * successor's progress.
      */
-    private void forgetCursorsForRetry(IngestionSource source, String sourceKey, Collector collector) {
+    private void forgetCursorsForRetry(IngestionSource source, String sourceKey, String runId, Collector collector) {
         if (!collector.stillOwnsRun(true)) {
             // The cursors are the successor's now.
             return;
@@ -1118,10 +1120,14 @@ public class IngestionPipeline {
             if (stateStore.cursors(sourceKey).isEmpty()) {
                 return;
             }
-            stateStore.clearCursors(sourceKey);
+            if (!stateStore.clearCursorsOwnedBy(sourceKey, runId)) {
+                // Reaped after the check above: the cursors are the successor's.
+                return;
+            }
             collector.cursorReset(CURSOR_RESET_REMOVAL_PENDING);
             LOGGER.infof("Source '%s': a deleted document's chunks could not be removed; its change cursors were "
-                    + "reset, so the next run lists it in full and removes them", LogSanitizer.sanitize(source.getName()));
+                    + "reset, so its next listing starts in full and removes them",
+                    LogSanitizer.sanitize(source.getName()));
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Could not reset the change cursors of source '%s' after a failed removal; the chunks stay "
                     + "until its next full listing", LogSanitizer.sanitize(source.getName()));
@@ -3238,10 +3244,18 @@ public class IngestionPipeline {
          * and tried once more when the run ends ({@link #settleUnrecordedSpend}).
          */
         private double unrecordedSpend;
+        /** The UTC month {@link #unrecordedSpend} belongs to. */
+        private YearMonth unrecordedSpendMonth;
         /**
          * The same for the tenant's budget, whose store may also answer "unavailable".
          */
         private double unrecordedTenantSpend;
+        /**
+         * The UTC month {@link #unrecordedTenantSpend} belongs to. The tenant ledger
+         * charges only its current window, so a carry from a month that has ended is
+         * dropped rather than charged to the new one.
+         */
+        private YearMonth unrecordedTenantMonth;
         /**
          * Which ceiling stopped the run, for the stop reason and the log; null while
          * none has.
@@ -3252,6 +3266,8 @@ public class IngestionPipeline {
          * has.
          */
         private YearMonth costCeilingMonth;
+        /** The UTC month the last ceiling check read the balances of. */
+        private YearMonth checkedMonth;
         private boolean priceResolved;
         private boolean unpricedCeilingWarned;
         private Double price;
@@ -3296,6 +3312,7 @@ public class IngestionPipeline {
          * embedded, not recorded, and holds the cursor — see {@link #deferForCost}.
          */
         private String ceilingCrossedBy(double estimate) {
+            checkedMonth = utcMonth();
             Double cap = source.settings().getMaxCostPerMonthUsd();
             if (estimate <= 0) {
                 if (cap != null && pricePerMillionTokens() == null && !unpricedCeilingWarned) {
@@ -3305,7 +3322,7 @@ public class IngestionPipeline {
                             LogSanitizer.sanitize(source.getName()));
                 }
             } else if (cap != null) {
-                YearMonth month = YearMonth.now(ZoneOffset.UTC);
+                YearMonth month = checkedMonth;
                 if (!month.equals(spendMonth)) {
                     // Read first, publish after: a read that throws must leave the month unset,
                     // or the next document would check the ceiling against a balance of zero.
@@ -3336,7 +3353,7 @@ public class IngestionPipeline {
             // The provider has been paid: nothing here may throw, or the spend goes
             // unrecorded and the document is embedded, and paid for, again next run.
             tokenSpend += usd;
-            YearMonth month = YearMonth.now(ZoneOffset.UTC);
+            YearMonth month = utcMonth();
             if (month.equals(spendMonth)) {
                 spendThisMonthByRun += usd;
             } else {
@@ -3348,17 +3365,64 @@ public class IngestionPipeline {
             // outage
             // loses nothing the run can still record; the in-flight overspend is one
             // embedding.
+            // A carry from a month that has ended goes to that month, never the new one.
+            if (unrecordedSpend > 0 && !month.equals(unrecordedSpendMonth)) {
+                settleSourceCarry();
+            }
             double owed = unrecordedSpend + usd;
             try {
                 stateStore.addSpend(sourceKey, month, owed);
                 unrecordedSpend = 0.0;
             } catch (RuntimeException e) {
                 unrecordedSpend = owed;
+                unrecordedSpendMonth = month;
                 LOGGER.warnf(e, "Could not record the embedding spend of source '%s'; it is written with the next charge",
                         LogSanitizer.sanitize(source.getName()));
             }
             if (tenantQuota != null) {
-                recordTenantSpend(unrecordedTenantSpend + usd, false);
+                dropEndedTenantCarry(month);
+                recordTenantSpend(unrecordedTenantSpend + usd, month, false);
+            }
+        }
+
+        /** The current UTC month, from the pipeline's clock. */
+        private YearMonth utcMonth() {
+            return YearMonth.from(clock.get().atZone(ZoneOffset.UTC));
+        }
+
+        /**
+         * Writes the source carry to the month it was spent in. What still fails is
+         * dropped once that month has ended: its ceiling gates nothing any more, and
+         * the amount is logged.
+         */
+        private void settleSourceCarry() {
+            double owed = unrecordedSpend;
+            YearMonth carried = unrecordedSpendMonth == null ? utcMonth() : unrecordedSpendMonth;
+            try {
+                stateStore.addSpend(sourceKey, carried, owed);
+                unrecordedSpend = 0.0;
+            } catch (RuntimeException e) {
+                if (carried.equals(utcMonth())) {
+                    LOGGER.errorf(e, "Could not record $%.6f of embedding spend of source '%s'; its monthly ceiling "
+                            + "does not count it", owed, LogSanitizer.sanitize(source.getName()));
+                } else {
+                    unrecordedSpend = 0.0;
+                    LOGGER.errorf(e, "Could not record $%.6f of embedding spend of source '%s' for %s; that month's total "
+                            + "is understated", owed, LogSanitizer.sanitize(source.getName()), carried);
+                }
+            }
+        }
+
+        /**
+         * The tenant ledger charges its current window only, so a carry from a month
+         * that has ended would be charged to the new one: it is dropped and logged.
+         */
+        private void dropEndedTenantCarry(YearMonth month) {
+            if (unrecordedTenantSpend > 0 && unrecordedTenantMonth != null && !unrecordedTenantMonth.equals(month)) {
+                LOGGER.errorf("Could not record $%.6f of embedding spend of source '%s' against the tenant budget for "
+                        + "%s; that month's total is understated", unrecordedTenantSpend,
+                        LogSanitizer.sanitize(source.getName()), unrecordedTenantMonth);
+                unrecordedTenantSpend = 0.0;
             }
         }
 
@@ -3367,11 +3431,12 @@ public class IngestionPipeline {
          * "unavailable" rather than throwing; either way the amount is carried, as
          * Dream carries its own, and written with the next charge or at the run's end.
          */
-        private void recordTenantSpend(double owed, boolean lastAttempt) {
+        private void recordTenantSpend(double owed, YearMonth month, boolean lastAttempt) {
             try {
                 QuotaCheckResult result = tenantQuota.recordCost(OrgQuotaKeys.current(tenantQuota.getDefaultTenantId()), owed);
                 if (result != null && result.accountingUnavailable()) {
                     unrecordedTenantSpend = owed;
+                    unrecordedTenantMonth = month;
                     if (lastAttempt) {
                         return;
                     }
@@ -3383,6 +3448,7 @@ public class IngestionPipeline {
                 }
             } catch (RuntimeException e) {
                 unrecordedTenantSpend = owed;
+                unrecordedTenantMonth = month;
                 if (lastAttempt) {
                     LOGGER.debugf(e, "The last attempt to record the tenant spend of source '%s' failed",
                             LogSanitizer.sanitize(source.getName()));
@@ -3400,18 +3466,16 @@ public class IngestionPipeline {
          */
         void settleUnrecordedSpend() {
             if (unrecordedSpend > 0) {
-                double owed = unrecordedSpend;
-                try {
-                    stateStore.addSpend(sourceKey, YearMonth.now(ZoneOffset.UTC), owed);
-                    unrecordedSpend = 0.0;
-                } catch (RuntimeException e) {
-                    LOGGER.errorf(e, "Could not record $%.6f of embedding spend of source '%s'; its monthly ceiling "
-                            + "does not count it", owed, LogSanitizer.sanitize(source.getName()));
-                }
+                settleSourceCarry();
             }
             if (unrecordedTenantSpend > 0 && tenantQuota != null) {
+                YearMonth month = utcMonth();
+                dropEndedTenantCarry(month);
+                if (unrecordedTenantSpend <= 0) {
+                    return;
+                }
                 double owed = unrecordedTenantSpend;
-                recordTenantSpend(owed, true);
+                recordTenantSpend(owed, month, true);
                 if (unrecordedTenantSpend > 0) {
                     LOGGER.errorf("Could not record $%.6f of embedding spend of source '%s' against the tenant budget",
                             owed, LogSanitizer.sanitize(source.getName()));
@@ -3432,7 +3496,9 @@ public class IngestionPipeline {
             budgetExhausted = true;
             if (costCeiling == null) {
                 costCeiling = ceiling;
-                costCeilingMonth = YearMonth.from(clock.get().atZone(ZoneOffset.UTC));
+                // The month the ceiling was checked in, not a fresh read after the
+                // write above, which could already fall in the next month.
+                costCeilingMonth = checkedMonth != null ? checkedMonth : utcMonth();
                 meterRegistry.counter("eddi.ingestion.budget.exhausted", metricTags.and("scope", ceiling)).increment();
                 LOGGER.warnf("Ingestion of source '%s' stopped: its %s cost ceiling is reached; the remaining documents wait",
                         LogSanitizer.sanitize(source.getName()),
@@ -3997,18 +4063,43 @@ public class IngestionPipeline {
             // An upsert listed before the deletion, still in the buffer or already
             // queued, must not run after it: the drain would fetch and index the
             // document again once the cursor has passed its deletion. Withdrawn before
-            // the vectors go; a failure holds the cursor, and the next run replays the
-            // page, deletion included.
+            // the vectors go. A failure holds the cursor, so the next listing replays the
+            // page, deletion included, and withdraws the work then. The chunks still go now
+            // rather than staying retrievable until that listing.
             pendingWork.removeIf(request -> request.documentId().equals(documentId));
+            boolean withdrawn = true;
             try {
                 stateStore.cancelWork(sourceKey, documentId, runId);
             } catch (RuntimeException e) {
+                withdrawn = false;
                 failed++;
                 inconclusive++;
                 unsettled++;
                 meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
-                LOGGER.warnf(e, "Could not withdraw the queued work of deleted document '%s' of source '%s'; its "
-                        + "chunks stay live and the next run replays the deletion",
+                LOGGER.warnf(e, "Could not withdraw the queued work of deleted document '%s' of source '%s'; the "
+                        + "next listing replays the deletion",
+                        LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
+            }
+            // Cleared before the removal, as in reconcileDeletions: should the tombstone
+            // write fail after it, a hash left on the live row would vouch for vectors that
+            // are gone, and the document restored unchanged would never be embedded again.
+            DocumentState cleared = null;
+            try {
+                var existing = stateStore.lookup(sourceKey, documentId);
+                if (existing.isPresent() && !existing.get().tombstoned()) {
+                    stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+                    cleared = existing.get();
+                }
+            } catch (RuntimeException e) {
+                if (withdrawn) {
+                    // Counted once: a failed withdrawal already held the cursor.
+                    failed++;
+                    inconclusive++;
+                    unsettled++;
+                    meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
+                }
+                LOGGER.warnf(e, "Could not clear the content version of deleted document '%s' of source '%s'; its chunks "
+                        + "stay live and the next listing replays the deletion",
                         LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
                 return;
             }
@@ -4016,15 +4107,31 @@ public class IngestionPipeline {
                 store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             } catch (UnsupportedFeatureException e) {
+                // Nothing was removed: the row goes back to describing the chunks that stay.
                 replaceUnsupported = true;
+                if (cleared != null) {
+                    restoreContentVersion(documentId, cleared);
+                }
             } catch (SecretResolver.SecretNotGrantedException e) {
-                recordGrantRefusal(e);
+                // Refused before any delete was sent: the chunks are still there.
+                if (cleared != null) {
+                    restoreContentVersion(documentId, cleared);
+                }
+                if (withdrawn) {
+                    recordGrantRefusal(e);
+                } else {
+                    // The failed withdrawal already counted this document.
+                    stopForGrantRefusal(e);
+                }
                 return;
             } catch (RuntimeException e) {
-                failed++;
-                inconclusive++;
-                unsettled++;
-                meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
+                if (withdrawn) {
+                    // Counted once: a failed withdrawal already held the cursor.
+                    failed++;
+                    inconclusive++;
+                    unsettled++;
+                    meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
+                }
                 LOGGER.warnf(e, "Could not remove the chunks of deleted document '%s' of source '%s'; they stay live",
                         LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
                 return;

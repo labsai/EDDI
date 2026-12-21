@@ -31,6 +31,7 @@ import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -58,12 +59,14 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -81,6 +84,9 @@ class IngestionPipelineCursorTest {
         boolean failActiveRun;
         /** Refuses every cursor save, as the fence does for a run that was reaped. */
         boolean refuseSaveCursor;
+        /** A reap between the run's ownership check and its fenced cursor clear. */
+        boolean refuseFencedCursorClear;
+        boolean failCancelWork;
         /** The outstanding work rows of the source at each cursor save, in order. */
         final List<Long> outstandingAtSave = new ArrayList<>();
         /** Documents whose enqueue answers FENCED, as for a row another run owns. */
@@ -123,6 +129,19 @@ class IngestionPipelineCursorTest {
                 return false;
             }
             return super.saveCursor(sourceId, partitionId, cursor, listingStartedAt, runId);
+        }
+
+        @Override
+        public synchronized boolean cancelWork(String sourceId, String documentId, String runId) {
+            if (failCancelWork) {
+                throw new IllegalStateException("work table down");
+            }
+            return super.cancelWork(sourceId, documentId, runId);
+        }
+
+        @Override
+        public synchronized boolean clearCursorsOwnedBy(String sourceId, String runId) {
+            return !refuseFencedCursorClear && super.clearCursorsOwnedBy(sourceId, runId);
         }
 
         @Override
@@ -851,6 +870,128 @@ class IngestionPipelineCursorTest {
         assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
     }
 
+    @Test
+    @DisplayName("a deletion whose queued work cannot be withdrawn still removes the chunks, and holds the cursor")
+    void failedWithdrawalStillRemovesTheChunks() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty());
+        String before = storedCursor("default");
+        feed.page("default", Entry.delete("x"));
+        stateStore.failCancelWork = true;
+
+        run(feed);
+
+        assertTrue(embeddingStore.segmentsOf("x").isEmpty(), "the deleted document is not retrievable meanwhile");
+        assertTrue(tombstoned("x"));
+        assertEquals(before, storedCursor("default"), "the cursor stays before the deletion");
+
+        stateStore.failCancelWork = false;
+        run(feed);
+
+        assertNotEquals(before, storedCursor("default"), "the replayed deletion settled the page");
+        assertTrue(tombstoned("x"));
+    }
+
+    @Test
+    @DisplayName("a document restored unchanged after a deletion whose withdrawal failed is embedded again")
+    void restoredAfterAFailedWithdrawalIsEmbeddedAgain() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        feed.page("default", Entry.delete("x"));
+        stateStore.failCancelWork = true;
+        run(feed);
+        stateStore.failCancelWork = false;
+        // The feed reports only the latest state: x is back, with the same text.
+        feed.pages.clear();
+        feed.page("default", Entry.upsert("x")).page("default", Entry.upsert("x"));
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty(), "its old hash must not vouch for the removed chunks");
+    }
+
+    @Test
+    @DisplayName("a failed tombstone write leaves no hash vouching for removed chunks, with or without a withdrawal")
+    void restoredAfterAFailedTombstoneIsEmbeddedAgain() {
+        for (boolean withdrawalFails : new boolean[]{true, false}) {
+            String id = withdrawalFails ? "x" : "y";
+            var feed = new Feed().page("default", Entry.upsert(id));
+            stateStore.clearCursors(key());
+            run(feed);
+            feed.page("default", Entry.delete(id));
+            stateStore.failCancelWork = withdrawalFails;
+            stateStore.failMarkTombstoned = true;
+            run(feed);
+            stateStore.failCancelWork = false;
+            stateStore.failMarkTombstoned = false;
+            assertTrue(embeddingStore.segmentsOf(id).isEmpty(), "removed");
+            assertFalse(tombstoned(id), "the tombstone write failed");
+            // The feed reports only the latest state: the document is back, unchanged.
+            feed.pages.clear();
+            feed.page("default", Entry.upsert(id)).page("default", Entry.upsert(id));
+
+            run(feed);
+
+            assertFalse(embeddingStore.segmentsOf(id).isEmpty(), "embedded again");
+        }
+    }
+
+    @Test
+    @DisplayName("a deletion whose content version cannot be cleared keeps the chunks and holds the cursor")
+    void failedClearKeepsTheChunks() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        String before = storedCursor("default");
+        feed.page("default", Entry.delete("x"));
+        stateStore.failClearContentVersion = true;
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty());
+        assertFalse(tombstoned("x"));
+        assertEquals(before, storedCursor("default"), "the next listing replays the deletion");
+    }
+
+    @Test
+    @DisplayName("work still queued after a failed withdrawal is gone, with its document, once the deletion is replayed")
+    void replayedDeletionWithdrawsTheQueuedWork() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        feed.crashes.put("x", new NodeDied());
+        stateStore.releaseFails = true;
+        assertThrows(NodeDied.class, () -> run(feed));
+        stateStore.releaseFails = false;
+        feed.crashes.clear();
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "x is still queued");
+        feed.page("default", Entry.delete("x"));
+        stateStore.failCancelWork = true;
+        run(feed);
+
+        stateStore.failCancelWork = false;
+        run(feed);
+
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+        assertTrue(embeddingStore.segmentsOf("x").isEmpty(), "whatever the queued work indexed meanwhile is gone");
+    }
+
+    @Test
+    @DisplayName("a deletion whose withdrawal fails and whose removal the vault refuses counts one failure")
+    void failedWithdrawalAndGrantRefusalCountOnce() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        feed.page("default", Entry.delete("x"));
+        stateStore.failCancelWork = true;
+        var refusal = new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved");
+        doThrow(refusal).when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+
+        run(feed);
+
+        assertEquals(1.0, meters.find("eddi.ingestion.errors").counter().count(), "one document, one error");
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty(), "the refused removal left the chunks");
+        assertFalse(tombstoned("x"));
+        assertNotNull(stateStore.lookup(key(), "x").orElseThrow().contentHash(), "the row describes them again");
+    }
+
     /** Stands for the JVM going away: not caught as a document failure. */
     private static final class NodeDied extends Error {
     }
@@ -949,6 +1090,23 @@ class IngestionPipelineCursorTest {
 
         assertEquals(List.of("default=none"), feed.cursorsSeen, "listed in full");
         assertTrue(tombstoned("x"));
+    }
+
+    @Test
+    @DisplayName("the removal reset is fenced: a run reaped after its ownership check leaves the successor's cursors")
+    void removalResetIsFencedOnTheRun() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        stateStore.clearCursors(key());
+        feed.pages.clear();
+        feed.page("default", Entry.upsert("a"));
+        stateStore.failClearContentVersion = true;
+        stateStore.refuseFencedCursorClear = true;
+
+        run(feed);
+
+        assertFalse(stateStore.cursors(key()).isEmpty(), "the cursors belong to whoever owns the source now");
+        assertEquals(0.0, resets(IngestionPipeline.CURSOR_RESET_REMOVAL_PENDING));
     }
 
     @Test

@@ -708,6 +708,47 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean clearCursorsOwnedBy(String sourceId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        // The fence saveCursor applies, in one transaction: the run row is taken FOR
+        // SHARE first, so a reap either waits for the delete or has already made the
+        // run not RUNNING, and then nothing is deleted.
+        String fence = "SELECT 1 FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE";
+        String delete = "DELETE FROM rag_ingestion_cursors WHERE source_id = ?";
+        try (Connection connection = connection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                boolean owned;
+                try (PreparedStatement statement = connection.prepareStatement(fence)) {
+                    statement.setString(1, runId);
+                    statement.setString(2, sourceId);
+                    try (ResultSet rows = statement.executeQuery()) {
+                        owned = rows.next();
+                    }
+                }
+                if (owned) {
+                    try (PreparedStatement statement = connection.prepareStatement(delete)) {
+                        statement.setString(1, sourceId);
+                        statement.executeUpdate();
+                    }
+                }
+                connection.commit();
+                return owned;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a source's cursors", e);
+        }
+    }
+
+    @Override
     public Optional<String> resolvedScope(String sourceId) {
         return readSourceColumn(sourceId, "resolved_scope", "resolved scope");
     }

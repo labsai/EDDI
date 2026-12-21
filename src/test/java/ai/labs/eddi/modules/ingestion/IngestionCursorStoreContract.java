@@ -165,6 +165,23 @@ public interface IngestionCursorStoreContract {
     }
 
     @Test
+    @DisplayName("cursors: a fenced clear takes them only while the run owns the source")
+    default void fencedClearNeedsTheRun() {
+        String first = claim(CURSOR_SOURCE);
+        store().saveCursor(CURSOR_SOURCE, PARTITION, "a", Instant.now(), first);
+        close(first, CURSOR_SOURCE);
+        String second = claim(CURSOR_SOURCE);
+        store().saveCursor(CURSOR_SOURCE, PARTITION, "b", Instant.now(), second);
+
+        assertFalse(store().clearCursorsOwnedBy(CURSOR_SOURCE, first), "a closed run clears nothing");
+        assertEquals("b", cursorOf(CURSOR_SOURCE, PARTITION).orElseThrow().cursor());
+
+        assertTrue(store().clearCursorsOwnedBy(CURSOR_SOURCE, second));
+        assertTrue(store().cursors(CURSOR_SOURCE).isEmpty());
+        close(second, CURSOR_SOURCE);
+    }
+
+    @Test
     @DisplayName("cursors: cleared by a generation purge, with the state they vouched for")
     default void clearedByAGenerationPurge() {
         String run = claim(CURSOR_SOURCE);

@@ -373,6 +373,24 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("withdrawing a deleted document's work also takes a claim a closed run left behind")
+    default void cancelWorkWithdrawsAClaimAClosedRunLeft() {
+        String first = openRun(WORK_SOURCE);
+        Instant at = now();
+        store().enqueueWork(WORK_SOURCE, first, request("stranded", "v1"), at);
+        assertEquals(1, claimAll(WORK_SOURCE, first, at).size());
+        closeRun(first, WORK_SOURCE);
+
+        String second = openRun(WORK_SOURCE);
+        // A release that did not land: the row still names the first run as claimer.
+        forceClaimedBy(WORK_SOURCE, "stranded", first);
+
+        assertTrue(store().cancelWork(WORK_SOURCE, "stranded", second));
+        assertEquals(0, store().workCounts(WORK_SOURCE, at).outstanding());
+        closeRun(second, WORK_SOURCE);
+    }
+
+    @Test
     @DisplayName("work survives a new run taking over the source, and goes with a purge")
     default void workSurvivesRunsAndGoesWithAPurge() {
         String first = openRun(WORK_SOURCE);

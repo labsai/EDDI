@@ -457,6 +457,45 @@ class IngestionPipelineCostTest {
     }
 
     @Test
+    @DisplayName("spend carried across the turn of the month is charged to the month it was spent in")
+    void carriedSpendKeepsItsMonth() {
+        double perDocument = costOfOneDocument();
+        Instant[] now = {Instant.parse("2026-11-30T23:59:00Z")};
+        int[] writes = {0};
+        stateStore = new InMemoryIngestionStateStore() {
+            @Override
+            public synchronized void addSpend(String sourceId, YearMonth month, double usd) {
+                if (writes[0]++ == 0) {
+                    // The first charge fails just before midnight; the next comes in December.
+                    now[0] = Instant.parse("2026-12-01T00:01:00Z");
+                    throw new IllegalStateException("ledger down");
+                }
+                super.addSpend(sourceId, month, usd);
+            }
+        };
+        var tenant = mock(TenantQuotaService.class);
+        when(tenant.getDefaultTenantId()).thenReturn("t1");
+        when(tenant.checkCostBudget(eq("t1"), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        when(tenant.recordCost(eq("t1"), anyDouble()))
+                .thenReturn(QuotaCheckResult.unavailable("quota store unreadable"))
+                .thenReturn(QuotaCheckResult.OK);
+        var pipeline = pipeline(new Texts());
+        pipeline.clock = () -> now[0];
+        pipeline.setTenantQuotaService(tenant);
+
+        pipeline.run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+
+        assertEquals(perDocument, stateStore.monthlySpend(key(), YearMonth.of(2026, 11)), 1e-6,
+                "the carried charge went to November");
+        assertEquals(perDocument, stateStore.monthlySpend(key(), YearMonth.of(2026, 12)), 1e-6,
+                "December carries only its own charge");
+        var charged = ArgumentCaptor.forClass(Double.class);
+        verify(tenant, times(2)).recordCost(eq("t1"), charged.capture());
+        assertEquals(perDocument, charged.getAllValues().get(1), 1e-6,
+                "the tenant ledger charges only its current window, so November's carry is not charged to December");
+    }
+
+    @Test
     @DisplayName("a monthly cost ceiling arms the continuation for the start of next month (UTC)")
     void costCeilingArmsTheContinuationForNextMonth() {
         double perDocument = costOfOneDocument();
