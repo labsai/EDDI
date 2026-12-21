@@ -82,6 +82,21 @@ public final class DocumentBounds {
     public static final String MAX_RETENTION_DAYS_PROPERTY = "eddi.documents.library.retention-days.max";
     // --- end WP-5a.4 ---
 
+    // --- WP-4b.2: the background summary ---
+    /**
+     * Bound on {@code large.summary.maxCostPerDocument}, in dollars; built-in 5.00.
+     */
+    public static final String SUMMARY_MAX_COST_PER_DOCUMENT_PROPERTY = "eddi.documents.summary.max-cost-per-document.max";
+    /** Bound on {@code large.summary.leafOutputTokens}; built-in 300. */
+    public static final String SUMMARY_LEAF_OUTPUT_TOKENS_PROPERTY = "eddi.documents.summary.leaf-output-tokens";
+    /** Bound on {@code large.summary.reduceFanIn}; built-in 12. */
+    public static final String SUMMARY_REDUCE_FAN_IN_PROPERTY = "eddi.documents.summary.reduce-fan-in";
+    /** Bound on {@code large.summary.maxLevels}; built-in 4. */
+    public static final String SUMMARY_MAX_LEVELS_PROPERTY = "eddi.documents.summary.max-levels";
+    /** Bound on {@code large.summary.maxParallelUnits}; built-in 4. */
+    public static final String SUMMARY_MAX_PARALLEL_UNITS_PROPERTY = "eddi.documents.summary.max-parallel-units";
+    // --- end WP-4b.2 ---
+
     /**
      * Designer path → the operator property that bounds it. <b>Append-only</b>:
      * each package that ships a bounded key adds its line in a delimited block.
@@ -109,8 +124,15 @@ public final class DocumentBounds {
             Map.entry("library.retentionDays", MAX_RETENTION_DAYS_PROPERTY),
             // --- end WP-5a.4 ---
             // --- WP-8.2 ---
-            Map.entry("bridge.maxCostPerTurn", BRIDGE_MAX_COST_PER_TURN_PROPERTY)
-    // --- end WP-8.2 ---
+            Map.entry("bridge.maxCostPerTurn", BRIDGE_MAX_COST_PER_TURN_PROPERTY),
+            // --- end WP-8.2 ---
+            // --- WP-4b.2: the background summary ---
+            Map.entry("large.summary.maxCostPerDocument", SUMMARY_MAX_COST_PER_DOCUMENT_PROPERTY),
+            Map.entry("large.summary.leafOutputTokens", SUMMARY_LEAF_OUTPUT_TOKENS_PROPERTY),
+            Map.entry("large.summary.reduceFanIn", SUMMARY_REDUCE_FAN_IN_PROPERTY),
+            Map.entry("large.summary.maxLevels", SUMMARY_MAX_LEVELS_PROPERTY),
+            Map.entry("large.summary.maxParallelUnits", SUMMARY_MAX_PARALLEL_UNITS_PROPERTY)
+    // --- end WP-4b.2 ---
     );
 
     /**
@@ -138,8 +160,13 @@ public final class DocumentBounds {
             Map.entry("library.retentionDays", "" + LibraryRetention.DEFAULT_MAX_RETENTION_DAYS),
             // --- end WP-5a.4 ---
             // --- WP-8.2 ---
-            Map.entry("bridge.maxCostPerTurn", "1.00")
-    // --- end WP-8.2 ---
+            Map.entry("bridge.maxCostPerTurn", "1.00"),
+            // --- end WP-8.2 ---
+            // --- WP-4b.2: the background summary ---
+            Map.entry("large.summary.maxCostPerDocument", "5.00"), Map.entry("large.summary.leafOutputTokens", "300"),
+            Map.entry("large.summary.reduceFanIn", "12"), Map.entry("large.summary.maxLevels", "4"),
+            Map.entry("large.summary.maxParallelUnits", "4")
+    // --- end WP-4b.2 ---
     );
 
     private static final Logger LOGGER = Logger.getLogger(DocumentBounds.class);
@@ -244,6 +271,13 @@ public final class DocumentBounds {
             // --- WP-8.2 ---
             case BRIDGE_MAX_COST_PER_TURN_PROPERTY -> config.getOptionalValue(BRIDGE_MAX_COST_PER_TURN_PROPERTY, String.class);
             // --- end WP-8.2 ---
+            // --- WP-4b.2 ---
+            case SUMMARY_MAX_COST_PER_DOCUMENT_PROPERTY -> config.getOptionalValue(SUMMARY_MAX_COST_PER_DOCUMENT_PROPERTY, String.class);
+            case SUMMARY_LEAF_OUTPUT_TOKENS_PROPERTY -> config.getOptionalValue(SUMMARY_LEAF_OUTPUT_TOKENS_PROPERTY, String.class);
+            case SUMMARY_REDUCE_FAN_IN_PROPERTY -> config.getOptionalValue(SUMMARY_REDUCE_FAN_IN_PROPERTY, String.class);
+            case SUMMARY_MAX_LEVELS_PROPERTY -> config.getOptionalValue(SUMMARY_MAX_LEVELS_PROPERTY, String.class);
+            case SUMMARY_MAX_PARALLEL_UNITS_PROPERTY -> config.getOptionalValue(SUMMARY_MAX_PARALLEL_UNITS_PROPERTY, String.class);
+            // --- end WP-4b.2 ---
             default -> Optional.empty();
         };
     }

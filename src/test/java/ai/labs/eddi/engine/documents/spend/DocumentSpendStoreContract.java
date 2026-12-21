@@ -163,6 +163,27 @@ public interface DocumentSpendStoreContract {
     }
 
     @Test
+    @DisplayName("a document bucket counts calls per day, apart from user and team buckets of the same subject, and survives a user's erasure")
+    default void documentBucketsCountCalls() throws Exception {
+        String root = fresh("6560a1b2c3d4e5f6a7b8");
+        store().add(SubjectKind.DOCUMENT, root, TODAY, 0.0, TODAY - 34);
+        DaySpend after = store().add(SubjectKind.DOCUMENT, root, TODAY, 0.0, TODAY - 34);
+        store().add(SubjectKind.USER, root, TODAY, 1.0, TODAY - 34);
+
+        assertEquals(2L, after.calls());
+        assertEquals(SubjectKind.DOCUMENT, after.kind());
+        List<DaySpend> found = store().findBySubject(SubjectKind.DOCUMENT, root, 1);
+        assertEquals(1, found.size());
+        assertEquals(2L, found.getFirst().calls());
+        assertEquals(TODAY, found.getFirst().epochDay());
+        assertEquals(SubjectKind.DOCUMENT, found.getFirst().kind(), "read back as a document bucket");
+
+        new DocumentSpendGdprParticipant(store()).erase(root);
+
+        assertEquals(2L, store().findBySubject(SubjectKind.DOCUMENT, root, 1).getFirst().calls(), "not a user's personal data");
+    }
+
+    @Test
     @DisplayName("erasing a user removes every bucket of that user and nothing else; team buckets stay")
     default void erasureRemovesTheUsersBuckets() throws Exception {
         String user = fresh("user-");

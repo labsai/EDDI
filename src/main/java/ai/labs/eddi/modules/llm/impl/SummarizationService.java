@@ -188,7 +188,7 @@ public class SummarizationService {
      * rolling summary with its own {@code llmModel} silently ran on the parent's
      * model instead. Mirrors the keys {@code AgentSetupService} writes.
      */
-    static String modelParameterKey(String provider) {
+    public static String modelParameterKey(String provider) {
         if (provider == null) {
             return "modelName";
         }

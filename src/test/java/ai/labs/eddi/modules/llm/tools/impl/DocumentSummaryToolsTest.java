@@ -1,0 +1,228 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.tools.impl;
+
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.job.DocumentJobService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.spend.InMemoryDocumentSpendStore;
+import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
+import ai.labs.eddi.engine.documents.summary.SummaryModel;
+import ai.labs.eddi.engine.documents.summary.SummaryRequest;
+import ai.labs.eddi.engine.documents.summary.SummaryTreePlanner.Plan;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.pricing.ModelPriceCatalogs;
+import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
+import ai.labs.eddi.engine.pricing.model.ModelPriceCatalog;
+import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
+import ai.labs.eddi.engine.pricing.model.UnpricedPolicy;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.llm.tools.TurnCounter;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * WP-4b.2: {@code summarizeDocument} returns the cached summary as data, starts
+ * a job with its estimate, refuses over the ceiling before anything is
+ * requested, shows a partial summary with its coverage, and is limited per
+ * turn.
+ */
+@DisplayName("DocumentSummaryTools — summarizeDocument")
+class DocumentSummaryToolsTest {
+
+    private static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
+    private static final String BOOK = "6560a1b2c3d4e5f6a7b8c9d0";
+    private static final String LLM = "65f0aa11bb22cc33dd44ee01";
+    private static final Instant NOW = Instant.parse("2026-12-21T10:00:00Z");
+
+    private InMemoryAttachmentStore store;
+    private DocumentStructureService structure;
+    private DocumentJobService jobs;
+    private DocumentSummaryService summaries;
+    private ConversationMemory memory;
+
+    @BeforeEach
+    void setUp() {
+        store = new InMemoryAttachmentStore().put(BOOK, "book.pdf", "application/pdf", new byte[]{1, 2, 3}, CONV);
+        structure = mock(DocumentStructureService.class);
+        when(structure.availableManifest(anyString(), anyString(), any())).thenReturn(Optional.empty());
+        jobs = mock(DocumentJobService.class);
+        when(jobs.statusOfRoot(BOOK)).thenReturn(List.of());
+        LlmConfiguration.Task task = new LlmConfiguration.Task();
+        task.setType("openai");
+        task.setParameters(Map.of("modelName", "gpt-4o-mini"));
+        LlmConfiguration config = new LlmConfiguration(List.of(task));
+        summaries = new DocumentSummaryService(() -> store, () -> jobs, InMemoryDocumentSpendStore::new,
+                new DocumentProcessing(() -> null, () -> store, () -> 50),
+                reference -> LLM.equals(reference.id()) ? new SummaryModel.Found(config, 1) : null, DocumentSettings.none(), null,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        memory = new ConversationMemory(CONV, "agent-a", 1, "user-1");
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(new Attachment("application/pdf", "book.pdf", 1, BOOK))));
+    }
+
+    @AfterEach
+    void clearCatalog() {
+        ModelPriceCatalogs.publish(null);
+    }
+
+    private static void priced() {
+        ModelPriceCatalogs.publish(PriceCatalogSnapshot.of(
+                new ModelPriceCatalog(1, UnpricedPolicy.ALLOW, null, null, List.of(ModelPriceEntry.of("openai", "gpt-4o-mini", 2.0, 8.0))),
+                UnpricedPolicy.ALLOW));
+    }
+
+    private static SummaryRequest template(String llm, double maxCost) {
+        return new SummaryRequest(SummaryRequest.VERSION, llm, "agent-a", "AUTO", 10, 12_000, 500, 60, 300, 12, 4, 4, maxCost, null, List.of());
+    }
+
+    private DocumentSummaryTools tools(SummaryRequest template) {
+        DocumentTools documentTools = new DocumentTools(memory, store, structure, new AttachmentTextExtractor(10_000), SplitConfig.defaults(),
+                TurnCounter.local(), 10);
+        return new DocumentSummaryTools(memory, store, structure, documentTools, summaries, template,
+                TurnCounter.onStep(memory, DocumentSummaryTools.KEY_SUMMARIES_PREFIX + "t"), 1);
+    }
+
+    private DocumentJob job(State state, SummaryRequest request, String reason) {
+        return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, CONV, BOOK, DocumentSummaryService.STAGES,
+                summaries.configHash(request), state, new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, Progress.NONE, reason,
+                NOW, NOW);
+    }
+
+    private static DocumentManifest manifest(int leaves) {
+        List<DocumentUnit> units = new ArrayList<>();
+        for (int i = 1; i <= leaves; i++) {
+            units.add(new DocumentUnit("u" + i, "Part " + i, 1, null, i, i, 1000, 0, 0, 0));
+        }
+        return new DocumentManifest(BOOK, "sha", leaves, SplitStrategy.AUTO, units, List.of(), List.of());
+    }
+
+    @Test
+    @DisplayName("a cached summary comes back behind the data header, without a job")
+    void cachedSummary() throws Exception {
+        SummaryRequest request = template(LLM, 5.0);
+        when(structure.availableManifest(anyString(), anyString(), any())).thenReturn(Optional.of(manifest(2)));
+        SummaryModel model = summaries.model(request);
+        Plan plan = DocumentSummaryService.plan(manifest(2), request);
+        DocumentSummaryService.store(store, BOOK, CONV, DocumentSummaryService.key(request, model, plan, plan.root()), "The whole book.");
+
+        String answer = tools(request).summarizeDocument("book.pdf", null, null);
+
+        assertTrue(answer.startsWith("Summary of 'book.pdf', pages 1-2."), answer);
+        assertTrue(answer.contains(DocumentTools.DATA_HEADER), answer);
+        assertTrue(answer.contains("<<<summary>>>\nThe whole book.\n<<<end of summary>>>"), answer);
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("before the structure exists: a rough estimate, the job is started, one sentence says so")
+    void startsWithRoughEstimate() {
+        priced();
+        store.setPageCount(BOOK, 100);
+        SummaryRequest request = template(LLM, 5.0);
+        when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(job(State.QUEUED, request, null), null, null));
+
+        String answer = tools(request).summarizeDocument("book.pdf", "the risks", null);
+
+        assertTrue(answer.startsWith("The summary of 'book.pdf' was started in the background (queued), estimated at $"), answer);
+        assertTrue(answer.contains("(rough, before the document is read)"), answer);
+        verify(jobs, times(1)).request(any());
+    }
+
+    @Test
+    @DisplayName("an estimate over the ceiling is not started, with both numbers and the options, and nothing is requested")
+    void overCeiling() {
+        priced();
+        store.setPageCount(BOOK, 1000);
+        String answer = tools(template(LLM, 0.05)).summarizeDocument("book.pdf", null, null);
+
+        assertTrue(answer.startsWith("Not started: the summary of 'book.pdf' is estimated at $"), answer);
+        assertTrue(answer.contains("(rough)"), answer);
+        assertTrue(answer.contains("$0.05"), answer);
+        assertTrue(answer.contains("Summarize fewer units"), answer);
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("a stopped job: the finished parts as a partial summary with their pages, the reason, and the job asked for again")
+    void partialAfterAStop() throws Exception {
+        SummaryRequest request = template(LLM, 5.0);
+        when(structure.availableManifest(anyString(), anyString(), any())).thenReturn(Optional.of(manifest(3)));
+        SummaryModel model = summaries.model(request);
+        Plan plan = DocumentSummaryService.plan(manifest(3), request);
+        DocumentSummaryService.store(store, BOOK, CONV, DocumentSummaryService.key(request, model, plan, plan.leaves().getFirst()), "Part one.");
+        when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.FAILED, request, "The summary stopped after 1 of 4 model calls.")));
+        when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(job(State.QUEUED, request, null), null, null));
+
+        String answer = tools(request).summarizeDocument("book.pdf", null, null);
+
+        assertTrue(answer.contains("The last attempt ended: The summary stopped after 1 of 4 model calls."), answer);
+        assertTrue(answer.contains("Partial summary of 'book.pdf' so far: it covers pages 1-1; not yet covered: pages 2-3."), answer);
+        assertTrue(answer.contains("Part one."), answer);
+    }
+
+    @Test
+    @DisplayName("one call per turn: the second is refused before anything is looked up")
+    void onePerTurn() {
+        store.setPageCount(BOOK, 10);
+        when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(job(State.QUEUED, template(LLM, 5.0), null), null, null));
+        DocumentSummaryTools tools = tools(template(LLM, 5.0));
+        tools.summarizeDocument("book.pdf", null, null);
+
+        String second = tools.summarizeDocument("book.pdf", null, null);
+
+        assertTrue(second.startsWith("Not summarized: at most 1 summary request(s) can be made per turn."), second);
+        verify(jobs, times(1)).request(any());
+    }
+
+    @Test
+    @DisplayName("a summary model that does not exist: summaries are not available, nothing is requested")
+    void notConfigured() {
+        String answer = tools(template("65f0aa11bb22cc33dd44ee99", 5.0)).summarizeDocument("book.pdf", null, null);
+
+        assertTrue(answer.startsWith("Summaries are not available: "), answer);
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("a unit list that is not unit ids, or a file that is not in the conversation, is refused")
+    void refusals() {
+        assertTrue(tools(template(LLM, 5.0)).summarizeDocument("book.pdf", null, "chapter one").startsWith("Not summarized: 'chapter'"));
+        assertTrue(tools(template(LLM, 5.0)).summarizeDocument("other.pdf", null, null).startsWith("No file named 'other.pdf'"));
+        verify(jobs, never()).request(any());
+    }
+}

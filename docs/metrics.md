@@ -961,7 +961,7 @@ eddi_document_jobs_queued                   # Jobs waiting, deployment-wide, as 
 eddi_document_jobs_running                  # Jobs running, deployment-wide, as the last sweep on this node counted them (gauge)
 eddi_document_job_requeued_total            # Running jobs put back in the queue because their heartbeat went stale (a node crashed or stalled)
 eddi_document_job_refused_total             # Job requests refused; tag: reason (queued_per_user, queued_deployment, processing_restricted, root_not_found, invalid, unavailable)
-eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure)
+eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure, summary)
 ```
 
 A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. No tag carries a file name, a reference or a user id.
@@ -969,6 +969,13 @@ A steady `eddi_document_job_requeued_total` rate means runners keep dying or sta
 ```text
 eddi_document_search_total                  # searchDocument calls that searched a document; tag: mode (lexical; semantic once a document index answers)
 ```
+
+```text
+eddi_document_summary_cost_total            # Dollars spent on background document summary calls, at the model's prices (unpriced calls add 0)
+eddi_document_summary_partial_total         # Summary runs that stopped early (a ceiling, the job's time, a failed call), leaving a partial summary
+```
+
+The summary meters are recorded by the `SUMMARY` stage ([document-handover.md → summarizeDocument](document-handover.md#summarizedocumentfile-instruction-units)). A summary served from the cache costs nothing and is not counted. No tag carries a file, a user or the focus.
 
 `eddi_document_search_total` is recorded by `LexicalDocumentSearch` each time `searchDocument` searches a document's text ([document-handover.md → searchDocument](document-handover.md#searchdocumentfile-query-maxresults)), whether or not anything matched; a call refused before the text is read (the per-turn cap, a query that is too long) is not counted. Neither the query nor the file is ever a tag.
 

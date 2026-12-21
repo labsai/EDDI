@@ -81,6 +81,16 @@ class DocumentProcessingTest {
     }
 
     @Test
+    void aSummaryJobIsNeverTheReadingJob() {
+        // A summary job reads the structure too (WP-4b.2); its failure is the
+        // summary's.
+        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(job(State.FAILED, List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY), "no model"),
+                job(State.READY, DocumentProcessing.STAGES, null)));
+
+        assertEquals(Phase.READY, processing.status(ROOT).phase());
+    }
+
+    @Test
     void aJobOfOtherStagesDoesNotCount() {
         when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(job(State.READY, List.of(Stage.SUMMARY), null)));
 

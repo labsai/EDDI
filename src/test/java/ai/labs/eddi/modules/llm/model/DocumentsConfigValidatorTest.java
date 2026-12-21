@@ -491,4 +491,46 @@ class DocumentsConfigValidatorTest {
             assertThrows(IllegalStateException.class, () -> DocumentsConfigValidator.validate(config, PATH, live, DocumentBounds.none()));
         }
     }
+
+    @Nested
+    @DisplayName("large.summary (WP-4b.2): live keys, CAPTIONS only, a model reference, the cost bound")
+    class Summary {
+
+        @Test
+        @DisplayName("the summary keys save with their design values; images CAPTIONS is live, KEY and ALL are not")
+        void liveKeys() throws Exception {
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"llm\":\"65f0aa11bb22cc33dd44ee01\","
+                    + "\"leafOutputTokens\":200,\"reduceFanIn\":8,\"maxLevels\":3,\"maxParallelUnits\":2,\"maxCostPerDocument\":1.5,"
+                    + "\"images\":\"CAPTIONS\"}}}"), PATH));
+            for (String value : List.of("KEY", "ALL")) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"images\":\"" + value + "\"}}}"), PATH));
+                assertEquals(PATH + ".large.summary.images is not available in this version", e.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("llm must name an LLM configuration: a URI of another resource, or a model name, is refused")
+        void modelReference() throws Exception {
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(
+                    parse("{\"large\":{\"summary\":{\"llm\":\"eddi://ai.labs.llm/llmstore/llms/65f0aa11bb22cc33dd44ee01?version=2\"}}}"), PATH));
+            for (String bad : List.of("gpt-4o-mini", "eddi://ai.labs.rag/ragstore/rags/65f0aa11bb22cc33dd44ee01")) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"llm\":\"" + bad + "\"}}}"), PATH));
+                assertTrue(e.getMessage().startsWith(PATH + ".large.summary.llm must name an LLM configuration"), e.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("maxCostPerDocument above eddi.documents.summary.max-cost-per-document.max (5.00 built in) is refused, naming the bound")
+        void costBound() throws Exception {
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":5.01}}}"), PATH));
+            assertTrue(e.getMessage().contains("eddi.documents.summary.max-cost-per-document.max"), e.getMessage());
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":5.00}}}"), PATH));
+            var fanIn = assertThrows(IllegalArgumentException.class,
+                    () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"reduceFanIn\":13}}}"), PATH));
+            assertTrue(fanIn.getMessage().contains("eddi.documents.summary.reduce-fan-in"), fanIn.getMessage());
+        }
+    }
 }

@@ -35,6 +35,7 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
+import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -363,6 +364,13 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile LexicalDocumentSearch lexicalDocumentSearch;
+
+    /**
+     * The background summary behind {@code summarizeDocument}; null under direct
+     * construction, where the tool is not offered.
+     */
+    @Inject
+    volatile DocumentSummaryService documentSummaryService;
 
     /**
      * The personal document library, for the library tools
@@ -1525,7 +1533,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     private DocumentToolsProvider documentToolsProvider() {
         return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings)
-                .withProcessing(documentProcessing).withSearch(lexicalDocumentSearch);
+                .withProcessing(documentProcessing).withSearch(lexicalDocumentSearch).withSummaries(documentSummaryService);
     }
 
     /**

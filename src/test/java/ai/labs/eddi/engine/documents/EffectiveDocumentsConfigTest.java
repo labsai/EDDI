@@ -168,15 +168,15 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
+                    {"index":{"rag":"x"},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
             // structure=AUTO_EXPAND and unitForm are live since WP-2b.3, library.memoryCard
             // since WP-5a.3, tables.format and tables.maxInlineRows since WP-8.3,
-            // library.scopes=team since WP-5b.2, library.retentionDays since WP-5a.4; an
-            // empty bridge block sets nothing
-            // since WP-8.2.
-            assertEquals(3, e.clampWarnings().size(), e.clampWarnings().toString());
+            // library.scopes=team since WP-5b.2, library.retentionDays since WP-5a.4,
+            // large.summary.* since WP-4b.2; an empty bridge block sets nothing since
+            // WP-8.2.
+            assertEquals(1, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
         @Test

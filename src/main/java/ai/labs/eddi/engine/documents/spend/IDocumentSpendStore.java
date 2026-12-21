@@ -39,7 +39,14 @@ public interface IDocumentSpendStore {
          * A team space ({@code team:<path>}). Holds no user id and survives a member's
          * erasure.
          */
-        TEAM
+        TEAM,
+        /**
+         * A document (its root's storage reference): only {@code calls} are counted —
+         * the summary jobs started for it that day
+         * ({@code eddi.documents.summary.max-calls-per-document-per-day}). Holds no
+         * user id; expires with the other buckets.
+         */
+        DOCUMENT
     }
 
     /** One day's counter. */
