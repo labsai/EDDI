@@ -340,6 +340,23 @@ class HitlCrashRecoveryObserverTest {
         }
 
         @Test
+        @DisplayName("IN_PROGRESS held by a live turn of this process (a timeout's resume fired at startup) is left alone")
+        void liveResumeNotRestored() throws Exception {
+            // rt681 hitl F1: the poller fired an overdue timeout at startup, its resume
+            // claimed the pause and waited for the agent to deploy; this pass took the
+            // IN_PROGRESS for a crashed resume and restored the pause from under it.
+            when(memStore.findConversationIdsByState(ConversationState.IN_PROGRESS)).thenReturn(List.of(CONV_ID));
+            when(memStore.loadConversationMemorySnapshot(CONV_ID))
+                    .thenReturn(pausedSnapshot("AUTO_REJECT", "PT30S", Instant.now().minus(1, ChronoUnit.MINUTES)));
+            when(conversationService.mayHaveLiveTurn(CONV_ID)).thenReturn(true);
+
+            observer(true, true).runRecovery();
+
+            verify(memStore, never()).compareAndSetState(eq(CONV_ID), eq(ConversationState.IN_PROGRESS), any());
+            verify(scheduleStore, never()).createSchedule(any());
+        }
+
+        @Test
         @DisplayName("Task 14/2: IN_PROGRESS-with-bookmark recovery of a TOOL_CALL pause restores AWAITING_HUMAN "
                 + "WITHOUT touching hitlPendingToolCalls — the pending batch survives for re-approval")
         void crashedToolCallResumeRestoredWithBatchIntact() throws Exception {

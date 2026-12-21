@@ -45,6 +45,8 @@ public final class HandoffPolicies {
     public static final int MAX_TEMPLATE_CHARS = 1000;
     public static final int MAX_ACCEPT_RULES = 100;
     public static final int MAX_DECISION_RULES = 20;
+    /** Ceiling of {@link DecisionRule#topN()}: ranked tasks one rule may file. */
+    public static final int MAX_TOP_N = 10;
 
     public static final int DEFAULT_MAX_PER_TURN = 2;
     public static final int HARD_MAX_PER_TURN = 5;
@@ -136,9 +138,19 @@ public final class HandoffPolicies {
      *            same substitution; optional
      * @param priority
      *            0..10, {@code null} uses the target's default
+     * @param topN
+     *            opt-in ranked handoff: file one task for each of the top
+     *            {@code topN} options of a {@code VOTE} tally (rank 1 is the
+     *            decision's winner, then by weighted total, ties by option text),
+     *            each exposed as {@code {decision.candidate}},
+     *            {@code {decision.rank}} and {@code {decision.votes}}. {@code null}
+     *            (absent) files one task, exactly as before.
+     *            1..{@value HandoffPolicies#MAX_TOP_N}; rejected at save time
+     *            outside that range and deliberately NOT clamped here, so the
+     *            validator sees what the author wrote
      */
     public record DecisionRule(String target, List<String> decisionTypes, Boolean requireWinner, String subjectTemplate,
-            String descriptionTemplate, Integer priority) {
+            String descriptionTemplate, Integer priority, Integer topN) {
 
         public DecisionRule {
             target = target == null ? null : target.strip();
