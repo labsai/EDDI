@@ -2403,9 +2403,11 @@ public class IngestionPipeline {
 
     /**
      * Arms the source's continuation for whatever the run left queued, or withdraws
-     * it when nothing is left. Not after a budget stop: the budget is the source's
-     * limit per run, and the next scheduled or manual run takes the rest, as before
-     * the work table. Best effort — the work stays queued either way.
+     * it when nothing is left. After a cost-ceiling stop, armed for the start of
+     * the next UTC month, when the monthly ceilings admit work again. Not after a
+     * stop at the segment budget: that is the source's limit per run, and the next
+     * scheduled or manual run takes the rest. Best effort — the work stays queued
+     * either way.
      */
     private void armContinuation(String ragConfigId, IngestionSource source, String sourceKey,
                                  Collector collector) {
@@ -3343,7 +3345,7 @@ public class IngestionPipeline {
                         LogSanitizer.sanitize(source.getName()));
             }
             if (tenantQuota != null) {
-                recordTenantSpend(unrecordedTenantSpend + usd);
+                recordTenantSpend(unrecordedTenantSpend + usd, false);
             }
         }
 
@@ -3352,11 +3354,14 @@ public class IngestionPipeline {
          * "unavailable" rather than throwing; either way the amount is carried, as
          * Dream carries its own, and written with the next charge or at the run's end.
          */
-        private void recordTenantSpend(double owed) {
+        private void recordTenantSpend(double owed, boolean lastAttempt) {
             try {
                 QuotaCheckResult result = tenantQuota.recordCost(tenantQuota.getDefaultTenantId(), owed);
                 if (result != null && result.accountingUnavailable()) {
                     unrecordedTenantSpend = owed;
+                    if (lastAttempt) {
+                        return;
+                    }
                     LOGGER.warnf("Could not record the embedding spend of source '%s' against the tenant budget "
                             + "(quota accounting unavailable); it is written with the next charge",
                             LogSanitizer.sanitize(source.getName()));
@@ -3365,6 +3370,11 @@ public class IngestionPipeline {
                 }
             } catch (RuntimeException e) {
                 unrecordedTenantSpend = owed;
+                if (lastAttempt) {
+                    LOGGER.debugf(e, "The last attempt to record the tenant spend of source '%s' failed",
+                            LogSanitizer.sanitize(source.getName()));
+                    return;
+                }
                 LOGGER.warnf(e, "Could not record the embedding spend of source '%s' against the tenant budget; it is "
                         + "written with the next charge", LogSanitizer.sanitize(source.getName()));
             }
@@ -3388,7 +3398,7 @@ public class IngestionPipeline {
             }
             if (unrecordedTenantSpend > 0 && tenantQuota != null) {
                 double owed = unrecordedTenantSpend;
-                recordTenantSpend(owed);
+                recordTenantSpend(owed, true);
                 if (unrecordedTenantSpend > 0) {
                     LOGGER.errorf("Could not record $%.6f of embedding spend of source '%s' against the tenant budget",
                             owed, LogSanitizer.sanitize(source.getName()));
