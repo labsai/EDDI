@@ -408,6 +408,7 @@ function WorkforceSection({
                     ? navigate(`/workforce/${boardId}/thread/${agentId}`)
                     : navigate(`/workforce/chat?agentId=${agentId}&agentName=${encodeURIComponent(agent.name || agentId)}`)
                 }
+                data-testid={`sidebar-agent-${agentId}`}
                 title={collapsed ? (agent.name || agentId) : undefined}
                 aria-label={collapsed ? (agent.name || agentId) : undefined}
                 className={cn(

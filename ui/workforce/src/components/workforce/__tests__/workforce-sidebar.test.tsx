@@ -199,7 +199,8 @@ describe("WorkforceSidebar — agent roster", () => {
       http.get("*/catalog/groups", () => HttpResponse.json([])),
     );
     renderAs(["eddi-user"], "/workforce", [["/workforce", <WorkforceSidebar collapsed={false} onToggle={() => {}} />]]);
-    expect(await screen.findByText("Ava")).toBeInTheDocument();
-    expect(screen.queryByText("support-bot-v3")).not.toBeInTheDocument();
+    const row = await screen.findByTestId("sidebar-agent-agent-ava");
+    expect(row).toHaveTextContent("Ava");
+    expect(row).not.toHaveTextContent("support-bot-v3");
   });
 });
