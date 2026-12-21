@@ -2459,7 +2459,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // produce a knowledge base whose runs fail for ever, and the failure would
         // only be visible in a run history nobody is watching yet.
         config.validateLenient();
-        config.validate();
         IngestionBudgets.requirePricedBudgets(config);
         // The same check RestRagStore.prepareForWrite runs, and for the same
         // reason: validate() does not look at the cron, so an archive could store

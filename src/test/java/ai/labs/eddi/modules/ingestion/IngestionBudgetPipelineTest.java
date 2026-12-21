@@ -52,6 +52,8 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -412,7 +414,7 @@ class IngestionBudgetPipelineTest {
         assertEquals(List.of("a", "b", "c"), embedded);
         assertEquals(3 * PER_DOCUMENT, report.costUsd(), 1e-12);
         assertEquals(3000L, ledger.spent(sourceKey() + "|usd|day|2026-11-23"));
-        assertEquals(3 * PER_DOCUMENT, stateStore.monthlySpend(sourceKey(), java.time.YearMonth.now(java.time.ZoneOffset.UTC)),
+        assertEquals(3 * PER_DOCUMENT, stateStore.monthlySpend(sourceKey(), YearMonth.now(ZoneOffset.UTC)),
                 1e-12, "what the month's ceiling reads is what the day's was charged");
     }
 
