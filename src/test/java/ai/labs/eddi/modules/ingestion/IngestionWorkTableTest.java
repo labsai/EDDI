@@ -130,6 +130,11 @@ class IngestionWorkTableTest {
          * changed.
          */
         final List<String> deletes = new ArrayList<>();
+        /**
+         * Documents the feed reports deleted before it lists the same ones as live
+         * again.
+         */
+        final List<String> deletesBefore = new ArrayList<>();
 
         @Override
         public String type() {
@@ -144,6 +149,7 @@ class IngestionWorkTableTest {
         @Override
         public DiscoveryResult discover(DiscoveryContext context) {
             discoveries++;
+            deletesBefore.forEach(id -> context.accept(WorkItem.delete(id, context.partition())));
             versions.forEach((id, version) -> context.accept(WorkItem.upsert(id, version, context.partition(),
                     Map.of("name", id + ".txt"), new WorkItem.Citation("T-" + id, "doc:" + id, FOLDERS))));
             validators.forEach((id, validator) -> context.accept(WorkItem.upsert(id, null, context.partition(),
@@ -370,6 +376,23 @@ class IngestionWorkTableTest {
         assertFalse(drive.fetched.contains("a") || drive.fetched.contains("n"), "the queued upsert was replaced");
         assertTrue(stateStore.lookup(sourceKey(), "a").orElseThrow().tombstoned());
         assertEquals(0, counts().outstanding());
+    }
+
+    @Test
+    @DisplayName("a deletion still buffered when the document is found live again, unchanged, is replaced by it: the file survives")
+    void aLiveRediscoveryReplacesABufferedDeletion() {
+        list("v1", "a");
+        run();
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+
+        // The feed reports a deleted, then a subtree listing finds it live at the same
+        // version.
+        drive.deletesBefore.add("a");
+        list("v1", "a");
+        run();
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty(), "the live rediscovery wins over the buffered deletion");
+        assertFalse(stateStore.lookup(sourceKey(), "a").orElseThrow().tombstoned());
     }
 
     @Test
