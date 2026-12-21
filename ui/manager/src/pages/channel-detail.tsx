@@ -505,8 +505,10 @@ export function ChannelDetailPage() {
       // A newer version than the one the sender change wrote contains that change too.
       const adopts = pendingSenderVersion !== null && version >= pendingSenderVersion;
       if (!sameChannel || adopts) setPendingSender(null);
-      // Either way the form is seeded again: a save sent before this must not touch it.
-      seedGeneration.current += 1;
+      // Either way the form is seeded again: a save sent before this must not touch it,
+      // unless the seed is the load of the version this page's own save wrote: that is the
+      // same document, and a later save in flight must still follow its returned version.
+      if (savedVersionKey.current !== key) seedGeneration.current += 1;
       const previous = baselineRef.current;
       // The version this page just saved, and something was typed while it loaded.
       const editedWhileLoading =

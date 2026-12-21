@@ -1846,6 +1846,32 @@ public class McpAdminTools {
      * The body of a response: read when it came over the loopback client, as built
      * when it did not.
      */
+    /**
+     * The text of a conflict answer (the store answers a 409 as
+     * {@code text/plain}), read once as text: through the loopback client the
+     * entity is a stream, and the Map-first read of {@link #entityOf} cannot take
+     * plain text. {@code null} when there is none.
+     */
+    private static String conflictTextOf(Response response) {
+        try {
+            if (response.hasEntity()) {
+                String text = response.readEntity(String.class);
+                if (text != null && !text.isBlank()) {
+                    return text;
+                }
+            }
+        } catch (RuntimeException e) {
+            // A server-built response (in-process, or a test): its entity is the object.
+            try {
+                Object entity = response.getEntity();
+                return entity == null ? null : entity.toString();
+            } catch (RuntimeException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private static Object entityOf(Response response) {
         try {
             if (response.hasEntity()) {
@@ -1968,8 +1994,8 @@ public class McpAdminTools {
                 // was
                 // lost to another decision has changed the sender list), so the caller must be
                 // told.
-                Object detail = entityOf(refused.getResponse());
-                return errorJson("CONFLICT: nothing was released. " + (detail == null ? refused.getMessage() : detail)
+                String detail = conflictTextOf(refused.getResponse());
+                return errorJson("CONFLICT: nothing was released. " + (detail == null ? "The integration or the mail changed meanwhile." : detail)
                         + " Read list_email_senders and list_held_email again before retrying.", "CONFLICT", null);
             }
             var result = new LinkedHashMap<String, Object>();

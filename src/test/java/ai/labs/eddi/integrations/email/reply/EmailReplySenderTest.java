@@ -1318,7 +1318,9 @@ class EmailReplySenderTest {
                     pseudonymizer, new SimpleMeterRegistry(), Runnable::run, Duration.ofDays(30), 3, Duration.ofMinutes(1));
             int sweeps = 0;
             Instant at = ledger.findById(row.id()).orElseThrow().nextAttemptAt().plusSeconds(1);
+            Instant lastSweep = at;
             while (ledger.findById(row.id()).orElseThrow().state() == State.PENDING && sweeps < 200) {
+                lastSweep = at;
                 restarted.sweep(at);
                 at = at.plus(Duration.ofHours(1));
                 sweeps++;
@@ -1328,6 +1330,11 @@ class EmailReplySenderTest {
             assertEquals(State.FAILED, failed.state());
             assertTrue(failed.lastError().startsWith(EmailReplySender.SMIME_HOLD_EXPIRED), failed.lastError());
             assertTrue(sweeps > 1, "held hour by hour until the hold ended, not failed at the first retry");
+            // Given up at the first sweep after the hold plus the one retry interval the
+            // writing node is owed, not later.
+            Instant deadline = row.createdAt().plus(EmailReplySender.DEFAULT_SMIME_MAX_HOLD).plus(EmailReplySender.SMIME_HOLD);
+            assertFalse(lastSweep.isBefore(deadline), "not before the deadline " + deadline + ": " + lastSweep);
+            assertTrue(lastSweep.isBefore(deadline.plus(Duration.ofHours(1))), "at the first sweep after it: " + lastSweep);
             assertTrue(transport.recipients.isEmpty());
         }
 
