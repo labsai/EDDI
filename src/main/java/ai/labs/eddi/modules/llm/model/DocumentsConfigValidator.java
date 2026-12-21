@@ -64,6 +64,9 @@ public final class DocumentsConfigValidator {
             // --- WP-2b.4: page and region rendering ---
             "images.pageRender", "images.renderDpi", "tables.image",
             // --- end WP-2b.4 ---
+            // --- WP-8.3: structural tables and exportTable ---
+            "tables.format", "tables.maxInlineRows",
+            // --- end WP-8.3 ---
             // --- WP-5a.2: the personal library and its four tools (scopes self and global)
             // ---
             "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
