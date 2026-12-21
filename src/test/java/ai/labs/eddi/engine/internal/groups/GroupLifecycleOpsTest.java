@@ -1305,7 +1305,7 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
-    void continueDiscussion_ofADocumentFromANewerVersion_isRefusedAndHandedBackAsCompleted() throws Exception {
+    void continueDiscussion_ofADocumentFromANewerVersion_isRefusedBeforeTheClaim() throws Exception {
         var stored = completedGc();
         stored.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION + 1);
         var ops = continueOps(stored, new AtomicInteger(), new AtomicReference<String>());
@@ -1313,7 +1313,8 @@ class GroupLifecycleOpsTest {
 
         assertThrows(GroupDiscussionException.class, () -> ops.continueDiscussion("gc-1", "round three?", null));
 
-        verify(conversationStore).compareAndSetState("gc-1", GroupConversationState.IN_PROGRESS, GroupConversationState.COMPLETED);
+        // Nothing was claimed, so there is nothing to hand back and nothing to strand.
+        verify(conversationStore, never()).compareAndSetState(any(), any(), any());
     }
 
     @Test
@@ -1381,6 +1382,9 @@ class GroupLifecycleOpsTest {
         assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
 
         verify(followUpConversationService, never()).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        // Refused before the claim: nothing to hand back, nothing to strand
+        // IN_PROGRESS.
+        verify(conversationStore, never()).compareAndSetState(any(), any(), any());
     }
 
     @Test

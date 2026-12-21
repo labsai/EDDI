@@ -355,6 +355,10 @@ public class GroupLifecycleOps {
         }
         try {
             GroupConversation gc = conversationStore.read(groupConversationId);
+            // A document written by a newer version is refused BEFORE the claim: a refusal
+            // after it would rely on a write handing the discussion back, and a failed
+            // write would strand it IN_PROGRESS with no leg running.
+            GroupConversationSchemaMigrations.prepareForResume(gc);
 
             // Atomic state transition: COMPLETED → IN_PROGRESS
             if (!conversationStore.compareAndSetState(groupConversationId, GroupConversationState.COMPLETED, GroupConversationState.IN_PROGRESS)) {
@@ -600,6 +604,9 @@ public class GroupLifecycleOps {
         }
         try {
             GroupConversation gc = conversationStore.read(groupConversationId);
+            // Refused before the claim, as a follow-up is: see followUpWithMember. The
+            // handback below stays for a document replaced by a newer version in between.
+            GroupConversationSchemaMigrations.prepareForResume(gc);
 
             // Atomic state transition: COMPLETED → IN_PROGRESS
             if (!conversationStore.compareAndSetState(groupConversationId, GroupConversationState.COMPLETED, GroupConversationState.IN_PROGRESS)) {

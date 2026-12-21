@@ -33,3 +33,5 @@ Agents are about to hand files to each other (delegation, group tasks, handoff, 
 ### Next
 
 WP-1.2: `converseWithAgent(…, attachments)` builds a listing, resolves names, and calls `share` with `ShareReason.DELEGATION`.
+
+- **A document of a newer schema version is refused before a continuation or follow-up claims the discussion.** `continueDiscussion` and `followUpWithMember` check the stored document's schema before the `COMPLETED -> IN_PROGRESS` claim, so a refusal no longer depends on handing the claim back (a failed handback would have left the discussion `IN_PROGRESS` with no leg running). The handback after the claim stays for a document replaced by a newer version in between. Tests assert no claim is made.
