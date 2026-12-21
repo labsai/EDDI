@@ -907,10 +907,12 @@ continuation push:
   when the designer wrote it — the governing rule's or `toolApprovals.pauseReason` — without `{toolNames}`. The
   pending message (whatever its wording, a configured `pendingMessage` included) and the model's own text in the
   gated message (`PendingToolCallBatch.interimText`, which can name the tool and its arguments) are left out; if the
-  pending message cannot be recognised, everything the turn wrote is left out. It is sent from `HitlPauseCommittedEvent`,
+  pending message cannot be recognised, everything the turn wrote is left out. So it is on a later tool pause of the
+  same turn, where an earlier gated call's text is still on the turn and cannot be told apart. It is sent from `HitlPauseCommittedEvent`,
   after the pause is durable, so it always carries the reason of the pause it is about.
 - **Continuation.** `EmailHitlResumeObserver` listens for `HitlResumeCompletedEvent`, as `SlackHitlResumeObserver`
-  does: after an approval the sender gets the resumed turn's output; after a rejection, a cancellation or a timeout a
+  does: after an approval the sender gets the resumed turn's output (when that turn pauses on a second tool call, the
+  notice only says the step was approved); after a rejection, a cancellation or a timeout a
   plain notice that the step was not carried out; after a resume that failed, that it could not be completed. Who
   decided is never named — approvers are staff, the correspondent is outside.
 - **Reply review** ([email-integration.md](email-integration.md#reply-review), `emailControl.replyReview`): the

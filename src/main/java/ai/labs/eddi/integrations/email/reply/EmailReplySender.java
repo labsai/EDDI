@@ -580,11 +580,14 @@ public class EmailReplySender {
         if (rejectedBeforeRun) {
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REJECTED, false, now);
         }
-        Optional<LedgerEntry> reply = resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name(), decisionKey)
-                .flatMap(request -> enqueue(request, now));
+        Optional<Request> notice = resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name(), decisionKey);
+        Optional<LedgerEntry> reply = notice.flatMap(request -> enqueue(request, now));
         if (reply.isPresent() && !rejectedBeforeRun && verdict == HitlVerdict.APPROVED && snapshot.getConversationState() != ConversationState.ERROR
                 && (AWAITING_HUMAN_NOTE.equals(inbound.lastError()) || RECOVERED_AWAITING_HUMAN_NOTE.equals(inbound.lastError()))
-                && answersWithAgentText(located.get(), snapshot)) {
+                // Read off the notice that was queued, not off a second read of the pause,
+                // which can succeed where the first failed: the neutral notice answers
+                // nothing.
+                && !notice.get().text().equals(resumeText(verdict.name(), snapshot.getConversationState(), null))) {
             // The turn ran after all and its answer has a reply row: an answered contact
             // now (firstContact). A refused or throttled reply is none. A mail whose reply
             // was reviewed becomes one only through its own approved REPLY
@@ -592,18 +595,6 @@ public class EmailReplySender {
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, null, false, now);
         }
         return reply;
-    }
-
-    /**
-     * Whether a resume notice to the mail of {@code located} carries the turn's
-     * answer ({@link #mayCarryAgentText}); a neutral notice answers nothing.
-     */
-    private boolean answersWithAgentText(Located located, SimpleConversationMemorySnapshot snapshot) {
-        var outputs = senderOutputs(snapshot);
-        int step = EmailReplyThread.mailStep(outputs, located.inbound().messageId());
-        // A blank continuation is mailed as the neutral notice, which answers nothing.
-        String continuation = continuationOf(located.settings(), located.inbound(), outputs, step);
-        return continuation != null && !continuation.isBlank();
     }
 
     /**
@@ -2084,7 +2075,11 @@ public class EmailReplySender {
             if (stored == null || !pauseId.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()))) {
                 return null;
             }
-            return EmailPauseNotice.senderReason(stored.getHitlPauseReason(), stored.getHitlPauseType(), stored.getHitlPendingToolCalls());
+            var batch = stored.getHitlPendingToolCalls();
+            ToolApprovalsConfig agentToolApprovals = batch != null && batch.getEffectiveToolApprovals() == null
+                    ? agentToolApprovals(stored.getAgentId(), stored.getAgentVersion(), false)
+                    : null;
+            return EmailPauseNotice.senderReason(stored.getHitlPauseReason(), stored.getHitlPauseType(), batch, agentToolApprovals);
         } catch (Exception e) {
             return null;
         }

@@ -62,3 +62,15 @@ Findings of the pre-release live test of the email channel (rt681, area `email`:
 [`email-integration.md`](../email-integration.md), [`hitl.md`](../hitl.md).
 
 - **A pause notice built across two reads fails closed.** When the stored conversation's current pause is not the one the conversation read shows (a reviewer approved it and the turn reached the next pause in between), the paused step's text is left out instead of being filtered with the other pause's batch. A test covers it.
+
+## Email: pause notices after a second gated call, and contact classification (2026-12-21)
+
+**Repo:** EDDI (`fix/email-release-findings`)
+
+- A later tool pause of the same turn mails none of the paused step's text (`EmailPauseNotice.withoutPauseText`,
+  `PendingToolCallBatch.pauseCountThisTurn`): an earlier gated call's narration stays on the step after its approval.
+- An approved resume makes the mail an answered contact (`firstContact`) only when the notice that was queued carries
+  the agent's text, not when a second read of the pause would have found some.
+- A batch persisted without its effective config shows the agent version's own `toolApprovals.pauseReason` again, only
+  when the stored reason is exactly that text.
+

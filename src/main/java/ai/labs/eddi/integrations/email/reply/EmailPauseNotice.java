@@ -46,9 +46,11 @@ final class EmailPauseNotice {
      * conversation read carries neither the effective config nor the narration.
      * {@code agentToolApprovals} is the agent's own {@code toolApprovals}, for a
      * batch persisted without its effective config. When the placeholder cannot be
-     * found the paused step's text is dropped whole (fail closed). Unchanged for
-     * any other pause; the list and its maps are never modified, a copy is
-     * returned.
+     * found the paused step's text is dropped whole (fail closed). So it is when
+     * the batch does not say this is the turn's first tool pause: the narration of
+     * an earlier, decided one stays in the step and cannot be told apart from the
+     * rest. Unchanged for any other pause; the list and its maps are never
+     * modified, a copy is returned.
      */
     static List<ConversationOutput> withoutPauseText(List<ConversationOutput> outputs, String pauseType, PendingToolCallBatch batch,
                                                      ToolApprovalsConfig agentToolApprovals) {
@@ -68,7 +70,7 @@ final class EmailPauseNotice {
                 break;
             }
         }
-        if (placeholder < 0) {
+        if (placeholder < 0 || batch == null || batch.getPauseCountThisTurn() != 1) {
             kept.clear();
         } else {
             kept.remove(placeholder);
@@ -115,8 +117,13 @@ final class EmailPauseNotice {
      * engine's default reason, and a designer's that names the gated tools, stay
      * with the approver. Every other pause keeps its reason ({@code hitlConfig}'s
      * {@code pauseReason}, the email gate's wait before the agent runs).
+     * <p>
+     * {@code agentToolApprovals} is the agent version's own {@code toolApprovals},
+     * for a batch persisted without its effective config. Which rule governed such
+     * a batch is not known, so its reason is carried only when it is exactly that
+     * template.
      */
-    static String senderReason(String storedReason, String pauseType, PendingToolCallBatch batch) {
+    static String senderReason(String storedReason, String pauseType, PendingToolCallBatch batch, ToolApprovalsConfig agentToolApprovals) {
         if (!isToolPause(pauseType)) {
             return storedReason;
         }
@@ -124,10 +131,11 @@ final class EmailPauseNotice {
             return null;
         }
         ToolApprovalsConfig.ApprovalRule rule = batch.getEffectiveRule();
-        ToolApprovalsConfig config = batch.getEffectiveToolApprovals();
+        boolean legacy = batch.getEffectiveToolApprovals() == null;
+        ToolApprovalsConfig config = legacy ? agentToolApprovals : batch.getEffectiveToolApprovals();
         String template = ToolApprovalGateSupport.firstNonBlank(rule != null ? rule.getPauseReason() : null,
                 config != null ? config.getPauseReason() : null);
-        if (template == null || template.contains(TOOL_NAMES)) {
+        if (template == null || template.contains(TOOL_NAMES) || (legacy && !template.equals(storedReason))) {
             return null;
         }
         return storedReason;

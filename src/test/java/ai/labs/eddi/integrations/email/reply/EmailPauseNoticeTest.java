@@ -30,6 +30,7 @@ class EmailPauseNoticeTest {
         var batch = new PendingToolCallBatch();
         batch.setCalls(List.of(call));
         batch.setEffectiveToolApprovals(effective);
+        batch.setPauseCountThisTurn(1);
         return batch;
     }
 
@@ -49,25 +50,41 @@ class EmailPauseNoticeTest {
     @Test
     @DisplayName("reason: the engine default and a designer template with {toolNames} stay with the approver")
     void toolPauseReason() {
-        assertNull(EmailPauseNotice.senderReason("Tool call requires approval: delete_account", "TOOL_CALL", batch(config(null, null))));
-        assertNull(EmailPauseNotice.senderReason("Approve delete_account", "TOOL_CALL", batch(config("Approve {toolNames}", null))));
-        assertNull(EmailPauseNotice.senderReason("Tool call requires approval: delete_account", "TOOL_CALL", null), "a legacy pause: none");
+        assertNull(EmailPauseNotice.senderReason("Tool call requires approval: delete_account", "TOOL_CALL", batch(config(null, null)), null));
+        assertNull(EmailPauseNotice.senderReason("Approve delete_account", "TOOL_CALL", batch(config("Approve {toolNames}", null)), null));
+        assertNull(EmailPauseNotice.senderReason("Tool call requires approval: delete_account", "TOOL_CALL", null, null), "a legacy pause: none");
         assertEquals("A person checks deletions.",
-                EmailPauseNotice.senderReason("A person checks deletions.", "TOOL_CALL", batch(config("A person checks deletions.", null))));
+                EmailPauseNotice.senderReason("A person checks deletions.", "TOOL_CALL", batch(config("A person checks deletions.", null)), null));
 
         var rule = new ToolApprovalsConfig.ApprovalRule();
         rule.setPauseReason("Payments need a second pair of eyes.");
         var ruled = batch(config("Approve {toolNames}", null));
         ruled.setEffectiveRule(rule);
         assertEquals("Payments need a second pair of eyes.",
-                EmailPauseNotice.senderReason("Payments need a second pair of eyes.", "TOOL_CALL", ruled), "the governing rule's reason wins");
+                EmailPauseNotice.senderReason("Payments need a second pair of eyes.", "TOOL_CALL", ruled, null), "the governing rule's reason wins");
     }
 
     @Test
     @DisplayName("reason: a rule pause and the email gate's wait keep theirs")
     void otherPauses() {
-        assertEquals("Refunds need approval.", EmailPauseNotice.senderReason("Refunds need approval.", "RULE", null));
-        assertEquals("A mail is waiting.", EmailPauseNotice.senderReason("A mail is waiting.", null, null));
+        assertEquals("Refunds need approval.", EmailPauseNotice.senderReason("Refunds need approval.", "RULE", null, null));
+        assertEquals("A mail is waiting.", EmailPauseNotice.senderReason("A mail is waiting.", null, null, null));
+    }
+
+    @Test
+    @DisplayName("reason: a batch without its effective config takes the agent's own, fail closed when it is not that text")
+    void legacyPauseReason() {
+        var agent = config("Finance must approve this refund.", null);
+        assertEquals("Finance must approve this refund.",
+                EmailPauseNotice.senderReason("Finance must approve this refund.", "TOOL_CALL", batch(null), agent));
+        assertNull(EmailPauseNotice.senderReason("Approve delete_account", "TOOL_CALL", batch(null), agent), "another rule's reason");
+        assertNull(EmailPauseNotice.senderReason("Approve delete_account", "TOOL_CALL", batch(null), config("Approve {toolNames}", null)));
+        assertNull(EmailPauseNotice.senderReason("Finance must approve this refund.", "TOOL_CALL", batch(null), null), "agent unreadable");
+
+        var blankRule = batch(null);
+        blankRule.setEffectiveRule(new ToolApprovalsConfig.ApprovalRule());
+        assertNull(EmailPauseNotice.senderReason("Tool call requires approval: delete_account", "TOOL_CALL", blankRule, agent),
+                "a rule without its own reason: the stored text is still compared");
     }
 
     @Test
