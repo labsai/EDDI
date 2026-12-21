@@ -1082,7 +1082,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
 | `ragDefaults`              | object   | `maxResults` / `minScore` applied under `enableWorkflowRag`; falls back to each KB's own defaults | (KB defaults) |
 | `httpCallRag`              | string   | Name of an httpCall to execute as a search, injecting its response as `## Search Results:`. Needs no vector store and no workflow step, but calls an **external** search API — it cannot query an EDDI knowledge base | (none) |
 | `maxRagContextChars`       | int      | Ceiling on the assembled RAG context, in characters, per retrieval block (vector-store RAG and `httpCallRag` are capped independently). `-1` or `0` disables it and restores the older unbounded behaviour | 20000 |
-| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context <id> — source '…' …]` … `[end of retrieved context <id>]` envelope that marks it as data, not instructions, before it joins the system prompt. `<id>` is 12 random hex characters drawn afresh for every block, and the header tells the model that only the closing line with that id ends it, so a retrieved document cannot close the envelope by spelling the closing line some other way. Only what the model sees changes: the stored `rag:context:*` value and what a guardrail is given stay unwrapped. The envelope adds about 300 characters on top of `maxRagContextChars` | true |
+| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context <id> — source '…' …]` … `[end of retrieved context <id>]` envelope that marks it as data, not instructions, before it joins the system prompt. `<id>` is 12 hex characters of a keyed hash of the block's source and text, under a key drawn at random once per process and never exposed: a retrieved document cannot know it, and the same block gets the same id on every turn of that process, which keeps a provider's prompt cache warm. The header tells the model that only the closing line with that id ends it, so a retrieved document cannot close the envelope by spelling the closing line some other way. Only what the model sees changes: the stored `rag:context:*` value and what a guardrail is given stay unwrapped. The envelope adds about 300 characters on top of `maxRagContextChars` | true |
 | **Prompt & History Limits** |         |                                                  |                        |
 | `maxSystemPromptChars`     | int      | Hard ceiling on the whole assembled system prompt, applied after RAG context, counterweight, identity masking and response-format blocks are appended. `-1` leaves it untouched | -1 |
 | `conversationSummary`      | object   | Rolling conversation summary — see [Rolling Conversation Summary](#rolling-conversation-summary) | (none) |
@@ -1225,7 +1225,7 @@ These tools are assembled from the conversation or the group rather than from th
 | `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted. `converse_with_agent` takes an `attachments` argument when [`documents.sharing.delegation`](#handing-files-to-a-delegated-agent) is on |
 | `delegate_to_group` | `delegateToGroup` — start another group's discussion and wait for its answer | Only under a governing group policy whose `dynamicAgents.enabled` and `allowDelegation` are on and whose `dynamicAgents.allowedGroupTargets` names at least one group, and only while one more nesting level fits `eddi.groups.max-depth`; takes an `attachments` argument under the same rule as `converse_with_agent`. See [Group Conversations](group-conversations.md#delegating-to-a-group-delegate_to_group) |
 
-An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md). Neither are `describeDocument`, `readDocumentUnit` and `extractDocumentImages`, which exist only with `documents.structure: ON_DEMAND` or `AUTO_EXPAND` and a stored PDF in the conversation (`extractDocumentImages` also needs `documents.images.mode`); see [Document Handover](document-handover.md).
+An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md). Neither are `describeDocument`, `readDocumentUnit` and `extractDocumentImages`, which exist only with `documents.structure: ON_DEMAND` or `AUTO_EXPAND` and a stored PDF in the conversation (`extractDocumentImages` also needs `documents.images.mode`, or `images.pageRender` or `tables.image` other than `NEVER`); see [Document Handover](document-handover.md).
 
 ### Tool response limits
 
@@ -1620,10 +1620,10 @@ The full shape, with every key at its default — except `images.mode`, which is
 
 | Key | Available since |
 |---|---|
-| `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
-| `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
-| `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
-| `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
+| `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.8.0 |
+| `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.8.0 |
+| `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.8.0 |
+| `structure` (`AUTO_EXPAND`), `unitForm` | 6.8.0 |
 | `images.pageRender`, `images.renderDpi`, `tables.image` | 6.8.0 |
 | `tables.format`, `tables.maxInlineRows` | 6.8.0 |
 | `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
@@ -1632,7 +1632,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 
 ### Document tools (`structure: ON_DEMAND`)
 
-With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). With `images.mode` set as well, a third, `extractDocumentImages(file, unitOrPages)`, records a unit's figures as files of the conversation, to hand on by name; the model does not see them in the same turn. `exportTable(file, table, format)` stores one table (`t12.1`, or the table of page `p12`) as a CSV, JSON or Markdown file of the conversation ([Tables](document-handover.md#tables)). The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
+With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). With `images.mode` set as well, or `images.pageRender` or `tables.image` other than `NEVER`, a third, `extractDocumentImages(file, unitOrPages)`, records a unit's figures as files of the conversation, to hand on by name; the model does not see them in the same turn. `exportTable(file, table, format)` stores one table (`t12.1`, or the table of page `p12`) as a CSV, JSON or Markdown file of the conversation ([Tables](document-handover.md#tables)). The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
 
 ### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
 
@@ -2125,8 +2125,9 @@ turn 5 · 2026-11-24T20:05Z · get_api_parents_parentId_items {"search":"Onboard
 [end of retrieved context 3f9c2a7d41e0]
 ```
 
-The id (`3f9c2a7d41e0` here) is 12 random hex characters drawn afresh every time the block is built, as for any
-retrieved context; everything else in the block is the same on every build from the same stored traces.
+The id (`3f9c2a7d41e0` here) is a keyed hash of the block under a per-process secret key, as for any
+retrieved context, so the id is the same on every build from the same stored traces within one process (the block
+itself also carries the current turn number, so it is identical only while that number and the traces are unchanged); a restart draws a new key and so new ids.
 
 **Shape: off by absence.** Without `toolContext` the block is absent and nothing it adds changes the prompt, byte for byte (the one other prompt change in this release is the recall-advert fix below: a task with a rolling summary that is not offered `conversationRecall` no longer carries the advert line, with or without `toolContext`). A present object is
 on unless `"enabled": false`, and every field in it is a default: `"toolContext": {}` turns it on with
