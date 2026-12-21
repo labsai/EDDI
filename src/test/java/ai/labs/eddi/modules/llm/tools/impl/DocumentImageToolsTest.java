@@ -27,6 +27,7 @@ import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
+import ai.labs.eddi.modules.llm.tools.FileHandOn;
 import ai.labs.eddi.modules.llm.tools.ToolCacheService;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import dev.langchain4j.agent.tool.Tool;
@@ -220,6 +221,57 @@ class DocumentImageToolsTest {
 
         assertTrue(out.endsWith("No figures were extracted from these pages."), out);
         assertTrue(recorded().isEmpty());
+    }
+
+    @Test
+    @DisplayName("listAttachments offers an extracted figure only what works with it: handing it on, never readDocumentUnit")
+    void listedFigureIsNotOfferedToReadDocumentUnit() {
+        tools().extractDocumentImages("report.pdf", "u2");
+        var read = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, Set.of(),
+                () -> ConversationListing.of(CONV, store, Set.of(), AttachmentContextExtractor.recordedDerived(memory)));
+
+        List<String> withHandOn = read.withFileHandOn(() -> true).listAttachments().lines().filter(l -> l.contains(" — image p.")).toList();
+        List<String> without = read.withFileHandOn(() -> false).listAttachments().lines().filter(l -> l.contains(" — image p.")).toList();
+
+        assertEquals(2, withHandOn.size(), withHandOn.toString());
+        for (String line : withHandOn) {
+            assertFalse(line.contains("readDocumentUnit"), line);
+            assertTrue(line.contains("hand it to another agent by this name"), line);
+        }
+        // Without converseWithAgent taking files, handing on is not offered.
+        for (String line : without) {
+            assertFalse(line.contains("readDocumentUnit") || line.contains("another agent"), line);
+            assertTrue(line.contains("it may be shown to you on a later turn"), line);
+        }
+    }
+
+    @Test
+    @DisplayName("the hand-on flag the dynamic-agent tools record is what the figure hints read, per task")
+    void fileHandOnIsReadPerTask() {
+        assertFalse(FileHandOn.of(memory, "t").getAsBoolean(), "absent means no");
+        FileHandOn.mark(memory, "t", true);
+        assertTrue(FileHandOn.of(memory, "t").getAsBoolean());
+        assertFalse(FileHandOn.of(memory, "other").getAsBoolean());
+        FileHandOn.mark(memory, "t", false);
+        assertFalse(FileHandOn.of(memory, "t").getAsBoolean());
+    }
+
+    @Test
+    @DisplayName("readDocumentUnit on a figure's name says it is an image to hand on, not a unit to name")
+    void readDocumentUnitOnAFigure() {
+        tools().extractDocumentImages("report.pdf", "u2");
+        String figure = recorded().get(0).getFileName();
+        var documentTools = new DocumentTools(memory, store, structure, new AttachmentTextExtractor(50_000), SPLIT,
+                TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + "t"), 10);
+
+        String without = documentTools.readDocumentUnit(figure, "");
+        String out = documentTools.withFileHandOn(() -> true).readDocumentUnit(figure, "");
+
+        assertTrue(out.startsWith("'" + figure + "' is an image, not a document"), out);
+        assertTrue(out.contains("Hand it to another agent by this name"), out);
+        assertTrue(without.startsWith("'" + figure + "' is an image, not a document"), without);
+        assertFalse(without.contains("another agent"), without);
+        assertTrue(without.contains("It may be shown to you on a later turn."), without);
     }
 
     @Test

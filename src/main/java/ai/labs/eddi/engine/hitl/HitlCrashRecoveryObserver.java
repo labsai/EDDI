@@ -408,6 +408,15 @@ public class HitlCrashRecoveryObserver {
                 if (!eligible.test(conversationId)) {
                     continue;
                 }
+                // IN_PROGRESS is not proof of a crash: a turn of this process may hold it.
+                // At startup the schedule poller fires overdue timeouts concurrently with
+                // this pass, and a timeout's resume claims the pause and then waits for its
+                // agent to deploy — restoring its pause here made its outcome lose the
+                // compare-and-store, and the pause lost its timeout row with it.
+                if (conversationService.mayHaveLiveTurn(conversationId)) {
+                    LOGGER.infof("IN_PROGRESS conversation %s left alone: a turn of it is running", conversationId);
+                    continue;
+                }
                 try {
                     var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
                     if (snapshot == null)
@@ -784,6 +793,22 @@ public class HitlCrashRecoveryObserver {
      *            is then withdrawn)
      * @return true if a schedule was created and kept
      */
+    /**
+     * Re-arms the timeout of a regular pause that another writer restored while a
+     * resume of it ran — the resume had deleted the pause's timeout row and its
+     * outcome was then discarded. Goes through {@link #rearmSchedule} with
+     * {@code replace=true}, exactly like the restore of a crashed resume: an armed
+     * or hand-disabled row of the pause is kept, a spent one is replaced, rows are
+     * read again and the pause re-checked before and after the create.
+     *
+     * @return true if a schedule was created and kept
+     */
+    public boolean rearmRestoredRegularPause(String conversationId, String agentId, String policyName, String approvalTimeout,
+                                             Instant pausedAt) {
+        return rearmSchedule(HitlSchedules.regularTimeoutScheduleName(conversationId), HitlSchedules.SURFACE_REGULAR, conversationId,
+                agentId, policyName, approvalTimeout, pausedAt, REARM_GRACE, true, () -> regularStillPaused(conversationId, pausedAt));
+    }
+
     private boolean rearmSchedule(String scheduleName, String surface, String conversationId,
                                   String agentId, String policyName, String approvalTimeout,
                                   Instant pausedAt, Duration overdueGrace, boolean replace,
