@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.discord;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -134,7 +135,9 @@ public class DiscordMetrics {
      * Discord request, already at 1.
      */
     void onStart(@Observes StartupEvent event) {
-        // observing the event is what instantiates the bean
+        OrgJobs.run("startup:DiscordMetrics.onStart", () -> {
+            // observing the event is what instantiates the bean
+        });
     }
 
     /** Counters that count nothing, for code built outside CDI. */

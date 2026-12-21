@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
@@ -145,13 +146,13 @@ public class SlackInteractivityHandler {
      * value of the {@code payload} form parameter.
      */
     public void handlePayloadAsync(String payloadJson) {
-        executorService.submit(() -> {
+        executorService.submit(OrgPropagation.wrap((Runnable) () -> {
             try {
                 handlePayload(payloadJson);
             } catch (Exception e) {
                 LOGGER.errorf(e, "Error handling Slack interactivity payload: %s", e.getMessage());
             }
-        });
+        }));
     }
 
     /**
