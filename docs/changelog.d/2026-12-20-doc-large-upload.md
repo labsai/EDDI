@@ -1,6 +1,6 @@
 ## feat(documents): large uploads — streaming multipart and upload by URL (2026-12-20)
 
-**Repo:** EDDI (`feat/doc-large-upload`, target branch `main`; stacked on `feat/doc-lexical-search` (WP-4.4b) and `feat/doc-card-forwarding` (#1697, WP-4.4a) until those merge). Work package WP-4.5 of the PDF documents plan — the switch that lets files above `eddi.attachments.max-size-bytes` in. Off by default.
+**Repo:** EDDI (`feat/doc-large-upload`, target branch `main`; stacked on `feat/doc-lexical-search` (WP-4.4b, #1738) until it merges; WP-4.4a (#1697) is already on `main`). Work package WP-4.5 of the PDF documents plan — the switch that lets files above `eddi.attachments.max-size-bytes` in. Off by default.
 
 ### What changed and why
 
