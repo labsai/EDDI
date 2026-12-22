@@ -311,6 +311,19 @@ class TeamLibraryToolsTest {
         }
 
         @Test
+        @DisplayName("an add that answered 'unavailable' after the move is finished by the same approved add")
+        void aHalfDoneAddIsFinishedByRepeatingIt() throws Exception {
+            var by = new MandatoryApprovalAttribution("alice", null, ActingAs.USER);
+            store.failAfterNextPromotion = true;
+            String failed = approvedRun(contribute(provider(), memory, teamTask(), null), addCall("handbook.pdf", TEAM), by, true);
+            assertFalse(failed.startsWith("Added"), failed);
+            assertTrue(store.getLibraryEntry(ENG.ownerKey(), FILE).isPresent(), "the move itself happened");
+
+            String retried = approvedRun(contribute(provider(), memory, teamTask(), null), addCall("handbook.pdf", TEAM), by, true);
+            assertTrue(retried.startsWith("Added 'handbook.pdf' to the team library of engineering"), retried);
+        }
+
+        @Test
         @DisplayName("approved by the user: the file moves into the team, contributor and approver recorded, one ADDED audit, no card")
         void approvedByUser() throws Exception {
             ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
