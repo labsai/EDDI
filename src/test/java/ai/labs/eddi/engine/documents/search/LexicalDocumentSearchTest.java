@@ -189,8 +189,8 @@ class LexicalDocumentSearchTest {
         }
 
         @Test
-        @DisplayName("a part longer than its stored size that had the whole budget leaves its pages unsearchable, and a later overlapping part "
-                + "is the next place to resume")
+        @DisplayName("a part longer than its stored size that had the whole budget leaves its pages unsearchable, and the resume point is past "
+                + "it, so the next search gets further")
         void lyingSize() throws Exception {
             window(1, "alpha", "x", "lorem ipsum dolor ".repeat(200));
             window(3, "torque", "b");
@@ -208,8 +208,13 @@ class LexicalDocumentSearchTest {
 
             assertEquals(List.of(new PageSpan(1, 1)), result.searched());
             assertEquals(Cut.SCAN_LIMIT, result.cut());
-            assertEquals(3, result.resumeFrom());
-            assertEquals(List.of(new PageSpan(2, 2)), result.tooLarge());
+            assertEquals(4, result.resumeFrom());
+            assertEquals(List.of(new PageSpan(2, 3)), result.tooLarge());
+
+            DocumentSearchResult resumed = search.searchStored(store, BOOK, CONV, "torque", new PageSpan(4, 4), 600, 5, null);
+
+            assertEquals(List.of(new PageSpan(4, 4)), resumed.searched());
+            assertEquals(Cut.NONE, resumed.cut());
         }
 
         @Test

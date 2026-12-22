@@ -347,11 +347,12 @@ public final class DocumentParts {
     }
 
     /**
-     * The outcomes of a root's windows; empty when the parts cannot be read, so no
-     * window's outcome is known.
+     * The outcomes of the windows that overlap pages {@code first..last}; empty
+     * when the parts cannot be read, so no window's outcome is known.
      */
-    public static Optional<WindowOutcomes> windowOutcomes(IAttachmentStore store, String rootRef, String conversationId) {
-        return windowStates(store, rootRef, conversationId, 1, Integer.MAX_VALUE).map(states -> new WindowOutcomes(
+    public static Optional<WindowOutcomes> windowOutcomes(IAttachmentStore store, String rootRef, String conversationId, int first,
+                                                          int last) {
+        return windowStates(store, rootRef, conversationId, first, last).map(states -> new WindowOutcomes(
                 units(states.unread()), units(states.unconfirmed())));
     }
 

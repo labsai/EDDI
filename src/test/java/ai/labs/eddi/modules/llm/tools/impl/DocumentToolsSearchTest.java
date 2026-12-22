@@ -38,6 +38,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -353,6 +354,23 @@ class DocumentToolsSearchTest {
 
             assertTrue(answer.contains("Searched pages 1–6 of 12. Not searched in full: pages 7–12"), answer);
             assertTrue(answer.contains("1. p7-7"), answer);
+        }
+
+        @Test
+        @DisplayName("when the budget goes on a part that gives nothing, the same range is offered once and then not again")
+        void noProgress() throws Exception {
+            store.setPageCount(BOOK, 6);
+            window(3, "torque", "b", "c", "d");
+            long cap = store.listDerived(BOOK, Derivation.Kind.TEXT_PART, CONV).getFirst().sizeBytes() + 10;
+            store.storeDerived("x".repeat(50).getBytes(StandardCharsets.UTF_8), DocumentParts.MIME, DocumentParts.textFileName(1, 4),
+                    Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(1, 4)), CONV);
+
+            String first = tools(TINY_GUARD, cap).searchDocument("book.pdf", "torque", null);
+            String again = tools(TINY_GUARD, cap).searchDocument("book.pdf#p3-6", "torque", null);
+
+            assertTrue(first.contains("for example \"book.pdf#p3-6\"."), first);
+            assertTrue(again.contains("Searching the same pages again stops at the same place"), again);
+            assertFalse(again.contains("Search the rest"), again);
         }
 
         private String longPages(int... lines) {

@@ -127,8 +127,10 @@ public class LexicalDocumentSearch {
      * ({@link DocumentSearchResult#resumeFrom} is its first page). One whose stored
      * size alone passes {@code maxScanBytes} is skipped, and the search goes on;
      * its pages are reported in {@link DocumentSearchResult#tooLarge} unless a
-     * later part holds them. Pages of an unread window or of a part that could not
-     * be read, and pages of a window whose outcome is not recorded, are reported in
+     * later part holds them. A part that turns out longer than its stored size
+     * after having had the whole budget settles all its pages: the search goes on
+     * after it. Pages of an unread window or of a part that could not be read, and
+     * pages of a window whose outcome is not recorded, are reported in
      * {@link DocumentSearchResult#incomplete}.
      *
      * @param within
@@ -158,7 +160,7 @@ public class LexicalDocumentSearch {
         int next = lo;
         List<TextPartRef> parts = DocumentParts.textParts(store, rootRef, conversationId);
         // Looked up after the parts are listed, so no listed part lacks a lookup.
-        Optional<WindowOutcomes> outcomes = DocumentParts.windowOutcomes(store, rootRef, conversationId);
+        Optional<WindowOutcomes> outcomes = DocumentParts.windowOutcomes(store, rootRef, conversationId, lo, hi);
         for (TextPartRef part : parts) {
             if (part.firstPage() > hi) {
                 break;
@@ -192,6 +194,8 @@ public class LexicalDocumentSearch {
             Counting in = null;
             // The last page of this part that was scored, or from - 1.
             int scored = from - 1;
+            // This part alone used up the budget, so the rest of it is settled.
+            boolean overran = false;
             try {
                 in = new Counting(store.open(part.storageRef(), conversationId), maxScanBytes - scanned);
                 boolean read = DocumentParts.readText(in, part, pages);
@@ -210,8 +214,10 @@ public class LexicalDocumentSearch {
                 scored = Math.max(from - 1, Math.min(pages.lastFlushed, to));
                 if (scored < to) {
                     if (wholeBudget) {
-                        // It had the whole budget: a search of the rest would stop here again.
+                        // It had the whole budget: a search of the rest would stop here again,
+                        // so the next one has to start after this part.
                         tooLarge.add(new PageSpan(scored + 1, to));
+                        overran = true;
                     } else {
                         cut = Cut.SCAN_LIMIT;
                         resumeFrom = scored + 1;
@@ -238,6 +244,9 @@ public class LexicalDocumentSearch {
                 if (!confirmed) {
                     unconfirmed.add(new PageSpan(from, scored));
                 }
+            }
+            if (overran) {
+                next = to + 1;
             }
             if (cut != Cut.NONE || next > hi) {
                 break;
