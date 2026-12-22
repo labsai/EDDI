@@ -758,7 +758,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         }
         runs.put(runId, new IngestionRun(run.runId(), run.sourceId(), run.status(), startedAt, run.finishedAt(),
                 run.documentsSeen(), run.documentsIngested(), run.documentsUnchanged(), run.documentsFailed(),
-                run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error()));
+                run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error(), run.documentsSkipped(),
+                run.stopReason(), run.trigger(), run.documentsThrottled(), run.resumeAfter(), run.changeFeed(),
+                run.changesSeen(), run.media()));
     }
 
     /**
@@ -786,7 +788,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                         run.startedAt(), Instant.now(), run.documentsSeen(), run.documentsIngested(),
                         run.documentsUnchanged(), run.documentsFailed(), run.documentsTombstoned(),
                         run.segmentsStored(), run.costUsd(),
-                        "Run abandoned — no completion recorded before the stale threshold"));
+                        "Run abandoned — no completion recorded before the stale threshold",
+                        run.documentsSkipped(), run.stopReason(), run.trigger(), run.documentsThrottled(), run.resumeAfter(),
+                        run.changeFeed(), run.changesSeen(), run.media()));
                 reaped.add(run.runId());
             }
         }

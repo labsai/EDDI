@@ -7,6 +7,8 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.MediaSourceSettings;
+import ai.labs.eddi.configs.rag.model.MultimodalSettings;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.StoredFile;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -906,6 +908,38 @@ class RagSourceIngestionServiceTest {
 
             assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
             verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
+        private RagConfiguration mediaKnowledgeBase(boolean acknowledged) {
+            var source = driveSource("folderA", "0 2 * * *");
+            var settings = new IngestionSource.IngestionSettings();
+            var media = new MediaSourceSettings();
+            media.setEnabled(true);
+            media.setAcknowledgeProviderProcessing(acknowledged);
+            settings.setMedia(media);
+            source.setSettings(settings);
+            RagConfiguration config = knowledgeBase(source);
+            var multimodal = new MultimodalSettings();
+            multimodal.setEnabled(true);
+            config.setMultimodal(multimodal);
+            return config;
+        }
+
+        @Test
+        @DisplayName("an old schedule does not send images to a provider once the newest version withdrew media")
+        void aNewerVersionThatWithdrewMediaStopsTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaKnowledgeBase(true));
+            newestVersionIs(mediaKnowledgeBase(false));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+
+            newestVersionIs(mediaKnowledgeBase(true));
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+            assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
         }
 
         private IngestionSource sharePointSource(String site, Long maxFileBytes) {

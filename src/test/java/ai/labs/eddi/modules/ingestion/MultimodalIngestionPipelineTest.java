@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.IngestionSource.DriveFolder;
 import ai.labs.eddi.configs.rag.model.IngestionSource.GoogleDriveSource;
@@ -57,6 +58,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -562,6 +564,47 @@ class MultimodalIngestionPipelineTest {
         assertEquals(0, off.documentsFailed(), String.valueOf(off));
         assertEquals(1, off.documentsSkipped(), String.valueOf(off));
         assertTrue(embeddingStore.segments().isEmpty(), "what the source no longer indexes is not retrievable");
+    }
+
+    @Test
+    @DisplayName("an image replaced by one over a lowered maxMediaBytes: the old one leaves search")
+    void uploadedImageReplacedOverTheLimit() throws Exception {
+        var upload = new IngestionSource();
+        upload.setId("src-files");
+        upload.setName("files");
+        upload.setType(IngestionSource.TYPE_UPLOAD);
+        upload.setSettings(source.settings());
+        source = upload;
+        String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, upload);
+        fileStore.store(sourceKey, "bike.png", "image/png", ImageSegmenterTest.image(16, 16, "png"));
+        run();
+        assertEquals(2, embeddingStore.segments().size());
+
+        byte[] replacement = ImageSegmenterTest.image(64, 64, "png");
+        fileStore.store(sourceKey, "bike.png", "image/png", replacement);
+        source.settings().getMedia().setMaxMediaBytes((long) replacement.length - 1);
+        IngestionReport over = run();
+
+        assertEquals(1, over.documentsSkipped(), String.valueOf(over));
+        assertTrue(embeddingStore.segments().isEmpty(), "the replaced picture no longer answers");
+    }
+
+    @Test
+    @DisplayName("a companion model named by a variable: changing the variable changes the media signature")
+    void companionModelVariableIsPartOfTheSignature() {
+        var settings = new MultimodalSettings();
+        var companionSettings = new MultimodalSettings.CompanionText();
+        companionSettings.setProvider("fake");
+        companionSettings.setParameters(Map.of("modelName", "${vars:captionModel}"));
+        settings.setCompanionText(companionSettings);
+        var variables = mock(GlobalVariableResolver.class);
+        pipeline.globalVariables = variables;
+        when(variables.resolveValue("${vars:captionModel}")).thenReturn("vision-1", "vision-1", "vision-2");
+
+        String first = pipeline.currentMediaSignature(settings);
+
+        assertEquals(first, pipeline.currentMediaSignature(settings));
+        assertNotEquals(first, pipeline.currentMediaSignature(settings));
     }
 
     @Test

@@ -1928,8 +1928,9 @@ explanation.
 - **A schedule left behind by a failed save.** A save stores the new version before it replaces the
   source's schedule, so a schedule that could not be replaced keeps naming the version it was made
   for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
-  disabled the source, cleared its `cron`, removed it or changed what a Google Drive source lists
-  (connection, drive, folders, formats, excluded names), the fire is skipped and the server log says
+  disabled the source, cleared its `cron`, removed it, no longer lets it read all of its media, or
+  changed what a Google Drive source lists (connection, drive, folders, formats, excluded names), the
+  fire is skipped and the server log says
   why. The newest version can only stop a fire, never widen it; if it cannot be read, the scheduled
   version runs as before.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
@@ -2373,7 +2374,7 @@ save rather than accepted and ignored.
 | `multimodal.modalities` | every available one (`image`) | The modalities this knowledge base indexes. |
 | `multimodal.vectors` | `BOTH` | One value, or a map such as `{"default": "BOTH", "image": "MEDIA"}`. |
 | `multimodal.mediaMinScore` | `minScore` | The threshold for native media entries. |
-| `multimodal.companionText` | — | The chat model that writes each image's caption: `provider` (an LLM task `type`), `parameters` (as an LLM task's, vault references allowed), `instructions`, `maxOutputTokens` (default 512, at most 4096). The caption is also capped at 4,000 characters. |
+| `multimodal.companionText` | — | The chat model that writes each image's caption: `provider` (an LLM task `type`), `parameters` (as an LLM task's, vault references allowed), `instructions`, `maxOutputTokens` (default 512, at most 4096). The caption is also capped at 4,000 characters. A `${vars:…}` in `modelName`, `model` or `deploymentName` counts by its value, so changing the variable captions the images again at the next run that lists them. |
 | `settings.media.enabled` | `false` | This source reads media. |
 | `settings.media.modalities` | all of the knowledge base's | A subset of `multimodal.modalities`. |
 | `settings.media.maxMediaBytes` | 20 MB (at most 50 MB) | Larger images are skipped and counted. |
@@ -2409,8 +2410,11 @@ sent as JPEG. At most half the CPUs' worth of decodes run at once per node; a de
 for a slot is released, not failed. Every image is re-encoded before it leaves the deployment — PNG
 as PNG, JPEG as JPEG, the others as PNG — which drops EXIF, GPS, XMP and text chunks; a JPEG's EXIF
 orientation is applied to the pixels first. An upload only reads the header on the request thread,
-after `maxMediaBytes`; the pixels are decoded by the run. Nothing is stored but text, vectors and
-metadata — never the image. The decoding uses only `ImageIO` and `BufferedImage`, which need no
+after `maxMediaBytes`; the pixels are decoded by the run. Indexing stores nothing but text, vectors
+and metadata — never the image. An upload source does keep the uploaded file itself, as it was
+received (EXIF and GPS included), until the file is deleted or its source is removed; turning media
+off does not delete it. An image replaced by one over `maxMediaBytes` leaves search, and so does
+the earlier picture's entry. The decoding uses only `ImageIO` and `BufferedImage`, which need no
 display: the container image runs the JDK's headless runtime and sets no `DISPLAY`, under which Java
 is headless by default (`-Djava.awt.headless=true` makes it explicit; neither the Dockerfile nor
 `application.properties` sets it, and it is not needed).

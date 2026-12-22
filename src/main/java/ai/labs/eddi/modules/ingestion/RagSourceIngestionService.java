@@ -983,7 +983,7 @@ public class RagSourceIngestionService {
         if (!source.isEnabled()) {
             return IngestionReport.skipped(source.effectiveId(), "Source is disabled");
         }
-        String stopped = stoppedSince(ragConfigId, version, source);
+        String stopped = stoppedSince(ragConfigId, version, knowledgeBase, source);
         if (stopped != null) {
             return IngestionReport.skipped(source.effectiveId(), stopped);
         }
@@ -1033,7 +1033,8 @@ public class RagSourceIngestionService {
      *         the newest version cannot be read, so a store hiccup does not drop a
      *         run
      */
-    private String stoppedSince(String ragConfigId, Integer version, IngestionSource scheduled) {
+    private String stoppedSince(String ragConfigId, Integer version, RagConfiguration scheduledKnowledgeBase,
+                                IngestionSource scheduled) {
         String sourceId = scheduled.effectiveId();
         Optional<RagConfiguration> current;
         try {
@@ -1067,6 +1068,13 @@ public class RagSourceIngestionService {
             // scope in full and tombstone, as missing, what the newer version's runs
             // indexed from the new one. A cron-only change keeps the same scope and runs.
             return "Source reads something else in " + newest + " (scheduled version " + version
+                    + "); the schedule is stale";
+        }
+        // Media the newest version no longer lets this source read must not reach a
+        // provider through a schedule that still carries the old permission.
+        if (!now.mediaModalities(current.get().getMultimodal(), pipeline.requirePaidTierAck)
+                .containsAll(scheduled.mediaModalities(scheduledKnowledgeBase.getMultimodal(), pipeline.requirePaidTierAck))) {
+            return "Source no longer reads all of its media in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
         Long scheduledCap = scheduled.maxFileBytesOrNull();

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
@@ -106,6 +107,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.function.UnaryOperator;
 import java.util.function.LongToDoubleFunction;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -348,10 +350,18 @@ public class IngestionPipeline {
     boolean requirePaidTierAck = false;
 
     /**
+     * The companion parameters that name the model: a {@code ${vars:…}} one is
+     * expanded before it is hashed, so changing the variable re-captions. The
+     * others are hashed as written — a rotated credential must not re-embed every
+     * image.
+     */
+    private static final List<String> MODEL_NAMING_PARAMETERS = List.of("modelName", "model", "deploymentName");
+
+    /**
      * The settings a media document's entries depend on, hashed into its change
      * key: changing any of them re-embeds the media, and nothing else does.
      */
-    static String mediaSignature(MultimodalSettings multimodal) {
+    static String mediaSignature(MultimodalSettings multimodal, UnaryOperator<String> expand) {
         if (multimodal == null) {
             return ContentHashes.sha256("none").substring(0, 16);
         }
@@ -363,14 +373,31 @@ public class IngestionPipeline {
         }
         MultimodalSettings.CompanionText companion = multimodal.getCompanionText();
         if (companion != null && companion.configured()) {
+            Map<String, String> parameters = companion.getParameters() == null
+                    ? new TreeMap<>()
+                    : new TreeMap<>(companion.getParameters());
+            for (String name : MODEL_NAMING_PARAMETERS) {
+                parameters.computeIfPresent(name, (key, value) -> expand.apply(value));
+            }
             signature.append(";companion=").append(companion.getProvider().trim())
-                    .append('|').append(companion.modelName())
+                    .append('|').append(parameters.containsKey("modelName") ? parameters.get("modelName") : parameters.get("model"))
                     .append('|').append(companion.instructionsOrDefault())
                     .append('|').append(companion.maxOutputTokensOrDefault())
                     // The provider parameters too (temperature, for one): they shape the caption.
-                    .append('|').append(companion.getParameters() == null ? Map.of() : new TreeMap<>(companion.getParameters()));
+                    .append('|').append(parameters);
         }
         return ContentHashes.sha256(signature.toString()).substring(0, 16);
+    }
+
+    /**
+     * Expands {@code ${vars:…}} in the companion model's name; null when assembled
+     * by hand.
+     */
+    @Inject
+    GlobalVariableResolver globalVariables;
+
+    String currentMediaSignature(MultimodalSettings multimodal) {
+        return mediaSignature(multimodal, value -> globalVariables == null ? value : globalVariables.resolveValue(value));
     }
 
     /**
@@ -649,7 +676,7 @@ public class IngestionPipeline {
                     // With the media the source reads, which a connector cannot work out: it
                     // depends on the knowledge base's multimodal block.
                     source.mediaModalities(knowledgeBase.getMultimodal(), requirePaidTierAck),
-                    mediaSignature(knowledgeBase.getMultimodal()));
+                    currentMediaSignature(knowledgeBase.getMultimodal()));
             // A continuation drains what an earlier listing queued and lists nothing,
             // so it concludes nothing about what is gone: INCREMENTAL coverage.
             boolean drainOnly = mode == Mode.INGEST && trigger == IngestionRun.Trigger.CONTINUATION;
@@ -5500,6 +5527,8 @@ public class IngestionPipeline {
                 LOGGER.infof("Media '%s' of source '%s' was skipped: it is larger than settings.media.maxMediaBytes "
                         + "(%d bytes)", LogSanitizer.sanitize(document.displayName()),
                         LogSanitizer.sanitize(source.getName()), maxBytes);
+                // The picture indexed before is not this file any more: it leaves search.
+                withdrawMedia(document);
                 return;
             }
             List<MediaSegment> parts;
@@ -5559,6 +5588,16 @@ public class IngestionPipeline {
             LOGGER.infof("Media '%s' of source '%s' was skipped: settings.media does not read %s",
                     LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()),
                     modality.id());
+            withdrawMedia(document);
+        }
+
+        /**
+         * Removes the vectors a media document had, when what is at the source now is
+         * not indexed: its modality is no longer read, or it has grown past the media
+         * size limit. The row stays live, and the work is retried, unless the removal
+         * is confirmed.
+         */
+        private void withdrawMedia(SourceDocument document) {
             if (mode != Mode.INGEST) {
                 return;
             }
@@ -5621,7 +5660,7 @@ public class IngestionPipeline {
          */
         private String mediaChangeKey(String version, String title, String url) {
             if (mediaSignature == null) {
-                mediaSignature = mediaSignature(knowledgeBase.getMultimodal());
+                mediaSignature = currentMediaSignature(knowledgeBase.getMultimodal());
             }
             // The citation too: it is part of every entry's text (the header), which
             // no store rewrites in place, so a renamed image is embedded again.
