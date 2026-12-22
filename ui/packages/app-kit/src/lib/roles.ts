@@ -62,8 +62,14 @@ export const EDDI_ROLES: readonly string[] = [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER
  *   `IRestAuditSamples`, `IRestAutonomy`.
  * - `approvals.decide`: admin, editor, user, approver — `IRestAgentEngine`'s
  *   approval methods.
+ * - `workforce.use`: admin, editor, user — `IRestCatalog`, which every Workforce
+ *   screen reads first. A dedicated `eddi-viewer` or `eddi-approver` (the shipped
+ *   realm's `viewer` holds no `eddi-user`) is neither offered Workforce nor kept in it.
  * - `userdata.own`: admin + user — `IRestUserMemoryStore`, `IRestPropertiesStore`;
  *   `userdata.conversations`: admin only — `IRestUserConversationStore`.
+ *
+ * The pending-approvals lists (`IRestAgentEngine`, `IRestGroupConversation`) admit
+ * exactly the `approvals.decide` roles, so the hooks that poll them ask only for those.
  *
  * So `eddi-viewer` opens ONE Manager screen: the cluster console. It also reads
  * documentation, agent usage, workspace info and team budgets, which have no
@@ -101,6 +107,7 @@ export const CAPABILITY_ROLES = {
   "oversight.read": [ROLE_ADMIN, ROLE_EDITOR, ROLE_APPROVER],
   "hitl.analyticsRebuild": [ROLE_ADMIN],
   "approvals.decide": [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER, ROLE_APPROVER],
+  "workforce.use": [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER],
   "connections.read": [ROLE_ADMIN, ROLE_EDITOR],
   "connections.manage": [ROLE_ADMIN],
   "modelPrices.read": [ROLE_ADMIN, ROLE_EDITOR],
@@ -242,9 +249,10 @@ export function eddiRolesOf(roles: readonly string[]): string[] {
 /**
  * Where a signed-in person lands, by role: the one place their role is for.
  *
- * Every realm user also holds `eddi-user` (the realm's default composite), so
- * a viewer's real token is `[eddi-viewer, eddi-user, …]` and an approver's
- * `[eddi-approver, eddi-user, …]`. The explicit role wins over that default:
+ * A realm whose default composite grants `eddi-user` gives a viewer
+ * `[eddi-viewer, eddi-user, …]` and an approver `[eddi-approver, eddi-user, …]`;
+ * the shipped realm's `viewer` holds `eddi-viewer` alone and cannot use
+ * Workforce at all (`workforce.use`). The explicit role wins over that default:
  * a viewer lands on the cluster console, an approver on the approvals inbox —
  * both can still open Workforce as a user from the no-access page and the
  * landing chooser. Authors (admin, editor) land on the dashboard.

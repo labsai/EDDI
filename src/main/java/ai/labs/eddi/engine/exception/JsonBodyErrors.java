@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.DatabindException;
 import com.fasterxml.jackson.databind.exc.InvalidTypeIdException;
 import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
+import com.fasterxml.jackson.databind.exc.ValueInstantiationException;
 
 /**
  * Explains why a JSON request body could not be read, in words for whoever
@@ -36,6 +37,14 @@ final class JsonBodyErrors {
         if (e instanceof DatabindException && !(e instanceof MismatchedInputException)
                 && e.getCause() instanceof JsonProcessingException cause && cause != e) {
             return describe(cause);
+        }
+        if (e instanceof ValueInstantiationException instantiation && instantiation.getType() != null
+                && instantiation.getType().isEnumType() && instantiation.getCause() instanceof IllegalArgumentException) {
+            // An enum's own creator refused the value (a JSON spelling it does not
+            // know): name the field and the accepted values, never the creator's text.
+            String path = StrictConfigurationParser.jsonPath(instantiation);
+            return "Cannot read the request body" + (path.isEmpty() ? "" : " at " + path) + ": "
+                    + StrictConfigurationParser.expected(instantiation.getType().getRawClass()) + ".";
         }
         if (e instanceof StreamConstraintsException) {
             // Its message names StreamReadConstraints' getter; the limits themselves are

@@ -2031,6 +2031,7 @@ files in somebody else's drive are not read.
   same goes for a copy. Whoever imports it becomes the owner. A merge, sync or upgrade by the
   owner keeps the knowledge base's own vector store, whatever the archive names, and keeps the stored sources when it
   arrives without any. To move it or to remove its last source, use the Manager or REST.
+  An import can still change the embedding model, and the knowledge base then has to be re-embedded, as any other.
 
 **Known limits.** The answers become part of the conversation, which an administrator can read, as any other.
 An agent whose HTTP call opens a new conversation on EDDI with `${caller:token}` starts one that carries no

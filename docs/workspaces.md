@@ -121,6 +121,46 @@ added). Team features fail closed there. The user directory's recorded teams
 memberships: they are never a fallback for an empty snapshot and never grant a
 team membership (a schedule uses them only to *narrow* its creator's teams).
 
+### Team document libraries
+
+A team space can hold a **document library**: PDFs and other files a team
+keeps beyond any one conversation. It exists only when workspaces are enforced
+**and** `eddi.documents.team-library.enabled=true`; it is off by default. The
+team is the space — EDDI keeps no membership list of its own.
+
+| Action | Who |
+| --- | --- |
+| List, read, download | A verified member of the team; an administrator. Active documents only: a removed document is listed and read by its contributor and administrators alone, also with `includeRemoved=true` |
+| Remove (soft), restore, move to another team | The member who contributed the document; an administrator |
+| Read or change the team's settings | An administrator |
+| Add | Not available yet: adding needs the user's own confirmation and comes with a later release |
+
+- **Membership** is the current token's groups claim — the same rule as
+  everywhere in workspaces. A contributor who leaves the team loses the document
+  with their next token. A self-asserted identity (authorization off, or a
+  user id from a client header) never reaches a team library, whatever
+  `eddi.documents.library.allow-self-asserted` says.
+- **Not a member and not there look the same:** every refusal is the same 404.
+- **Moving** a document to another team needs membership of that team too (an
+  administrator may move into any team). The contributor stays recorded; the
+  document then counts against the new team's quota.
+- **Contributed by** is shown to members as a display name from the user
+  directory, never as a user id, and not at all when the directory has no name.
+- **Per-team settings** (`maxDocuments`, `maxTotalBytes`, `retentionDays`,
+  `allowExternalShare`, `maxConcurrentJobs`) only ever tighten the
+  operator's values. A lowered `retentionDays` is not enforced yet: it moves the
+  `expiresAt` a document shows, but the expiry reaper still reads the
+  operator's value, so nothing is deleted earlier — see the [configuration
+  reference](configuration-reference.md). A team's files leave the deployment
+  only when the operator allows it and the team does.
+
+REST: `GET /documentlibrary/documents?team=team:<path>` lists a team library;
+`…/documents/{ref}?team=…` (read, `DELETE` to remove, `/restore`,
+`/content`) acts on one document; `PUT …/documents/{ref}/space?team=…` with
+`{"team": "<target>"}` moves it; `GET|PUT /documentlibrary/teams/{spaceId}/settings`
+reads and changes the team's settings. See [Document Handover → The library
+over REST](document-handover.md#the-library-over-rest).
+
 ---
 
 ## Sharing
@@ -614,9 +654,10 @@ A resource created before ownership was recorded has a descriptor with no owner
 and no space. Under `legacy-visibility=shared` every user may **read, use, edit
 and deploy** it, so an upgrade hides nothing and stops no one's work. Nobody but
 an administrator **owns** it: deleting it, sharing it or revoking a share,
-changing its visibility (publishing it), moving it to another space, and reading
-its grant list all need `OWN`, so a non-admin is refused them and the Manager
-does not offer them. An absent owner is not a grant of ownership; otherwise any
+changing its visibility (publishing it) and moving it to another space all need
+`OWN`, so a non-admin is refused them and the Manager does not offer them. Its
+grant list is shown only to an administrator or a user granted `OWN`: anyone else reading its
+sharing state gets an answer with an empty grant list. An absent owner is not a grant of ownership; otherwise any
 user could publish a colleague's pre-upgrade agent to anonymous callers, or move
 it into their own space and so take it from everyone else.
 

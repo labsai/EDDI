@@ -7,6 +7,7 @@ package ai.labs.eddi.configs.groups.mongo;
 import ai.labs.eddi.configs.hitl.HitlConfigValidation;
 import ai.labs.eddi.configs.groups.validation.GroupGapsValidation;
 import ai.labs.eddi.configs.groups.ArtifactValidators;
+import ai.labs.eddi.configs.groups.AttachmentConfigValidator;
 import ai.labs.eddi.configs.groups.DocumentSplitConfigValidator;
 import ai.labs.eddi.configs.groups.HandoffConfigValidator;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
@@ -135,6 +136,7 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         validateFacilitator(groupConfiguration);
         HandoffConfigValidator.validate(groupConfiguration);
         DocumentSplitConfigValidator.validate(groupConfiguration);
+        AttachmentConfigValidator.validate(groupConfiguration);
         ArtifactValidators.requireValidSpecs(groupConfiguration.getArtifactConfig());
         normalizeNonPositiveCostCeiling(groupConfiguration);
         repairNegotiationArbitration(groupConfiguration);
@@ -165,6 +167,7 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         validateFacilitator(groupConfiguration);
         HandoffConfigValidator.validate(groupConfiguration);
         DocumentSplitConfigValidator.validate(groupConfiguration);
+        AttachmentConfigValidator.validate(groupConfiguration);
         ArtifactValidators.requireValidSpecs(groupConfiguration.getArtifactConfig());
         normalizeNonPositiveCostCeiling(groupConfiguration);
         repairNegotiationArbitration(groupConfiguration);
@@ -338,6 +341,16 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
             }
             if (dynamic.getMaxDelegationDepth() < 0) {
                 problems.add("dynamicAgents.maxDelegationDepth must not be negative");
+            }
+            List<String> groupTargets = dynamic.getAllowedGroupTargets();
+            if (groupTargets != null) {
+                if (groupTargets.size() > AgentGroupConfiguration.DynamicAgentConfig.MAX_ALLOWED_GROUP_TARGETS) {
+                    problems.add("dynamicAgents.allowedGroupTargets must hold at most "
+                            + AgentGroupConfiguration.DynamicAgentConfig.MAX_ALLOWED_GROUP_TARGETS + " group ids, got " + groupTargets.size());
+                }
+                if (groupTargets.stream().anyMatch(id -> id == null || id.isBlank())) {
+                    problems.add("dynamicAgents.allowedGroupTargets must not contain a blank group id");
+                }
             }
         }
         List<DiscussionPhase> phases = config.getPhases() != null ? config.getPhases() : List.of();

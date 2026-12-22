@@ -406,4 +406,13 @@ class EmailChannelSupportTest {
             assertFalse(message.contains(unkeyedHex), "the unkeyed SHA-256 of the address reached the log: " + line.message());
         }
     }
+
+    @Test
+    @DisplayName("a certificate check's sentence continues the 'required, but …' message in lower case; acronyms are kept")
+    void lowerFirstContinuesASentence() {
+        assertEquals("the signing certificate cannot sign this mailbox's mail.",
+                EmailChannelSupport.lowerFirst("The signing certificate cannot sign this mailbox's mail."));
+        assertEquals("RSA 1024 is too weak", EmailChannelSupport.lowerFirst("RSA 1024 is too weak"));
+        assertEquals("", EmailChannelSupport.lowerFirst(""));
+    }
 }

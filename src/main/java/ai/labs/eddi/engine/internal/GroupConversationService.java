@@ -755,6 +755,14 @@ public class GroupConversationService implements IGroupConversationService, User
         }
     }
 
+    /**
+     * {@code eddi.groups.max-depth}: the deepest a discussion may run. Read by
+     * {@code delegate_to_group}, which is offered only while one more level fits.
+     */
+    public int maxDepth() {
+        return maxDepth;
+    }
+
     @Override
     public GroupConversation discuss(String groupId, String question, String userId, int depth)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
@@ -821,6 +829,60 @@ public class GroupConversationService implements IGroupConversationService, User
                                            GroupDiscussionEventListener listener, List<Attachment> attachments, Double inheritedCostCeiling,
                                            String attachmentSourceConversationId, DiscussionControlToken parentToken, Integer inheritedMaxTurns)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, false, listener, attachments, inheritedCostCeiling,
+                attachmentSourceConversationId, parentToken, inheritedMaxTurns, null, null);
+    }
+
+    /**
+     * As
+     * {@link #discussNested(String, String, String, int, GroupDiscussionEventListener, List, Double, String, DiscussionControlToken, Integer)},
+     * for a sub-group of a discussion whose files arrived by
+     * {@code delegate_to_group}: its members inherit the same file-share hop state.
+     */
+    public GroupConversation discussNested(String groupId, String question, String userId, int depth,
+                                           GroupDiscussionEventListener listener, List<Attachment> attachments, Double inheritedCostCeiling,
+                                           String attachmentSourceConversationId, DiscussionControlToken parentToken, Integer inheritedMaxTurns,
+                                           Integer shareDepth, Integer shareDepthMax)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, false, listener, attachments, inheritedCostCeiling,
+                attachmentSourceConversationId, parentToken, inheritedMaxTurns, shareDepth, shareDepthMax);
+    }
+
+    /**
+     * A discussion a {@code delegate_to_group} call starts: one level deeper than
+     * its caller, but with no parent discussion paying for it, so the target team's
+     * budget admits it (a refusal is a {@code TeamBudgetRefusedException}), caps it
+     * and is charged for it, as for a root discussion. Its own GROUP members still
+     * run inside it, uncharged separately.
+     */
+    public GroupConversation discussDelegated(String groupId, String question, String userId, int depth,
+                                              GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                              String attachmentSourceConversationId)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return discussDelegated(groupId, question, userId, depth, listener, attachments, attachmentSourceConversationId, -1, -1);
+    }
+
+    /**
+     * As above, carrying the file-share hop state of the handed-on files: every
+     * member turn is given {@code shareDepth} (the hops the files have travelled)
+     * and {@code shareDepthMax} (the ceiling they arrived with), so a member's own
+     * share policy starts from them and the sender's {@code maxDepth} holds across
+     * the group hop. Negative: no files were handed on.
+     */
+    public GroupConversation discussDelegated(String groupId, String question, String userId, int depth,
+                                              GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                              String attachmentSourceConversationId, int shareDepth, int shareDepthMax)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, true, listener, attachments, null, attachmentSourceConversationId, null, null,
+                shareDepth >= 0 ? shareDepth : null, shareDepthMax >= 0 ? shareDepthMax : null);
+    }
+
+    private GroupConversation runDiscussion(String groupId, String question, String userId, int depth, boolean delegated,
+                                            GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                            Double inheritedCostCeiling, String attachmentSourceConversationId,
+                                            DiscussionControlToken parentToken, Integer inheritedMaxTurns, Integer shareDepth,
+                                            Integer shareDepthMax)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
 
         if (depth > maxDepth) {
             throw new GroupDepthExceededException("Maximum group discussion depth (%d) exceeded".formatted(maxDepth));
@@ -862,12 +924,14 @@ public class GroupConversationService implements IGroupConversationService, User
         // runs.
         GroupMemberPreflight.requireMembers(config);
 
-        GroupConversation gc = createGroupConversation(groupId, question, userId, depth);
+        GroupConversation gc = createGroupConversation(groupId, question, userId, depth, delegated);
         materializeAttachments(gc, attachments, attachmentSourceConversationId);
         requireSubmittedFilesStored(config, gc, attachments);
         requireEveryPartDelivered(gc, attachments);
         gc.setInheritedCostCeiling(inheritedCostCeiling);
         gc.setInheritedMaxTurns(inheritedMaxTurns);
+        gc.setInheritedShareDepth(shareDepth);
+        gc.setInheritedShareDepthMax(shareDepthMax);
         Runnable unlinkParent = () -> {
         };
         DiscussionControlToken installedToken = null;
@@ -963,7 +1027,7 @@ public class GroupConversationService implements IGroupConversationService, User
         GroupMemberPreflight.requireMembers(config);
 
         // Create the conversation synchronously so we can return its ID
-        GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
+        GroupConversation gc = createGroupConversation(groupId, question, userId, 0, false);
         materializeAttachments(gc, attachments, null);
         requireSubmittedFilesStored(config, gc, attachments);
 
@@ -1074,7 +1138,7 @@ public class GroupConversationService implements IGroupConversationService, User
         // runs.
         GroupMemberPreflight.requireMembers(config);
 
-        GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
+        GroupConversation gc = createGroupConversation(groupId, question, userId, 0, false);
         gc.setInheritedCostCeiling(maxCostPerRun);
         gc.setRequiresGroupLease(true);
         discussionControls.put(gc.getId(), new DiscussionControlToken());
@@ -1232,6 +1296,37 @@ public class GroupConversationService implements IGroupConversationService, User
             return only.size();
         }
         return attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context, only);
+    }
+
+    /**
+     * Gives a member the files other members shared with the discussion since its
+     * last turn (WP 3.4), at most {@code eddi.attachments.max-per-turn} at a time.
+     * Delegates to {@link GroupAttachmentBinder#deliverMemberShares}; public for
+     * the same reason as
+     * {@link #grantAndInjectAttachments(GroupConversation, String, Map)}.
+     *
+     * @return how many files were injected
+     */
+    public int deliverMemberShares(GroupConversation gc, String memberConvId, Map<String, Context> context) {
+        return attachmentBinder().deliverMemberShares(gc, memberConvId, context, attachmentsMaxPerTurn);
+    }
+
+    /**
+     * As {@link #deliverMemberShares(GroupConversation, String, Map)}, but the
+     * files are added to {@code deliveredOut} instead of being marked delivered:
+     * the caller marks them once the member's conversation accepted the turn.
+     */
+    public int deliverMemberShares(GroupConversation gc, String memberConvId, Map<String, Context> context,
+                                   List<AttachmentSelector> deliveredOut) {
+        return attachmentBinder().deliverMemberShares(gc, memberConvId, context, attachmentsMaxPerTurn, deliveredOut);
+    }
+
+    /**
+     * {@code eddi.attachments.max-per-turn}: how many files one turn takes in
+     * (non-positive: no cap).
+     */
+    public int attachmentsMaxPerTurn() {
+        return attachmentsMaxPerTurn;
     }
 
     private GroupAttachmentBinder attachmentBinder() {
@@ -2175,6 +2270,19 @@ public class GroupConversationService implements IGroupConversationService, User
             if (endedElsewhere != null) {
                 return endedElsewhere;
             }
+            // Only this discussion's own refusal: a nested child's propagates through the
+            // member turn, and must not name the child to this discussion's caller.
+            if (e instanceof DiscussionRefusedException refused && gc.getId() != null && gc.getId().equals(refused.getGroupConversationId())) {
+                // A deterministic refusal (the document split's cost estimate), not a crash:
+                // no stack trace, and its text — written for the caller, with both amounts
+                // — is what the stream says and what REST and MCP answer, with the id.
+                LOGGER.infof("Group discussion %s refused: %s", LogSanitizer.sanitize(gc.getId()), LogSanitizer.sanitize(refused.getMessage()));
+                failConversation(gc);
+                if (listener != null) {
+                    listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(refused.callerMessage()));
+                }
+                throw refused;
+            }
             LOGGER.errorf(e, "Group discussion %s failed", LogSanitizer.sanitize(gc.getId()));
             failConversation(gc);
             if (listener != null) {
@@ -2188,7 +2296,7 @@ public class GroupConversationService implements IGroupConversationService, User
             // failure (agent unavailable/unreachable/timeout, quota, config) — never a
             // state/concurrency conflict. Re-throw as GroupExecutionException so it maps to
             // 5xx at REST, preserving a more specific subtype (e.g. GroupTimeoutException).
-            if (e instanceof GroupExecutionException) {
+            if (e instanceof GroupExecutionException && !(e instanceof DiscussionRefusedException)) {
                 throw e;
             }
             throw new GroupExecutionException(e.getMessage(), e);
@@ -3391,11 +3499,16 @@ public class GroupConversationService implements IGroupConversationService, User
 
     private GroupConversation createGroupConversation(String groupId, String question, String userId, int depth)
             throws IResourceStore.ResourceStoreException, GroupDiscussionException {
+        return createGroupConversation(groupId, question, userId, depth, false);
+    }
+
+    private GroupConversation createGroupConversation(String groupId, String question, String userId, int depth, boolean delegated)
+            throws IResourceStore.ResourceStoreException, GroupDiscussionException {
 
         // F6: a root discussion of a team with no budget left is refused before
-        // anything is created. A nested child is never gated: its parent already paid
-        // for the slot.
-        if (depth == 0 && teamBudgetService != null) {
+        // anything is created. A nested GROUP-member child is never gated: its parent
+        // already paid for the slot. A delegated discussion has no parent, so it is.
+        if ((depth == 0 || delegated) && teamBudgetService != null) {
             teamBudgetService.admit(groupId, TeamBudgetService.Surface.DISCUSSION);
         }
 
@@ -3415,6 +3528,7 @@ public class GroupConversationService implements IGroupConversationService, User
         gc.setOriginalQuestion(question);
         gc.setCurrentPhaseIndex(0);
         gc.setDepth(depth);
+        gc.setDelegated(delegated);
         // The origin taint of whatever started the discussion: a tainted turn's tool,
         // the email poller, or the discussion one level up (MemberTurnExecutor).
         gc.setOrigin(TurnOrigin.current());

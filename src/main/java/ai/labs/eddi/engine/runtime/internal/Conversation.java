@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IConversationProperties;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
 import ai.labs.eddi.engine.model.Context;
@@ -2577,8 +2578,23 @@ public class Conversation implements IConversation {
      * placeholder stranded in the resolved turn's output.
      */
     private String resolvePendingMessage(IConversationMemory memory) {
+        return resolvePendingMessage(memory.getHitlPendingToolCalls(), memory.getAgentToolApprovalsConfig());
+    }
+
+    /**
+     * {@link #resolvePendingMessage(IConversationMemory)} from the pending batch
+     * and the agent-level tool-approval config alone, so a reader of a stored
+     * conversation (the email channel's pause notice) can recognise the placeholder
+     * without the live memory.
+     *
+     * @param batch
+     *            the pending tool-call batch, or null
+     * @param agentToolApprovals
+     *            the agent-level {@code toolApprovals}, used when the batch carries
+     *            no effective config (a legacy batch), or null
+     */
+    public static String resolvePendingMessage(PendingToolCallBatch batch, ToolApprovalsConfig agentToolApprovals) {
         String template = null;
-        var batch = memory.getHitlPendingToolCalls();
         // Fix #1: prefer the task-scoped effective config that ACTUALLY gated this
         // batch (persisted by ToolApprovalGateSupport.buildPendingBatch) over the
         // agent-level
@@ -2586,7 +2602,7 @@ public class Conversation implements IConversation {
         // the agent-level config exactly as before.
         var cfg = batch != null && batch.getEffectiveToolApprovals() != null
                 ? batch.getEffectiveToolApprovals()
-                : memory.getAgentToolApprovalsConfig();
+                : agentToolApprovals;
         var rule = batch != null ? batch.getEffectiveRule() : null;
         // isBlank, not isNullOrEmpty (which is isEmpty-only): a whitespace-only
         // pendingMessage would otherwise be used verbatim and render as an empty
@@ -2652,14 +2668,22 @@ public class Conversation implements IConversation {
      * version boundary, and predates all of this.)
      */
     private List<String> pendingPlaceholderCandidates(IConversationMemory memory) {
-        String current = resolvePendingMessage(memory);
+        return pendingPlaceholderCandidates(memory.getHitlPendingToolCalls(), memory.getAgentToolApprovalsConfig());
+    }
+
+    /**
+     * {@link #pendingPlaceholderCandidates(IConversationMemory)} from the pending
+     * batch and the agent-level tool-approval config alone (see
+     * {@link #resolvePendingMessage(PendingToolCallBatch, ToolApprovalsConfig)}).
+     */
+    public static List<String> pendingPlaceholderCandidates(PendingToolCallBatch batch, ToolApprovalsConfig agentToolApprovals) {
+        String current = resolvePendingMessage(batch, agentToolApprovals);
         var candidates = new ArrayList<String>();
         candidates.add(current);
 
-        var batch = memory.getHitlPendingToolCalls();
         var cfg = batch != null && batch.getEffectiveToolApprovals() != null
                 ? batch.getEffectiveToolApprovals()
-                : memory.getAgentToolApprovalsConfig();
+                : agentToolApprovals;
         var rule = batch != null ? batch.getEffectiveRule() : null;
         boolean configured = (rule != null && rule.getPendingMessage() != null && !rule.getPendingMessage().isBlank())
                 || (cfg != null && !isNullOrEmpty(cfg.getPendingMessage()));

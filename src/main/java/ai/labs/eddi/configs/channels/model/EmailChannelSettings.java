@@ -1114,8 +1114,8 @@ public record EmailChannelSettings(
             refusalAction(errors, "unauthenticated", onRefused.getUnauthenticated());
             String notAddressed = blankToNull(onRefused.getNotAddressed());
             if (notAddressed != null && !EmailControl.OnRefused.DROP.equalsIgnoreCase(notAddressed.trim())) {
-                errors.add("emailControl.onRefused.notAddressed can only be 'drop' for now: holding mail that does not address the "
-                        + "integration needs addressing (email channel v2 phase 3), which this version does not have.");
+                errors.add("emailControl.onRefused.notAddressed can only be 'drop': mail refused not_addressed (actWhen: addressed) "
+                        + "cannot be held for review in this version. Leave it out or set 'drop'.");
             }
         }
         EmailControl.Review review = emailControl.getReview();
@@ -1416,6 +1416,21 @@ public record EmailChannelSettings(
         }
         return false;
     }
+
+    /**
+     * A target names {@code consultable} targets, but its agent has no LLM task
+     * that assembles {@code converse_with_agent} (built-in tools on and the tool in
+     * {@code builtInToolsWhitelist}), so a requested consultation can never happen.
+     */
+    public static final String WARNING_CONSULT_NOT_ENABLED = "email.consult-not-enabled";
+
+    /**
+     * A target names {@code consultable} targets whose agent the integration's
+     * owner may not use (own grant or published; an administrator role and team
+     * shares do not count for an email turn), so the consultation is refused at run
+     * time.
+     */
+    public static final String WARNING_CONSULT_OWNER_CANNOT_USE = "email.consult-owner-cannot-use";
 
     /**
      * The bare connection name of {@code name} or {@code ${connection:name}}; null

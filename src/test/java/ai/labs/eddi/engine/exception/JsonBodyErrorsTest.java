@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.engine.exception;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.core.JsonGenerationException;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParseException;
@@ -37,6 +39,32 @@ class JsonBodyErrorsTest {
         RED, BLUE
     }
 
+    /** Spelled by its {@code @JsonValue}; its creator refuses anything else. */
+    public enum Policy {
+        NONE("none"), EVERY_TURN("everyTurn");
+
+        private final String json;
+
+        Policy(String json) {
+            this.json = json;
+        }
+
+        @JsonValue
+        public String json() {
+            return json;
+        }
+
+        @JsonCreator
+        public static Policy parse(String value) {
+            for (Policy policy : values()) {
+                if (policy.json.equals(value)) {
+                    return policy;
+                }
+            }
+            throw new IllegalArgumentException("Unknown policy '" + value + "' in ai.labs.Internal");
+        }
+    }
+
     public static class Body {
         public String name;
         public int count;
@@ -49,6 +77,7 @@ class JsonBodyErrorsTest {
         public Body child;
         public List<Body> children;
         public Shape shape;
+        public Policy policy;
     }
 
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
@@ -83,6 +112,12 @@ class JsonBodyErrorsTest {
         assertEquals("Cannot read the request body at flag: expected true or false here.", describe("{\"flag\":\"maybe\"}"));
         assertTrue(describe("{\"ratio\":\"half\"}").startsWith("Cannot read the request body at ratio: expected a"));
         assertEquals("Cannot read the request body at colour: expected one of [BLUE, RED].", describe("{\"colour\":\"GREEN\"}"));
+        // An enum whose creator refuses the value: the field and its JSON spellings,
+        // never the creator's own text (which may name internals).
+        assertEquals("Cannot read the request body at policy: expected one of [\"none\", \"everyTurn\"].",
+                describe("{\"policy\":\"sometimes\"}"));
+        assertEquals("Cannot read the request body at children[0].policy: expected one of [\"none\", \"everyTurn\"].",
+                describe("{\"children\":[{\"policy\":\"sometimes\"}]}"));
         assertEquals("Cannot read the request body at tags: expected a JSON array here.", describe("{\"tags\":{\"a\":1}}"));
         assertEquals("Cannot read the request body at labels: expected a JSON object here.", describe("{\"labels\":[1]}"));
         assertEquals("Cannot read the request body at name: expected a string here.", describe("{\"name\":{\"a\":1}}"));

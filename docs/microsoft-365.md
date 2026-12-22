@@ -83,7 +83,7 @@ Record its expiry: Entra secrets expire, and nothing in EDDI warns you before th
 | [Mailbox over IMAP/SMTP](#mailbox-over-imap-and-smtp) | available | `IMAP.AccessAsApp` (+ `SMTP.SendAsApp`), scoped with `Add-MailboxPermission` | `https://outlook.office365.com/.default` | `imaps://outlook.office365.com` (+ `smtp://smtp.office365.com:587`) |
 | [Mailbox over Graph](#mailbox-over-graph) | planned | **No Entra `Mail.*` consent.** Exchange roles `Application Mail.ReadWrite` + `Application Mail.Send`, scoped to one mailbox | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
 | [SharePoint knowledge base](#sharepoint-and-onedrive) | available | `Sites.Selected` per site, or `Lists.SelectedOperations.Selected` per library | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
-| [Personal OneDrive](#sharepoint-and-onedrive) | available (knowledge base) | Delegated `Files.Read` and `offline_access` | `https://graph.microsoft.com/Files.Read offline_access` (`PER_USER` connection) | `https://graph.microsoft.com` |
+| [Personal OneDrive](#sharepoint-and-onedrive) | available (knowledge base); recipe: [read-only tools](onedrive-tools.md) | Delegated `Files.Read` and `offline_access` | `https://graph.microsoft.com/Files.Read offline_access` (`PER_USER` connection) | `https://graph.microsoft.com` |
 
 "Planned" rows describe the intended setup for features of the Microsoft 365 plan that are not released yet.
 
@@ -160,6 +160,7 @@ Both are knowledge base sources: [a library](rag.md#sharepoint-document-library-
   permission inheritance on that item.
 - **A user's OneDrive:** a `PER_USER` connection (`OAUTH2_AUTHORIZATION_CODE`) with delegated `Files.Read` and
   `offline_access`. Each person links their own account; nobody consents for the whole tenant's files.
+  Agent tools that read it live use the same permissions: see [OneDrive tools](onedrive-tools.md).
 - SharePoint deprioritises undecorated traffic; EDDI sends a decorated `User-Agent`.
 
 **Negative test:** read a site that was not granted; expect 403.

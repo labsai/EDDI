@@ -20,6 +20,7 @@ vi.mock("@eddi/app-kit/hooks/use-auth", () => ({
     logout: () => {},
   }),
   useHasRole: () => true,
+  useCan: () => true,
 }));
 
 describe("OperatorDrawer — Escape and the unsent draft", () => {

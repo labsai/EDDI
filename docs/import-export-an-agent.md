@@ -510,7 +510,7 @@ Imported schedules are repointed at the agent the import just wrote, and everyth
 to the source deployment is reset: `nextFire` is recomputed from the cron expression (an
 archived one is either long past — firing during the restore — or absent, so it would never
 fire), `agentVersion` goes back to `0` ("latest"), and the tenant and persistent conversation
-are cleared. Every write goes through the ordinary schedule API, so the same rules apply as
+are cleared (the export carries the source's `persistentConversationId`, which names a conversation of the source deployment and is not transferable). Every write goes through the ordinary schedule API, so the same rules apply as
 when creating a schedule by hand: a schedule may not run as another user unless you are an
 administrator, its agent's USE gate is checked, and its cron expression is validated. A
 schedule that is refused fails the whole import with that status.

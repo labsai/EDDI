@@ -31,6 +31,7 @@ import {
   type AllowedHostsDraft,
 } from "../../lib/api/secrets";
 import { AllowedHostsField } from "../secrets/allowed-hosts-field";
+import { SecretValueField } from "./secret-value-field";
 import { toast } from "sonner";
 import { createPortal } from "react-dom";
 import {
@@ -213,7 +214,6 @@ function CreateSecretModal({
   const [newKeyName, setNewKeyName] = useState("");
   const [newValue, setNewValue] = useState(initialValue ?? "");
   const [newDescription, setNewDescription] = useState("");
-  const [valueVisible, setValueVisible] = useState(false);
   /* The name a create was refused for because it is already in the vault. */
   const [existingKey, setExistingKey] = useState<string | null>(null);
   /* Where the new secret may be sent — required on a create, see AllowedHostsField. */
@@ -225,7 +225,6 @@ function CreateSecretModal({
     setNewKeyName("");
     setNewValue("");
     setNewDescription("");
-    setValueVisible(false);
     setExistingKey(null);
     setHosts(newAllowedHostsDraft(initialHost));
   }, [initialHost]);
@@ -357,24 +356,13 @@ function CreateSecretModal({
             <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
               {t("secrets.valueLabel", "Secret Value")}
             </label>
-            <div className="relative">
-              <input
-                type={valueVisible ? "text" : "password"}
-                value={newValue}
-                onChange={(e) => setNewValue(e.target.value)}
-                placeholder={t("secrets.valuePlaceholder", "Enter secret value…")}
-                className="h-9 w-full rounded-lg border border-input bg-background pe-10 ps-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
-                autoComplete="off"
-                data-testid="create-secret-modal-value"
-              />
-              <button
-                type="button"
-                onClick={() => setValueVisible(!valueVisible)}
-                className="absolute inset-e-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              >
-                {valueVisible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-              </button>
-            </div>
+            <SecretValueField
+              value={newValue}
+              onChange={setNewValue}
+              placeholder={t("secrets.valuePlaceholder", "Enter secret value…")}
+              ariaLabel={t("secrets.valueLabel", "Secret Value")}
+              testId="create-secret-modal-value"
+            />
           </div>
           <div>
             <label className="mb-1.5 block text-xs font-medium text-muted-foreground">

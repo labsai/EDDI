@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.attachments.PdfLikeStream;
 import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservationContract;
 import ai.labs.eddi.engine.attachments.StreamingAttachmentStoreContract;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.blob.FaultInjectingBlobBackend;
 import com.mongodb.client.MongoCollection;
@@ -41,6 +42,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import jakarta.enterprise.inject.Instance;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -50,6 +53,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Set;
 
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -86,6 +91,8 @@ class GridFsAttachmentStoreIT extends MongoTestBase
         ownerChanged = new RecordingEvent<>();
         store.ownerChangedEvent = ownerChanged;
         setLibraryLimits(LibraryStoreSupport.Limits.defaults());
+        setTeamLibraryLimits(LibraryStoreSupport.DEFAULT_MAX_PER_TEAM, LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM);
+        setTeamLibraryPolicy(null);
         store.ensureIndexes();
         store.ensureLineageIndexes();
         store.ensureLibraryIndexes();
@@ -138,6 +145,21 @@ class GridFsAttachmentStoreIT extends MongoTestBase
     private GroupConversationStore groupConversations;
     private RecordingEvent<AttachmentRootDeleted> rootDeleted;
     private RecordingEvent<AttachmentOwnerChanged> ownerChanged;
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public void setTeamLibraryPolicy(TeamLibraryPolicy policy) {
+        Instance<TeamLibraryPolicy> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(policy != null);
+        when(instance.get()).thenReturn(policy);
+        store.teamLibraryPolicy = instance;
+    }
+
+    @Override
+    public void setTeamLibraryLimits(long maxPerTeam, long maxTotalBytesPerTeam) {
+        store.teamLibraryMaxPerTeam = maxPerTeam;
+        store.teamLibraryMaxTotalBytesPerTeam = maxTotalBytesPerTeam;
+    }
 
     @Override
     public void setLibraryLimits(LibraryStoreSupport.Limits limits) {
