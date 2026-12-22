@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.modules.llm.capability.JsonResponseFormatPolicy;
 import ai.labs.eddi.modules.llm.capability.ResponseSchemaConverter;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.AnswerToolConfigValidator;
@@ -22,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.modules.llm.bootstrap.LlmModule.LLM_TYPE_ANTHROPIC;
 import static ai.labs.eddi.modules.llm.bootstrap.LlmModule.LLM_TYPE_AZURE_OPENAI;
@@ -93,6 +95,13 @@ final class AnswerTool {
     private static final Set<String> REQUIRED_TOOL_CHOICE = Set.of(LLM_TYPE_OPENAI, LLM_TYPE_AZURE_OPENAI, LLM_TYPE_ANTHROPIC,
             LLM_TYPE_GEMINI, LLM_TYPE_MISTRAL);
 
+    /**
+     * Claude models that answer a forced tool call ({@code any} or {@code tool})
+     * with a 400, whatever the thinking setting. Dated snapshots match too.
+     */
+    private static final Pattern NO_FORCED_TOOL_CALL = Pattern
+            .compile("^claude-((fable|mythos)-5-[12]|(opus|sonnet)-5-[56])(-\\d{8})?$");
+
     private static final int MAX_WARNED = 10_000;
     private static final Set<String> DUPLICATE_WARNED = ConcurrentHashMap.newKeySet();
     private static final Set<String> NO_OTHER_TOOLS_LOGGED = ConcurrentHashMap.newKeySet();
@@ -133,20 +142,28 @@ final class AnswerTool {
         return provider != null && REQUIRED_TOOL_CHOICE.contains(provider.trim().toLowerCase(Locale.ROOT));
     }
 
+    /** As above, for one model: a few refuse what their provider supports. */
+    static boolean supportsRequiredToolChoice(String provider, String modelName) {
+        return supportsRequiredToolChoice(provider) && !(LLM_TYPE_ANTHROPIC.equals(provider.trim().toLowerCase(Locale.ROOT)) && modelName != null
+                && NO_FORCED_TOOL_CALL.matcher(modelName.trim().toLowerCase(Locale.ROOT)).matches());
+    }
+
     /**
-     * The tool choice to set on a request of this task to {@code provider}:
-     * {@link ToolChoice#REQUIRED} when the task forces the call and the provider
+     * The tool choice to set on a request of this task to the policy's model:
+     * {@link ToolChoice#REQUIRED} when the task forces the call and the model
      * supports it, otherwise null (the request keeps the provider default,
      * {@code auto}).
      */
-    static ToolChoice toolChoice(LlmConfiguration.Task task, String provider) {
-        return AnswerToolConfigValidator.forcesToolCall(task) && supportsRequiredToolChoice(provider) ? ToolChoice.REQUIRED : null;
+    static ToolChoice toolChoice(LlmConfiguration.Task task, JsonResponseFormatPolicy policy) {
+        return policy != null && AnswerToolConfigValidator.forcesToolCall(task) && supportsRequiredToolChoice(policy.provider(), policy.modelName())
+                ? ToolChoice.REQUIRED
+                : null;
     }
 
     /**
      * Deploy-time notes for an LLM configuration: a forced tool call that a
-     * provider (the task's or a cascade step's) cannot honour falls back to
-     * {@code auto}. Logged at INFO once per configuration load.
+     * provider or model (the task's or a cascade step's) cannot honour falls back
+     * to {@code auto}. Logged at INFO once per configuration load.
      */
     static void reportAtConfigure(LlmConfiguration llmConfiguration) {
         if (llmConfiguration == null || llmConfiguration.tasks() == null) {
@@ -156,21 +173,34 @@ final class AnswerTool {
             if (!enabled(task) || !AnswerToolConfigValidator.forcesToolCall(task)) {
                 continue;
             }
-            Set<String> providers = new LinkedHashSet<>();
-            providers.add(task.getType());
+            String taskModel = modelName(task.getParameters());
+            Set<String> unsupported = new LinkedHashSet<>();
+            noteUnsupported(unsupported, task.getType(), taskModel);
             var cascade = task.getModelCascade();
             if (cascade != null && cascade.isEnabled() && cascade.getSteps() != null) {
                 for (var step : cascade.getSteps()) {
-                    providers.add(step.getType() != null ? step.getType() : task.getType());
+                    String stepModel = modelName(step.getParameters());
+                    noteUnsupported(unsupported, step.getType() != null ? step.getType() : task.getType(),
+                            stepModel != null ? stepModel : taskModel);
                 }
             }
-            for (String provider : providers) {
-                if (!supportsRequiredToolChoice(provider)) {
-                    LOGGER.infof("LLM task '%s': answerToolChoice \"required\" is not supported by provider '%s'; its requests use "
-                            + "\"auto\", so the model may answer in plain text, which then goes through onInvalidJson",
-                            sanitize(String.valueOf(task.getId())), sanitize(String.valueOf(provider)));
-                }
+            for (String target : unsupported) {
+                LOGGER.infof("LLM task '%s': answerToolChoice \"required\" is not supported by %s; its requests use "
+                        + "\"auto\", so the model may answer in plain text, which then goes through onInvalidJson",
+                        sanitize(String.valueOf(task.getId())), sanitize(target));
             }
+        }
+    }
+
+    private static String modelName(Map<String, String> parameters) {
+        return parameters == null ? null : parameters.get("modelName");
+    }
+
+    private static void noteUnsupported(Set<String> unsupported, String provider, String modelName) {
+        if (!supportsRequiredToolChoice(provider)) {
+            unsupported.add("provider '" + provider + "'");
+        } else if (!supportsRequiredToolChoice(provider, modelName)) {
+            unsupported.add("model '" + modelName + "'");
         }
     }
 

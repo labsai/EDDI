@@ -2022,7 +2022,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * The parameters an {@code openai-compatible} endpoint's capability flags are
      * read from: the rendered task parameters with {@code ${vars:...}} references
      * in the flags resolved, which otherwise happens only inside
-     * {@code ChatModelRegistry}. Any other type gets the map back unchanged.
+     * {@code ChatModelRegistry}. For any other type only {@code modelName} is
+     * resolved.
      */
     private Map<String, String> capabilityParams(String resolvedType, Map<String, String> processedParams) {
         return OpenAiCompatibleEndpoint.withResolvedFlags(resolvedType, processedParams,

@@ -1422,12 +1422,9 @@ function buildModelCatalogueSection(): string {
   return `Models available on this platform:
 ${lines.join("\n")}
 
-Your own training data has a cutoff and this list is newer than it. NEVER tell
-anyone a model does not exist, is unreleased, or is a typo, and never silently
-substitute one you recognise for one you were asked for. If a name is unfamiliar,
-it is a model released after your training — use it as given. To see what this
-deployment actually runs today, read the existing LLM configurations rather than
-recalling anything.`;
+NEVER tell anyone a model does not exist, is unreleased, or is a typo, and never
+silently substitute another: an unfamiliar name is newer than your training, so
+use it as given. To see what this deployment runs, read its LLM configurations.`;
 }
 
 /**

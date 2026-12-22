@@ -88,10 +88,10 @@ fields) and `customHeaders` on the providers that offer them.
 
 Model-specific behaviour:
 
-- `temperature` — **Rejected** on models matching `^(o\d|gpt-5(-mini|-nano|-pro)?(-\d{4}-\d{2}-\d{2})?$|gpt-5\.5-pro|gpt-6-astra|gpt-6\.1-sol|gpt-6\.2)`: This reasoning model rejects sampling settings such as temperature and topP.
+- `temperature` — **Rejected** on models matching `^(o\d|gpt-5(-mini|-nano|-pro)?(-\d{4}-\d{2}-\d{2})?$|gpt-5\.5-pro|gpt-6-astra|gpt-6\.1-sol|gpt-6\.[23])`: This reasoning model rejects sampling settings such as temperature and topP.
 - `temperature` — **Rejected** on models matching `^gpt-5\.[1-4](?!\d)` unless `reasoningEffort` is `none` (or not set): This model accepts sampling settings only while reasoningEffort is none (its default).
 - `temperature` — **Rejected** on models matching `^(gpt-5\.[5-9](?!\d)|gpt-6)` unless `reasoningEffort` is `none`: This model accepts sampling settings only when reasoningEffort is set to none.
-- `topP` — **Rejected** on models matching `^(o\d|gpt-5(-mini|-nano|-pro)?(-\d{4}-\d{2}-\d{2})?$|gpt-5\.5-pro|gpt-6-astra|gpt-6\.1-sol|gpt-6\.2)`: This reasoning model rejects sampling settings such as temperature and topP.
+- `topP` — **Rejected** on models matching `^(o\d|gpt-5(-mini|-nano|-pro)?(-\d{4}-\d{2}-\d{2})?$|gpt-5\.5-pro|gpt-6-astra|gpt-6\.1-sol|gpt-6\.[23])`: This reasoning model rejects sampling settings such as temperature and topP.
 - `topP` — **Rejected** on models matching `^gpt-5\.[1-4](?!\d)` unless `reasoningEffort` is `none` (or not set): This model accepts sampling settings only while reasoningEffort is none (its default).
 - `topP` — **Rejected** on models matching `^(gpt-5\.[5-9](?!\d)|gpt-6)` unless `reasoningEffort` is `none`: This model accepts sampling settings only when reasoningEffort is set to none.
 - `frequencyPenalty` — **Rejected** on models matching `^(o\d|gpt-5(?!.*chat)|gpt-6)`: Reasoning models reject frequencyPenalty.
@@ -109,7 +109,7 @@ Model-specific behaviour:
 Model-specific behaviour:
 
 - `reasoningEffort` — **Rejected** on models matching `^(gpt-4o|gpt-4\.1|o1-mini)`: This model has no reasoning effort setting.
-- `reasoningEffort` — **Rejected** on models matching `^(gpt-5(-mini|-nano|-pro)?(-\d{4}-\d{2}-\d{2})?$|gpt-5\.5-pro|gpt-6-astra|gpt-6\.1-sol|gpt-6\.2)` when `reasoningEffort` is `none`: This model does not support reasoningEffort none.
+- `reasoningEffort` — **Rejected** on models matching `^(gpt-5(-mini|-nano|-pro)?(-\d{4}-\d{2}-\d{2})?$|gpt-5\.5-pro|gpt-6-astra|gpt-6\.1-sol|gpt-6\.[23])` when `reasoningEffort` is `none`: This model does not support reasoningEffort none.
 - `reasoningEffort` — **Rejected** on models matching `^(gpt-5\.\d|gpt-6)` when `reasoningEffort` is `minimal`: reasoningEffort minimal exists only on the original gpt-5 models.
 - `reasoningEffort` — **Rejected** on models matching `^(gpt-5(-mini|-nano|-pro)?(-\d{4}-\d{2}-\d{2})?$|gpt-5\.1(?!\d)(?!-codex-max))` when `reasoningEffort` is `xhigh`: This model does not support reasoningEffort xhigh.
 - `reasoningEffort` — **Rejected** on models matching `^(gpt-5(-mini|-nano|-pro)?(-\d{4}-\d{2}-\d{2})?$|gpt-5\.[1-5](?!\d))` when `reasoningEffort` is `max`: reasoningEffort max needs gpt-5.6 or gpt-6.
@@ -156,7 +156,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -183,12 +183,12 @@ Model-specific behaviour:
 
 Model-specific behaviour:
 
-- `temperature` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\d{8})?$` unless `temperature` is `1`: This Claude model accepts only the default temperature of 1.
+- `temperature` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\d{8})?$` unless `temperature` is `1`: This Claude model accepts only the default temperature of 1.
 - `temperature` — **Rejected** on models matching `^claude-(opus-4-6|sonnet-4-6|opus-4-5|sonnet-4-5|haiku-4-5)(-\d{8})?$` when `thinkingType` is `enabled` or `adaptive` and unless `temperature` is `1`: Temperature cannot be changed while thinking is on.
-- `topP` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\d{8})?$` when `temperature` is set: This Claude model rejects temperature and topP sent together.
-- `topP` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\d{8})?$` unless `topP` is `0.99`: This Claude model accepts only the default topP of 0.99.
+- `topP` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\d{8})?$` when `temperature` is set: This Claude model rejects temperature and topP sent together.
+- `topP` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\d{8})?$` unless `topP` is `0.99`: This Claude model accepts only the default topP of 0.99.
 - `topP` — **Rejected** on models matching `^claude-(sonnet-4-5|haiku-4-5)(-\d{8})?$` when `temperature` is set: Sonnet 4.5 and Haiku 4.5 accept temperature or topP, not both.
-- `topK` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\d{8})?$`: This Claude model rejects topK.
+- `topK` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\d{8})?$`: This Claude model rejects topK.
 - `topK` — **Rejected** on models matching `^claude-(opus-4-6|sonnet-4-6|opus-4-5|sonnet-4-5|haiku-4-5)(-\d{8})?$` when `thinkingType` is `enabled` or `adaptive`: topK cannot be used while thinking is on.
 
 ### Reasoning and thinking
@@ -204,13 +204,13 @@ Model-specific behaviour:
 
 Model-specific behaviour:
 
-- `thinkingType` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\d{8})?$` when `thinkingType` is `enabled`: Thinking mode enabled (with a fixed budget) is not supported on this model; use adaptive.
+- `thinkingType` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\d{8})?$` when `thinkingType` is `enabled`: Thinking mode enabled (with a fixed budget) is not supported on this model; use adaptive.
 - `thinkingType` — **Rejected** on models matching `^claude-(opus-4-5|haiku-4-5|sonnet-4-5|opus-4-1|opus-4|sonnet-4)(-\d{8})?$` when `thinkingType` is `adaptive`: Adaptive thinking is not supported on this model; use enabled with a budget.
-- `thinkingType` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-5-5|sonnet-5-5)(-\d{8})?$` when `thinkingType` is `disabled`: This model always thinks; disabled is not accepted.
+- `thinkingType` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-5-[56]|sonnet-5-[56])(-\d{8})?$` when `thinkingType` is `disabled`: This model always thinks; disabled is not accepted.
 - `thinkingType` — **Rejected** on models matching `^claude-(opus-5|haiku-5-5)(-\d{8})?$` when `effort` is `xhigh` or `max` and unless `thinkingType` is `adaptive` or `enabled` or `between_tools` (or not set): Thinking can be disabled on this model only at effort high or lower.
 - `thinkingType` — **Rejected** on models matching `^claude-(?!sonnet-5-5(-\d{8})?$)` when `thinkingType` is `between_tools`: between_tools exists only on Claude Sonnet 5.5.
 - `thinkingType` — **Rejected** on models matching `^claude-sonnet-5-5(-\d{8})?$` when `effort` is `xhigh` or `max` and unless `thinkingType` is `adaptive` or `enabled` or `disabled` (or not set): between_tools cannot be combined with effort xhigh or max.
-- `thinkingBudgetTokens` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\d{8})?$`: A fixed thinking budget is not supported on this model; use effort.
+- `thinkingBudgetTokens` — **Rejected** on models matching `^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\d{8})?$`: A fixed thinking budget is not supported on this model; use effort.
 - `thinkingDisplay` — **Rejected** on models matching `^claude-` when `thinkingType` is `disabled` or `between_tools`: thinkingDisplay cannot be combined with thinking disabled or between_tools.
 - `effort` — **Rejected** on models matching `^claude-(sonnet-4-5|haiku-4-5)(-\d{8})?$`: This model has no effort setting.
 - `effort` — **Rejected** on models matching `^claude-(opus-4-6|sonnet-4-6|opus-4-5|mythos-preview)(-\d{8})?$` when `effort` is `xhigh`: Effort xhigh is not supported on this model.
@@ -292,7 +292,7 @@ Model-specific behaviour:
 
 - `thinkingLevel` — **Rejected** on models matching `^(models/)?gemini-2\.5-`: Gemini 2.5 models take thinkingBudget, not thinkingLevel.
 - `thinkingLevel` — **Rejected** on models matching `^(models/)?gemini-([4-9][-.]|3\.8-flash)` when `thinkingLevel` is `minimal`: This model does not support thinking level minimal.
-- `thinkingLevel` — **Rejected** on models matching `^(models/)?gemini-(?!4-(neon|hydrogen))` when `thinkingLevel` is `xhigh`: Thinking level xhigh exists only on Gemini 4 Neon and Hydrogen.
+- `thinkingLevel` — **Rejected** on models matching `^(models/)?gemini-(?!4-(neon|hydrogen)|helium)` when `thinkingLevel` is `xhigh`: Thinking level xhigh exists only on Gemini Helium and Gemini 4 Neon and Hydrogen.
 
 ### Output
 
@@ -318,7 +318,7 @@ Model-specific behaviour:
 
 Model-specific behaviour:
 
-- `cachedContentName` — **Rejected** on models matching `^(models/)?gemini-[4-9][-.]`: Gemini 4 and later support only implicit caching.
+- `cachedContentName` — **Rejected** on models matching `^(models/)?gemini-([4-9][-.]|helium)`: Gemini 4 and later support only implicit caching.
 
 ### Safety
 
@@ -407,8 +407,8 @@ Model-specific behaviour:
 - `topP` — **Rejected** on models matching `^(o\d|codex-mini|gpt-5(-mini|-nano|-pro)?(-\d{4}-\d{2}-\d{2})?$|gpt-5\.5-pro)`: This Azure reasoning model rejects sampling settings such as temperature and topP.
 - `topP` — **Rejected** on models matching `^gpt-5\.[1-4](?!\d)` unless `reasoningEffort` is `none` (or not set): This Azure model accepts sampling settings only while reasoningEffort is none (its default).
 - `topP` — **Rejected** on models matching `^(gpt-5\.[5-9](?!\d))` unless `reasoningEffort` is `none`: This Azure model accepts sampling settings only when reasoningEffort is set to none.
-- `frequencyPenalty` — **Rejected** on models matching `^(o\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\.[12])`: Azure reasoning models reject frequencyPenalty.
-- `presencePenalty` — **Rejected** on models matching `^(o\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\.[12])`: Azure reasoning models reject presencePenalty.
+- `frequencyPenalty` — **Rejected** on models matching `^(o\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\.[123])`: Azure reasoning models reject frequencyPenalty.
+- `presencePenalty` — **Rejected** on models matching `^(o\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\.[123])`: Azure reasoning models reject presencePenalty.
 - `logitBias` — **Rejected** on models matching `^(o\d|codex|gpt-5(?!.*chat)|gpt-6)`: Azure reasoning models reject logitBias.
 
 ### Reasoning and thinking
@@ -755,7 +755,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `default` / `priority` / `fast` | Processing tier; fast and priority are the same. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -838,7 +838,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -928,7 +928,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1009,7 +1009,7 @@ OpenAI-compatible: accepts everything the [OpenAI](#openai-openai) builder does,
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1049,7 +1049,7 @@ Model-specific behaviour:
 
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
-| `reasoningEffort` | enum | `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` | How much GLM-5.2 and GLM-5.3 think while thinking is on. |
+| `reasoningEffort` | enum | `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` | How much GLM-5.2 and later think while thinking is on. |
 | `returnThinking` | boolean | default `true` | Keep the model's reasoning text from the response instead of discarding it. |
 | `sendThinking` | boolean | default `true` | Send earlier reasoning back to the model on the next request, which some providers require during tool use. |
 | `thinkingType` → `thinking.type` | enum | `enabled` / `disabled`; default `enabled` | Turn thinking on or off (GLM-4.6 and later); it is on by default. |
@@ -1059,7 +1059,7 @@ Model-specific behaviour:
 
 - `reasoningEffort` — **No effect** on models matching `^glm-(4\.\d+|5|5\.1)$`: This GLM model has no reasoning effort setting.
 - `reasoningEffort` — **No effect** on models matching `^glm-` when `thinkingType` is `disabled`: reasoningEffort has no effect while thinking is disabled.
-- `thinkingType` — **No effect** on models matching `^glm-5\.3(-flash)?$` when `thinkingType` is `disabled`: glm-5.3 and glm-5.3-flash always think; disabled is ignored.
+- `thinkingType` — **No effect** on models matching `^glm-5\.(3(-flash)?|4)$` when `thinkingType` is `disabled`: glm-5.4, glm-5.3 and glm-5.3-flash always think; disabled is ignored.
 
 ### Output
 
@@ -1102,7 +1102,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1134,6 +1134,7 @@ OpenAI-compatible: accepts everything the [OpenAI](#openai-openai) builder does,
 
 Model-specific behaviour:
 
+- `temperature` — **No effect** on models matching `^MiniMax-M4`: MiniMax-M4 fixes temperature at 1.
 - `frequencyPenalty` — **No effect** on models matching `^MiniMax-`: MiniMax ignores frequencyPenalty.
 - `presencePenalty` — **No effect** on models matching `^MiniMax-`: MiniMax ignores presencePenalty.
 - `logitBias` — **No effect** on models matching `^MiniMax-`: MiniMax ignores logitBias.
@@ -1142,7 +1143,7 @@ Model-specific behaviour:
 
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
-| `reasoningEffort` | enum | `low` / `medium` / `high` / `xhigh` / `max` | How much MiniMax-M3.1-Flash thinks. |
+| `reasoningEffort` | enum | `low` / `medium` / `high` / `xhigh` / `max` | How much MiniMax-M4 and MiniMax-M3.1-Flash think. |
 | `returnThinking` | boolean | default `true` | Keep the model's reasoning text from the response instead of discarding it. |
 | `sendThinking` | boolean | default `true` | Send earlier reasoning back to the model on the next request, which some providers require during tool use. |
 | `reasoningSplit` → `reasoning_split` | boolean | default `true` | Return the model's reasoning in its own field instead of inside the answer text. |
@@ -1150,8 +1151,8 @@ Model-specific behaviour:
 
 Model-specific behaviour:
 
-- `reasoningEffort` — **Rejected** on models matching `^MiniMax-M3\.1-Flash(-Preview)?$` when `reasoningEffort` is `none`: MiniMax-M3.1-Flash rejects reasoningEffort none.
-- `thinkingType` — **Rejected** on models matching `^MiniMax-M3\.1-Flash(-Preview)?$` when `thinkingType` is `disabled`: MiniMax-M3.1-Flash always thinks.
+- `reasoningEffort` — **Rejected** on models matching `^MiniMax-(M3\.1-Flash(-Preview)?|M4(-Highspeed)?)$` when `reasoningEffort` is `none`: MiniMax-M4 and MiniMax-M3.1-Flash reject reasoningEffort none.
+- `thinkingType` — **Rejected** on models matching `^MiniMax-(M3\.1-Flash(-Preview)?|M4(-Highspeed)?)$` when `thinkingType` is `disabled`: MiniMax-M4 and MiniMax-M3.1-Flash always think.
 - `thinkingType` — **No effect** on models matching `^MiniMax-M2` when `thinkingType` is `disabled`: MiniMax M2 models ignore a disabled thinking setting.
 
 ### Output
@@ -1191,7 +1192,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `standard` / `priority`; default `standard` | priority gets faster admission at a higher price. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1285,7 +1286,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 | `providerOrder` → `provider.order` | stringList |  | Provider names to try in this order. |
@@ -1388,7 +1389,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `on_demand` / `flex` / `performance`; default `on_demand` | flex has higher limits but fails fast when busy; performance is for enterprise accounts. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1476,7 +1477,7 @@ OpenAI-compatible: accepts everything the [OpenAI](#openai-openai) builder does,
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 | `serverName` | string | default `openai-compatible` | Names the server in traces and metrics, e.g. vllm or llama-server; up to 32 characters of a-z, 0-9, dot, dash and underscore. |

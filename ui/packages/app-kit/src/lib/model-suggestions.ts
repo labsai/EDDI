@@ -12,12 +12,15 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
   // Named OpenAI-compatible providers, from the mirror of the backend catalog.
   ...Object.fromEntries(COMPATIBLE_PROVIDERS.map((p) => [p.id, [...p.suggestions]])),
   // Catalog checked against each provider's model and deprecation pages on
-  // 2026-10-17. Ordered newest/flagship first; the provider default is badged in
+  // 2026-12-22. Ordered newest/flagship first; the provider default is badged in
   // the picker wherever it sits.
   anthropic: [
     // Anthropic API uses dashes in version numbers (e.g. sonnet-4-6 = v4.6).
     // claude-sonnet-5-5 leads because it is the app-wide default model.
+    // claude-opus-5-6 needs 30-day data retention on the Anthropic account.
     "claude-sonnet-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-opus-5-5",
     "claude-haiku-5-5",
     "claude-fable-5-2",
@@ -41,6 +44,7 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     // o3-mini (shut down 2026-10-23), gpt-5.4-nano (deprecated) and the gpt-5
     // family (snapshots retire 2026-12-11) were dropped; gpt-5.4-thinking was
     // never an API model id.
+    "gpt-6.3-astra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
     "gpt-6.1-terra",
@@ -63,10 +67,12 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     // 3.1 preview, and the API documents no bare "gemini-3.1-pro".
     // gemini-2.5-pro and gemini-2.5-flash are deprecated: from 2026-12-01 they
     // route to gemini-3.8-flash and gemini-3.5-flash-lite (breaking changes).
+    // gemini-4-argon routes to gemini-4-carbon since 2026-12-15 and new projects
+    // cannot call it. Vertex still serves it.
+    "gemini-helium",
     "gemini-4-neon",
     "gemini-4-hydrogen",
     "gemini-4-carbon",
-    "gemini-4-argon",
     "gemini-3.8-flash",
     "gemini-3.1-pro-preview",
     "gemini-3.1-pro-preview-customtools",
@@ -78,18 +84,22 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
   "gemini-vertex": [
     // Vertex retires models on its own schedule: gemini-2.5-* retire there on
     // 2026-10-20 and gemini-3.6-flash on 2026-11-19, while gemini-3.5-flash is
-    // not deprecated on Vertex at all.
+    // not deprecated on Vertex at all. gemini-3.7-flash retires on 2027-01-28.
+    "gemini-helium",
+    "gemini-4-neon",
     "gemini-4-hydrogen",
+    "gemini-4-carbon",
     "gemini-4-argon",
     "gemini-3.8-flash",
     "gemini-3.1-pro-preview",
     "gemini-3.1-pro-preview-customtools",
-    "gemini-3.7-flash",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     // Vertex serves current-generation Claude under the bare first-party id.
     "claude-sonnet-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-opus-5-5",
     "claude-haiku-5-5",
     "claude-fable-5-2",
@@ -141,7 +151,7 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     // The dated ids are the ones Mistral's model pages document; the -latest
     // aliases still resolve. Devstral was retired and Magistral deprecated by
     // 2026-07-31: reasoning now comes from reasoning_effort on Small and Medium.
-    // Mistral Large 4 has been in public preview since 2026-10-06.
+    // Codestral retires on 2026-12-31.
     "mistral-large-4",
     "mistral-large-latest",
     "mistral-medium-latest",
@@ -151,13 +161,12 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     "ministral-14b-latest",
     "ministral-8b-latest",
     "ministral-3b-latest",
-    "codestral-2508",
-    "codestral-latest",
   ],
   // Azure uses your own deployment names — these are the standard model names
   // on Azure AI Foundry. gpt-4o, gpt-4.1 and gpt-4o-mini are deprecated there
   // (retiring by 2027-04-14), and "gpt-4-turbo" was never a Foundry model name.
   "azure-openai": [
+    "gpt-6.3-astra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
     "gpt-6.1-terra",
@@ -180,6 +189,8 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     // past end of life.
     // Anthropic
     "global.anthropic.claude-sonnet-5-5",
+    "global.anthropic.claude-opus-5-6",
+    "global.anthropic.claude-sonnet-5-6",
     "global.anthropic.claude-opus-5-5",
     "global.anthropic.claude-haiku-5-5",
     "global.anthropic.claude-fable-5-2",
@@ -190,6 +201,7 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     "global.anthropic.claude-sonnet-4-6",
     "global.anthropic.claude-haiku-4-5-20251001-v1:0",
     // OpenAI
+    "global.openai.gpt-6.3-astra",
     "global.openai.gpt-6.2-astra",
     "global.openai.gpt-6.2-sol",
     "global.openai.gpt-6.1-sol",
@@ -201,7 +213,8 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     "global.amazon.nova-2-lite-v1:0",
     "amazon.nova-pro-v1:0",
     // Other
-    "global.moonshotai.kimi-k3",
+    // Kimi K3 is Legacy on Bedrock, end of life 2027-01-30.
+    "global.moonshotai.kimi-k3.1",
     "global.xai.grok-4.7",
     "deepseek.v3.2",
     "qwen.qwen3-235b-a22b-2507-v1:0",

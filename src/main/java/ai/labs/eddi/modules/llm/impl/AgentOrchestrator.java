@@ -842,7 +842,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
         if (answerToolName != null) {
             // answerMode "tool": the re-ask is answered through the reply tool too, so
             // no response format; the forced call where the provider has one.
-            var toolChoice = toolChoiceGuard.choose(AnswerTool.toolChoice(task, jsonPolicy != null ? jsonPolicy.provider() : null), specs);
+            var toolChoice = toolChoiceGuard.choose(AnswerTool.toolChoice(task, jsonPolicy), specs);
             if (toolChoice != null) {
                 requestBuilder.toolChoice(toolChoice);
             }

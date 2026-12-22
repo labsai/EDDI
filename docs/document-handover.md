@@ -265,8 +265,8 @@ With `documents.bridge`, a model that cannot take a medium reads a text in its p
   "audio":  { "extract": true },
   "bridge": {
     "images": { "type": "openai",
-                "parameters": { "modelName": "gpt-4o-mini", "apiKey": "${vault:openai-api-key}" },
-                "inputPricePer1M": 0.15, "outputPricePer1M": 0.60, "maxOutputTokens": 300 },
+                "parameters": { "modelName": "gpt-6-luna", "apiKey": "${vault:openai-api-key}" },
+                "inputPricePer1M": 0.10, "outputPricePer1M": 0.50, "maxOutputTokens": 300 },
     "audio":  { "type": "openai",
                 "parameters": { "modelName": "whisper-1", "apiKey": "${vault:openai-api-key}" },
                 "pricePerMinute": 0.006 },

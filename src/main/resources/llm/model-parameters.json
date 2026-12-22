@@ -14,7 +14,7 @@
           "max": 2,
           "rules": [
             {
-              "models": "^(o\\d|gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.2)",
+              "models": "^(o\\d|gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.[23])",
               "effect": "rejected",
               "note": "This reasoning model rejects sampling settings such as temperature and topP."
             },
@@ -55,7 +55,7 @@
           "max": 1,
           "rules": [
             {
-              "models": "^(o\\d|gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.2)",
+              "models": "^(o\\d|gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.[23])",
               "effect": "rejected",
               "note": "This reasoning model rejects sampling settings such as temperature and topP."
             },
@@ -231,7 +231,7 @@
               "note": "This model has no reasoning effort setting."
             },
             {
-              "models": "^(gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.2)",
+              "models": "^(gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.[23])",
               "effect": "rejected",
               "note": "This model does not support reasoningEffort none.",
               "when": {
@@ -338,7 +338,7 @@
           "type": "enum",
           "group": "connection",
           "label": "API",
-          "description": "auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise.",
+          "description": "auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise.",
           "enum": [
             "auto",
             "chat-completions",
@@ -455,7 +455,7 @@
           "default": 1,
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "This Claude model accepts only the default temperature of 1.",
               "unless": {
@@ -496,7 +496,7 @@
           "max": 1,
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "This Claude model rejects temperature and topP sent together.",
               "when": {
@@ -504,7 +504,7 @@
               }
             },
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "This Claude model accepts only the default topP of 0.99.",
               "unless": {
@@ -534,7 +534,7 @@
           "min": 0,
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "This Claude model rejects topK."
             },
@@ -586,7 +586,7 @@
           ],
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "Thinking mode enabled (with a fixed budget) is not supported on this model; use adaptive.",
               "when": {
@@ -608,7 +608,7 @@
               }
             },
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-5-5|sonnet-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-5-[56]|sonnet-5-[56])(-\\d{8})?$",
               "effect": "rejected",
               "note": "This model always thinks; disabled is not accepted.",
               "when": {
@@ -683,7 +683,7 @@
           "min": 1024,
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "A fixed thinking budget is not supported on this model; use effort."
             }
@@ -998,9 +998,9 @@
               }
             },
             {
-              "models": "^(models/)?gemini-(?!4-(neon|hydrogen))",
+              "models": "^(models/)?gemini-(?!4-(neon|hydrogen)|helium)",
               "effect": "rejected",
-              "note": "Thinking level xhigh exists only on Gemini 4 Neon and Hydrogen.",
+              "note": "Thinking level xhigh exists only on Gemini Helium and Gemini 4 Neon and Hydrogen.",
               "when": {
                 "key": "thinkingLevel",
                 "values": [
@@ -1100,7 +1100,7 @@
           "description": "Name of an explicit context cache to reuse, such as cachedContents/abc123.",
           "rules": [
             {
-              "models": "^(models/)?gemini-[4-9][-.]",
+              "models": "^(models/)?gemini-([4-9][-.]|helium)",
               "effect": "rejected",
               "note": "Gemini 4 and later support only implicit caching."
             }
@@ -1351,7 +1351,7 @@
           "max": 2,
           "rules": [
             {
-              "models": "^(o\\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\\.[12])",
+              "models": "^(o\\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\\.[123])",
               "effect": "rejected",
               "note": "Azure reasoning models reject frequencyPenalty."
             }
@@ -1368,7 +1368,7 @@
           "max": 2,
           "rules": [
             {
-              "models": "^(o\\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\\.[12])",
+              "models": "^(o\\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\\.[123])",
               "effect": "rejected",
               "note": "Azure reasoning models reject presencePenalty."
             }
@@ -2847,7 +2847,7 @@
           "type": "enum",
           "group": "reasoning",
           "label": "Reasoning effort",
-          "description": "How much GLM-5.2 and GLM-5.3 think while thinking is on.",
+          "description": "How much GLM-5.2 and later think while thinking is on.",
           "enum": [
             "none",
             "minimal",
@@ -2903,9 +2903,9 @@
           "body": true,
           "rules": [
             {
-              "models": "^glm-5\\.3(-flash)?$",
+              "models": "^glm-5\\.(3(-flash)?|4)$",
               "effect": "ignored",
-              "note": "glm-5.3 and glm-5.3-flash always think; disabled is ignored.",
+              "note": "glm-5.4, glm-5.3 and glm-5.3-flash always think; disabled is ignored.",
               "when": {
                 "key": "thinkingType",
                 "values": [
@@ -2960,6 +2960,13 @@
           "min": 0,
           "max": 2,
           "default": 1,
+          "rules": [
+            {
+              "models": "^MiniMax-M4",
+              "effect": "ignored",
+              "note": "MiniMax-M4 fixes temperature at 1."
+            }
+          ],
           "source": "https://platform.minimax.io/docs/api-reference/text-openai-api"
         },
         {
@@ -3012,7 +3019,7 @@
           "type": "enum",
           "group": "reasoning",
           "label": "Reasoning effort",
-          "description": "How much MiniMax-M3.1-Flash thinks.",
+          "description": "How much MiniMax-M4 and MiniMax-M3.1-Flash think.",
           "enum": [
             "low",
             "medium",
@@ -3022,9 +3029,9 @@
           ],
           "rules": [
             {
-              "models": "^MiniMax-M3\\.1-Flash(-Preview)?$",
+              "models": "^MiniMax-(M3\\.1-Flash(-Preview)?|M4(-Highspeed)?)$",
               "effect": "rejected",
-              "note": "MiniMax-M3.1-Flash rejects reasoningEffort none.",
+              "note": "MiniMax-M4 and MiniMax-M3.1-Flash reject reasoningEffort none.",
               "when": {
                 "key": "reasoningEffort",
                 "values": [
@@ -3073,9 +3080,9 @@
           "body": true,
           "rules": [
             {
-              "models": "^MiniMax-M3\\.1-Flash(-Preview)?$",
+              "models": "^MiniMax-(M3\\.1-Flash(-Preview)?|M4(-Highspeed)?)$",
               "effect": "rejected",
-              "note": "MiniMax-M3.1-Flash always thinks.",
+              "note": "MiniMax-M4 and MiniMax-M3.1-Flash always think.",
               "when": {
                 "key": "thinkingType",
                 "values": [
