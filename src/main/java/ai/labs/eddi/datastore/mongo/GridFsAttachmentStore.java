@@ -2718,25 +2718,38 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 if (oldOwnerKey == null) {
                     throw new AttachmentAccessDeniedException("This file is in a library already");
                 }
+                // No rekey: the views were rekeyed before the move that set the marker.
                 requireHolding(held);
-                rekeyLineage(rootRef, newOwner);
             } else {
                 oldOwnerKey = moveIntoLibrary(root, rootRef, storageRef, owningConversationId, newOwner, meta, limits, held);
             }
             // The rest of the move, safe to run again when an earlier attempt failed here.
+            // The lease can lapse and the document be moved or removed: the write on the
+            // root carries that test, and nothing follows when it matches no document.
+            Bson stillThisOwner = Filters.and(Filters.eq("_id", root.getObjectId()),
+                    Filters.eq("metadata." + META_OWNER_KEY, newOwner.ownerKey()));
+            Bson stillThisAdd = newOwner.scope() == OwnerScope.TEAM
+                    ? Filters.and(stillThisOwner, Filters.ne("metadata." + META_UNFINISHED_ADD_FROM, null))
+                    : stillThisOwner;
+            var fenced = filesCollection.updateOne(stillThisAdd, Updates.addToSet("metadata." + META_GRANTS, owningConversationId));
+            if (fenced.getMatchedCount() == 0) {
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
             upsertGrant(rootRef, owningConversationId);
-            filesCollection.updateOne(Filters.eq("_id", root.getObjectId()),
-                    Updates.addToSet("metadata." + META_GRANTS, owningConversationId));
             GridFSFile promoted = primaryReadBucket.find(Filters.eq("_id", root.getObjectId())).first();
             if (promoted == null) {
                 grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, rootRef));
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
+            if (!newOwner.ownerKey().equals(meta(promoted, META_OWNER_KEY))) {
+                // Moved since the write above: its grants are the new owner's to cap.
                 throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
             }
             evictGrants(promoted, rootRef, owningConversationId);
             entry = readEntry(newOwner.ownerKey(), rootRef)
                     .orElseThrow(() -> new AttachmentStoreException("A promoted library document could not be read back"));
             // Last: whatever failed before leaves the add open to be finished.
-            filesCollection.updateOne(Filters.eq("_id", root.getObjectId()), Updates.unset("metadata." + META_UNFINISHED_ADD_FROM));
+            filesCollection.updateOne(stillThisOwner, Updates.unset("metadata." + META_UNFINISHED_ADD_FROM));
         } finally {
             releaseAll(held);
         }
@@ -2936,7 +2949,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             return false;
         }
         return filesCollection.updateOne(Filters.and(refFilter(storageRef), libraryRoots(ownerKey), Filters.eq("metadata." + META_REMOVED_AT, null)),
-                Updates.set("metadata." + META_REMOVED_AT, Date.from(when))).getModifiedCount() > 0;
+                // A removal ends a half-done add: restoring does not bring it back.
+                Updates.combine(Updates.set("metadata." + META_REMOVED_AT, Date.from(when)),
+                        Updates.unset("metadata." + META_UNFINISHED_ADD_FROM)))
+                .getModifiedCount() > 0;
     }
 
     @Override

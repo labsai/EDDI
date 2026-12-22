@@ -538,6 +538,50 @@ class GridFsAttachmentStoreIT extends MongoTestBase
                 .countDocuments(Filters.eq("conversationId", LIB_GRANTEE)));
     }
 
+    @Test
+    @DisplayName("a repeated team add that stalled past its lease writes nothing on a document moved meanwhile")
+    void aRepeatedAddDoesNotWriteToADocumentThatMovedOn() throws Exception {
+        String root = fileOf("for the team");
+        store.storeDerived("page".getBytes(StandardCharsets.UTF_8), "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), ORIGIN);
+        rejectGrantRows(true);
+        try {
+            assertThrows(RuntimeException.class,
+                    () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("handbook")));
+        } finally {
+            rejectGrantRows(false);
+        }
+        boolean[] takenOver = new boolean[1];
+        var grants = getDatabase().getCollection(GridFsAttachmentStore.GRANTS_COLLECTION);
+        GridFsAttachmentStore stalled = new GridFsAttachmentStore(getDatabase()) {
+            @Override
+            boolean holdsAll(List<String[]> held) {
+                boolean holds = super.holdsAll(held);
+                if (!takenOver[0]) {
+                    takenOver[0] = true;
+                    getDatabase().getCollection(GridFsAttachmentStore.LOCKS_COLLECTION).updateMany(new Document(),
+                            Updates.set("expiresAt", new Date(0)));
+                    try {
+                        store.moveOwner(root, LIB_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null));
+                    } catch (IAttachmentStore.AttachmentStoreException e) {
+                        throw new AssertionError(e);
+                    }
+                    grants.deleteMany(new Document());
+                }
+                return holds;
+            }
+        };
+
+        assertThrows(IAttachmentStore.AttachmentNotFoundException.class,
+                () -> stalled.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("x")));
+
+        assertTrue(takenOver[0], "the move ran inside the repeated add");
+        assertEquals(0, grants.countDocuments(), "no grant row was written");
+        assertEquals(0, getDatabase().getCollection("attachments.files").countDocuments(
+                Filters.and(Filters.exists("metadata.rootRef"), Filters.ne("metadata.ownerKey", LIB_OTHER_TEAM_KEY))),
+                "the views stay with the new owner");
+    }
+
     /** Every insert of a grant row fails while {@code reject} is on. */
     private static void rejectGrantRows(boolean reject) {
         var database = getDatabase();
@@ -611,6 +655,8 @@ class GridFsAttachmentStoreIT extends MongoTestBase
         assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class,
                 () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("x")), "removed");
         store.restore(LIB_TEAM_KEY, root);
+        assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class,
+                () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("x")), "removed and restored");
         store.moveOwner(root, LIB_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null));
         store.moveOwner(root, LIB_OTHER_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
         assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class,

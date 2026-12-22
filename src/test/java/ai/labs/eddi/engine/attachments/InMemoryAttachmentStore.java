@@ -407,6 +407,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), tick(), e.lastAccessedAt(), e.removedAt(),
                 e.retentionDays(), e.approvedBy(), e.onBehalfOf());
         library.put(storageRef, moved);
+        unfinished.remove(storageRef);
         return moved;
     }
 
@@ -443,6 +444,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         library.put(storageRef, new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(), e.agentScope(),
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), e.lastAccessedAt(), when,
                 e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
+        unfinished.remove(storageRef);
         return true;
     }
 

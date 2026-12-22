@@ -41,3 +41,12 @@
 - **One lookup per add call.** Two add calls of one batch with the same arguments shared a lookup, so the first could be pinned to the second's file.
 - **MongoDB: a half-done team add can be finished.** The move sets `unfinishedAddFrom` on the root and the last step removes it. The same conversation, team and user repeating the add completes it (tool and REST); every other call on a library file is refused as before.
 - **REST removal and restore are audited before the read-back**, which can fail.
+
+## 🔒 fix(documents): a repeated team add writes nothing on a document that moved on (2026-12-22)
+
+**Repo:** EDDI (`feat/doc-team-add`), third review round.
+
+- **MongoDB: the repeat is fenced.** Finishing a half-done add no longer rekeys the views (the first attempt did that before it marked the root), and the first write after the check is conditional on the root still being the team's and still marked. Without a match nothing else is written; the eviction and the removal of the mark test the owner too. Left open: the grant row is written after the fenced write, so a move in between can be followed by that one row.
+- **A removal ends a half-done add.** `softRemove` clears the mark, so restoring the document does not reopen the add. The in-memory test store now does the same, and clears it on a move.
+- **Documented:** what the `AGENT_ORIGINATED` refusal cannot see (a stored credential used through a host name not listed in `eddi.hitl.oversight.self-hosts`), in [Document Handover](../document-handover.md#team-libraries-in-a-conversation).
+

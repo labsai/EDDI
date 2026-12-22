@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.documents.library.rest;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.documents.DocumentSettings;
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Instant;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
@@ -306,6 +309,32 @@ class RestDocumentLibraryTeamTest {
             f.as("carol", "engineering");
             assertEquals(201, f.rest.addDocument(request).getStatus());
             assertEquals(404, status(() -> f.rest.addDocument(request)), "a finished add is not repeated");
+        }
+
+        @Test
+        @DisplayName("a half-done add of a document removed or moved since is not finished")
+        void aRemovedOrMovedHalfDoneAddStaysRefused() throws Exception {
+            f.as("carol", "engineering");
+            var request = new AddLibraryDocumentRequest(CAROL_CONV, CAROL_FILE, "team", "Guide", "engineering");
+            f.store.failAfterNextPromotion = true;
+            assertEquals(503, status(() -> f.rest.addDocument(request)));
+
+            f.store.softRemove(ENG.ownerKey(), CAROL_FILE, Instant.now());
+            f.store.restore(ENG.ownerKey(), CAROL_FILE);
+            assertEquals(404, status(() -> f.rest.addDocument(request)), "removed and restored");
+        }
+
+        @Test
+        @DisplayName("a half-done add of a document moved away and back is not finished")
+        void aMovedHalfDoneAddStaysRefused() throws Exception {
+            f.as("carol", "engineering");
+            var request = new AddLibraryDocumentRequest(CAROL_CONV, CAROL_FILE, "team", "Guide", "engineering");
+            f.store.failAfterNextPromotion = true;
+            assertEquals(503, status(() -> f.rest.addDocument(request)));
+
+            f.store.moveOwner(CAROL_FILE, ENG.ownerKey(), new OwnerRef(OwnerScope.TEAM, "team:sales", null));
+            f.store.moveOwner(CAROL_FILE, "team:sales", new OwnerRef(OwnerScope.TEAM, ENG.ownerKey(), null));
+            assertEquals(404, status(() -> f.rest.addDocument(request)), "moved away and back");
         }
 
         @Test
