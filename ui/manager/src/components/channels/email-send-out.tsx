@@ -36,7 +36,10 @@ export function EmailSendOutEditor({
   const mutation = useUpdateEmailSendOut();
   // The edit and the stored settings it was made against: a newer version (another
   // section's save, the reload after a 409) gets the changed fields re-applied.
-  const [edit, setEdit] = useState<{ draft: Draft; base: Draft } | null>(null);
+  // `base` is what the edit is rebased from; `conflictBase` and `baseVersion` are what the
+  // first change was made against and stay until a 409 reload is acknowledged: a refetch
+  // must not let the edit overwrite another administrator's change (a revoked recipient).
+  const [edit, setEdit] = useState<{ draft: Draft; base: Draft; conflictBase: Draft; baseVersion: number } | null>(null);
   const [reason, setReason] = useState("");
   const storedDraft = data ? draftOf(data.sendOut, data.internalDomains ?? []) : null;
   const draft = edit && storedDraft ? rebaseRecord(edit.draft, edit.base, storedDraft) : null;
@@ -44,7 +47,12 @@ export function EmailSendOutEditor({
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
-  const setDraft = (next: Draft | null) => setEdit(next === null || !storedDraft ? null : { draft: next, base: storedDraft });
+  const setDraft = (next: Draft | null) =>
+    setEdit(
+      next === null || !storedDraft || !data
+        ? null
+        : { draft: next, base: storedDraft, conflictBase: edit?.conflictBase ?? storedDraft, baseVersion: edit?.baseVersion ?? data.version },
+    );
 
   if (isError && !data) {
     return (
@@ -72,11 +80,15 @@ export function EmailSendOutEditor({
 
   const apply = async () => {
     const submitted = edit;
+    // A newer version that left the send-out settings as the edit found them (another
+    // section's save) is the one to apply against; one that changed them is not.
+    const expectedVersion =
+      edit && JSON.stringify(edit.conflictBase) !== JSON.stringify(stored) ? edit.baseVersion : data.version;
     try {
       const result = await mutation.mutateAsync({
         id: integrationId,
         change: {
-          expectedVersion: data.version,
+          expectedVersion,
           sendOut: settingsOf(current),
           internalDomains: splitEntries(current.domains),
           reason: reason.trim() || undefined,
@@ -96,7 +108,14 @@ export function EmailSendOutEditor({
       if (isApiError(err) && err.status === 409) {
         // The edit is kept and re-applied to the settings the reload brings.
         toast.error(t("emailSendOut.conflict", "Someone changed this integration meanwhile. The settings were reloaded; check them and apply again."));
-        await refetch();
+        // The reload is what the edit is now made against, so the next apply is not refused again.
+        const reloaded = (await refetch()).data;
+        if (reloaded) {
+          const doc = draftOf(reloaded.sendOut, reloaded.internalDomains ?? []);
+          setEdit((prev) =>
+            prev ? { draft: rebaseRecord(prev.draft, prev.base, doc), base: doc, conflictBase: doc, baseVersion: reloaded.version } : prev,
+          );
+        }
         return;
       }
       toast.error(getErrorMessage(err));
