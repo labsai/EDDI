@@ -65,6 +65,15 @@ import java.util.function.Function;
  * that reaches the cap is poisoned until its version changes or
  * {@link #retryFailedWork} re-arms it.</li>
  * </ul>
+ *
+ * <p>
+ * <b>The deletion invariant:</b> a document that is still reachable must never
+ * lose its vectors through a queued deletion. So the latest report about a
+ * document wins: a live one replaces its queued deletion ({@link #enqueueWork})
+ * or, when processed without being queued, withdraws it
+ * ({@link #cancelQueuedDeletion}). And a producer queues a deletion only when
+ * nothing it can see still reaches the document; where it cannot tell (a folder
+ * reached through a shortcut) it owes a full listing instead.
  */
 public interface IngestionWorkQueue {
 
@@ -298,6 +307,16 @@ public interface IngestionWorkQueue {
      * @return how many rows lost their work
      */
     int cancelUnlistedWork(String sourceId, String runId);
+
+    /**
+     * Withdraws the queued deletion of one document: a listing reported it live and
+     * its item is processed where it was found, so no queued upsert replaces the
+     * deletion. Pending, claimed and poisoned deletions alike; any other work
+     * stays. Fenced on {@code runId} like {@link #cancelUnlistedWork}.
+     *
+     * @return whether a deletion was withdrawn
+     */
+    boolean cancelQueuedDeletion(String sourceId, String documentId, String runId);
 
     /** Counts by work state; {@link WorkCounts#NONE} for a source without work. */
     WorkCounts workCounts(String sourceId, Instant now);

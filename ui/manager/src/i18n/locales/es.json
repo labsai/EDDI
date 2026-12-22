@@ -2798,6 +2798,7 @@
       "stopReason": "Cómo terminó",
       "changeFeed": "Feed de cambios",
       "feedStarted": "Se listó toda la fuente y se empezaron a leer sus cambios desde antes del listado",
+      "feedNotStarted": "Se listó toda la fuente, pero no se pudo fijar un punto de partida para leer sus cambios; la próxima ejecución lo intentará de nuevo",
       "feedApplied": "Solo se leyó lo que cambió desde la última ejecución ({{changes}} en el feed); no se listó nada",
       "feedAppliedThenListed": "Se leyeron los cambios ({{changes}} en el feed) y luego se listó toda la fuente: quedaba un listado pendiente o tocaba el periódico",
       "feedReset": "El cursor de cambios había caducado o ya no correspondía al alcance, así que se listó toda la fuente desde un nuevo punto de partida",

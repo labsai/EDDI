@@ -2798,6 +2798,7 @@
       "stopReason": "Como terminou",
       "changeFeed": "Feed de alterações",
       "feedStarted": "Toda a fonte foi listada, e a leitura das suas alterações começou num ponto anterior à listagem",
+      "feedNotStarted": "A fonte inteira foi listada, mas não foi possível obter um ponto de partida para ler as suas alterações; a próxima execução tentará novamente",
       "feedApplied": "Só foi lido o que mudou desde a última execução ({{changes}} no feed); nada foi listado",
       "feedAppliedThenListed": "As alterações foram lidas ({{changes}} no feed) e depois toda a fonte foi listada: havia uma listagem pendente ou a periódica estava na hora",
       "feedReset": "O cursor de alterações tinha expirado ou já não correspondia ao âmbito, por isso toda a fonte foi listada a partir de um novo ponto de partida",

@@ -2853,6 +2853,7 @@
       "stopReason": "How it ended",
       "changeFeed": "Change feed",
       "feedStarted": "Listed the whole source, and started reading its changes from before the listing",
+      "feedNotStarted": "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
       "feedApplied": "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",
       "feedAppliedThenListed": "Read the changes ({{changes}} in the feed), then listed the whole source: a listing was still owed, or the periodic one was due",
       "feedReset": "The change cursor had expired or no longer matched the scope, so the whole source was listed from a new starting point",

@@ -863,15 +863,18 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         if (requests.size() > MAX_ENQUEUE_BATCH) {
             throw new IllegalArgumentException("At most " + MAX_ENQUEUE_BATCH + " documents are queued at a time");
         }
+        // Every payload, before the collapse drops any: as both database stores do.
+        for (WorkRequest request : requests) {
+            if (request.payload() != null && request.payload().length() > MAX_PAYLOAD_LENGTH) {
+                throw new IllegalArgumentException("A work payload is limited to " + MAX_PAYLOAD_LENGTH + " characters");
+            }
+        }
         enqueued.addAll(requests);
         return IngestionWorkQueue.lastPerDocument(requests,
                 latest -> latest.stream().map(request -> enqueueOne(sourceId, runId, request, now)).toList());
     }
 
     private EnqueueOutcome enqueueOne(String sourceId, String runId, WorkRequest request, Instant now) {
-        if (request.payload() != null && request.payload().length() > MAX_PAYLOAD_LENGTH) {
-            throw new IllegalArgumentException("A work payload is limited to " + MAX_PAYLOAD_LENGTH + " characters");
-        }
         String documentKey = key(sourceId, request.documentId());
         DocumentState existing = documents.get(documentKey);
         if (existing == null) {
@@ -1027,6 +1030,24 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             }
         }
         return released;
+    }
+
+    @Override
+    public synchronized boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
+        String documentKey = key(sourceId, documentId);
+        Work row = work.get(documentKey);
+        if (row == null || !owns(documentKey, runId) || !DELETE_TOKEN.equals(row.token)
+                || (row.state != WorkState.PENDING && row.state != WorkState.CLAIMED && row.state != WorkState.POISON)) {
+            return false;
+        }
+        row.state = null;
+        row.payload = null;
+        row.notBefore = null;
+        row.attempts = 0;
+        row.lastError = null;
+        row.claimedBy = null;
+        row.claimUntil = null;
+        return true;
     }
 
     @Override

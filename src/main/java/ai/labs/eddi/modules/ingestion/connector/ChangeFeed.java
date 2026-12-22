@@ -30,6 +30,11 @@ public record ChangeFeed(Status status, int changes) {
          * listed in full.
          */
         STARTED,
+        /**
+         * The source was listed in full, but the new starting point the run needed
+         * could not be taken: the next run tries again.
+         */
+        NOT_STARTED,
         /** Only the changes since the cursor were read; nothing was listed. */
         APPLIED,
         /**

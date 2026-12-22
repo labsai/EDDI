@@ -1541,6 +1541,24 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
+        return translating("withdraw a queued deletion", () -> documents.updateOne(
+                Filters.and(ownedDocument(sourceId, documentId, runId),
+                        Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
+                                WorkState.POISON.name()),
+                        Filters.eq(FIELD_WORK_TOKEN, DELETE_TOKEN)),
+                Updates.combine(
+                        Updates.unset(FIELD_WORK_STATE),
+                        Updates.unset(FIELD_WORK_PAYLOAD),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount() > 0);
+    }
+
+    @Override
     public int cancelUnlistedWork(String sourceId, String runId) {
         return translating("withdraw the work of unlisted documents", () -> (int) documents.updateMany(
                 Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),

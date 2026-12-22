@@ -2798,6 +2798,7 @@
       "stopReason": "Comment elle s'est terminée",
       "changeFeed": "Flux de modifications",
       "feedStarted": "Toute la source a été listée, et la lecture de ses modifications commence à un point antérieur au listage",
+      "feedNotStarted": "La source entière a été listée, mais aucun point de départ pour lire ses modifications n'a pu être obtenu ; la prochaine exécution réessaiera",
       "feedApplied": "Seules les modifications depuis la dernière exécution ont été lues ({{changes}} dans le flux) ; rien n'a été listé",
       "feedAppliedThenListed": "Les modifications ont été lues ({{changes}} dans le flux), puis toute la source a été listée : un listage restait dû, ou le listage périodique était échu",
       "feedReset": "Le curseur de modifications avait expiré ou ne correspondait plus au périmètre ; toute la source a donc été listée à partir d'un nouveau point de départ",

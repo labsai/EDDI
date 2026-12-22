@@ -1883,6 +1883,26 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET work_state = NULL, work_payload = NULL, not_before = NULL, attempts = 0, last_error = NULL,
+                       claimed_by = NULL, claim_until = NULL
+                 WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
+                   AND work_state IN ('PENDING', 'CLAIMED', 'POISON') AND work_token = ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, documentId);
+            statement.setString(3, runId);
+            statement.setString(4, DELETE_TOKEN);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to withdraw a queued deletion", e);
+        }
+    }
+
+    @Override
     public int cancelUnlistedWork(String sourceId, String runId) {
         String sql = """
                 UPDATE rag_ingestion_documents

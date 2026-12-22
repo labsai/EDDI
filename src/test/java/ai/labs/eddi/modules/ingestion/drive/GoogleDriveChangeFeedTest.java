@@ -137,6 +137,13 @@ class GoogleDriveChangeFeedTest {
         assertEquals(Coverage.FULL_LISTING, result.coverage());
         assertTrue(context.accepted.stream().anyMatch(item -> item.documentId().equals("f1")), "the listing ran");
         assertEquals(null, result.nextCursor(), "no cursor is published without a baseline");
+        assertEquals(ChangeFeed.Status.NOT_STARTED, result.changeFeed().status(), "no token was taken");
+
+        fake.script("/drive/v3/changes/startPageToken", down, down, down, down, down, down, down, down, down, down);
+        DiscoveryResult unusable = connector.discover(
+                new Context("{\"v\":1,\"t\":\"c1\",\"d\":\"0AotherDrive\",\"s\":\"x\",\"r\":false}"));
+        assertEquals(ChangeFeed.Status.NOT_STARTED, unusable.changeFeed().status(), "nor was it reset");
+        assertEquals(Coverage.FULL_LISTING, unusable.coverage());
     }
     @Test
     @DisplayName("a cursor that cannot be read, or one taken for another drive, lists in full from a new token")
