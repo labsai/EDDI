@@ -2131,18 +2131,16 @@
     "loadError": "No se pudieron cargar los secretos",
     "allAgents": "Todos los agentes",
     "allowedAgents": "Agentes permitidos",
-    "allowedAgentsHint": "Deje vacío para todos los agentes. Añadir IDs de agente ayuda a rastrear qué agentes usan este secret.",
+    "allowedAgentsHint": "Deje vacío para permitirlo a todos los agentes. Con IDs de agente, solo esos agentes pueden usar este secret; en el modo de aplicación predeterminado se deniega a todos los demás.",
     "allowedAgentsLabel": "Agentes permitidos (opcional)",
     "allowedAgentsPlaceholder": "Escriba el ID de agente y pulse Enter (vacío = todos los agentes)",
     "deleteKey": "Eliminar {{key}}",
-    "hideValue": "Ocultar valor",
     "newValuePlaceholder": "Nuevo valor del secret…",
     "rotate": "Rotar",
     "rotateDesc": "Introduzca el nuevo valor. Las referencias existentes seguirán resolviéndose al valor actualizado.",
     "rotateKey": "Rotar {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" rotado",
     "rotateTitle": "Rotar \"{{key}}\"",
-    "showValue": "Mostrar valor",
     "title": "Bóveda de secretos",
     "description": "Gestionar secrets cifrados en el vault. Los valores nunca se exponen.",
     "tenantId": "ID del inquilino",
@@ -2168,7 +2166,7 @@
     "copyRef": "Copiar referencia del cofre",
     "refCopied": "Copiado: {{ref}}",
     "lastRotated": "Última rotación",
-    "scopeExplanation": "Los secretos están limitados por inquilino y se comparten entre todos los agentes. Refiérase a ellos con ${vault:keyName}. El acceso lo controla el autor de la configuración.",
+    "scopeExplanation": "Los secrets se limitan por tenant. Refiéralos en las configuraciones con ${vault:keyName}. Cada secret indica los agentes que pueden usarlo (Agentes permitidos) y los hosts a los que puede enviarse; en el modo de aplicación predeterminado se le deniega a un agente que no esté en la lista.",
     "creatingFor": "Almacenando en el inquilino \"{{tenant}}\" — disponible para todos los agentes",
     "vaultNotConfigured": "El cofre de secretos no está configurado",
     "viewDocs": "Ver documentación",
@@ -4014,7 +4012,13 @@
       "incident_many": "{{failureClass}}: {{count}} de agentes, de {{from}} a {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agentes, de {{from}} a {{to}}",
       "loadMore": "Cargar más",
-      "emptyStatus": "Los estados de los agentes aún no se calculan en este despliegue, por lo que ningún agente coincide con un filtro de estado."
+      "emptyStatus": "Los estados de los agentes aún no se calculan en este despliegue, por lo que ningún agente coincide con un filtro de estado.",
+      "subtitle": "Qué agentes hacen su trabajo y cuáles te necesitan primero.",
+      "loadError": "No se pudo cargar la salud de los agentes.",
+      "noAgents": "Aún no hay agentes que mostrar",
+      "noAgentsHint": "Un agente aparece aquí cuando puedes verlo; su salud se completa a medida que la gente habla con él.",
+      "emptyFiltered": "Elige otro estado o quita el filtro para ver todos los agentes.",
+      "statusesUncalculated": "Los estados aún no se calculan en este despliegue."
     },
     "measures": {
       "agentFailureRate": "Fallos causados por el agente",
@@ -4039,7 +4043,8 @@
       "distinctUsers": "Usuarios distintos",
       "returningUserShare": "Usuarios recurrentes",
       "turnsPerSession": "Turnos por sesión",
-      "apdexWithT": "Tiempo de respuesta (Apdex, T = {{t}})"
+      "apdexWithT": "Tiempo de respuesta (Apdex, T = {{t}})",
+      "apdexNoT": "Tiempo de respuesta (Apdex)"
     },
     "sections": {
       "reliability": "Fiabilidad",
@@ -4117,7 +4122,9 @@
     },
     "markers": {
       "title": "Cambios en este periodo"
-    }
+    },
+    "loadError": "No se pudo cargar la salud del agente.",
+    "noTrendSection": "Las tendencias aparecen cuando esta sección tiene datos de al menos dos días."
   },
   "hitl": {
     "loadingApprovalDetails": "Cargando detalles de aprobación…",
@@ -4270,6 +4277,21 @@
       "EXECUTION_INTERRUPTED": "Interrumpida",
       "ERROR": "Error",
       "AWAITING_HUMAN": "Esperando a una persona"
+    },
+    "health": {
+      "title": "Salud de los agentes",
+      "window": "últimos 7 días",
+      "all": "Todos los agentes",
+      "error": "No se pudo cargar la salud de los agentes.",
+      "empty": "Aún no hay agentes que evaluar. La salud se completa cuando la gente habla con tus agentes.",
+      "unrated": "Los estados aún no se calculan en este despliegue.",
+      "allClear": "Ningún agente necesita atención ahora mismo.",
+      "needsLook": "Requiere revisión",
+      "allClearPartial": "Ninguno de los agentes evaluados hasta ahora necesita atención. No se evaluaron más agentes.",
+      "alertsIncomplete": "No se pudieron cargar algunas alertas de salud abiertas, por lo que el recuento puede ser demasiado bajo.",
+      "openAlerts_one": "{{count}} alerta de salud abierta",
+      "openAlerts_many": "{{count}} de alertas de salud abiertas",
+      "openAlerts_other": "{{count}} alertas de salud abiertas"
     }
   },
   "gdpr": {
@@ -6720,7 +6742,15 @@
       "lt": "es menor que",
       "lte": "es como máximo",
       "contains": "contiene"
-    }
+    },
+    "sourceHealthShort": "Salud de agentes",
+    "sourceHealth": "La salud de un agente empeora",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Su estado empeora",
+      "BURN_RATE": "Los fallos consumen el presupuesto de errores",
+      "CRITICAL_TREND": "Una medida crítica empeora de forma significativa"
+    },
+    "healthStatusesHint": "Avisar de un cambio de estado a (ninguno elegido: ambos)"
   },
   "groupLearning": {
     "betToggle": "Registrar como apuesta",

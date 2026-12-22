@@ -2111,18 +2111,16 @@
     "loadError": "シークレットを読み込めませんでした",
     "allAgents": "すべてのエージェント",
     "allowedAgents": "許可されたエージェント",
-    "allowedAgentsHint": "すべてのエージェントの場合は空のままにします。エージェント ID を追加すると、どのエージェントがこのシークレットを使用しているかを追跡できます。",
+    "allowedAgentsHint": "すべてのエージェントに許可する場合は空のままにします。エージェント ID を指定すると、そのエージェントだけがこのシークレットを使用できます。既定の強制モードでは、それ以外のエージェントは拒否されます。",
     "allowedAgentsLabel": "許可されたエージェント（任意）",
     "allowedAgentsPlaceholder": "エージェント ID を入力して Enter を押します（空 = すべてのエージェント）",
     "deleteKey": "{{key}} を削除",
-    "hideValue": "値を非表示",
     "newValuePlaceholder": "新しいシークレット値…",
     "rotate": "ローテーション",
     "rotateDesc": "新しい値を入力します。既存の参照は、更新された値に引き続き解決されます。",
     "rotateKey": "{{key}} をローテーション",
     "rotateSuccess": "シークレット「{{key}}」をローテーションしました",
     "rotateTitle": "「{{key}}」をローテーション",
-    "showValue": "値を表示",
     "title": "シークレット保管庫",
     "description": "Vault 内の暗号化された Secrets を管理。値は公開されません。",
     "tenantId": "テナントID",
@@ -2148,7 +2146,7 @@
     "copyRef": "ボルトの参照をコピー",
     "refCopied": "コピーしました: {{ref}}",
     "lastRotated": "最終ローテーション",
-    "scopeExplanation": "シークレットはテナントごとにスコープされ、全体で共有されます。設定には ${vault:keyName} で参照します。",
+    "scopeExplanation": "シークレットはテナントごとにスコープされます。設定には ${vault:keyName} で参照します。各シークレットには、使用できるエージェント（許可されたエージェント）と送信先として許可されたホストが指定されます。既定の強制モードでは、リストにないエージェントは拒否されます。",
     "creatingFor": "テナント「{{tenant}}」に保存 — すべてのエージェントが利用可能",
     "vaultNotConfigured": "シークレットボルトが未設定です",
     "viewDocs": "ドキュメントを表示",
@@ -3979,7 +3977,13 @@
       "incident_other": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}",
       "loadMore": "さらに読み込む",
       "incident_one": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}",
-      "emptyStatus": "このデプロイではエージェントのステータスがまだ算出されていないため、ステータスフィルターに一致するエージェントはありません。"
+      "emptyStatus": "このデプロイではエージェントのステータスがまだ算出されていないため、ステータスフィルターに一致するエージェントはありません。",
+      "subtitle": "どのエージェントが役目を果たしていて、どれを先に見るべきか。",
+      "loadError": "エージェントのヘルスを読み込めませんでした。",
+      "noAgents": "表示するエージェントはまだありません",
+      "noAgentsHint": "閲覧できるエージェントはここに表示され、利用されるにつれてヘルスが埋まっていきます。",
+      "emptyFiltered": "別のステータスを選ぶか、フィルターを解除してすべてのエージェントを表示してください。",
+      "statusesUncalculated": "このデプロイではまだステータスが計算されていません。"
     },
     "measures": {
       "agentFailureRate": "エージェント起因の失敗",
@@ -4004,7 +4008,8 @@
       "distinctUsers": "ユニークユーザー",
       "returningUserShare": "リピーター",
       "turnsPerSession": "セッションあたりのターン数",
-      "apdexWithT": "応答時間（Apdex、T = {{t}}）"
+      "apdexWithT": "応答時間（Apdex、T = {{t}}）",
+      "apdexNoT": "応答時間（Apdex）"
     },
     "sections": {
       "reliability": "信頼性",
@@ -4081,7 +4086,9 @@
     },
     "markers": {
       "title": "この期間の変更"
-    }
+    },
+    "loadError": "エージェントのヘルスを読み込めませんでした。",
+    "noTrendSection": "このセクションに少なくとも2日分のデータがそろうと傾向が表示されます。"
   },
   "hitl": {
     "loadingApprovalDetails": "承認の詳細を読み込んでいます…",
@@ -4234,6 +4241,20 @@
       "EXECUTION_INTERRUPTED": "中断",
       "ERROR": "エラー",
       "AWAITING_HUMAN": "人の対応待ち"
+    },
+    "health": {
+      "title": "エージェントのヘルス",
+      "window": "過去7日間",
+      "all": "すべてのエージェント",
+      "error": "エージェントのヘルスを読み込めませんでした。",
+      "empty": "評価するエージェントはまだありません。エージェントが利用されるとヘルスが表示されます。",
+      "unrated": "このデプロイではまだステータスが計算されていません。",
+      "allClear": "今は対応が必要なエージェントはありません。",
+      "needsLook": "確認が必要",
+      "allClearPartial": "これまでに評価したエージェントに、対応が必要なものはありません。評価されていないエージェントがほかにもあります。",
+      "alertsIncomplete": "未対応のヘルスアラートの一部を読み込めなかったため、件数が実際より少ない可能性があります。",
+      "openAlerts_one": "未対応のヘルスアラート {{count}} 件",
+      "openAlerts_other": "未対応のヘルスアラート {{count}} 件"
     }
   },
   "gdpr": {
@@ -6665,7 +6686,15 @@
       "lt": "より小さい",
       "lte": "以下",
       "contains": "含む"
-    }
+    },
+    "sourceHealthShort": "エージェントのヘルス",
+    "sourceHealth": "エージェントのヘルスが悪化する",
+    "healthTrigger": {
+      "STATUS_CHANGE": "ステータスが悪化する",
+      "BURN_RATE": "失敗がエラーバジェットを消費している",
+      "CRITICAL_TREND": "重要な指標が有意に悪化する"
+    },
+    "healthStatusesHint": "次への変化を通知（未選択時：両方）"
   },
   "groupLearning": {
     "betToggle": "ベットとして登録",

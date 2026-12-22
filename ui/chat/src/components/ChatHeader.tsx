@@ -7,7 +7,7 @@ import { useEffect } from "react";
 import { Star, SunMoon } from "lucide-react";
 
 import { useChatState } from "@/store/chat-store";
-import { brandDocumentTitle, brandLogoUrl, brandTitle, getBrand } from "@/api/brand";
+import { brandDocumentTitle, brandLogoUrl, brandTitle, getBrand, shownAgentName } from "@/api/brand";
 import { useTheme, nextTheme } from "@/hooks/useTheme";
 import { t } from "@/i18n";
 
@@ -21,7 +21,11 @@ interface ChatHeaderProps {
 }
 
 export function ChatHeader({ onRateConversation }: ChatHeaderProps = {}) {
-  const { config, agentName } = useChatState();
+  const state = useChatState();
+  const { config } = state;
+  // The name the agent's appearance gives, else the conversation's. The embedder
+  // hiding the name (showAgentName: false) hides this one too.
+  const agentName = shownAgentName(state.agentName, state.agentAppearance);
   const { setTheme, getMode } = useTheme(config.theme ?? "dark");
 
   const cycleTheme = () => setTheme(nextTheme(getMode()));

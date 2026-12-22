@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { http, HttpResponse } from "msw";
 import { type ReactNode } from "react";
 import { server } from "@eddi/app-kit/test/mocks/server";
-import { useMyChatDescriptors } from "@/hooks/use-workforce-sessions";
+import { useMyChatDescriptors, useWorkforceSessions } from "@/hooks/use-workforce-sessions";
 
 function createWrapper() {
   const queryClient = new QueryClient({
@@ -63,5 +63,22 @@ describe("useMyChatDescriptors", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(result.current.data).toHaveLength(2);
+  });
+});
+
+describe("useWorkforceSessions — agent names", () => {
+  // "Name the chat shows" (appearance.displayName) appeared on Home's cards only:
+  // an untitled chat in the sidebar was still called after the internal name.
+  it("names an untitled chat after the agent's display name from the catalog", async () => {
+    server.use(
+      http.get("*/conversationstore/conversations", () => HttpResponse.json([descriptor("c1", "u1")])),
+      http.get("*/catalog/agents", () =>
+        HttpResponse.json([
+          { agentId: "agent1", version: 1, name: "support-bot-v3", appearance: { displayName: "Ava" } },
+        ]),
+      ),
+    );
+    const { result } = renderHook(() => useWorkforceSessions(), { wrapper: createWrapper() });
+    await waitFor(() => expect(result.current.sessions.find((s) => s.id === "c1")?.ownerName).toBe("Ava"));
   });
 });

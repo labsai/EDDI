@@ -113,7 +113,7 @@ export function OperatorHistory({
     undefined,
     undefined,
     undefined,
-    { mine: true },
+    { mine: true, excludeGroupMembers: true },
   );
 
   if (listLoading) {
