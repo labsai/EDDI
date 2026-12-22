@@ -9,6 +9,8 @@ import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogs;
 import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
+import ai.labs.eddi.engine.pricing.SpendEvent;
+import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.engine.pricing.model.ModelPriceCatalog;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
 import ai.labs.eddi.engine.pricing.model.UnpricedPolicy;
@@ -49,6 +51,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -70,6 +73,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -778,5 +784,71 @@ class IngestionBudgetPipelineTest {
         assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
         assertTrue(report.message().contains("holds or has queued more than 20000"), report.message());
         assertTrue(embedded.isEmpty());
+    }
+
+    // === the tenant's spend event, and the turn of the day ===
+
+    private TenantQuotaService quotaAnswering(QuotaCheckResult first, QuotaCheckResult... then) {
+        var quota = mock(TenantQuotaService.class);
+        when(quota.getDefaultTenantId()).thenReturn("default");
+        when(quota.checkCostBudget(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        when(quota.recordCost(anyString(), anyDouble())).thenReturn(first, then);
+        return quota;
+    }
+
+    @Test
+    @DisplayName("a charge the tenant counter could not take reaches the spend sinks once, with the write that took it")
+    void aCarriedTenantChargeIsReportedOnce() {
+        list("a", "b");
+        budgets.spendSinks = mock(SpendSinks.class);
+        reportedTokensPerCall = 7;
+        var pipeline = pipeline();
+        var quota = quotaAnswering(QuotaCheckResult.unavailable("down"), QuotaCheckResult.OK);
+        pipeline.setTenantQuotaService(quota);
+
+        pipeline.run(KB, knowledgeBase(), source(1.0, null), Mode.INGEST, null, IngestionRun.Trigger.MANUAL);
+
+        var charged = ArgumentCaptor.forClass(Double.class);
+        verify(quota, times(2)).recordCost(anyString(), charged.capture());
+        var event = ArgumentCaptor.forClass(SpendEvent.class);
+        verify(budgets.spendSinks).fire(event.capture());
+        assertEquals(charged.getAllValues().get(1), event.getValue().usd(), 1e-12);
+        assertEquals(2 * charged.getAllValues().get(0), event.getValue().usd(), 1e-12);
+        assertEquals(14, event.getValue().inputTokens());
+    }
+
+    @Test
+    @DisplayName("a charge the tenant counter never took reaches no spend sink")
+    void anUnrecordedTenantChargeIsNotReported() {
+        list("a", "b");
+        budgets.spendSinks = mock(SpendSinks.class);
+        var pipeline = pipeline();
+        pipeline.setTenantQuotaService(quotaAnswering(QuotaCheckResult.unavailable("down"),
+                QuotaCheckResult.unavailable("down")));
+
+        pipeline.run(KB, knowledgeBase(), source(1.0, null), Mode.INGEST, null, IngestionRun.Trigger.MANUAL);
+
+        verify(budgets.spendSinks, never()).fire(any());
+    }
+
+    @Test
+    @DisplayName("a day ceiling that refuses just before midnight resumes at that midnight, not the one after")
+    void aRefusalBeforeMidnightResumesAtThatMidnight() {
+        list("a", "b", "c");
+        clock = Instant.parse("2026-11-23T23:59:59Z");
+        budgets = IngestionBudgets.local(new InMemoryIngestionBudgetStore() {
+            @Override
+            public boolean reserve(String budgetKey, long amount, long limit, Instant expiresAt) {
+                boolean granted = super.reserve(budgetKey, amount, limit, expiresAt);
+                if (!granted) {
+                    clock = Instant.parse("2026-11-24T00:00:01Z");
+                }
+                return granted;
+            }
+        });
+
+        IngestionReport report = run(source(null, 0.0025));
+
+        assertEquals(Instant.parse("2026-11-24T00:00:00Z"), report.resumeAfter());
     }
 }

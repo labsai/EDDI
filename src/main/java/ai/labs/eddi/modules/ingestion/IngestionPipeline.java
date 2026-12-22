@@ -3455,6 +3455,8 @@ public class IngestionPipeline {
          * back.
          */
         private final List<IngestionBudgets.Reservation> reservations = new ArrayList<>(2);
+        /** When the day that last refused a reservation is over. */
+        private Instant refusedDayEnd;
         /** Documents failed because they alone cost more than a whole budget. */
         private int neverFits;
         /**
@@ -4007,6 +4009,9 @@ public class IngestionPipeline {
                     var reserved = budgets.reserveDailyUsd(sourceKey, estimate, perDay, now);
                     if (reserved.isEmpty()) {
                         releaseReservations();
+                        // The end of the day that refused, not of a later read's: past
+                        // midnight that would hold the queue a whole day too long.
+                        refusedDayEnd = IngestionBudgets.dayEnd(now);
                         return BUDGET_DAY;
                     }
                     reservations.add(reserved.get());
@@ -4308,7 +4313,7 @@ public class IngestionPipeline {
          */
         private void deferForCost(String documentId, boolean known, String ceiling) {
             deferForCost(documentId, known, ceiling,
-                    BUDGET_DAY.equals(ceiling) ? IngestionBudgets.dayEnd(clock.get()) : null);
+                    BUDGET_DAY.equals(ceiling) ? refusedDayEnd : null);
         }
 
         /**

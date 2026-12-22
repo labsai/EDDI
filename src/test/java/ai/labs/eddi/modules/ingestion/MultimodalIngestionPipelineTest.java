@@ -884,7 +884,7 @@ class MultimodalIngestionPipelineTest {
         }
 
         @Test
-        @DisplayName("Drive's daily units spent at the image download: a budget stop, nothing sent, and it is taken next day")
+        @DisplayName("Drive's daily units spent at the image download: a budget stop, nothing sent; the next day's continuation takes it")
         void unitsSpentAtTheImageDownload() throws Exception {
             // What a listing alone costs here: everything but the two downloads of a full
             // run, 200 units each.
@@ -905,9 +905,11 @@ class MultimodalIngestionPipelineTest {
             assertEquals(2, stateStore.workCounts(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), morning)
                     .outstanding(), "both documents wait");
 
+            // Under the same ceiling, which only fits because a continuation lists
+            // nothing: a listing run would spend the units again before the drain.
             pipeline.clock = () -> morning.plus(Duration.ofDays(1));
-            source.getGoogleDrive().setMaxQuotaUnitsPerDay(1_000_000L);
-            run();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null,
+                    IIngestionStateStore.IngestionRun.Trigger.CONTINUATION);
             assertEquals(2, imageEntries().size());
         }
 

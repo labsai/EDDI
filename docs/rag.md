@@ -2340,7 +2340,7 @@ monthly cost budget are described with the settings above; three more are off un
     - **A spent Drive unit ceiling** (`maxQuotaUnitsPerDay`): listing and reading the change feed take
       units, so until the ceiling resets at midnight UTC a deleted file or a revoked share in the drive
       is **not discovered** and stays retrievable. After the reset the next run that *lists* finds it:
-      the next `cron` fire, so at best up to 24 hours plus one cron interval. A source without a `cron`
+      the next `cron` fire, so discovery can be 24 hours plus one cron interval late. A source without a `cron`
       waits for **Run now**, with no upper bound. The continuation that wakes the source at midnight
       lists nothing and downloads what is queued first, so with a large backlog the units can be spent
       again before the next listing, on each day the backlog lasts.
@@ -2356,7 +2356,8 @@ monthly cost budget are described with the settings above; three more are off un
     held for it: each fire is meant to spend up to one run's ceiling, and its listing finds unchanged
     documents unchanged. For a hard cap over time, set `maxCostPerDayUsd`.
   - **Monthly and tenant ceilings:** no `resumeAfter`; the next run takes the rest, and stops again
-    at the first document while the ceiling is still reached.
+    at the first document while the ceiling is still reached. A source with work still queued is woken
+    at the start of the next UTC month.
 - **A document larger than a whole budget** would stop every run at itself for ever. It is counted
   failed instead, with its price in the server log, as a document over `maxSegmentsPerRun` is.
 - **A Drive unit ceiling must fit a full listing.** A listing starts over on every run, so a
