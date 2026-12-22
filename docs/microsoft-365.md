@@ -82,8 +82,8 @@ Record its expiry: Entra secrets expire, and nothing in EDDI warns you before th
 | [Teams bot](#teams-bot) | available | **None on Graph.** An Azure Bot resource only | `https://api.botframework.com/.default` | `https://smba.trafficmanager.net` |
 | [Mailbox over IMAP/SMTP](#mailbox-over-imap-and-smtp) | available | `IMAP.AccessAsApp` (+ `SMTP.SendAsApp`), scoped with `Add-MailboxPermission` | `https://outlook.office365.com/.default` | `imaps://outlook.office365.com` (+ `smtp://smtp.office365.com:587`) |
 | [Mailbox over Graph](#mailbox-over-graph) | planned | **No Entra `Mail.*` consent.** Exchange roles `Application Mail.ReadWrite` + `Application Mail.Send`, scoped to one mailbox | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
-| [SharePoint knowledge base](#sharepoint-and-onedrive) | planned | `Sites.Selected` per site, or `Lists.SelectedOperations.Selected` per library | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
-| [Personal OneDrive](#sharepoint-and-onedrive) | planned | Delegated `Files.Read` (+ `Files.ReadWrite` for tools) and `offline_access`, or delegated `Files.SelectedOperations.Selected` | per user (`PER_USER` connection) | `https://graph.microsoft.com` |
+| [SharePoint knowledge base](#sharepoint-and-onedrive) | available | `Sites.Selected` per site, or `Lists.SelectedOperations.Selected` per library | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
+| [Personal OneDrive](#sharepoint-and-onedrive) | available (knowledge base) | Delegated `Files.Read` and `offline_access` | `https://graph.microsoft.com/Files.Read offline_access` (`PER_USER` connection) | `https://graph.microsoft.com` |
 
 "Planned" rows describe the intended setup for features of the Microsoft 365 plan that are not released yet.
 
@@ -150,16 +150,16 @@ be an administrative unit; group-based scopes match direct members only.
 
 ### SharePoint and OneDrive
 
-Planned.
+Both are knowledge base sources: [a library](rag.md#sharepoint-document-library-type-microsoft365files) or
+[a person's own OneDrive](rag.md#a-persons-own-onedrive-drive-me). Agent tools that write files are planned.
 
 - **A SharePoint site:** grant `Sites.Selected` (application) and consent. That grants **nothing** until a site owner
   or admin adds the app to a specific site, with Graph
   `POST /sites/{site-id}/permissions` and a body naming the app and `"roles": ["read"]`. For a single document library,
   `Lists.SelectedOperations.Selected` with a grant on that list is narrower still; a grant below site level breaks
   permission inheritance on that item.
-- **A user's OneDrive:** a `PER_USER` connection with delegated `Files.Read` and `offline_access` (add
-  `Files.ReadWrite` only for agent tools that write), or delegated `Files.SelectedOperations.Selected` to limit tools
-  to files explicitly granted.
+- **A user's OneDrive:** a `PER_USER` connection (`OAUTH2_AUTHORIZATION_CODE`) with delegated `Files.Read` and
+  `offline_access`. Each person links their own account; nobody consents for the whole tenant's files.
 - SharePoint deprioritises undecorated traffic; EDDI sends a decorated `User-Agent`.
 
 **Negative test:** read a site that was not granted; expect 403.

@@ -1,0 +1,28 @@
+## A person can index their own OneDrive, for themselves only (2026-12-22)
+
+**Repo:** EDDI (`feat/onedrive-per-user-and-folder-scope`)
+
+**What changed:** a knowledge base can have `audience: "OWNER"`. Only the person who created it gets answers
+from it, and only such a knowledge base can hold a `microsoft365Files` source with `drive: "me"`, which reads
+that person's OneDrive with their own `PER_USER` grant. Rules and limits:
+[`docs/rag.md`](../rag.md#a-persons-own-onedrive-drive-me).
+
+- `KnowledgeBaseAudience` and `KnowledgeBaseOwnerGuard` hold the rules; `RagStore` enforces the fixed owner again.
+- `ConnectionResolver.resolveForIngestion` is the only way a run spends a person's grant. It re-reads the saved
+  source for every credential and refuses inside a conversation.
+- `RagContextProvider` answers only when the owner sends the turn, in a conversation of their own.
+- GDPR erasure, permanent delete, export, import, upgrade and manual schedule fires follow the owner.
+- `eddi.connection.resolve.count` has a new `purpose` tag. Dashboards that sum over tags are unaffected.
+- The Manager offers the choice when a knowledge base is created, "My OneDrive" in the SharePoint source, and
+  folder scope for both.
+
+**Independent review:** it found that an administrator writing in the owner's conversation got answers, that
+moving the vector store stranded documents, and that a direct ingestion could finish after an erasure. These and
+its other findings are fixed with tests.
+
+**Not tested** against a live tenant. Google "My Drive" stays refused.
+
+```decision-log
+| 2026-12-22 | A personal knowledge base has one server-recorded owner, fixed at creation, instead of a `runAsPrincipal` per source | One owner per knowledge base means whose grant is spent and who may read are the same field, so the two cannot drift apart. The cost is one knowledge base per person |
+| 2026-12-22 | Nothing from an `OWNER` knowledge base is retrieved in a group conversation | An answer there is read by the other members and kept in the transcript, whoever asked. The owner can ask in a conversation of their own |
+```

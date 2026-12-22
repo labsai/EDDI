@@ -6,6 +6,8 @@ package ai.labs.eddi.configs.rag.mongo;
 
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
@@ -14,7 +16,9 @@ import org.jboss.logging.Logger;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import java.io.IOException;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -81,6 +85,67 @@ public class RagStore extends AbstractResourceStore<RagConfiguration> implements
             return;
         }
         normalizeLegacyChunkStrategy(content);
+    }
+
+    /**
+     * Audience and owner are fixed at creation, here as well as in the REST layer:
+     * imports and upgrades reach this store directly, and a knowledge base that
+     * lost either would answer people its content is not for.
+     */
+    @Override
+    public Integer update(String id, Integer version, RagConfiguration content)
+            throws ResourceStoreException, ResourceModifiedException, ResourceNotFoundException {
+        RagConfiguration stored = content == null ? null : storedVersion(id, version);
+        if (stored != null && (!KnowledgeBaseAudience.of(stored).equals(KnowledgeBaseAudience.of(content))
+                || !Objects.equals(stored.getOwner(), content.getOwner()))) {
+            throw new IllegalArgumentException("The audience and owner of a knowledge base cannot be changed");
+        }
+        return super.update(id, version, content);
+    }
+
+    /** Null when absent: the update itself then says what is wrong. */
+    private RagConfiguration storedVersion(String id, Integer version) throws ResourceStoreException {
+        try {
+            return read(id, version);
+        } catch (ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
+    @Override
+    public RagConfiguration readNewestIncludingDeleted(String id) throws ResourceStoreException {
+        try {
+            return readIncludingDeleted(id, resourceStore.getNewestVersionIncludingDeleted(id));
+        } catch (ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
+    @Override
+    public void blankForErasure(String id) throws ResourceStoreException {
+        int newest;
+        try {
+            newest = resourceStore.getNewestVersionIncludingDeleted(id);
+        } catch (ResourceNotFoundException e) {
+            return;
+        }
+        boolean live = resourceStore.hasCurrentVersionOnPrimary(id);
+        deleteAllPermanently(id);
+        if (!live) {
+            return;
+        }
+        RagConfiguration blank = new RagConfiguration();
+        blank.setName("Erased personal knowledge base");
+        blank.setAudience(KnowledgeBaseAudience.OWNER);
+        blank.setStoreNamespace(KnowledgeBaseStorage.NAMESPACE_ID);
+        try {
+            for (int version = 1; version < newest; version++) {
+                resourceStorage.store(resourceStorage.newHistoryResourceFor(resourceStorage.newResource(id, version, blank), false));
+            }
+            resourceStorage.createNew(resourceStorage.newResource(id, newest, blank));
+        } catch (IOException e) {
+            throw new ResourceStoreException(e.getLocalizedMessage(), e);
+        }
     }
 
     private void normalizeLegacyChunkStrategy(RagConfiguration content) {

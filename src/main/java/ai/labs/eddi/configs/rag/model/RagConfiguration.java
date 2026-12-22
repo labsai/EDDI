@@ -418,7 +418,39 @@ public class RagConfiguration {
      */
     private Boolean documentIndex;
 
+    // --- Audience ---
+
+    /**
+     * Who may read this knowledge base: {@code "AGENT_USERS"} (absent means this),
+     * every user of an agent that binds it, or {@code "OWNER"}, only the signed-in
+     * person who created it. Fixed at creation. See {@link KnowledgeBaseAudience}.
+     */
+    private String audience;
+
+    /**
+     * The principal who created an {@code OWNER} knowledge base, and whose account
+     * its personal sources read. Set by the server; a different value in a request
+     * is refused.
+     */
+    private String owner;
+
     // --- Getters and Setters ---
+
+    public String getAudience() {
+        return audience;
+    }
+
+    public void setAudience(String audience) {
+        this.audience = audience;
+    }
+
+    public String getOwner() {
+        return owner;
+    }
+
+    public void setOwner(String owner) {
+        this.owner = owner;
+    }
 
     public Boolean getDocumentIndex() {
         return documentIndex;

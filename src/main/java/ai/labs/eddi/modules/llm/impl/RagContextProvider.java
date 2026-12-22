@@ -5,7 +5,13 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.engine.memory.ConversationGroups;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
+import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -97,6 +103,13 @@ public class RagContextProvider {
     @Inject
     FolderScopeRetrievalFilter folderScopes;
 
+    /**
+     * Who sends the turn. Null when built by hand, which then answers from no
+     * knowledge base with audience {@code OWNER}.
+     */
+    @Inject
+    CallerIdentityContext callerIdentityContext;
+
     @Inject
     public RagContextProvider(IAgentStore agentStore, IWorkflowStore workflowStore, IResourceClientLibrary resourceClientLibrary,
             EmbeddingModelFactory embeddingModelFactory, EmbeddingStoreFactory embeddingStoreFactory, IDataFactory dataFactory) {
@@ -150,6 +163,7 @@ public class RagContextProvider {
         // Step 3: Match KBs by name (or use all if auto-discovery)
         List<RetrievalResult> allResults = new ArrayList<>();
         List<Map<String, Object>> traceEntries = new ArrayList<>();
+        List<String> withheld = new ArrayList<>();
         var currentStep = memory.getCurrentStep();
         String taskId = task.getId() != null ? task.getId() : "default";
 
@@ -218,6 +232,17 @@ public class RagContextProvider {
 
                 maxResults = ref.getMaxResults() != null ? ref.getMaxResults() : ragConfig.getMaxResults();
                 minScore = ref.getMinScore() != null ? ref.getMinScore() : ragConfig.getMinScore();
+            }
+
+            // A knowledge base with audience OWNER answers its owner only. Judged by the
+            // bound version and by the current one, whichever is stricter.
+            if (!mayRead(memory, ragConfig) || !mayRead(memory, current)) {
+                Map<String, Object> withheldTrace = new HashMap<>();
+                withheldTrace.put("kb", kbName);
+                withheldTrace.put("withheld", "audience");
+                traceEntries.add(withheldTrace);
+                withheld.add(kbName);
+                continue;
             }
 
             // Finding I3: chunkStrategy was accepted and never read — ingestion always
@@ -337,8 +362,9 @@ public class RagContextProvider {
             currentStep.storeData(ragTraceData);
         }
 
+        String notice = withheldNotice(withheld);
         if (allResults.isEmpty()) {
-            return null;
+            return notice;
         }
 
         // Step 7: Format context, bounded by the task's maxRagContextChars.
@@ -352,7 +378,42 @@ public class RagContextProvider {
         var ragContextData = dataFactory.createData("rag:context:" + taskId, formattedContext);
         currentStep.storeData(ragContextData);
 
-        return formattedContext;
+        return notice == null ? formattedContext : notice + "\n\n" + formattedContext;
+    }
+
+    /**
+     * Whether this conversation may read a knowledge base: any may, unless its
+     * audience is {@code OWNER}. Then only a conversation whose authenticated user
+     * is the recorded owner, and which nobody else takes part in: not a member's
+     * turn in a group discussion, whose transcript the others read, nor one another
+     * agent opened, whose answer goes to that agent's conversation.
+     *
+     * <p>
+     * The person sending this turn must be the owner too: an administrator may
+     * speak in anybody's conversation, and a schedule continues one while nobody is
+     * there.
+     */
+    private boolean mayRead(IConversationMemory memory, RagConfiguration config) {
+        if (!KnowledgeBaseAudience.isOwnerOnly(config)) {
+            return true;
+        }
+        return callerIdentityContext != null && CallerIdentityContext.isSameUser(callerIdentityContext.current(), config.getOwner())
+                && memory.getResolutionProvenance() == ResolutionPrincipal.Provenance.VERIFIED
+                && KnowledgeBaseAudience.isOwnedBy(config, memory.getUserId())
+                && !ConversationGroups.tookPartInDiscussion(memory)
+                && !ConversationGroups.hasContext(memory, "context:" + ConverseWithAgentTool.CONTEXT_DELEGATION_DEPTH)
+                && !ConversationGroups.hasContext(memory, "context:" + CreateSubAgentTool.CONTEXT_OPENED_BY_AGENT);
+    }
+
+    /**
+     * Tells the model that a knowledge base was not searched, so that it does not
+     * answer as if nothing had been found.
+     */
+    private static String withheldNotice(List<String> withheld) {
+        return withheld.isEmpty()
+                ? null
+                : "Not searched, because only its owner may read it in a conversation of their own: " + String.join(", ", withheld)
+                        + ". If the question needs it, say that it is not available here.";
     }
 
     private static String ragConfigIdOrName(Map<String, Object> stepConfig, String fallback) {

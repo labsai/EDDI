@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.connector;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.connections.IngestionSourceRef;
 
 import java.time.Instant;
 import java.util.Objects;
@@ -35,14 +36,24 @@ import java.util.Objects;
  *            access check so that check, discovery and every fetch draw on one
  *            budget. A connector bounds its waits and retries by it. Null when
  *            the run has none
+ * @param stored
+ *            names the stored source this run is for, for a connector that
+ *            reads the knowledge base owner's own account; null when there is
+ *            none, and such a connector then refuses
  */
 public record SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
-        SourceCredentials credentials, Instant deadline) {
+        SourceCredentials credentials, Instant deadline, IngestionSourceRef stored) {
 
     public SourceContext {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(sourceKey, "sourceKey");
         credentials = credentials == null ? SourceCredentials.NONE : credentials;
+    }
+
+    /** A run that names no stored source. */
+    public SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
+            SourceCredentials credentials, Instant deadline) {
+        this(source, sourceKey, runId, preview, credentials, deadline, null);
     }
 
     /** A run without a deadline of its own. */

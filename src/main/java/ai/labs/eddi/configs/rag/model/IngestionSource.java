@@ -1390,6 +1390,9 @@ public class IngestionSource {
         public static final long DEFAULT_MAX_FILE_BYTES = 25L * 1024 * 1024;
         private static final long MAX_FILE_BYTES_CEILING = 50L * 1024 * 1024;
 
+        /** The only value of {@link #drive}. */
+        public static final String OWN_DRIVE = "me";
+
         /** Folders to read, and separately folders to exclude, one source may name. */
         static final int MAX_FOLDERS = 50;
 
@@ -1415,6 +1418,13 @@ public class IngestionSource {
          * ({@code Lists.SelectedOperations.Selected}).
          */
         private String driveId;
+
+        /**
+         * {@code "me"}: the OneDrive of the person who owns the knowledge base, instead
+         * of {@link #site} and {@link #driveId}. Needs a {@code PER_USER} connection
+         * and a knowledge base with audience {@code OWNER}.
+         */
+        private String drive;
 
         /**
          * Folders of the library to read, each by {@code path} from the library's root
@@ -1468,9 +1478,13 @@ public class IngestionSource {
             }
             boolean hasDrive = driveId != null && !driveId.isBlank();
             boolean hasSite = site != null && !site.isBlank();
-            if (hasDrive == hasSite) {
+            if (drive != null && !OWN_DRIVE.equals(drive)) {
+                throw new IllegalArgumentException(prefix + ".drive of ingestion source '" + sourceName + "' must be '" + OWN_DRIVE
+                        + "' (the OneDrive of the knowledge base's owner); name a library with 'site' or 'driveId'");
+            }
+            if (readsOwnDrive() ? hasDrive || hasSite || driveName != null : hasDrive == hasSite) {
                 throw new IllegalArgumentException(prefix + " of ingestion source '" + sourceName
-                        + "' needs exactly one of 'driveId', or 'site' (with an optional 'driveName')");
+                        + "' needs exactly one of 'driveId', 'site' (with an optional 'driveName'), or 'drive': '" + OWN_DRIVE + "'");
             }
             if (hasDrive && !DRIVE_ID.matcher(driveId).matches()) {
                 throw new IllegalArgumentException(prefix + ".driveId of ingestion source '" + sourceName
@@ -1570,6 +1584,19 @@ public class IngestionSource {
             return !folders.isEmpty() || !excludeFolders.isEmpty() || !includeSubfolders;
         }
 
+        /** Whether the source reads the OneDrive of the knowledge base's owner. */
+        public boolean readsOwnDrive() {
+            return OWN_DRIVE.equals(drive);
+        }
+
+        public String getDrive() {
+            return drive;
+        }
+
+        public void setDrive(String drive) {
+            this.drive = drive;
+        }
+
         public String driveNameOrDefault() {
             return driveName == null || driveName.isBlank() ? "Documents" : driveName.strip();
         }
@@ -1582,7 +1609,7 @@ public class IngestionSource {
          */
         public boolean readsSameLibraryAs(Microsoft365FilesSource other) {
             return other != null && Objects.equals(stripped(connection), stripped(other.connection))
-                    && Objects.equals(siteKey(site), siteKey(other.site))
+                    && Objects.equals(drive, other.drive) && Objects.equals(siteKey(site), siteKey(other.site))
                     && Objects.equals(stripped(driveId), stripped(other.driveId))
                     && driveNameOrDefault().equalsIgnoreCase(other.driveNameOrDefault());
         }

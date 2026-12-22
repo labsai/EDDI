@@ -26,6 +26,7 @@ import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -3332,6 +3333,22 @@ class RestScheduleStoreTest {
         setField(rest, "sourceConnectionAccess", access);
 
         assertThrows(ForbiddenException.class, () -> rest.fireNow("i2"));
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
+    void fireNow_aPersonalKnowledgeBase_isForItsOwnerOnly() throws Exception {
+        asEditor("editor-1");
+        enforcedGuard();
+        var ingestion = makeCronSchedule("i5");
+        ingestion.setMetadata(RagIngestionSchedules.metadata("kb-1", 3, "src-1"));
+        when(scheduleStore.readSchedule("i5")).thenReturn(ingestion);
+        var ragStore = mock(IRagStore.class);
+        when(ragStore.read("kb-1", 3)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+        setField(rest, "ragStore", ragStore);
+        setField(rest, "sourceConnectionAccess", mock(SourceConnectionAccess.class));
+
+        assertThrows(ForbiddenException.class, () -> rest.fireNow("i5"));
         verify(fireExecutor, never()).fire(any(), any(), anyInt());
     }
 

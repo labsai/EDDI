@@ -1,0 +1,279 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.configs.rag.rest;
+
+import ai.labs.eddi.configs.connections.model.AuthType;
+import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
+import ai.labs.eddi.connections.ConnectionResolver;
+import ai.labs.eddi.connections.grants.ConnectionGrant;
+import ai.labs.eddi.connections.grants.IConnectionGrantStore;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.ServiceUnavailableException;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.security.Principal;
+import java.net.URI;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Who may own, change, copy and delete a knowledge base with audience
+ * {@code OWNER}: the guard, and the REST resource that calls it.
+ */
+class KnowledgeBaseOwnerGuardTest {
+
+    private static final String KB = "aabbccddee1122334455";
+
+    private final ConnectionResolver resolver = mock(ConnectionResolver.class);
+    private final IConnectionGrantStore grants = mock(IConnectionGrantStore.class);
+    private final ConnectionGrant grant = new ConnectionGrant();
+    private final IRagStore ragStore = mock(IRagStore.class);
+    private final EmbeddingStoreFactory stores = mock(EmbeddingStoreFactory.class);
+    private final RagSourceIngestionService sources = mock(RagSourceIngestionService.class);
+    private KnowledgeBaseOwnerGuard guard;
+    private RestRagStore rest;
+
+    @SuppressWarnings("unchecked")
+    private static <T> Instance<T> instance(T bean) {
+        Instance<T> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(bean);
+        return instance;
+    }
+
+    @BeforeEach
+    void setUp() throws Exception {
+        guard = new KnowledgeBaseOwnerGuard();
+        guard.connectionResolver = instance(resolver);
+        guard.grantStore = instance(grants);
+        signIn("alice");
+        when(resolver.bindingOf(anyString())).thenReturn(Optional.of(Binding.PER_USER));
+        when(resolver.authTypeOf(anyString())).thenReturn(Optional.of(AuthType.OAUTH2_AUTHORIZATION_CODE));
+        grant.setStatus(ConnectionGrant.Status.ACTIVE);
+        when(grants.find("default", PersonalKnowledgeBases.CONNECTION, "alice")).thenReturn(Optional.of(grant));
+
+        rest = new RestRagStore(ragStore, mock(IDocumentDescriptorStore.class), mock(IJsonSchemaCreator.class), mock(ResourceAccessGuard.class),
+                sources, stores);
+        rest.useOwnerGuard(guard);
+        IResourceStore.IResourceId created = mock(IResourceStore.IResourceId.class);
+        when(created.getId()).thenReturn(KB);
+        when(created.getVersion()).thenReturn(1);
+        when(ragStore.create(any())).thenReturn(created);
+        when(ragStore.update(anyString(), anyInt(), any())).thenReturn(2);
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> PersonalKnowledgeBases.ownedBy("alice"));
+    }
+
+    private void signIn(String name) {
+        SecurityIdentity identity = mock(SecurityIdentity.class);
+        Principal principal = mock(Principal.class);
+        when(principal.getName()).thenReturn(name);
+        when(identity.getPrincipal()).thenReturn(principal);
+        when(identity.isAnonymous()).thenReturn(name == null);
+        guard.securityIdentity = identity;
+    }
+
+    @Test
+    @DisplayName("creating records the caller, and a body naming an owner is refused")
+    void createRecordsTheCaller() throws Exception {
+        RagConfiguration mine = PersonalKnowledgeBases.ownedBy(null);
+        rest.createRag(mine);
+        assertEquals("alice", mine.getOwner());
+
+        assertThrows(BadRequestException.class, () -> rest.createRag(PersonalKnowledgeBases.ownedBy("alice")));
+        var ordinary = new RagConfiguration();
+        ordinary.setName("kb");
+        ordinary.setOwner("bob");
+        assertThrows(BadRequestException.class, () -> rest.createRag(ordinary));
+    }
+
+    @Test
+    @DisplayName("nobody unverified can own one: anonymous, the service principal, no container")
+    void unverifiedCallers() {
+        for (String name : new String[]{null, "", ConnectionResolver.SERVICE_PRINCIPAL}) {
+            signIn(name);
+            assertThrows(ForbiddenException.class, () -> guard.prepareCreate(PersonalKnowledgeBases.ownedBy(null)));
+        }
+        assertThrows(ForbiddenException.class, () -> new KnowledgeBaseOwnerGuard().prepareCreate(PersonalKnowledgeBases.ownedBy(null)));
+        assertThrows(ForbiddenException.class, () -> new KnowledgeBaseOwnerGuard().requireOwner(PersonalKnowledgeBases.ownedBy("alice")));
+        assertDoesNotThrow(() -> new KnowledgeBaseOwnerGuard().prepareCreate(new RagConfiguration()));
+    }
+
+    @Test
+    @DisplayName("an enabled personal source needs a PER_USER connection the caller has linked")
+    void needsAUsableGrant() {
+        grant.setStatus(ConnectionGrant.Status.REVOKED);
+        assertThrows(BadRequestException.class, () -> guard.prepareCreate(PersonalKnowledgeBases.ownedBy(null)));
+        when(grants.find(any(), any(), any())).thenReturn(Optional.empty());
+        assertThrows(BadRequestException.class, () -> guard.prepareCreate(PersonalKnowledgeBases.ownedBy(null)));
+
+        RagConfiguration off = PersonalKnowledgeBases.ownedBy(null);
+        off.getSources().getFirst().setEnabled(false);
+        assertDoesNotThrow(() -> guard.prepareCreate(off));
+
+        when(grants.find(any(), any(), any())).thenReturn(Optional.of(grant));
+        grant.setStatus(ConnectionGrant.Status.ACTIVE);
+        when(resolver.bindingOf(anyString())).thenReturn(Optional.of(Binding.SERVICE));
+        assertThrows(BadRequestException.class, () -> guard.prepareCreate(PersonalKnowledgeBases.ownedBy(null)));
+    }
+
+    @Test
+    @DisplayName("the owner saves what they read, with or without the owner field")
+    void ownerRoundTrip() throws Exception {
+        rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy("alice"));
+        RagConfiguration bare = PersonalKnowledgeBases.ownedBy(null);
+        bare.setAudience(null);
+        rest.updateRag(KB, 1, bare);
+        assertEquals("alice", bare.getOwner());
+        assertEquals(KnowledgeBaseAudience.OWNER, bare.getAudience());
+    }
+
+    @Test
+    @DisplayName("nobody else saves it, whatever their access")
+    void othersCannotSave() throws Exception {
+        signIn("bob");
+        assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy("alice")));
+        assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy("bob")));
+        verify(ragStore, never()).update(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("audience and owner cannot be changed, in either direction")
+    void audienceIsFixed() throws Exception {
+        RagConfiguration opened = PersonalKnowledgeBases.ownedBy("alice");
+        opened.setAudience(KnowledgeBaseAudience.AGENT_USERS);
+        opened.setSources(null);
+        assertThrows(BadRequestException.class, () -> rest.updateRag(KB, 1, opened));
+        assertThrows(BadRequestException.class, () -> rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy("bob")));
+
+        var ordinary = new RagConfiguration();
+        ordinary.setName("kb");
+        when(ragStore.read(KB, 1)).thenReturn(ordinary);
+        assertThrows(BadRequestException.class, () -> rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy(null)));
+        verify(ragStore, never()).update(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("a copy belongs to whoever makes it, with the personal sources off")
+    void copyIsTheCallers() throws Exception {
+        signIn("bob");
+        RagConfiguration copy = PersonalKnowledgeBases.ownedBy("alice");
+        copy.getSources().getFirst().setCron("0 3 * * *");
+        guard.adopt(copy);
+        assertEquals("bob", copy.getOwner());
+        assertFalse(copy.getSources().getFirst().isEnabled());
+        assertNull(copy.getSources().getFirst().getCron());
+
+        signIn(null);
+        RagConfiguration nobodys = PersonalKnowledgeBases.ownedBy("alice");
+        guard.adopt(nobodys);
+        assertNull(nobodys.getOwner());
+        assertThrows(ForbiddenException.class, () -> guard.requireOwner(nobodys));
+    }
+
+    @Test
+    @DisplayName("an import saves a source whose connection is not linked yet; a person saving is told")
+    void importNeedsNoGrant() {
+        when(grants.find(any(), any(), any())).thenReturn(Optional.empty());
+        RagConfiguration stored = PersonalKnowledgeBases.ownedBy("alice");
+        assertDoesNotThrow(() -> guard.prepareUpdate(stored, PersonalKnowledgeBases.ownedBy(null), false));
+        assertThrows(BadRequestException.class, () -> guard.prepareUpdate(stored, PersonalKnowledgeBases.ownedBy(null), true));
+    }
+
+    @Test
+    @DisplayName("it cannot move to another vector store, which would leave its documents behind")
+    void cannotMove() {
+        RagConfiguration moved = PersonalKnowledgeBases.ownedBy("alice");
+        moved.setStoreType("qdrant");
+        moved.setStoreParameters(Map.of("host", "elsewhere"));
+        assertThrows(BadRequestException.class, () -> guard.prepareUpdate(PersonalKnowledgeBases.ownedBy("alice"), moved, false));
+    }
+
+    @Test
+    @DisplayName("only its owner adds it to a workflow; a reference already there stays, and an ownerless one binds")
+    void onlyTheOwnerBinds() throws Exception {
+        guard.ragStore = instance(ragStore);
+        RagConfiguration mine = PersonalKnowledgeBases.ownedBy("alice");
+        when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(mine);
+        var step = new WorkflowConfiguration.WorkflowStep();
+        step.setType(URI.create("eddi://ai.labs.rag"));
+        step.setConfig(Map.of("uri", "eddi://ai.labs.rag/ragstore/rags/" + KB + "?version=1"));
+        var workflow = new WorkflowConfiguration();
+        workflow.setWorkflowSteps(List.of(step));
+
+        assertDoesNotThrow(() -> guard.requireMayBind(workflow, Set.of()));
+        signIn("bob");
+        assertThrows(ForbiddenException.class, () -> guard.requireMayBind(workflow, Set.of()));
+        assertDoesNotThrow(() -> guard.requireMayBind(workflow, RestWorkflowStore.referencedResources(workflow).keySet()));
+        mine.setOwner(null);
+        assertDoesNotThrow(() -> guard.requireMayBind(workflow, Set.of()));
+    }
+
+    @Test
+    @DisplayName("others who may view it see neither whose it is nor what it reads")
+    void redactedForOthers() {
+        assertEquals("alice", rest.readRag(KB, 1).getOwner());
+        signIn("bob");
+        RagConfiguration seen = rest.readRag(KB, 1);
+        assertNull(seen.getOwner());
+        assertTrue(seen.getSources() == null || seen.getSources().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a permanent delete waits until the documents are gone")
+    void permanentDeleteRemovesContentFirst() throws Exception {
+        when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        doThrow(new IllegalStateException("down")).when(sources).eraseContent(any(), any());
+        assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
+        verify(ragStore, never()).deleteAllPermanently(any());
+
+        doNothing().when(sources).eraseContent(any(), any());
+        rest.deleteRag(KB, 1, true, true);
+        verify(ragStore).deleteAllPermanently(KB);
+    }
+
+    @Test
+    @DisplayName("deleting one removes its vectors")
+    void deleteRemovesTheVectors() throws Exception {
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        rest.deleteRag(KB, 1, false, false);
+        verify(stores).removeKnowledgeBaseVectors(any(), any());
+    }
+}

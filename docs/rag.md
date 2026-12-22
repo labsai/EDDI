@@ -1488,7 +1488,7 @@ base, kept current without anyone exporting anything.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `connection` | required | A **`SERVICE`-bound** connection, normally `OAUTH2_JWT_BEARER` with the service account's key (below). A `PER_USER` or `CALLER_SUPPLIED` connection is refused when the run starts, by name: an ingestion run has no user and no caller whose credential it could spend. Reading a person's own Drive is a later phase |
+| `connection` | required | A **`SERVICE`-bound** connection, normally `OAUTH2_JWT_BEARER` with the service account's key (below). A `PER_USER` or `CALLER_SUPPLIED` connection is refused when the run starts, by name: an ingestion run has no user and no caller whose credential it could spend. Reading a person's own Google Drive is a later phase; a person's own OneDrive [works](#a-persons-own-onedrive-drive-me) |
 | `sharedDriveId` | required | The Shared Drive's id, from its URL (`drive.google.com/drive/folders/<id>`). There is no "My Drive" option: a service account sees only what it was added to |
 | `folders` | `[]` (the whole drive) | Folders of that drive to read instead of all of it, each `{"path": "Sales/Offers"}` from the drive's root or `{"id": "…"}` — exactly one of the two — with an optional `label` for people. See [Scoping by folder](#scoping-by-folder) |
 | `excludeFolders` | `[]` | Folders, in the same two forms, whose **whole subtree** is not read. Exclusion wins over inclusion at any depth. At most 50 |
@@ -1856,6 +1856,7 @@ resume from Graph's change feed and read only what changed.
 | Field | Default | What it does |
 | --- | --- | --- |
 | `connection` | — | Required. A `SERVICE`-bound `OAUTH2_CLIENT_CREDENTIALS` connection to Entra: token URL `https://login.microsoftonline.com/{tenant-id}/oauth2/v2.0/token`, scope `https://graph.microsoft.com/.default`, `baseUrlAllowlist` `["https://graph.microsoft.com"]`. A certificate (`private_key_jwt`, see [connections](connections.md)) is preferred over a client secret. Naming it needs USE on the connection, as for a Drive source ([who may name a connection](#google-shared-drive-type-googledrive)) |
+| `drive` | — | `"me"` reads the knowledge base owner's own OneDrive instead of a library, with a `PER_USER` connection ([below](#a-persons-own-onedrive-drive-me)). Not together with `site`, `driveName` or `driveId` |
 | `site` | — | `host:/server/relative/path` (`contoso.sharepoint.com:/sites/HR`), or a bare host for the root site. Give `site` or `driveId`, not both |
 | `driveName` | `Documents` | The library on `site`, matched case-insensitively. Looked up on every run, so a renamed library is found again and a deleted one fails the run. The default library's name is localized (`Dokumente`, `Documentos`, …), so name it in a tenant that is not in English |
 | `driveId` | — | The library's drive id (`b!…`) instead of `site`. Needed when the grant does not reach the site (below) |
@@ -1972,13 +1973,66 @@ reports no folder paths, and does not return the files below a folder that was r
 - **It is not access control.** The folders limit what EDDI indexes. The connection can still read
   whatever its grant covers.
 
+#### A person's own OneDrive (`drive: "me"`)
+
+A person can index their own OneDrive for themselves. This takes a **personal knowledge base**, one with
+`"audience": "OWNER"`:
+
+```json
+{
+  "name": "my-files",
+  "audience": "OWNER",
+  "storeType": "pgvector",
+  "sources": [
+    {
+      "name": "my-onedrive",
+      "type": "microsoft365Files",
+      "microsoft365Files": { "connection": "my-microsoft-365", "drive": "me", "folders": [{ "path": "Projects" }] },
+      "cron": "0 3 * * *"
+    }
+  ]
+}
+```
+
+The connection is `PER_USER` with `OAUTH2_AUTHORIZATION_CODE` and the delegated scopes `Files.Read` and
+`offline_access` ([setup](microsoft-365.md#sharepoint-and-onedrive)). Link your account to it first
+([connections](connections.md)). Folder scope, limits and scheduling work as for a library. Shortcuts to
+files in somebody else's drive are not read.
+
+| `audience` | Who gets answers |
+| --- | --- |
+| `AGENT_USERS` (default) | Every conversation of an agent that uses the knowledge base |
+| `OWNER` | Only the signed-in person who created it |
+
+**Rules of a personal knowledge base.**
+
+- **The server records the owner**: the signed-in caller who creates it. A request that names one is refused.
+  Owner and audience never change. Creating one therefore needs sign-in to be enabled.
+- **Only the owner** changes it, runs or previews its sources, searches it, lists its documents, or adds it to
+  a workflow. Administrators cannot either. Somebody with VIEW access sees neither its owner nor its sources.
+- **Retrieval answers only the owner**, sending the turn themselves, in a conversation of their own. An
+  administrator writing in the owner's conversation gets nothing, nor does a scheduled turn, a group
+  conversation, or a conversation another agent opened. The model is told that the knowledge base was not searched.
+- **It cannot be a document index**, cannot use the `name` store layout or an explicit table or collection, and
+  cannot move to another vector store.
+- **Every run uses the owner's own grant**, never a service one, and is written to the audit ledger. After the
+  owner unlinks the account, the next run fails with `NOT_CONNECTED`; what was ingested stays until the source or
+  the knowledge base is deleted.
+- **Linking another account** removes everything read from the first one before the new drive is read.
+- **Deleting** the knowledge base removes its vectors. A permanent delete fails, and can be repeated, while the
+  vector store cannot be reached. GDPR erasure of the owner removes the content and blanks every stored version.
+- **Export and import.** An export carries no owner. Whoever imports it becomes the owner.
+
+**Known limits.** The answers become part of the conversation, which an administrator can read, as any other.
+An agent whose HTTP call opens a new conversation on EDDI with `${caller:token}` starts one that carries no
+sign of the group it came from; do not give such a tool to an agent that uses a personal knowledge base.
+
 **Not in this version.**
 
 - **Absence across runs.** A full listing reconciles deletions by absence only when it finishes
   within one run. A library whose first listing spans several runs relies on the change feed's own
   deletions until a full resync fits one run; with a version on every file, a re-listing of an
   ingested library downloads nothing, so it usually does.
-- **Per-user OneDrive.** This needs per-user grants, which phase A adds.
 - **`captureAcl`.** Retrieval does not yet respect each file's sharing. Seeing sharing changes in the
   change feed needs a far broader permission than the Selected scopes (Microsoft's `delta` page lists
   `Sites.FullControl.All` for it). Before per-document access control is built, choose between
@@ -2403,7 +2457,7 @@ refuses two beans for one type at startup.
 | `SourceDocument` | `content`, which is one of three kinds: `HtmlPage` (page converter; blank text means navigation and is skipped), `FileBytes` (extracted by MIME type; no text means a definitive failure that retires older chunks) or `Text`. It also carries `versionToken` (the change key when present, otherwise the text hash), HTTP `validators`, `truncated` and `metadata` under `SourceMetadataKeys` |
 | `Coverage` | `FULL_LISTING`: an authoritative listing, where absence means deletion, even when the listing is empty. `FULL_TRAVERSAL`: a crawl; absence means deletion only if the run learned something definitive. `INCREMENTAL`: a change feed; absence means nothing, and deletions arrive as `DELETE` items. `PARTIAL`: nothing is concluded |
 | `SourceError` | `TRANSIENT`, `THROTTLED` (each with an optional retry-after), `AUTH`, `NOT_FOUND`, `PERMANENT`, `REJECTED`, `CURSOR_INVALID`. Only `NOT_FOUND` and `PERMANENT` count as evidence about a document. Use `PERMANENT` only when the answer concerns the document itself, such as a format that cannot be exported. A request the provider refuses as you made it (malformed, an unknown field) is `REJECTED`: it is a fault in the connector, and counting it would delete every document it touched. The others mean "could not look", and the document is kept. A failure reported without a document id is never evidence. Per-document failures go to `context.reportFailure` or are thrown from `fetch` as `SourceException`. A whole-source failure thrown from `discover` fails the run |
-| `SourceContext.credentials()` | A `SourceCredentials`: the header for one request to an authenticated provider, resolved for that request's exact URL through `ConnectionResolver` with no principal. Only `SERVICE`-bound connections are accepted — `PER_USER` and `CALLER_SUPPLIED` are refused before anything is resolved — and the connection's `baseUrlAllowlist` is checked on every request. The context never holds a token |
+| `SourceContext.credentials()` | A `SourceCredentials`: the header for one request to an authenticated provider, resolved for that request's exact URL through `ConnectionResolver` with no principal. Only `SERVICE`-bound connections are accepted here — `PER_USER` and `CALLER_SUPPLIED` are refused before anything is resolved — and the connection's `baseUrlAllowlist` is checked on every request. The context never holds a token |
 | `reportSkipped` / `DiscoveryResult.summary` | A document discovery chose not to hand over (unreadable type, filtered out, too large) is counted as skipped rather than failed. A connector may describe its listing in one line; a preview returns it as its `message`, a run logs it |
 | Cursor | Opaque to the framework: one string per partition (at most 8 KB), JSON by convention, versioned and read by the connector. Stored per source and partition (`rag_ingestion_cursors` on PostgreSQL, the source's `rag_ingestion_sources` row on MongoDB) and handed back as `DiscoveryContext.cursor()`. Details below the table |
 | `checkpoint(String)` | Called by a connector after each listing or change-feed page, once every document of the page went through `accept`; `DiscoveryResult.nextCursor` is the final one. Makes a backfill longer than one run resumable. The documents the page queued for download are written to the work table first, so once a cursor passes a document, the drain owns it and retries it on its own |
@@ -2726,7 +2780,7 @@ Config-driven knowledge bases for LLM tasks, httpCall-based RAG, six vector stor
 
 ## Future Enhancements
 
-- More ingestion source types — email, Google Drive, OneDrive (sitemap discovery already ships with web sources — see [Sitemaps](#sitemaps))
+- More ingestion source types — email, a person's own Google Drive (sitemap discovery already ships with web sources — see [Sitemaps](#sitemaps))
 - OCR for scanned PDFs and images
 - Advanced retrieval: re-ranking, hybrid search, metadata filtering
 - ONNX in-process embeddings (air-gapped / edge deployments)

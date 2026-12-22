@@ -28,6 +28,7 @@ import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.snippets.IPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.model.PromptSnippet;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -842,6 +843,10 @@ public class RestExportService extends AbstractBackupService implements IRestExp
         Map<IResourceId, String> converted = new LinkedHashMap<>();
         for (Map.Entry<IResourceId, ?> e : configurationMap.entrySet()) {
             try {
+                if (e.getValue() instanceof RagConfiguration knowledgeBase) {
+                    // A user id. Like a descriptor's ownership, it does not travel.
+                    knowledgeBase.setOwner(null);
+                }
                 String json = jsonSerialization.serialize(e.getValue());
                 // Scrub secrets before export (defense-in-depth)
                 converted.put(e.getKey(), secretScrubber.scrubJson(json));

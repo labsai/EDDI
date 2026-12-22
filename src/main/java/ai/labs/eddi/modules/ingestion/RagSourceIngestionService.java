@@ -1554,6 +1554,25 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * Removes everything a knowledge base holds: its sources' schedules, state,
+     * files and vectors, and what was ingested directly. For an erasure, so unlike
+     * {@link #removeSchedules} it throws when something could not be removed.
+     */
+    public void eraseContent(String ragConfigId, RagConfiguration knowledgeBase) {
+        boolean complete = true;
+        if (knowledgeBase.getSources() != null) {
+            for (IngestionSource source : knowledgeBase.getSources()) {
+                deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
+                complete &= discardSourceContent(ragConfigId, knowledgeBase, source);
+            }
+        }
+        pipeline.removeAllVectors(ragConfigId, knowledgeBase);
+        if (!complete) {
+            throw new IllegalStateException("Not everything knowledge base " + ragConfigId + " ingested could be removed");
+        }
+    }
+
+    /**
      * Refuses an update whose removed sources could not be cleaned up: when the
      * vault grant withholds the store key from knowledge-base work, the update
      * would save, the cleanup would fail, and the removed sources' content would

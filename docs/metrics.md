@@ -1661,7 +1661,7 @@ is too large, a format nothing can read, or a source that has reached its own li
 ### Connection Resolution Metrics
 
 ```text
-eddi_connection_resolve_count_total         # Connection resolutions; tags: authType, binding, outcome
+eddi_connection_resolve_count_total         # Connection resolutions; tags: authType, binding, purpose (call, ingestion), outcome
 eddi_connection_resolve_time_seconds        # Connection resolution duration (timer); tags: authType, binding
 eddi_connection_grant_missing_count_total   # Resolutions refused for a missing grant; tag: binding
 eddi_connection_oauth_authorize_count_total # Per-user OAuth link flows started; tags: outcome (issued), authType

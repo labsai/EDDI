@@ -36,6 +36,8 @@ import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
@@ -127,6 +129,9 @@ public class RestScheduleStore implements IRestScheduleStore {
      */
     @Inject
     SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
 
     @Inject
     IRagStore ragStore;
@@ -899,6 +904,10 @@ public class RestScheduleStore implements IRestScheduleStore {
         IngestionSource source = knowledgeBase == null
                 ? null
                 : knowledgeBase.findSource(RagIngestionSchedules.sourceId(metadata));
+        // One person's own sources run on their request only.
+        if (KnowledgeBaseAudience.isOwnerOnly(knowledgeBase) && !ownerGuard.isOwner(knowledgeBase)) {
+            throw new ForbiddenException("Only the owner of this knowledge base may run its sources.");
+        }
         if (source != null) {
             // A source that is gone fails the fire without reading anything.
             sourceConnectionAccess.requireMayUse(source);

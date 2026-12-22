@@ -1,0 +1,1 @@
+Knows that a microsoft365Files source can also read a person's own OneDrive.

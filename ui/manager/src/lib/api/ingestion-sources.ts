@@ -112,15 +112,28 @@ export interface GoogleDriveSource {
  * by `site` (+ `driveName`) or by `driveId`, never both.
  */
 export interface Microsoft365FilesSource {
-  /** A SERVICE-bound OAUTH2_CLIENT_CREDENTIALS connection to Entra. */
+  /**
+   * A SERVICE-bound OAUTH2_CLIENT_CREDENTIALS connection to Entra; with
+   * `drive: "me"`, a PER_USER one the owner has linked their account to.
+   */
   connection?: string;
+  /**
+   * `me` reads the knowledge base owner's own OneDrive instead of a library.
+   * Only a knowledge base with `audience: "OWNER"` may hold it.
+   */
+  drive?: "me";
   /** `contoso.sharepoint.com:/sites/HR`, or a bare host for the root site. */
   site?: string;
   /** The library on `site`; `Documents` when absent. */
   driveName?: string;
   /** The library's drive id, instead of `site` — for a grant on the library only. */
   driveId?: string;
-  /** The first run takes `token=latest` and ingests only later changes. */
+  /** Folders to read, by path from the library's root or by id; empty means all. */
+  folders?: DriveFolder[];
+  /** Folders whose whole subtree is not read. Exclusion wins over inclusion. */
+  excludeFolders?: DriveFolder[];
+  includeSubfolders?: boolean;
+  /** The first run takes `token=latest` and ingests only later changes. Refused with a folder scope. */
   startFromLatest?: boolean;
   /** Files one run downloads at most (server default 2000). */
   maxFiles?: number;

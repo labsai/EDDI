@@ -86,6 +86,7 @@ import ai.labs.eddi.configs.output.model.OutputConfigurationSet;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseStorageGuard;
 import ai.labs.eddi.configs.rag.rest.RestRagStore;
 import ai.labs.eddi.configs.snippets.IPromptSnippetStore;
@@ -326,6 +327,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * creates apply it here.
      */
     private SourceConnectionAccess sourceConnectionAccess;
+
+    /**
+     * Gives a created knowledge base with audience {@code OWNER} to the caller.
+     * Without the container it has no owner, so nobody can read it.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
 
     @Inject
     void useSourceConnectionAccess(SourceConnectionAccess access) {
@@ -1823,6 +1835,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // import would leave the merged version and its schedules in place.
             sourceConnectionAccess.requireMayUseAll(previousRag);
         }
+        if (previous instanceof RagConfiguration previousRag) {
+            // Only its owner may write an OWNER knowledge base back.
+            ownerGuard.requireOwner(previousRag);
+        }
     }
 
     private static WebApplicationException refusedUpdate(Class<?> storeClass, String localId, Response response) {
@@ -2138,6 +2154,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // not match, a parser document the archive left out) must not name a
         // configuration the caller could not have named through the API.
         WorkflowReferenceAccess.requireAccessToReferences(resourceAccessGuard, workflowConfig);
+        ownerGuard.requireMayBind(workflowConfig, Set.of());
         transaction.addFindings(WorkflowConfigSaveValidator.problems(workflowConfig));
         return createResourceDirect(IWorkflowStore.class, workflowConfig, IRestWorkflowStore.resourceURI, transaction);
     }
@@ -2428,6 +2445,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // archive's knowledge base named like a local one must not land in the
             // local one's store.
             applyStorageRulesToNewRag(config);
+            ownerGuard.adopt(config);
             URI created = createResourceDirect(IRagStore.class, config, IRestRagStore.resourceURI, transaction);
             syncImportedRagSchedules(created, config, transaction);
             return created;
@@ -2548,6 +2566,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // refused switch back to "name"). Absent, the update keeps the stored value.
         if (config != null) {
             config.setStoreNamespace(null);
+            // So is whose it is.
+            config.setOwner(null);
         }
         // The clamps run inside the write, so they cover the rollback compensation as
         // well as the update: see updateRagClamped.

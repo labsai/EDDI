@@ -1,0 +1,135 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.ingestion;
+
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.gdpr.IGdprParticipant;
+import ai.labs.eddi.utils.RestUtilities;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Erases and exports the knowledge bases only one person may read.
+ *
+ * <p>
+ * What such a knowledge base holds is removed first, then every stored version
+ * of its configuration is replaced by an empty one without an owner. The id
+ * stays, because a workflow that names a missing knowledge base no longer
+ * deploys. Content first, so a removal that fails leaves the owner recorded and
+ * the erasure can be repeated.
+ */
+@ApplicationScoped
+public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
+
+    private static final String RAG_DESCRIPTOR_TYPE = "ai.labs.rag";
+    private static final int PAGE_SIZE = 500;
+
+    private final IRagStore ragStore;
+    private final IDocumentDescriptorStore descriptorStore;
+    private final RagSourceIngestionService sources;
+
+    @Inject
+    public PersonalKnowledgeBaseGdprParticipant(IRagStore ragStore, IDocumentDescriptorStore descriptorStore,
+            RagSourceIngestionService sources) {
+        this.ragStore = ragStore;
+        this.descriptorStore = descriptorStore;
+        this.sources = sources;
+    }
+
+    @Override
+    public String name() {
+        return "personalKnowledgeBases";
+    }
+
+    @Override
+    public long erase(String userId) throws Exception {
+        long erased = 0;
+        List<String> failed = new ArrayList<>();
+        for (Map.Entry<String, RagConfiguration> owned : ownedBy(userId).entrySet()) {
+            try {
+                sources.eraseContent(owned.getKey(), owned.getValue());
+                blankDescriptor(owned.getKey());
+                // Last of what can be repeated: afterwards nothing names the person.
+                ragStore.blankForErasure(owned.getKey());
+                // Again: a run in flight could still write between the two.
+                sources.eraseContent(owned.getKey(), owned.getValue());
+                erased++;
+            } catch (Exception e) {
+                failed.add(owned.getKey() + " (" + e.getClass().getSimpleName() + ")");
+            }
+        }
+        if (!failed.isEmpty()) {
+            throw new IllegalStateException("Personal knowledge bases not fully erased: " + String.join(", ", failed));
+        }
+        return erased;
+    }
+
+    /** The name in the listing was the person's own words too. */
+    private void blankDescriptor(String id) throws Exception {
+        try {
+            int version = descriptorStore.getCurrentResourceId(id).getVersion();
+            DocumentDescriptor descriptor = descriptorStore.readDescriptor(id, version);
+            descriptor.setName("Erased personal knowledge base");
+            descriptor.setDescription("");
+            descriptorStore.setDescriptor(id, version, descriptor, ChangeKind.NONE);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            // Nothing listed, nothing to rename.
+        }
+    }
+
+    @Override
+    public Object export(String userId) throws Exception {
+        List<Map<String, Object>> held = new ArrayList<>();
+        for (Map.Entry<String, RagConfiguration> owned : ownedBy(userId).entrySet()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("knowledgeBaseId", owned.getKey());
+            entry.put("name", owned.getValue().getName());
+            entry.put("sources", owned.getValue().getSources());
+            held.add(entry);
+        }
+        return held.isEmpty() ? null : held;
+    }
+
+    /** Deleted ones included: their last version still names the person. */
+    private Map<String, RagConfiguration> ownedBy(String userId) throws Exception {
+        Set<String> ids = new LinkedHashSet<>();
+        for (int page = 0;; page++) {
+            List<DocumentDescriptor> descriptors = descriptorStore.readDescriptors(RAG_DESCRIPTOR_TYPE, null, page, PAGE_SIZE, true);
+            if (descriptors == null || descriptors.isEmpty()) {
+                break;
+            }
+            for (DocumentDescriptor descriptor : descriptors) {
+                IResourceStore.IResourceId id = descriptor.getResource() == null ? null : RestUtilities.extractResourceId(descriptor.getResource());
+                if (id != null && id.getId() != null) {
+                    ids.add(id.getId());
+                }
+            }
+            if (descriptors.size() < PAGE_SIZE) {
+                break;
+            }
+        }
+        Map<String, RagConfiguration> owned = new LinkedHashMap<>();
+        for (String id : ids) {
+            RagConfiguration newest = ragStore.readNewestIncludingDeleted(id);
+            if (KnowledgeBaseAudience.isOwnedBy(newest, userId)) {
+                owned.put(id, newest);
+            }
+        }
+        return owned;
+    }
+}

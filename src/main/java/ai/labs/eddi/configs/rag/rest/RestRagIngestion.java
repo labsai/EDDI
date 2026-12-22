@@ -102,6 +102,17 @@ public class RestRagIngestion implements IRestRagIngestion {
     SourceConnectionAccess sourceConnectionAccess;
 
     /**
+     * Only its owner runs, fills or searches a knowledge base with audience
+     * {@code OWNER}. Without the container it refuses every one of them.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
+
+    /**
      * A run or preview of a source that names a connection reads with that
      * connection's account, on behalf of whoever asked: they need USE on it, for
      * the version they asked to run — which need not be the one last saved. See
@@ -222,6 +233,7 @@ public class RestRagIngestion implements IRestRagIngestion {
         // names this knowledge base (its id, or the name it defaulted to), so
         // existing clients keep working, and refused otherwise rather than ignored:
         // a client that meant another knowledge base must not be told 202.
+        ownerGuard.requireOwner(ragConfig);
         requireMayUseReferences(ragConfig);
 
         if (kbId != null && !kbId.isBlank() && !kbId.equals(ragConfigId) && !kbId.equals(ragConfig.getName())) {
@@ -1508,6 +1520,7 @@ public class RestRagIngestion implements IRestRagIngestion {
             return new ResolvedSource(null, null, Response.status(Response.Status.NOT_FOUND)
                     .entity(Map.of("error", "RAG configuration not found: " + ragConfigId + " v" + version)).build());
         }
+        ownerGuard.requireOwner(ragConfig);
         requireMayUseReferences(ragConfig);
         return new ResolvedSource(ragConfig, null, null);
     }

@@ -7,7 +7,9 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.connections.IngestionSourceRef;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PartitionCursor;
@@ -330,6 +332,10 @@ public class IngestionPipeline {
     @Inject
     SourceCredentials sourceCredentials = SourceCredentials.NONE;
 
+    /** Null for a pipeline assembled by hand, which then writes no audit entry. */
+    @Inject
+    PersonalSourceAudit personalSourceAudit;
+
     /**
      * Refuses a run into a vector space other than the one the store holds, and
      * checks the size of the first embedding. Field-injected so the constructors
@@ -593,7 +599,10 @@ public class IngestionPipeline {
             Instant deadline = uploadDeadline(clock.get(), source);
             collector.deadline = deadline;
             SourceContext context = new SourceContext(source, sourceKey, runId, mode == Mode.PREVIEW,
-                    sourceCredentials, deadline);
+                    sourceCredentials, deadline, new IngestionSourceRef(ragConfigId, source.effectiveId()));
+            if (personalSourceAudit != null) {
+                personalSourceAudit.runStarted(ragConfigId, knowledgeBase, source, runId, mode == Mode.PREVIEW);
+            }
             // A continuation drains what an earlier listing queued and lists nothing,
             // so it concludes nothing about what is gone: INCREMENTAL coverage.
             boolean drainOnly = mode == Mode.INGEST && trigger == IngestionRun.Trigger.CONTINUATION;
@@ -1477,6 +1486,16 @@ public class IngestionPipeline {
     }
 
     /**
+     * Removes every vector of a knowledge base, whichever source or upload made it.
+     *
+     * @throws RuntimeException
+     *             when they could not be removed
+     */
+    public void removeAllVectors(String ragConfigId, RagConfiguration knowledgeBase) {
+        embeddingStoreFactory.removeKnowledgeBaseVectors(ragConfigId, knowledgeBase);
+    }
+
+    /**
      * Throws when the vault grant withholds the knowledge base's store key from
      * knowledge-base work, so the caller can refuse a change whose cleanup could
      * not run: {@link #forgetSource} would fail, and the content would stay
@@ -1575,6 +1594,9 @@ public class IngestionPipeline {
         // Forgotten on UNSUPPORTED too, as before: nothing will ever remove those
         // chunks through this source again, and its state must not outlive it.
         stateStore.purgeSource(sourceKey);
+        if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+            stateStore.purgeSource(accountKey(sourceKey));
+        }
         return removal == VectorRemoval.REMOVED;
     }
 
@@ -2180,6 +2202,9 @@ public class IngestionPipeline {
      */
     private Map<String, PartitionCursor> storedCursors(IngestionSource source, String sourceKey,
                                                        List<Partition> partitions, Mode mode, Collector collector) {
+        if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+            startOverForAnotherAccount(source, sourceKey, partitions, mode, collector);
+        }
         if (collector.reembedAll) {
             return Map.of();
         }
@@ -2221,6 +2246,54 @@ public class IngestionPipeline {
             collector.cursorReset(CURSOR_RESET_RESYNC);
         }
         return Map.of();
+    }
+
+    /**
+     * A source that reads its owner's own drive names one drive, so another drive
+     * than the recorded one means the owner has linked a different account. What
+     * the first account held is removed before the new one is read. Waiting for a
+     * later listing to miss it, as for a drive that dropped out of a list, would
+     * keep answering from an account the owner has replaced.
+     *
+     * <p>
+     * The new drive is recorded last: until the removal succeeds, every run finds
+     * the old one, tries again and reads nothing. Recorded on its own, because a
+     * source with a folder scope keeps no cursor.
+     */
+    private void startOverForAnotherAccount(IngestionSource source, String sourceKey, List<Partition> partitions, Mode mode,
+                                            Collector collector) {
+        if (mode != Mode.INGEST) {
+            return;
+        }
+        String linked = partitions.getFirst().id();
+        String recorded = stateStore.storeFingerprint(accountKey(sourceKey)).orElse(null);
+        if (linked.equals(recorded)) {
+            return;
+        }
+        if (recorded == null) {
+            stateStore.recordStoreFingerprint(accountKey(sourceKey), linked);
+            return;
+        }
+        if (!collector.stillOwnsRun(true)) {
+            throw new IllegalStateException("Another run took over this source");
+        }
+        LOGGER.infof("Source '%s' now reads another account; everything it stored from the previous one is removed",
+                LogSanitizer.sanitize(source.getName()));
+        try {
+            collector.store().removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
+        } catch (UnsupportedFeatureException e) {
+            throw new OperatorFailureException("Another account was linked, and this vector store cannot delete what the previous one "
+                    + "left. Remove this source and add it to a new knowledge base", e);
+        }
+        stateStore.invalidateContent(sourceKey);
+        stateStore.cursors(sourceKey).forEach(cursor -> stateStore.clearCursor(sourceKey, cursor.partitionId()));
+        collector.cursorReset(CURSOR_RESET_PARTITION_REMOVED);
+        stateStore.recordStoreFingerprint(accountKey(sourceKey), linked);
+    }
+
+    /** Where the drive a personal source last read is recorded. */
+    static String accountKey(String sourceKey) {
+        return "account:" + sourceKey;
     }
 
     /**

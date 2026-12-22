@@ -970,7 +970,9 @@
     "switchToLatest": "Passer à la plus récente",
     "mcpServerUrlHint": "L'adresse du serveur MCP, commençant par http:// ou https://. Sans elle, une configuration MCP ne peut pas être créée.",
     "oldVersionReadOnly": "Une version plus ancienne ne peut pas être modifiée : passez à la plus récente pour modifier.",
-    "newerVersionWhileEditing": "Une version plus récente a été enregistrée entre-temps, ces modifications ne peuvent donc pas être enregistrées par-dessus : abandonnez-les pour passer à la plus récente."
+    "newerVersionWhileEditing": "Une version plus récente a été enregistrée entre-temps, ces modifications ne peuvent donc pas être enregistrées par-dessus : abandonnez-les pour passer à la plus récente.",
+    "ragOwnerOnly": "Moi seul peux en obtenir des réponses",
+    "ragOwnerOnlyHint": "Nécessaire pour lire votre propre OneDrive. Ce choix est définitif."
   },
   "editor": {
     "compare": "Comparer",
@@ -2682,7 +2684,8 @@
         "more": "Afficher plus de dossiers",
         "expand": "Afficher les sous-dossiers de {{folder}}",
         "included": "Lu",
-        "isExcluded": "Exclu"
+        "isExcluded": "Exclu",
+        "pathHint": "Le chemin part de la racine, un nom de dossier par niveau. Tout le contenu d'un dossier exclu est ignoré, même à l'intérieur d'un dossier à lire."
       },
       "driveFormats": "Formats",
       "driveFormatsHint": "Séparés par des virgules. Vide lit tous les formats : {{formats}}",
@@ -2733,7 +2736,6 @@
       "sitemapUrlsSitemapHint": "Obligatoire, séparés par des virgules. Le site est l'origine du premier plan ; les plans de robots.txt et les index de plans sont aussi lus",
       "switchTypeTitleOther": "Changer le type de cette source ?",
       "switchTypeConfirmOther": "Changer le type",
-
       "switchTypeDescriptionContent": "À l'enregistrement, tout ce que la base de connaissances a appris de cette source est supprimé, et le nouveau type repart de zéro. Cette action est irréversible.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Lire une bibliothèque de documents SharePoint via Microsoft Graph, puis seulement ce qui change",
@@ -2753,7 +2755,10 @@
       "resetCursorDone": "La prochaine exécution liste de nouveau la bibliothèque. Un fichier supprimé entre-temps n'est retiré qu'une fois qu'une exécution a listé toute la bibliothèque en un seul passage et que le fichier a manqué pendant le nombre d'exécutions configuré.",
       "resetCursorTitle": "Lister toute la bibliothèque à la prochaine exécution ?",
       "resetCursorDescription": "Les exécutions ne lisent normalement que ce qui a changé. Utilisez ceci si le flux de modifications a pu manquer quelque chose : la prochaine exécution relit chaque fichier et ne réintègre que ce qui a changé. Un fichier supprimé n'est retiré qu'une fois qu'une exécution a listé toute la bibliothèque en un seul passage (une exécution arrêtée par sa limite de fichiers ne l'a pas fait) et que le fichier a manqué pendant le nombre d'exécutions configuré.",
-      "resetCursorConfirm": "Réinitialiser"
+      "resetCursorConfirm": "Réinitialiser",
+      "ownDrive": "Mon OneDrive",
+      "ownDriveHint": "Lire votre propre OneDrive au lieu d'une bibliothèque SharePoint",
+      "ownDriveConnectionHint": "Une connexion par utilisateur avec Files.Read à laquelle vous avez lié votre compte"
     },
     "chunkStrategyLegacy": "{{value}} (enregistré comme Récursif)",
     "saveBeforeIngest": "Enregistrez d'abord vos modifications : les documents sont ingérés avec le stockage et le modèle d'embedding de la base de connaissances enregistrée, pas avec les modifications à l'écran.",
@@ -2900,7 +2905,8 @@
     "reembedProvider": "le fournisseur d’embeddings",
     "reembedModel": "le modèle d’embeddings",
     "reembedDimension": "la dimension des vecteurs",
-    "reembedChunking": "les paramètres de découpage"
+    "reembedChunking": "les paramètres de découpage",
+    "ownerOnly": "Personnelle : seul son propriétaire en obtient des réponses, et jamais dans une conversation de groupe."
   },
   "onboarding": {
     "welcome": {

@@ -112,7 +112,13 @@ import java.util.regex.Pattern;
  * An app-only {@code OAUTH2_CLIENT_CREDENTIALS} connection with
  * {@code Sites.Selected} (read, granted on the site) or
  * {@code Lists.SelectedOperations.Selected} (read, granted on the library).
- * Never a tenant-wide read permission. Every Graph call carries the decorated
+ * Never a tenant-wide read permission.
+ *
+ * <p>
+ * With {@code drive: "me"} instead, the OneDrive of the person who owns the
+ * knowledge base, through their own grant ({@code Files.Read}, delegated) and
+ * {@link GraphCall#ingestion}. The drive's id is asked for on every run and the
+ * rest is the same as for a library. Every Graph call carries the decorated
  * {@code User-Agent}, from the client.
  */
 @ApplicationScoped
@@ -131,6 +137,8 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
     private static final int CURSOR_VERSION = 1;
     private static final String PERMISSION_HINT = "Grant the connection's app read access to this site "
             + "(Sites.Selected) or library (Lists.SelectedOperations.Selected).";
+
+    private static final String OWN_DRIVE_HINT = "Link the account again with the delegated permission Files.Read.";
 
     private final GraphClient graph;
     private final DocumentExtractors extractors;
@@ -158,8 +166,16 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         return context.source().getMicrosoft365Files();
     }
 
-    private static GraphCall call(SourceContext context, String driveId, String operation) {
-        return GraphCall.service(config(context).getConnection(), driveId == null ? null : "drive:" + driveId, operation);
+    private static GraphCall call(SourceContext context, String driveId, String operation) throws SourceException {
+        Microsoft365FilesSource config = config(context);
+        String concurrencyKey = driveId == null ? null : "drive:" + driveId;
+        if (!config.readsOwnDrive()) {
+            return GraphCall.service(config.getConnection(), concurrencyKey, operation);
+        }
+        if (context.stored() == null) {
+            throw new SourceException(new SourceError.Auth("This run names no saved source, so there is nobody whose OneDrive it may read"));
+        }
+        return GraphCall.ingestion(config.getConnection(), context.stored(), concurrencyKey, operation);
     }
 
     /**
@@ -170,6 +186,10 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
     @Override
     public List<Partition> listPartitions(SourceContext context) throws SourceException {
         Microsoft365FilesSource config = config(context);
+        if (config.readsOwnDrive()) {
+            JsonNode drive = get(context, null, "onedrive.me", "/me/drive?$select=id");
+            return List.of(new Partition(id(drive.path("id").asText(null)), "OneDrive"));
+        }
         if (config.getDriveId() != null && !config.getDriveId().isBlank()) {
             return List.of(new Partition(config.getDriveId(), null));
         }
@@ -422,7 +442,8 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
             }
             return false;
         }
-        if (!item.has("file") || item.has("root")) {
+        if (!item.has("file") || item.has("root") || item.has("remoteItem")) {
+            // remoteItem: a shortcut to a file in somebody else's drive.
             return false;
         }
         String name = item.path("name").asText("");
@@ -430,7 +451,8 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         boolean tooLarge = size > config.maxFileBytesOrDefault();
         if (!readable(name) || tooLarge) {
             if (tooLarge) {
-                LOGGER.infof("File '%s' of source '%s' is skipped: %d bytes is over maxFileBytes (%d)", LogSanitizer.sanitize(name),
+                LOGGER.infof("File '%s' of source '%s' is skipped: %d bytes is over maxFileBytes (%d)",
+                        LogSanitizer.sanitize(config.readsOwnDrive() ? id : name),
                         LogSanitizer.sanitize(context.source().source().getName()), size, config.maxFileBytesOrDefault());
             }
             // A file the knowledge base holds that is now renamed to a format nothing
@@ -529,7 +551,7 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
                     "/drives/" + id(driveId) + "/items/" + id(item.documentId()) + "/content",
                     config.maxFileBytesOrDefault());
         } catch (GraphException e) {
-            throw new SourceException(classify(e), e);
+            throw new SourceException(classify(e, config.readsOwnDrive()), e);
         }
         String name = item.hints().getOrDefault(HINT_NAME, item.documentId());
         String mimeType;
@@ -581,16 +603,20 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
             }
             return node;
         } catch (GraphException e) {
-            throw new SourceException(classify(e), e);
+            throw new SourceException(classify(e, config(context).readsOwnDrive()), e);
         }
     }
 
     /** What a Graph failure means for ingestion. */
     static SourceError classify(GraphException e) {
+        return classify(e, false);
+    }
+
+    private static SourceError classify(GraphException e, boolean ownDrive) {
         String reason = e.getMessage();
         return switch (e.kind()) {
             case CREDENTIAL, UNAUTHORIZED -> new SourceError.Auth(reason);
-            case FORBIDDEN -> new SourceError.Auth(reason + " " + PERMISSION_HINT);
+            case FORBIDDEN -> new SourceError.Auth(reason + " " + (ownDrive ? OWN_DRIVE_HINT : PERMISSION_HINT));
             case NOT_FOUND -> new SourceError.NotFound(reason);
             case CURSOR_INVALID -> new SourceError.CursorInvalid(reason);
             case THROTTLED -> new SourceError.Throttled(reason, e.retryAfter());
