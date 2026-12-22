@@ -87,7 +87,7 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresTeamBudgetStore", (conn, statement) -> {
                 statement.execute(CREATE_TABLE);
-                statement.execute(CREATE_EXPIRES_INDEX);
+                PostgresSchema.ensureIndex(conn, statement, TABLE, CREATE_EXPIRES_INDEX);
                 OrgSql.ensureOrgColumn(conn, TABLE);
             });
             schemaInitialized = true;

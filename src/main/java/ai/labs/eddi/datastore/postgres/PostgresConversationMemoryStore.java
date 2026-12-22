@@ -172,8 +172,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationMemoryStore", (conn, stmt) -> {
                 stmt.execute(CREATE_TABLE);
-                stmt.execute(CREATE_INDEX_STATE);
-                stmt.execute(CREATE_INDEX_AGENT);
+                PostgresSchema.ensureIndex(conn, stmt, "conversation_memories", CREATE_INDEX_STATE);
+                PostgresSchema.ensureIndex(conn, stmt, "conversation_memories", CREATE_INDEX_AGENT);
                 OrgSql.ensureOrgColumn(conn, "conversation_memories");
             });
             schemaInitialized = true;

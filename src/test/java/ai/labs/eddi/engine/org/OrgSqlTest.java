@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.org;
 
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -40,6 +42,10 @@ import static org.mockito.Mockito.when;
 class OrgSqlTest {
 
     static final OrgId ACME = OrgId.of("acme");
+    /** The number OrgSql documents; each of them gets to try. */
+    private static final int REPLICAS_THAT_START_TOGETHER = 5;
+    /** For the statements themselves, which the budget does not count. */
+    private static final long SLACK_MILLIS = 5_000;
 
     private final LongConsumer realPause = OrgSql.pause;
 
@@ -206,8 +212,9 @@ class OrgSqlTest {
     }
 
     /**
-     * A schema step adds the column to at most two tables, and the other nodes wait
-     * one minute for that step's advisory lock before their own start fails.
+     * A schema step adds the column to at most two tables. The nodes that start
+     * together take its advisory lock one after another, so while a table stays
+     * locked the last one waits for all the others to give up before it.
      */
     @Test
     void theRetriesOfOneSchemaStepEndBeforeTheOtherNodesStopWaiting() {
@@ -223,9 +230,38 @@ class OrgSqlTest {
             assertTrue(longest > base, "the pause after attempt " + attempt + " has jitter");
             pauses += base + base / 2;
         }
-        long worstCaseMillis = 2 * (OrgSql.MAX_ADD_COLUMN_ATTEMPTS * OrgSql.LOCK_TIMEOUT_SECONDS * 1_000L + pauses);
+        long oneNodeMillis = 2 * (OrgSql.MAX_ADD_COLUMN_ATTEMPTS * OrgSql.LOCK_TIMEOUT_SECONDS * 1_000L + pauses);
+        long lastNodeWaitsMillis = (REPLICAS_THAT_START_TOGETHER - 1) * oneNodeMillis;
+        long limitMillis = PostgresSchema.LOCK_TIMEOUT_SECONDS * 1_000L;
 
-        assertTrue(worstCaseMillis < 40_000, "two tables take up to " + worstCaseMillis + " ms, too close to the 60 s the other nodes wait");
+        assertTrue(lastNodeWaitsMillis + SLACK_MILLIS <= limitMillis, "one node holds the lock for up to " + oneNodeMillis + " ms, so replica "
+                + REPLICAS_THAT_START_TOGETHER + " waits up to " + lastNodeWaitsMillis + " of the " + limitMillis + " ms it is given");
+    }
+
+    @Test
+    void anInterruptedThreadStopsRetrying() throws Exception {
+        List<Long> pauses = new ArrayList<>();
+        OrgSql.pause = millis -> {
+            pauses.add(millis);
+            Thread.currentThread().interrupt(); // what the real pause leaves behind
+        };
+        Connection connection = connectionWithColumn(false);
+        Statement statement = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(statement);
+        when(connection.getAutoCommit()).thenReturn(true);
+        SQLException lockTimeout = new SQLException("canceling statement due to lock timeout", OrgSql.LOCK_NOT_AVAILABLE);
+        when(statement.execute(startsWith("ALTER"))).thenThrow(lockTimeout);
+        try {
+            SQLException e = assertThrows(SQLException.class, () -> OrgSql.ensureOrgColumn(connection, "resources"));
+
+            assertSame(lockTimeout, e);
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt is kept for the caller");
+        } finally {
+            Thread.interrupted(); // the other tests of this fork
+        }
+        assertEquals(1, pauses.size(), "no attempt after the interrupted pause");
+        verify(statement, times(1)).execute(startsWith("ALTER"));
+        verify(connection).setAutoCommit(true);
     }
 
     @Test

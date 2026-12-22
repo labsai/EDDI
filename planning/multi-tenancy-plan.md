@@ -266,9 +266,9 @@ directory. `a.p` is short for `src/main/resources/application.properties`.
   org throws, and org creation is refused.
 - **PostgreSQL, Phase 1:**
   - Add `org_id TEXT NOT NULL DEFAULT 'default'` with `ADD COLUMN IF NOT EXISTS`, under
-    `SET LOCAL lock_timeout = '2s'`, up to 5 attempts with growing, jittered pauses so that
-    the queries queued behind an attempt drain. The total stays below the minute other nodes
-    wait for the schema lock.
+    `SET LOCAL lock_timeout = '1s'`, up to 4 attempts with growing, jittered pauses so that
+    the queries queued behind an attempt drain. Five replicas that start together all get to
+    try within the minute a node waits for the schema lock.
   - This is a metadata-only change on PG ≥ 11. It takes only a brief `ACCESS EXCLUSIVE`
     lock and rewrites nothing.
   - Old nodes in a rolling upgrade get the default from the column.

@@ -188,31 +188,23 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
         this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
-    /**
-     * The columns this store's statements need beyond those of the table's first
-     * release, {@code org_id} included: every insert names it, so a role that may
-     * not run DDL can use the table as it is only when the column is there.
-     */
-    private static List<String> requiredColumns() {
-        List<String> columns = PostgresSchema.addedColumns(ADD_RELIED_ON, ADD_WITHDRAWING, ADD_RELIANTS, ADD_ABANDONED);
-        columns.add(OrgSql.ORG_ID_COLUMN);
-        return columns;
-    }
-
     private synchronized void createSchema() {
         if (schemaInitialized) {
             return;
         }
         try {
+            // The statements after the work add what this store needs beyond the columns of
+            // the table's first release, org_id included: every insert names it, so a role
+            // that may not run DDL can use the table as it is only when they are all there.
             PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionNameClaimStore", "connection_name_claims",
-                    requiredColumns(), (conn, statement) -> {
+                    (conn, statement) -> {
                         statement.execute(CREATE_TABLE);
                         statement.execute(ADD_RELIED_ON);
                         statement.execute(ADD_WITHDRAWING);
                         statement.execute(ADD_RELIANTS);
                         statement.execute(ADD_ABANDONED);
                         OrgSql.ensureOrgColumn(conn, "connection_name_claims");
-                    });
+                    }, ADD_RELIED_ON, ADD_WITHDRAWING, ADD_RELIANTS, ADD_ABANDONED, OrgSql.addColumnStatement("connection_name_claims"));
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to create the connection_name_claims schema", e);

@@ -68,7 +68,7 @@ public class PostgresConversationCheckpointStore implements IConversationCheckpo
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationCheckpointStore", (conn, stmt) -> {
                 stmt.execute(CREATE_TABLE);
-                stmt.execute(CREATE_INDEX_CONV);
+                PostgresSchema.ensureIndex(conn, stmt, "conversation_checkpoints", CREATE_INDEX_CONV);
                 OrgSql.ensureOrgColumn(conn, "conversation_checkpoints");
             });
             schemaInitialized = true;

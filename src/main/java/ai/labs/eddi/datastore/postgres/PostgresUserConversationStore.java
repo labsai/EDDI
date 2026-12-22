@@ -66,7 +66,7 @@ public class PostgresUserConversationStore implements IUserConversationStore {
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresUserConversationStore", (conn, stmt) -> {
                 stmt.execute(CREATE_TABLE);
-                stmt.execute(CREATE_INDEX_CONVERSATION_ID);
+                PostgresSchema.ensureIndex(conn, stmt, "user_conversations", CREATE_INDEX_CONVERSATION_ID);
                 OrgSql.ensureOrgColumn(conn, "user_conversations");
             });
             schemaInitialized = true;

@@ -736,6 +736,14 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                // From the marker on, another org's resource answers like a missing one, as on
+                // MongoDB, whether or not its history row for this version is there already.
+                if (org.active() && !currentRowExists(conn, pgResource.getId(), org)) {
+                    conn.rollback();
+                    throw new IResourceStore.ResourceModifiedException(
+                            String.format("Resource was modified concurrently (id=%s, expected version=%d)",
+                                    pgResource.getId(), expectedCurrentVersion));
+                }
                 insertHistory(conn, pgHistory, org);
                 if (updateIfCurrentVersion(conn, pgResource, expectedCurrentVersion, org) == 0) {
                     conn.rollback();

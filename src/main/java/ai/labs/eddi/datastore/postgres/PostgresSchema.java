@@ -15,6 +15,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -96,9 +98,10 @@ public final class PostgresSchema {
     /**
      * How long a node waits for the lock before failing the creation. Long enough
      * for another node's first-install DDL (seconds), short enough that a request
-     * does not hang for ever behind a stuck session.
+     * does not hang for ever behind a stuck session. {@link OrgSql} sizes its
+     * retries by it.
      */
-    static final int LOCK_TIMEOUT_SECONDS = 60;
+    public static final int LOCK_TIMEOUT_SECONDS = 60;
 
     private static final long MAX_BACKOFF_NANOS = TimeUnit.SECONDS.toNanos(30);
 
@@ -262,11 +265,24 @@ public final class PostgresSchema {
 
     /**
      * As {@link #runOnceOrUseExisting(DataSource, String, String, List, Work)},
-     * with the connection.
+     * with the connection, and with the statements that add the columns instead of
+     * their names: when a column is missing and this role may not add it, the error
+     * gives the operator the statement for each one.
+     *
+     * @param addColumnStatements
+     *            one {@code ALTER TABLE ... ADD COLUMN IF NOT EXISTS} per column
+     *            the store's statements need beyond those of the table's first
+     *            release
      */
-    public static void runOnceOrUseExisting(DataSource dataSource, String name, String table, List<String> columns, ConnectionWork work)
+    public static void runOnceOrUseExisting(DataSource dataSource, String name, String table, ConnectionWork work, String... addColumnStatements)
             throws SQLException {
-        runOnceOrUseExisting(dataSource, name, Map.of(table, columns), work);
+        Map<String, String> statements = new LinkedHashMap<>();
+        for (String statement : addColumnStatements) {
+            for (String column : addedColumns(statement)) {
+                statements.put(column, statement);
+            }
+        }
+        runOnceOrUseExisting(dataSource, name, Map.of(table, List.copyOf(statements.keySet())), statements, work);
     }
 
     /**
@@ -279,14 +295,16 @@ public final class PostgresSchema {
      *            adds to it and the statements need
      */
     public static void runOnceOrUseExisting(DataSource dataSource, String name, Map<String, List<String>> tables, Work work) throws SQLException {
-        runOnceOrUseExisting(dataSource, name, tables, (connection, statement) -> work.run(statement));
+        runOnceOrUseExisting(dataSource, name, tables, Map.of(), (connection, statement) -> work.run(statement));
     }
 
     /**
-     * As {@link #runOnceOrUseExisting(DataSource, String, Map, Work)}, with the
-     * connection.
+     * @param addColumnStatements
+     *            the statement that adds a column, by column name, for the error; a
+     *            column without one is only named
      */
-    public static void runOnceOrUseExisting(DataSource dataSource, String name, Map<String, List<String>> tables, ConnectionWork work)
+    private static void runOnceOrUseExisting(DataSource dataSource, String name, Map<String, List<String>> tables,
+                                             Map<String, String> addColumnStatements, ConnectionWork work)
             throws SQLException {
         try {
             runOnce(dataSource, name, work);
@@ -307,7 +325,7 @@ public final class PostgresSchema {
                 throw failure;
             }
             if (!usable) {
-                throw namingMissingColumns(dataSource, tables, failure);
+                throw namingMissingColumns(dataSource, tables, addColumnStatements, failure);
             }
             LOGGER.warnf("Creating the PostgreSQL schema for %s failed (%s), but tables %s and their columns exist; using them as they are", name,
                     failure.getMessage(), new TreeMap<>(tables).keySet());
@@ -318,14 +336,18 @@ public final class PostgresSchema {
      * What to throw when the role may not run the DDL and a table that exists lacks
      * columns: the server's own refusal ("permission denied for schema public")
      * names neither the table nor what is missing, and the operator has to add the
-     * columns by hand. Any other failure is returned as it is, and so is one that
-     * already says it.
+     * columns by hand. Any other failure is returned as it is, and so is a refusal
+     * that already gives the statement for every missing column
+     * ({@link OrgSql#ensureOrgColumn} does for its own).
      */
-    private static SQLException namingMissingColumns(DataSource dataSource, Map<String, List<String>> tables, SQLException failure) {
+    private static SQLException namingMissingColumns(DataSource dataSource, Map<String, List<String>> tables,
+                                                     Map<String, String> addColumnStatements, SQLException failure) {
         if (!OrgSql.INSUFFICIENT_PRIVILEGE.equals(failure.getSQLState())) {
             return failure;
         }
         StringBuilder missing = new StringBuilder();
+        Set<String> statements = new LinkedHashSet<>();
+        boolean everyStatementKnown = true;
         try {
             for (Map.Entry<String, List<String>> table : new TreeMap<>(tables).entrySet()) {
                 if (!tableHasColumns(dataSource, table.getKey(), List.of())) {
@@ -341,8 +363,13 @@ public final class PostgresSchema {
                     continue;
                 }
                 missing.append("Table ").append(table.getKey()).append(" lacks the column(s) ").append(String.join(", ", columns)).append(". ");
-                if (columns.contains(OrgSql.ORG_ID_COLUMN)) {
-                    missing.append("As the table's owner, run: ").append(OrgSql.addColumnStatement(table.getKey())).append(". ");
+                for (String column : columns) {
+                    String statement = addColumnStatements.get(column);
+                    if (statement == null) {
+                        everyStatementKnown = false;
+                    } else {
+                        statements.add(statement);
+                    }
                 }
             }
         } catch (SQLException | RuntimeException probe) {
@@ -352,8 +379,68 @@ public final class PostgresSchema {
         if (missing.isEmpty()) {
             return failure;
         }
+        String refusal = String.valueOf(failure.getMessage());
+        if (everyStatementKnown && statements.stream().allMatch(refusal::contains)) {
+            return failure; // it says so itself
+        }
+        if (!statements.isEmpty()) {
+            missing.append("As the table's owner, run: ").append(String.join("; ", statements)).append("; ");
+        }
         return new SQLException(missing + "This database role may not add them (" + failure.getMessage()
                 + "); see docs/upgrading-from-6.5.md", failure.getSQLState(), failure);
+    }
+
+    private static final Pattern CREATED_INDEX = Pattern.compile("(?i)^\\s*CREATE\\s+INDEX\\s+IF\\s+NOT\\s+EXISTS\\s+([a-z_][a-z0-9_]*)\\s");
+
+    /** An index of the table that {@code to_regclass} resolves, by name. */
+    private static final String INDEX_EXISTS = "SELECT 1 FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid "
+            + "WHERE i.indrelid = to_regclass(?) AND c.relname = ?";
+
+    /**
+     * Creates a non-unique index of {@code table} unless it is there.
+     * <p>
+     * {@code CREATE INDEX IF NOT EXISTS} alone is not enough for a role that does
+     * not own the table: PostgreSQL checks the ownership first and refuses the
+     * statement even when the index exists. So the catalogue is asked first. When
+     * the index really is missing and the role may not create it, that is logged
+     * with the statement to run and the store goes on: its statements work without
+     * the index, only slower. Any other failure is thrown.
+     *
+     * @param createIndex
+     *            a {@code CREATE INDEX IF NOT EXISTS name ON table ...}; never a
+     *            unique index, whose absence would not only cost time
+     */
+    public static void ensureIndex(Connection connection, Statement statement, String table, String createIndex) throws SQLException {
+        Matcher named = CREATED_INDEX.matcher(createIndex);
+        if (!named.find()) {
+            throw new IllegalArgumentException("not a CREATE INDEX IF NOT EXISTS statement: " + createIndex);
+        }
+        String index = named.group(1).toLowerCase(Locale.ROOT);
+        if (indexExists(connection, identifier(table), index)) {
+            return;
+        }
+        try {
+            statement.execute(createIndex);
+        } catch (SQLException e) {
+            if (!OrgSql.INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+                throw e;
+            }
+            LOGGER.errorf("Table %s has no index %s and this database role may not create it (%s); queries on the table are slower without "
+                    + "it. As the table's owner, run: %s", table, index, e.getMessage(), createIndex);
+        }
+    }
+
+    private static boolean indexExists(Connection connection, String table, String index) throws SQLException {
+        try (PreparedStatement lookup = connection.prepareStatement(INDEX_EXISTS)) {
+            if (lookup == null) {
+                return false;
+            }
+            lookup.setString(1, table);
+            lookup.setString(2, index);
+            try (ResultSet rs = lookup.executeQuery()) {
+                return rs != null && rs.next();
+            }
+        }
     }
 
     private static final Pattern ADDED_COLUMN = Pattern.compile("(?i)\\bADD\\s+COLUMN\\s+IF\\s+NOT\\s+EXISTS\\s+([a-z_][a-z0-9_]*)");

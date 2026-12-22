@@ -27,8 +27,8 @@ test-run stores built on it. The direct stores of plan A.2 and A.3 follow in lat
     lock even when the column exists. The probe resolves the table with `to_regclass`, through
     the `search_path` as the `ALTER` does, so a table in a later schema is not re-altered on
     every start. Each attempt runs in its own transaction under
-    `SET LOCAL lock_timeout = '2s'`, so the timeout does not stay on the pooled connection,
-    and a lock timeout is retried, 5 attempts in all, after a growing pause. Any other failure
+    `SET LOCAL lock_timeout = '1s'`, so the timeout does not stay on the pooled connection,
+    and a lock timeout is retried, 4 attempts in all, after a growing pause. Any other failure
     is thrown: every insert names the column, so starting without it would only fail every
     write later.
     A rollback or autocommit restore that fails as well is attached to the cause as a

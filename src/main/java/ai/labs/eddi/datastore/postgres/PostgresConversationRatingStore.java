@@ -140,7 +140,7 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationRatingStore", (conn, stmt) -> {
                 stmt.execute(CREATE_TABLE);
                 for (String index : CREATE_INDEXES) {
-                    stmt.execute(index);
+                    PostgresSchema.ensureIndex(conn, stmt, TABLE, index);
                 }
                 OrgSql.ensureOrgColumn(conn, TABLE);
             });

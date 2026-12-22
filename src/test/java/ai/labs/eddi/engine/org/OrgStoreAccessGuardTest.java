@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -51,10 +53,18 @@ class OrgStoreAccessGuardTest {
     private static final Pattern DIRECT_ACCESS = Pattern.compile("MongoCollection<|GridFSBucket|\\bMongoDatabase\\b|\\bMongoClient\\b"
             + "|\\bjavax\\.sql\\.(DataSource\\b|\\*)|\\bjava\\.sql\\.(Connection\\b|DriverManager\\b|\\*)");
     /**
-     * A call that scopes or stamps. Naming a constant of the helper is not one: the
-     * schema runner tells an operator which column is missing and routes nothing.
+     * A call that scopes or stamps, or a reference to such a method. Naming a
+     * constant of the helper is not one: the schema runner tells an operator which
+     * column is missing and routes nothing.
+     * {@link #everyScopingMethodOfTheHelpersIsKnown} fails when a helper gains a
+     * method that neither this pattern nor {@link #NOT_SCOPING} names.
      */
-    private static final Pattern ROUTED = Pattern.compile("\\bOrgCollections\\.|\\bOrgSql\\.(predicate|stampValue|ensureOrgColumn)\\(");
+    private static final Pattern ROUTED = Pattern.compile("\\bOrgCollections(?:\\.|::)(?:filter|stamp|stampUpdate)\\b(?=\\s*[(,;)])"
+            + "|\\bOrgSql\\.(?:predicate|stampValue|ensureOrgColumn)\\(");
+    /**
+     * Public methods of the helpers that neither scope a read nor stamp a write.
+     */
+    private static final Set<String> NOT_SCOPING = Set.of("addColumnStatement");
     /** Block and line comments; "://" is skipped so a URL in a string survives. */
     private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|(?<!:)//[^\\n]*", Pattern.DOTALL);
     private static final Pattern PREDICATE_BIND = Pattern.compile("\\b\\w+\\.bind\\(\\s*\\w+\\s*,");
@@ -157,6 +167,38 @@ class OrgStoreAccessGuardTest {
     }
 
     @Test
+    void onlyACallThatScopesOrStampsCountsAsRouted() {
+        List<String> routed = List.of("rows.find(OrgCollections.filter(query));", "rows.insertOne(OrgCollections.stamp(row));",
+                "rows.updateOne(query, OrgCollections.stampUpdate(update));", "documents.stream().map(OrgCollections::stamp).toList();",
+                "OrgSql.Predicate org = OrgSql.predicate();", "ps.setString(1, OrgSql.stampValue());",
+                "OrgSql.ensureOrgColumn(connection, TABLE);");
+        for (String planted : routed) {
+            assertTrue(isRouted("class Planted { void run() { " + planted + " } }"), "not seen: " + planted);
+        }
+        List<String> unrouted = List.of("document.remove(OrgCollections.ORG_ID_FIELD);", "row.append(OrgCollections.ORG_ID_FIELD, org);",
+                "columns.contains(OrgSql.ORG_ID_COLUMN);", "error.append(OrgSql.addColumnStatement(table));",
+                "rows.find(query); // OrgCollections.filter(query) comes later", "/** See {@link OrgCollections#filter}. */ rows.find(query);",
+                "/* OrgSql.predicate() */ run();");
+        for (String planted : unrouted) {
+            assertFalse(isRouted("class Planted { void run() { " + planted + " } }"), "taken for a scoping call: " + planted);
+        }
+    }
+
+    @Test
+    void everyScopingMethodOfTheHelpersIsKnown() {
+        for (Class<?> helper : List.of(OrgCollections.class, OrgSql.class)) {
+            for (Method method : helper.getDeclaredMethods()) {
+                if (!Modifier.isPublic(method.getModifiers()) || method.isSynthetic() || NOT_SCOPING.contains(method.getName())) {
+                    continue;
+                }
+                String call = helper.getSimpleName() + "." + method.getName() + "(x);";
+                assertTrue(isRouted("class Planted { void run() { " + call + " } }"),
+                        "ROUTED does not know " + call + " Add it there, or to NOT_SCOPING when it scopes nothing.");
+            }
+        }
+    }
+
+    @Test
     void directDatabaseAccessGoesThroughTheOrgHelpers() throws IOException {
         Set<String> direct = new TreeSet<>();
         Set<String> routed = new TreeSet<>();
@@ -170,7 +212,7 @@ class OrgStoreAccessGuardTest {
                     continue;
                 }
                 String name = f.getFileName().toString().replace(".java", "");
-                (ROUTED.matcher(text).find() ? routed : direct).add(name);
+                (isRouted(text) ? routed : direct).add(name);
             }
         }
         assertTrue(routed.containsAll(ROUTED_FLOOR), "These classes must route through OrgCollections / OrgSql: " + ROUTED_FLOOR
@@ -187,6 +229,13 @@ class OrgStoreAccessGuardTest {
         done.removeAll(direct);
         assertTrue(done.isEmpty(), "These classes route through the org helpers now, or no longer reach the database; remove them from "
                 + "NOT_YET_ROUTED: " + done);
+    }
+
+    /**
+     * Comments do not count: a class that only mentions the helper scopes nothing.
+     */
+    private static boolean isRouted(String text) {
+        return ROUTED.matcher(COMMENT.matcher(text).replaceAll(" ")).find();
     }
 
     /** A filtering MongoDB call: its first argument is the filter. */
@@ -225,7 +274,7 @@ class OrgStoreAccessGuardTest {
                     continue;
                 }
                 String text = read(f);
-                if (!reachesTheDatabase(text) || !ROUTED.matcher(text).find()) {
+                if (!reachesTheDatabase(text) || !isRouted(text)) {
                     continue;
                 }
                 String name = f.getFileName().toString().replace(".java", "");

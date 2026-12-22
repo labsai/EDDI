@@ -53,16 +53,24 @@ public final class OrgSql {
      * an attempt waits for its {@code ACCESS EXCLUSIVE} lock, every later query on
      * the table queues behind it, so an attempt is short.
      */
-    static final int LOCK_TIMEOUT_SECONDS = 2;
+    static final int LOCK_TIMEOUT_SECONDS = 1;
     static final String LOCK_TIMEOUT = LOCK_TIMEOUT_SECONDS + "s";
-    static final int MAX_ADD_COLUMN_ATTEMPTS = 5;
+    static final int MAX_ADD_COLUMN_ATTEMPTS = 4;
     /**
      * The first pause after a lock timeout; each further one doubles it, plus up to
      * half again of jitter. The pauses let the queries queued behind the attempt
      * drain, and the jitter keeps nodes that start together from retrying in
-     * lockstep. The worst case for one table is about 16 seconds, and a schema step
-     * adds the column to at most two tables: another node waits for that step at
-     * most one minute ({@code PostgresSchema}).
+     * lockstep.
+     * <p>
+     * The worst case for one table is about 7 seconds, and a schema step adds the
+     * column to at most two tables, so a node that gives up holds the step's
+     * advisory lock for about 13 seconds. The nodes that start with it take the
+     * lock one after another, and each waits for it at most
+     * {@code PostgresSchema.LOCK_TIMEOUT_SECONDS} (60). While a table stays locked,
+     * four nodes can give up in turn before a fifth stops waiting: up to five
+     * replicas that start together each get to try. A sixth may fail on the
+     * advisory lock instead. Once one node has added the column, the others find it
+     * and do not wait at all.
      */
     static final long FIRST_RETRY_PAUSE_MILLIS = 250;
     /** SQLSTATE {@code lock_not_available}: the lock timeout expired. */
@@ -188,7 +196,8 @@ public final class OrgSql {
      * only briefly. Each attempt runs in its own transaction with
      * {@code SET LOCAL lock_timeout}, so the timeout does not stay on the pooled
      * connection. An attempt that times out on the lock is retried after a growing
-     * pause, in which the queries that queued behind it run.
+     * pause, in which the queries that queued behind it run. An interrupted thread
+     * does not retry.
      * <p>
      * Any other failure, and running out of attempts, is thrown: every insert names
      * the column, so starting without it would only fail every write later. A role
@@ -230,6 +239,11 @@ public final class OrgSql {
                     LOGGER.warnf("Adding the %s column to %s timed out waiting for its lock (attempt %d of %d), retrying in %d ms",
                             ORG_ID_COLUMN, table, attempt, MAX_ADD_COLUMN_ATTEMPTS, pauseMillis);
                     pause.accept(pauseMillis);
+                    if (Thread.currentThread().isInterrupted()) {
+                        // the thread is asked to stop, and the pauses would no longer pause
+                        failure = e;
+                        throw e;
+                    }
                 }
             }
         } finally {

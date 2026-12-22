@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -249,7 +250,7 @@ class ResourceStorageOrgIsolationTest extends MongoTestBase {
             assertEquals(1, before.size(), "no archived version yet: a row beta left would take the key acme needs");
 
             OrgContext.callAs(BETA, () -> {
-                assertThrows(IResourceStore.ResourceModifiedException.class, () -> storage.storeHistoryAndUpdate(
+                assertThrowsExactly(IResourceStore.ResourceModifiedException.class, () -> storage.storeHistoryAndUpdate(
                         history(storage, id, 1, "beta's"), storage.newResource(id, 2, new Config("beta's")), 1), "archive and update");
                 storage.storeHistoryAndRemove(tombstone(storage, id, 1), id, 1);
                 return null;
@@ -263,10 +264,12 @@ class ResourceStorageOrgIsolationTest extends MongoTestBase {
                 return null;
             });
 
-            // now that the archived version exists, a second try meets the owner's row
+            // now that the archived version exists, a second try would meet the owner's
+            // row;
+            // it is answered like the first one, and like a missing id
             var updated = rawRows(backend, id);
             OrgContext.callAs(BETA, () -> {
-                assertThrows(Exception.class, () -> storage.storeHistoryAndUpdate(
+                assertThrowsExactly(IResourceStore.ResourceModifiedException.class, () -> storage.storeHistoryAndUpdate(
                         history(storage, id, 1, "beta's"), storage.newResource(id, 3, new Config("beta's")), 2));
                 storage.storeHistoryAndRemove(tombstone(storage, id, 2), id, 2);
                 return null;

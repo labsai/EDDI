@@ -1205,7 +1205,7 @@ ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFA
 ```
 
 The second column records the organization a grant belongs to, always `default` in this
-release. `connection_name_claims` needs it as well (see
+release. `connection_name_claims` needs it as well, and four more columns (see
 [Export and import](#export-and-import)).
 
 Until then every grant read and write of the new replicas fails (`Failed to create the
@@ -1432,6 +1432,10 @@ start; a database role without DDL rights needs them added by hand, together wit
 of the new release starts:
 
 ```sql
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS relied_on_connection_id VARCHAR(64);
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS withdrawing_connection_id VARCHAR(64);
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS reliants TEXT[];
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS abandoned_connection_id VARCHAR(64);
 ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
 ```
 

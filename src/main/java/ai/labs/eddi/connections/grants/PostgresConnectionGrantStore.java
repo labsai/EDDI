@@ -135,30 +135,21 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
         }
     }
 
-    /**
-     * The columns this store's statements need beyond those of the table's first
-     * release, {@code org_id} included: every insert names it, so a role that may
-     * not run DDL can use the table as it is only when the column is there.
-     */
-    private static List<String> requiredColumns() {
-        List<String> columns = PostgresSchema.addedColumns(ADD_CREDENTIAL_BINDING_COLUMN);
-        columns.add(OrgSql.ORG_ID_COLUMN);
-        return columns;
-    }
-
     private synchronized void createSchema() {
         if (schemaInitialized) {
             return;
         }
         try {
+            // As for the name claims: the statements after the work add the columns every
+            // insert names, so the table is usable without DDL rights only with them.
             PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionGrantStore", "connection_grants",
-                    requiredColumns(), (conn, statement) -> {
+                    (conn, statement) -> {
                         statement.execute(CREATE_TABLE);
                         statement.execute(ADD_CREDENTIAL_BINDING_COLUMN);
                         statement.execute(CREATE_INDEX);
                         statement.execute(CREATE_PRINCIPAL_INDEX);
                         OrgSql.ensureOrgColumn(conn, "connection_grants");
-                    });
+                    }, ADD_CREDENTIAL_BINDING_COLUMN, OrgSql.addColumnStatement("connection_grants"));
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to create the connection_grants schema", e);
