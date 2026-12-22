@@ -966,6 +966,12 @@ eddi_document_job_duration_seconds          # How long one stage of one run of a
 
 A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. No tag carries a file name, a reference or a user id.
 
+```text
+eddi_document_search_total                  # searchDocument calls that searched a document; tag: mode (lexical; semantic once a document index answers)
+```
+
+`eddi_document_search_total` is recorded by `LexicalDocumentSearch` each time `searchDocument` searches a document's text ([document-handover.md → searchDocument](document-handover.md#searchdocumentfile-query-maxresults)), whether or not anything matched; a call refused before the text is read (the per-turn cap, a query that is too long) is not counted. Neither the query nor the file is ever a tag.
+
 ### Document Library Metrics
 
 The personal document library and its tools ([document-handover.md → The personal library](document-handover.md#the-personal-library)).
