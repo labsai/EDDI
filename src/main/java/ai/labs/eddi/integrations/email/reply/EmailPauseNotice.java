@@ -74,7 +74,7 @@ final class EmailPauseNotice {
             kept.clear();
         } else {
             kept.remove(placeholder);
-            String interim = batch == null ? null : batch.getInterimText();
+            String interim = batch.getInterimText();
             if (interim != null && !interim.isBlank() && placeholder > 0 && interim.equals(kept.get(placeholder - 1))) {
                 kept.remove(placeholder - 1);
             }
