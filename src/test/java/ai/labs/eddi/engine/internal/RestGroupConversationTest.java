@@ -213,6 +213,28 @@ class RestGroupConversationTest {
         }
 
         @Test
+        @DisplayName("a documentSplit cost refusal is a 409 with both amounts and the stored discussion's id (rt681 library F4)")
+        void discussionRefused_isConflictWithIdAndNumbers() throws Exception {
+            String gcId = "6b264f9711112222333344ab";
+            when(groupService.discuss(anyString(), anyString(), anyString(), anyInt()))
+                    .thenThrow(new IGroupConversationService.DiscussionRefusedException(gcId,
+                            "Document split refused before any model call: the 4 chapter tasks are estimated at $6.28, "
+                                    + "above protocol.maxCostPerDiscussion of $5.00"));
+
+            Response response = restGroupConversation.discuss("6b264f9711112222333344cd", new DiscussRequest("Q", "user-1"));
+
+            assertEquals(409, response.getStatus());
+            String body = String.valueOf(response.getEntity());
+            assertTrue(body.contains("$6.28") && body.contains("$5.00"), body);
+            assertTrue(body.contains(gcId), body);
+            // The same refusal ends a continuation whose earlier round answered as
+            // COMPLETED:
+            // the text must not claim a state it may not have.
+            assertFalse(body.contains("FAILED"), body);
+            assertEquals("/groups/6b264f9711112222333344cd/conversations/" + gcId, String.valueOf(response.getLocation()));
+        }
+
+        @Test
         @DisplayName("should return 404 for ResourceNotFoundException")
         void groupNotFound() throws Exception {
             when(groupService.discuss(anyString(), anyString(), anyString(), anyInt()))
@@ -743,6 +765,23 @@ class RestGroupConversationTest {
                     new DiscussRequest("q", "user-1"));
 
             assertEquals(200, response.getStatus());
+        }
+
+        @Test
+        @DisplayName("continue — 409 with both amounts and the discussion id when the PLAN phase refuses on cost")
+        void continue_discussionRefused_returns409WithIdAndNumbers() throws Exception {
+            when(groupService.readGroupConversation("gc-1")).thenReturn(gcInGroup("group-1"));
+            when(groupService.continueDiscussion("gc-1", "q", null))
+                    .thenThrow(new IGroupConversationService.DiscussionRefusedException("6b264f9711112222333344ab",
+                            "Document split refused before any model call: estimated at $6.28, above protocol.maxCostPerDiscussion of $5.00"));
+
+            Response response = restGroupConversation.continueDiscussion("group-1", "gc-1",
+                    new DiscussRequest("q", "user-1"));
+
+            assertEquals(409, response.getStatus());
+            String body = String.valueOf(response.getEntity());
+            assertTrue(body.contains("$6.28") && body.contains("$5.00"), body);
+            assertTrue(body.contains("6b264f9711112222333344ab"), body);
         }
 
         @Test
