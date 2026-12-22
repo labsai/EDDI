@@ -119,10 +119,10 @@ class AttachmentForwarderBridgeTest {
         var forwarder = new AttachmentForwarder(store, new ModelCapabilityService(k -> Optional.empty()), new AttachmentTextExtractor(50_000),
                 mock(OutboundHttp.class), new SimpleMeterRegistry(), 10 * MB, 20 * MB).withDocuments(structure, DocumentSettings.none());
         forwarder.modalityBridge = new DocumentModalityBridge(store, gate, DocumentSettings.none(), new SimpleMeterRegistry(),
-                (model, image, mime, access) -> {
+                (model, image, mime, access) -> () -> {
                     describeCalls.incrementAndGet();
                     return new ModelAnswer("a figure", null);
-                }, (model, audio, mime, access) -> {
+                }, (model, audio, mime, access) -> () -> {
                     transcribeCalls.incrementAndGet();
                     assertEquals("audio/mpeg", mime);
                     return "Thank you all for coming.";

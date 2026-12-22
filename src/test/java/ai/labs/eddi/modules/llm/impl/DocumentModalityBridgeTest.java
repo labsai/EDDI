@@ -33,12 +33,24 @@ import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.Bridged;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.LoadedImage;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.MediaBridge;
 import ai.labs.eddi.modules.llm.impl.DocumentModalityBridge.ModelAnswer;
+import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultHostAllowlist;
+import ai.labs.eddi.secrets.model.SecretMetadata;
+import dev.langchain4j.exception.HttpException;
+import dev.langchain4j.model.chat.ChatModel;
+import jakarta.inject.Provider;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -47,6 +59,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -94,6 +108,7 @@ class DocumentModalityBridgeTest {
     private final AtomicInteger transcribeCalls = new AtomicInteger();
     private final AtomicReference<String> answer = new AtomicReference<>("A bar chart of revenue by region.");
     private final AtomicReference<RuntimeException> failure = new AtomicReference<>();
+    private final AtomicReference<Bridge.Model> described = new AtomicReference<>();
 
     @BeforeEach
     void setUp() {
@@ -119,20 +134,25 @@ class DocumentModalityBridgeTest {
 
     /** A bridge whose global variables are {@code vars}: name → value. */
     private DocumentModalityBridge bridge(DocumentSpendGate spendGate, Map<String, String> vars) {
-        return new DocumentModalityBridge(store, spendGate, DocumentSettings.none(), new SimpleMeterRegistry(), (model, image, mime, access) -> {
-            describeCalls.incrementAndGet();
-            if (failure.get() != null) {
-                throw failure.get();
-            }
-            return new ModelAnswer(answer.get(), Map.of("inputTokens", 1_000, "outputTokens", 100));
-        }, (model, audio, mime, access) -> {
-            transcribeCalls.incrementAndGet();
-            return "Welcome to the annual meeting.";
-        }, params -> {
-            var out = new HashMap<>(params);
-            out.replaceAll((k, v) -> v.startsWith("${vars:") ? vars.getOrDefault(v.substring(7, v.length() - 1), v) : v);
-            return out;
-        });
+        return new DocumentModalityBridge(store, spendGate, DocumentSettings.none(), new SimpleMeterRegistry(),
+                (model, image, mime, access) -> () -> {
+                    describeCalls.incrementAndGet();
+                    described.set(model);
+                    if (failure.get() != null) {
+                        throw failure.get();
+                    }
+                    return new ModelAnswer(answer.get(), Map.of("inputTokens", 1_000, "outputTokens", 100));
+                }, (model, audio, mime, access) -> () -> {
+                    transcribeCalls.incrementAndGet();
+                    if (failure.get() != null) {
+                        throw failure.get();
+                    }
+                    return "Welcome to the annual meeting.";
+                }, params -> {
+                    var out = new HashMap<>(params);
+                    out.replaceAll((k, v) -> v.startsWith("${vars:") ? vars.getOrDefault(v.substring(7, v.length() - 1), v) : v);
+                    return out;
+                });
     }
 
     private static Bridge.Model variableVision() {
@@ -333,7 +353,7 @@ class DocumentModalityBridgeTest {
     }
 
     @Test
-    @DisplayName("a failed call stops that modality for the rest of the request, and is not charged")
+    @DisplayName("a failed call stops that modality for the rest of the request")
     void failureStopsTheModality() {
         failure.set(new IllegalStateException("provider said: sk-secret is invalid"));
         MediaBridge part = part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true);
@@ -344,7 +364,6 @@ class DocumentModalityBridgeTest {
         assertEquals("the bridge model failed", first.refusal(), "the provider's text never reaches the model");
         assertNull(second.text());
         assertEquals(1, describeCalls.get());
-        assertEquals(0.0, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12);
     }
 
     @Test
@@ -467,6 +486,131 @@ class DocumentModalityBridgeTest {
         } finally {
             ModelPriceCatalogs.publish(null);
         }
+    }
+
+    @Test
+    @DisplayName("a request that may have been billed is charged at the estimate, once; a refused or unconnected one is not")
+    void failedCallsAreChargedWhenTheyMayHaveBeenBilled() {
+        var config = new Bridge(VISION, null, 0.25);
+        record Case(RuntimeException error, boolean billed) {
+        }
+        var cases = List.of(new Case(new IllegalStateException("broken answer"), true),
+                new Case(new RuntimeException(new SocketTimeoutException("read")), true), new Case(new HttpException(500, "oops"), true),
+                new Case(new HttpException(401, "no"), false), new Case(new HttpException(429, "slow down"), false),
+                new Case(new RuntimeException(new ConnectException("refused")), false));
+        for (Case c : cases) {
+            double before = spend.spent(SubjectKind.USER, OWNER_USER, TODAY);
+            failure.set(c.error());
+            var memory = memory(OWNER_CONV, OWNER_USER);
+            MediaBridge part = part(bridge(gate), memory, config, true);
+            part.describe(figure("i-1"), LOADER);
+            part.describe(figure("i-2"), LOADER);
+            // (tokens per image + 100 in, 300 out) at $1/M each
+            double estimate = (DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_IMAGE + 400) / 1_000_000.0;
+            assertEquals(c.billed() ? estimate : 0.0, spend.spent(SubjectKind.USER, OWNER_USER, TODAY) - before, 1e-12, c.error().toString());
+        }
+    }
+
+    @Test
+    @DisplayName("a cancelled turn still settles the request that went out, and keeps the interrupt")
+    void cancelledTurnIsCharged() throws Exception {
+        var sending = new CountDownLatch(1);
+        var bridge = new DocumentModalityBridge(store, gate, DocumentSettings.none(), new SimpleMeterRegistry(),
+                (model, image, mime, access) -> () -> {
+                    sending.countDown();
+                    new CountDownLatch(1).await();
+                    return null;
+                }, (model, audio, mime, access) -> () -> null);
+        MediaBridge part = part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true);
+        var interrupted = new AtomicReference<Boolean>();
+        var turn = new Thread(() -> {
+            part.describe(figure("i-1"), LOADER);
+            interrupted.set(Thread.currentThread().isInterrupted());
+        });
+        turn.start();
+        assertTrue(sending.await(10, TimeUnit.SECONDS));
+        turn.interrupt();
+        turn.join(10_000);
+
+        assertEquals(Boolean.TRUE, interrupted.get());
+        assertTrue(spend.spent(SubjectKind.USER, OWNER_USER, TODAY) > 0);
+    }
+
+    @Test
+    @DisplayName("a failure while preparing the request is charged nothing")
+    void preparationFailureIsFree() {
+        var bridge = new DocumentModalityBridge(store, gate, DocumentSettings.none(), new SimpleMeterRegistry(),
+                (model, image, mime, access) -> {
+                    throw new IllegalStateException("secret not granted");
+                }, (model, audio, mime, access) -> () -> null);
+
+        part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-1"), LOADER);
+
+        assertEquals(0.0, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12);
+    }
+
+    @Test
+    @DisplayName("the model that is called is the expanded one that was priced, with its credential still a reference")
+    void callGetsTheExpandedModel() {
+        var model = new Bridge.Model("openai", Map.of("modelName", "${vars:vision}", "apiKey", "${vault:k}"), 1.0, 1.0, 300, null);
+
+        part(bridge(gate, Map.of("vision", "model-a")), memory(OWNER_CONV, OWNER_USER), new Bridge(model, null, 0.25), true)
+                .describe(figure("i-1"), LOADER);
+
+        assertEquals(Map.of("modelName", "model-a", "apiKey", "${vault:k}"), described.get().parameters());
+    }
+
+    @Test
+    @DisplayName("only the scheme and host of an endpoint are case-insensitive")
+    void endpointPathKeepsItsCase() {
+        assertEquals("https://x.example/Models/Vision?key=Ab", DocumentModalityBridge.endpoint(at("HTTPS://X.Example/Models/Vision?key=Ab")));
+        assertEquals("https://x.example/v1", DocumentModalityBridge.endpoint(at("https://X.example/v1/")));
+        assertTrue(!DocumentModalityBridge.key(true, "img1", at("https://x.example/A"))
+                .equals(DocumentModalityBridge.key(true, "img1", at("https://x.example/a"))));
+    }
+
+    private static Bridge.Model at(String baseUrl) {
+        return new Bridge.Model("openai", Map.of("modelName", "m", "baseUrl", baseUrl), 1.0, 1.0, 300, null);
+    }
+
+    @Test
+    @DisplayName("a bridge description model is built without request or response logging")
+    void descriptionModelDoesNotLog() throws Exception {
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        var model = new Bridge.Model("openai",
+                Map.of("modelName", "m", "logRequests", "true", "logResponses", "true", "logRequestsAndResponses", "true"), 1.0, 1.0, 300, null);
+
+        DocumentModalityBridge.describeWith(registry, model, PNG, "image/png", null);
+
+        verify(registry).getOrCreate("openai", Map.of("modelName", "m"), null);
+    }
+
+    @Test
+    @DisplayName("transcription refuses a host-restricted key over plain http before the key is resolved")
+    void restrictedKeyIsNotSentInTheClear() throws Exception {
+        SecretResolver secrets = mock(SecretResolver.class);
+        ISecretProvider provider = mock(ISecretProvider.class);
+        SecretMetadata metadata = mock(SecretMetadata.class);
+        when(metadata.allowedHosts()).thenReturn(List.of("speech.example"));
+        when(provider.getMetadata(any())).thenReturn(metadata);
+        Map<String, Provider<ILanguageModelBuilder>> builders = Map.of("openai", () -> new ApiKeyLanguageModelBuilder() {
+            @Override
+            public ChatModel build(Map<String, String> parameters) {
+                return mock(ChatModel.class);
+            }
+        });
+        GlobalVariableResolver vars = mock(GlobalVariableResolver.class);
+        when(vars.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+        var registry = new ChatModelRegistry(builders, vars, secrets, null, new VaultHostAllowlist(provider));
+        var model = new Bridge.Model("openai",
+                Map.of("modelName", "whisper-1", "baseUrl", "http://speech.example/v1", "apiKey", "${vault:speech-key}"), null, null, 0, 0.006);
+
+        var refused = assertThrows(VaultHostAllowlist.HostRefusedException.class,
+                () -> DocumentModalityBridge.transcribeWith(registry, OutboundTargetPolicy.permissive(), model, new byte[]{1}, "audio/mpeg",
+                        SecretAccess.agent(AGENT)));
+
+        assertTrue(refused.getMessage().contains("unencrypted"), refused.getMessage());
+        verify(secrets, never()).resolveSecrets(any(), any());
     }
 
     @Test

@@ -602,6 +602,10 @@ public interface AttachmentStoreContract {
         assertEquals(Derivation.Kind.DESCRIPTION, store().getDerivation(description.storageRef(), OWNER).orElseThrow().kind());
         assertEquals(0, store().deleteByConversation(GRANTEE));
         assertTrue(store().findDerived(root, Derivation.Kind.DESCRIPTION, key, OWNER).isPresent(), "it does not die with the grantee");
+
+        setQuotas(0, 11, 0, 0); // one byte left beside the upload, however long the description is
+        upload(OWNER, "a");
+        assertThrows(AttachmentQuotaExceededException.class, () -> upload(OWNER, "b"));
     }
 
     @Test

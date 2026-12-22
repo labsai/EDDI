@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
@@ -56,6 +57,11 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.UnknownHostException;
+import java.net.http.HttpConnectTimeoutException;
+import java.nio.channels.UnresolvedAddressException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -68,12 +74,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
 
 /**
@@ -99,7 +107,9 @@ import java.util.function.UnaryOperator;
  * of the root's <b>owner</b> — whoever reads the file, the document's owner
  * pays, as for any other derived view (I3);</li>
  * <li>one model call, a single attempt bounded by {@link #CALL_TIMEOUT}; a
- * failure or timeout stops that modality for the rest of the request;</li>
+ * failure or timeout stops that modality for the rest of the request. A request
+ * that went out and may have been billed ({@link #neverBilled} is false) is
+ * charged at the estimate;</li>
  * <li>the charge through
  * {@link SystemSpendMeter#charge(SpendOwner, String, PriceOverride, Map, String)}
  * — the owner's daily buckets, the tenant and a {@code DOCUMENT} spend event —
@@ -199,6 +209,12 @@ public class DocumentModalityBridge {
     /** The parameters that name the provider endpoint. */
     private static final List<String> ENDPOINT_KEYS = List.of("baseUrl", "endpoint");
 
+    /** The parameter that selects the endpoint when none is named. */
+    private static final String REGION_KEY = "region";
+
+    /** Provider parameters that switch request or response logging on. */
+    private static final List<String> LOGGING_KEYS = List.of("logRequests", "logResponses", "logRequestsAndResponses");
+
     private static final ObjectMapper JSON = new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     private static final ExecutorService CALLS = Executors.newVirtualThreadPerTaskExecutor();
@@ -207,16 +223,25 @@ public class DocumentModalityBridge {
     record ModelAnswer(String text, Map<String, Object> usage) {
     }
 
-    /** Describes an image with the configured vision model. */
+    /**
+     * Describes an image with the configured vision model. {@code prepare} resolves
+     * and builds everything and sends nothing; the returned call makes the one
+     * provider request, so a failure before it is known not to have been billed.
+     */
     @FunctionalInterface
     interface ImageDescriber {
-        ModelAnswer describe(EffectiveDocumentsConfig.Bridge.Model model, byte[] image, String mimeType, SecretAccess access) throws Exception;
+        Callable<ModelAnswer> prepare(EffectiveDocumentsConfig.Bridge.Model model, byte[] image, String mimeType, SecretAccess access)
+                throws Exception;
     }
 
-    /** Transcribes audio with the configured transcription model. */
+    /**
+     * Transcribes audio with the configured transcription model; prepared and sent
+     * as {@link ImageDescriber}.
+     */
     @FunctionalInterface
     interface Transcriber {
-        String transcribe(EffectiveDocumentsConfig.Bridge.Model model, byte[] audio, String mimeType, SecretAccess access) throws Exception;
+        Callable<String> prepare(EffectiveDocumentsConfig.Bridge.Model model, byte[] audio, String mimeType, SecretAccess access)
+                throws Exception;
     }
 
     /** The stored form of a description or transcript. */
@@ -259,15 +284,16 @@ public class DocumentModalityBridge {
     }
 
     /**
-     * {@code model} with the variables in its name and endpoint expanded — what a
-     * price, a charge and a cache key go by. The call itself gets the configured
-     * model, which the registry expands the same way. {@code null} when a reference
-     * stays or the variables cannot be read: nothing is priced, cached or called on
-     * a model that is not known. No credential parameter is expanded here.
+     * {@code model} with the variables in its name and endpoint expanded: the one
+     * model a call is priced, charged, cached and made with, so a variable changed
+     * in between cannot swap it. Credential parameters stay as configured, their
+     * references resolved by the registry at the build. {@code null} when a
+     * reference stays or the variables cannot be read: nothing is priced, cached or
+     * called on a model that is not known.
      */
     private EffectiveDocumentsConfig.Bridge.Model expanded(EffectiveDocumentsConfig.Bridge.Model model) {
         Map<String, String> identity = new HashMap<>(model.parameters());
-        identity.keySet().removeIf(k -> !MODEL_NAME_KEYS.contains(k) && !ENDPOINT_KEYS.contains(k));
+        identity.keySet().removeIf(k -> !MODEL_NAME_KEYS.contains(k) && !ENDPOINT_KEYS.contains(k) && !REGION_KEY.equals(k));
         try {
             identity = variables.apply(identity);
         } catch (RuntimeException e) {
@@ -449,23 +475,41 @@ public class DocumentModalityBridge {
                         }
                         ModelAnswer answer;
                         addCall();
+                        // Claimed by the worker just before the request goes out, or by a
+                        // handler below, which then knows that it never will.
+                        AtomicBoolean dispatched = new AtomicBoolean();
                         try {
-                            answer = call(image
-                                    ? () -> describer.describe(configured, loaded.bytes(), mime, access)
-                                    : () -> new ModelAnswer(transcriber.transcribe(configured, loaded.bytes(), mime, access), null),
-                                    Math.min(CALL_TIMEOUT.toNanos(), callNanos));
-                        } catch (TimeoutException e) {
+                            answer = call(() -> {
+                                Callable<ModelAnswer> send;
+                                if (image) {
+                                    send = describer.prepare(model, loaded.bytes(), mime, access);
+                                } else {
+                                    Callable<String> transcription = transcriber.prepare(model, loaded.bytes(), mime, access);
+                                    send = () -> new ModelAnswer(transcription.call(), null);
+                                }
+                                if (!dispatched.compareAndSet(false, true)) {
+                                    throw new CancellationException();
+                                }
+                                return send.call();
+                            }, Math.min(CALL_TIMEOUT.toNanos(), callNanos));
+                        } catch (TimeoutException | InterruptedException e) {
                             stop(image);
                             refused("BRIDGE_TIMEOUT");
+                            if (!dispatched.compareAndSet(false, true)) {
+                                chargeUnanswered(image, model, key, seconds);
+                            }
                             return Bridged.refused("the bridge model did not answer in time");
                         } catch (Exception e) {
                             stop(image);
                             refused("BRIDGE_FAILED");
+                            if (!dispatched.compareAndSet(false, true) && !neverBilled(e)) {
+                                chargeUnanswered(image, model, key, seconds);
+                            }
                             LOGGER.debugf("A document bridge call failed for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
                                     rootCause(e).getClass().getSimpleName());
                             return Bridged.refused("the bridge model failed");
                         }
-                        double usd = charge(image, model, key, answer, seconds);
+                        double usd = charge(image, model, key, answer, seconds, "");
                         addSpent(usd);
                         String text = answer.text() == null ? "" : answer.text().strip();
                         if (text.isEmpty()) {
@@ -474,13 +518,23 @@ public class DocumentModalityBridge {
                         storeText(root, key, text, page, conversationId);
                         return deliver(text);
                     } finally {
-                        spendGate.releaseHolds(owner, holds);
+                        SpendOwner paying = owner;
+                        uninterrupted(() -> spendGate.releaseHolds(paying, holds));
                     }
                 }
 
+                /**
+                 * Charges a request that went out and brought back no usage, at what admission
+                 * estimated: the provider may have billed it.
+                 */
+                private void chargeUnanswered(boolean image, EffectiveDocumentsConfig.Bridge.Model model, String key, double seconds) {
+                    uninterrupted(() -> addSpent(charge(image, model, key, new ModelAnswer(null, null), seconds,
+                            " (estimate, no answer)")));
+                }
+
                 private double charge(boolean image, EffectiveDocumentsConfig.Bridge.Model model, String key, ModelAnswer answer,
-                                      double seconds) {
-                    String detail = image ? "document bridge: figure description" : "document bridge: audio transcript";
+                                      double seconds, String note) {
+                    String detail = (image ? "document bridge: figure description" : "document bridge: audio transcript") + note;
                     if (image) {
                         Map<String, Object> usage = answer.usage() != null && !answer.usage().isEmpty()
                                 ? new HashMap<>(answer.usage())
@@ -596,6 +650,40 @@ public class DocumentModalityBridge {
         }
     }
 
+    /**
+     * Whether a failed request is known not to be billed: the provider refused it
+     * (bad request, credentials, unknown model, rate or quota limit), or no
+     * connection was made. Anything else may have been billed.
+     */
+    static boolean neverBilled(Throwable failure) {
+        Throwable cause = failure;
+        for (int depth = 0; cause != null && depth < 20; cause = cause.getCause(), depth++) {
+            if (cause instanceof ConnectException || cause instanceof UnknownHostException || cause instanceof UnresolvedAddressException
+                    || cause instanceof NoRouteToHostException || cause instanceof HttpConnectTimeoutException) {
+                return true;
+            }
+        }
+        return switch (LlmFailureClassifier.classify(failure).cls()) {
+            case AUTH, BAD_REQUEST, CONTEXT_TOO_LONG, MODEL_NOT_FOUND, RATE_LIMITED, QUOTA_EXHAUSTED -> true;
+            case TRANSIENT, TIMEOUT, UNKNOWN -> false;
+        };
+    }
+
+    /**
+     * Runs a settlement with the thread's interrupt flag cleared, so that a
+     * cancelled turn still reaches the stores, and sets it again after.
+     */
+    private static void uninterrupted(Runnable settlement) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            settlement.run();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     /** The cache key: the medium, its id in the root, and the model's identity. */
     static String key(boolean image, String mediaId, EffectiveDocumentsConfig.Bridge.Model model) {
         // The endpoint is part of the identity: the same model name behind another
@@ -607,23 +695,41 @@ public class DocumentModalityBridge {
 
     /**
      * The provider endpoint among the parameters ({@code baseUrl},
-     * {@code endpoint}), trimmed, lower-cased and without a trailing slash, so
-     * equivalent spellings keep sharing the cache; empty when the provider's
-     * default applies. Not a secret.
+     * {@code endpoint}, else the {@code region} that selects one), trimmed and
+     * normalised so that equivalent spellings keep sharing the cache; empty when
+     * the provider's default applies. Not a secret.
      */
     static String endpoint(EffectiveDocumentsConfig.Bridge.Model model) {
         Map<String, String> p = model.parameters();
         for (String key : ENDPOINT_KEYS) {
             String value = p.get(key);
             if (value != null && !value.isBlank()) {
-                String normalized = value.strip().toLowerCase(Locale.ROOT);
-                while (normalized.endsWith("/")) {
-                    normalized = normalized.substring(0, normalized.length() - 1);
-                }
-                return normalized;
+                return normalizeEndpoint(value.strip());
             }
         }
-        return "";
+        String region = p.get(REGION_KEY);
+        return region == null || region.isBlank() ? "" : "region=" + region.strip().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Lower-cases the scheme and host, which are case-insensitive, and nothing
+     * else: a path or query in another case can be another model. Trailing slashes
+     * of a URL without a query are dropped.
+     */
+    private static String normalizeEndpoint(String url) {
+        int scheme = url.indexOf("://");
+        int start = scheme < 0 ? 0 : scheme + 3;
+        int end = start;
+        while (end < url.length() && "/?#".indexOf(url.charAt(end)) < 0) {
+            end++;
+        }
+        int host = Math.max(start, url.lastIndexOf('@', end - 1) + 1);
+        String normalized = url.substring(0, start).toLowerCase(Locale.ROOT) + url.substring(start, host)
+                + url.substring(host, end).toLowerCase(Locale.ROOT) + url.substring(end);
+        while (normalized.indexOf('?') < 0 && normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
     }
 
     /** The cached text of {@code key}, when there is a readable one. */
@@ -764,13 +870,15 @@ public class DocumentModalityBridge {
      */
     static String modelName(EffectiveDocumentsConfig.Bridge.Model model) {
         Map<String, String> p = model.parameters();
-        for (String key : MODEL_NAME_KEYS) {
+        Optional<OpenAiCompatibleProvider> preset = OpenAiCompatibleProviders.find(model.type());
+        // A named OpenAI-compatible provider's builder reads modelName only
+        for (String key : preset.isPresent() ? List.of("modelName") : MODEL_NAME_KEYS) {
             String value = p.get(key);
             if (value != null && !value.isBlank()) {
                 return value.strip();
             }
         }
-        return OpenAiCompatibleProviders.find(model.type()).map(OpenAiCompatibleProvider::defaultModel).orElse(null);
+        return preset.map(OpenAiCompatibleProvider::defaultModel).orElse(null);
     }
 
     private static String imageMime(LoadedImage image) {
@@ -807,17 +915,22 @@ public class DocumentModalityBridge {
     /**
      * One description by the configured vision chat model, through the registry.
      */
-    static ModelAnswer describeWith(ChatModelRegistry registry, EffectiveDocumentsConfig.Bridge.Model model, byte[] image, String mimeType,
-                                    SecretAccess access)
+    static Callable<ModelAnswer> describeWith(ChatModelRegistry registry, EffectiveDocumentsConfig.Bridge.Model model, byte[] image,
+                                              String mimeType, SecretAccess access)
             throws Exception {
         Map<String, String> params = new HashMap<>(model.parameters());
         params.remove("responseFormat");
+        // The answer is text derived from a private document: never logged
+        LOGGING_KEYS.forEach(params::remove);
         ChatModel chat = registry.getOrCreate(model.type(), params, access);
         List<ChatMessage> messages = List.of(SystemMessage.from(DESCRIBE_INSTRUCTIONS),
                 UserMessage.from(TextContent.from(DESCRIBE_REQUEST), ImageContent.from(Base64.getEncoder().encodeToString(image), mimeType)));
-        ChatResponse response = chat.chat(ChatRequest.builder().messages(messages).maxOutputTokens(maxOutputTokens(model)).build());
-        String text = response.aiMessage() != null ? response.aiMessage().text() : null;
-        return new ModelAnswer(text, response.tokenUsage() != null ? ToolContextBudget.tokenUsageMap(response.tokenUsage()) : null);
+        ChatRequest request = ChatRequest.builder().messages(messages).maxOutputTokens(maxOutputTokens(model)).build();
+        return () -> {
+            ChatResponse response = chat.chat(request);
+            String text = response.aiMessage() != null ? response.aiMessage().text() : null;
+            return new ModelAnswer(text, response.tokenUsage() != null ? ToolContextBudget.tokenUsageMap(response.tokenUsage()) : null);
+        };
     }
 
     /**
@@ -826,8 +939,8 @@ public class DocumentModalityBridge {
      * ({@link ChatModelRegistry#resolveForSideModel}); the model is built for this
      * call and dropped.
      */
-    static String transcribeWith(ChatModelRegistry registry, OutboundTargetPolicy targetPolicy, EffectiveDocumentsConfig.Bridge.Model model,
-                                 byte[] audio, String mimeType, SecretAccess access)
+    static Callable<String> transcribeWith(ChatModelRegistry registry, OutboundTargetPolicy targetPolicy,
+                                           EffectiveDocumentsConfig.Bridge.Model model, byte[] audio, String mimeType, SecretAccess access)
             throws Exception {
         Map<String, String> p = registry.resolveForSideModel(model.type(), model.parameters(), access);
         // The destination the audio and the key go to is held to the same rule as an
@@ -854,6 +967,7 @@ public class DocumentModalityBridge {
             default -> throw new IllegalArgumentException("not a transcription provider");
         };
         Audio clip = Audio.builder().binaryData(audio).mimeType(mimeType).build();
-        return transcription.transcribe(AudioTranscriptionRequest.builder(clip).build()).text();
+        AudioTranscriptionRequest request = AudioTranscriptionRequest.builder(clip).build();
+        return () -> transcription.transcribe(request).text();
     }
 }
