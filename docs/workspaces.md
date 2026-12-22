@@ -148,10 +148,12 @@ team is the space — EDDI keeps no membership list of its own.
   directory, never as a user id, and not at all when the directory has no name.
 - **A file already opened stays readable.** Opening a team document gives the
   conversation its own read grant on the file, and that grant is **not withdrawn**
-  when the member leaves the team or the document is moved or removed from the
-  library: the conversation keeps reading it until the document is deleted for
-  good. A new open always checks the current membership and owner. Withdrawing
-  grants is planned, not built.
+  when the member leaves the team or the document is moved to another owner. A
+  removed document cannot be read while it is removed (restoring it restores the
+  earlier grants), and a purge deletes it for good. Past the per-document grant
+  cap (`eddi.documents.library.max-grants-per-document`, 1000) the oldest grant
+  is dropped. A new open always checks the current membership and owner.
+  Withdrawing grants when membership ends is planned, not built.
 - **Per-team settings** (`maxDocuments`, `maxTotalBytes`, `retentionDays`,
   `allowExternalShare`, `maxConcurrentJobs`) only ever tighten the
   operator's values. Team documents are not expired by schedule yet, whatever

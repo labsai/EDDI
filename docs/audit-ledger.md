@@ -247,10 +247,10 @@ Every operation on a [team document library](workspaces.md#team-document-librari
 
 | Field | Value |
 | ----- | ----- |
-| `userId` | the acting user (for an add confirmed by an administrator on the user's behalf, the user who added it) — pseudonymised by a GDPR erasure like every other record |
+| `userId` | the acting user — pseudonymised by a GDPR erasure like every other record |
 | `taskId` / `taskType` | `ai.labs.documents.library` / `documentlibrary` |
 | `input` | `action`: `TEAM_LIBRARY_ADDED`, `_OPENED`, `_SEARCHED`, `_SHARED_ONWARD`, `_DOWNLOADED`, `_REMOVED`, `_RESTORED`, `_MOVED`, `_EXPIRED` or `_SETTINGS_CHANGED` |
-| `output` | `surface` (`tool`, `rest`, `mcp`, `system`), `team` (`team:<path>`), `documentId` (the first 16 bytes of the SHA-256 of the document's reference, hex — never the reference itself); an add also `actingAs` (`USER` or `ADMIN_ON_BEHALF`, when a mandatory approval confirmed it) and, for an administrator's approval, `onBehalfOf` as the user's keyed pseudonym; a search `matched`, the number of documents found; a move `toTeam` |
+| `output` | `surface` (`tool`, `rest`, `mcp`, `system`), `team` (`team:<path>`), `documentId` (the first 16 bytes of the SHA-256 of the document's reference, hex — never the reference itself); an add also `actingAs` (when a mandatory approval confirmed it: `USER` — the tool refuses an administrator's approval on the user's behalf, so `ADMIN_ON_BEHALF` and `onBehalfOf`, the user's keyed pseudonym, are defined but not written in this release); a search `matched`, the number of documents found; a move `toTeam` |
 | `actions` | the `action` |
 
 A record never holds a search query, a title, a file name or any text of the document. An administrator who holds a document's reference finds its records by computing its `documentId`. In this release the tools and REST write `ADDED`, `OPENED`, `SEARCHED`, `DOWNLOADED`, `REMOVED`, `RESTORED`, `MOVED` and `SETTINGS_CHANGED`; `SHARED_ONWARD` and `EXPIRED` are defined for the sharing paths and the retention reaper, which do not write them yet.

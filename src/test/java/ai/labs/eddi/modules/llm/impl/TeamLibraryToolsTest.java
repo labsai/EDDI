@@ -6,7 +6,6 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
-import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
@@ -43,6 +42,13 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.security.CallerIdentity;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
+import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
+import io.quarkus.security.identity.SecurityIdentity;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import jakarta.enterprise.inject.Instance;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
@@ -75,6 +81,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
@@ -381,6 +388,14 @@ class TeamLibraryToolsTest {
             ToolContribution resumed = contribute(provider(), memory, teamTask(), null);
             ResolvedRequest again = resolve(resumed, call);
             assertNotEquals(pinned.fingerprint(), again.fingerprint(), "the resume refuses the call");
+            var pending = new PendingToolCallBatch.PendingToolCall();
+            pending.setCallId(call.id());
+            pending.setToolName(call.name());
+            pending.setArgumentsRaw(call.arguments());
+            pending.setRequestFingerprint(pinned.fingerprint());
+            var resumer = new ToolLoopResumer(mock(AgentOrchestrator.class), mock(ToolLoopRunner.class),
+                    mock(ToolApprovalGateSupport.class), mock(ChatTranscriptCodec.class), mock(IHitlToolJournalStore.class));
+            assertNotNull(resumer.requestChangedSinceApproval(pending, null, resumed.toolRequestResolvers()));
             assertEquals(pinned.fingerprint(), resolve(paused, call).fingerprint(), "one resolution per assembly");
         }
 
@@ -521,6 +536,60 @@ class TeamLibraryToolsTest {
             env.approverBound = true;
             ToolContribution resumed = contribute(provider(), memory, teamTask(), null);
             assertTrue(names(resumed).contains(LibraryTeamAddTool.TOOL_NAME), "the user's membership, from the snapshot");
+        }
+
+        @Test
+        @DisplayName("end to end: pinned at the pause by the gate, checked by the resumer, run as the owner's own resume with the real "
+                + "identity binding")
+        void pinnedAtThePauseAndAddedOnTheOwnersResume() throws Exception {
+            var identities = new CallerIdentityContext(mock(SecurityIdentity.class), mock(CurrentVertxRequest.class));
+            @SuppressWarnings("unchecked")
+            Instance<CallerIdentityContext> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(identities);
+            var environment = new TeamLibraryEnvironment(null, null, null, null, instance) {
+                @Override
+                public boolean enabled() {
+                    return true;
+                }
+
+                @Override
+                public Optional<String> spaceOf(String resourceId) {
+                    return Optional.empty();
+                }
+            };
+            CallerIdentity owner = identity("alice", TEAM);
+            ToolExecutionRequest call = addCall("handbook.pdf", TEAM);
+
+            // The pause, on the user's own turn.
+            var pending = identities.withIdentity(owner, () -> {
+                var provider = new LibraryToolsProvider(store, library, DocumentSettings.none(), environment);
+                var ctx = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
+                ToolContribution paused = provider.contribute(ctx);
+                var gated = new ToolApprovalGate().classify(List.of(call), paused.toolSources(), Map.of(), null, ClearedToolCalls.none(),
+                        provider.mandatoryApprovals(ctx));
+                return new ToolApprovalGateSupport(mock(ChatTranscriptCodec.class, RETURNS_DEEP_STUBS)).buildPendingBatch(List.of(), gated,
+                        teamTask(), memory, 0, List.of(), List.of(), 0, 0, paused.toolSources(), null, 1_000, Map.of(), null,
+                        paused.toolRequestResolvers()).getCalls().get(0);
+            }).call();
+            assertNotNull(pending.getRequestFingerprint(), "the gate pinned the add");
+
+            var resumer = new ToolLoopResumer(mock(AgentOrchestrator.class), mock(ToolLoopRunner.class),
+                    mock(ToolApprovalGateSupport.class), mock(ChatTranscriptCodec.class), mock(IHitlToolJournalStore.class));
+            // The resume, as ConversationHitlService binds it for the owner's approval.
+            String result = identities.withIdentity(owner, () -> identities.callAsApprover(() -> {
+                ToolContribution resumed = contribute(
+                        new LibraryToolsProvider(store, library, DocumentSettings.none(), environment), memory, teamTask(), null);
+                var resolvers = resumed.toolRequestResolvers();
+                assertNull(resumer.requestChangedSinceApproval(pending, null, resolvers));
+                assertNull(resumer.targetsOwnConversation(pending, null, resolvers, CONV));
+                assertNull(resumer.selfUngating(pending, null, resolvers, AGENT));
+                var approved = new ApprovedCallScope.ApprovedCall(call.name(), call.id(), call.arguments(), pending.getRequestFingerprint(),
+                        false);
+                return ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV,
+                        new MandatoryApprovalAttribution("alice", null, ActingAs.USER), approved, true, () -> run(resumed, call));
+            })).call();
+            assertTrue(result.startsWith("Added"), result);
         }
 
         @Test
