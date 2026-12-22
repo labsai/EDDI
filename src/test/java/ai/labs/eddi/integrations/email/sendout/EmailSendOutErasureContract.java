@@ -95,18 +95,20 @@ public interface EmailSendOutErasureContract {
     default void erasureDuringSubmission(String erased) throws Exception {
         SendOutTestSupport support = cappedAtOne(ledger());
         List<String> during = new ArrayList<>();
+        // Decided before the cap is spent, as a repeated run of the same call holds it.
+        var decision = support.service.check(grant(), AGENT, args(JANE, "Offer", "Hello"));
         when(support.transport.send(anyString(), any(), any(), anyString())).thenAnswer(call -> {
             assertEquals(1, ledger().deleteByRecipient(erased), "the erasure reports the row and does not wait");
             assertNoAddress(onlyRow());
             during.add(send(support, "call-2"));
-            during.add(send(support, "call-1"));
+            during.add(support.service.send(grant(), AGENT, CONVERSATION, "call-1", decision));
             return "250 2.1.5 " + JANE + " accepted";
         });
 
         assertTrue(send(support, "call-1").contains("\"SENT\""));
 
         assertTrue(during.get(0).contains("limit for today"), during.get(0));
-        assertTrue(during.get(1).contains("limit for today"), during.get(1));
+        assertTrue(during.get(1).contains("\"UNKNOWN\""), during.get(1));
         verify(support.transport, times(1)).send(anyString(), any(), any(), anyString());
         LedgerEntry row = onlyRow();
         assertEquals(State.SENT, row.state());

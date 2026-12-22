@@ -1290,10 +1290,11 @@ first and counting it with the day's others: of two sends racing for the last sl
   way to the server, so erasure does not remove it: it clears the recipient and the requester and keeps the anonymous
   row until retention. It goes on counting towards that day's cap, its outcome is still recorded (without the server's
   reply or the error text), and the erasure does not wait for the send. Erasure does not recall the mail: a send
-  already being submitted still goes out, the requester's copy included. It does not cancel an approval that another
-  person's conversation is waiting on either: an erasure of the recipient's address leaves that pause, and approving it
-  still mails the address. A send that reserves its row after the ledger step of an erasure ran keeps the addresses
-  until retention.
+  already being submitted still goes out, the requester's copy included. The requester's erasure cancels their running
+  turn, which then starts no further tool; a send already running at that moment can still reserve its row after the
+  ledger step, and that row keeps both addresses until retention. It does not cancel an approval that another person's
+  conversation is waiting on either: after an erasure of the recipient's address, approving such a pause still mails
+  the address.
 - **A recipient's answer** is stored as its own conversation of the sending agent, under an
   `email-sendout:<integrationId>:<hash>` identity that names no address. Export and erasure by the recipient's address
   reach it through the ledger row of the answer mail, and only where that conversation runs as this integration's
