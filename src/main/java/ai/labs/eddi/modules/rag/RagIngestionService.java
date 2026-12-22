@@ -457,7 +457,7 @@ public class RagIngestionService {
         }
 
         /**
-         * One person's knowledge base may have been deleted or erased while the
+         * One person's knowledge base may have been deleted, erased or moved while the
          * provider answered. Its vectors were removed then, and these came after: they
          * are taken out again.
          */
@@ -467,7 +467,8 @@ public class RagIngestionService {
             }
             try {
                 RagConfiguration now = ragStore.get().read(ragConfigId, ragStore.get().getCurrentResourceId(ragConfigId).getVersion());
-                if (Objects.equals(now.getOwner(), ragConfig.getOwner())) {
+                if (Objects.equals(now.getOwner(), ragConfig.getOwner()) && Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, now),
+                        KnowledgeBaseStorage.locationKey(ragConfigId, ragConfig))) {
                     return;
                 }
             } catch (IResourceStore.ResourceNotFoundException e) {
@@ -478,7 +479,7 @@ public class RagIngestionService {
             Metadata tags = segments.get(0).metadata();
             store.removeAll(metadataKey(METADATA_KB_ID).isEqualTo(tags.getString(METADATA_KB_ID))
                     .and(metadataKey(METADATA_INGESTION_ID).isEqualTo(tags.getString(METADATA_INGESTION_ID))));
-            throw new IllegalStateException("The knowledge base was deleted while this document was being ingested");
+            throw new IllegalStateException("The knowledge base was deleted or moved while this document was being ingested");
         }
 
         /**

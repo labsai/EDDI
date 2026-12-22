@@ -320,6 +320,16 @@ public class VectorSpaceGuard {
         return new Status(true, stored, configured, !configured.conflictsWith(stored) && !sizeConflicts, false);
     }
 
+    /**
+     * Whether an embedding model is recorded for this knowledge base where it is
+     * stored. Every write records one first, so without it nothing was written.
+     * Reads the record only, never the vector store.
+     */
+    public boolean holdsRecord(String ragConfigId, RagConfiguration config) {
+        Identity identity = identityOf(variables, ragConfigId, config);
+        return identity != null && read(identity.modelKey(), false) != null;
+    }
+
     private static boolean isRebuilding(String raw) {
         return raw != null && raw.startsWith(REBUILDING_PREFIX);
     }

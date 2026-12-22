@@ -161,11 +161,7 @@ public class RestRagStore implements IRestRagStore {
         RagConfiguration answer = resourceAccessGuard != null && resourceAccessGuard.isAdmin()
                 ? stored
                 : ConfigSecretRedactor.redact(stored, RagConfiguration.class);
-        if (KnowledgeBaseAudience.isOwnerOnly(answer) && !ownerGuard.isOwner(answer)) {
-            // Whose it is, and which of their folders it reads, is theirs to know.
-            answer.setOwner(null);
-            answer.setSources(null);
-        }
+        ownerGuard.hideFromOthers(answer);
         return answer;
     }
 
@@ -288,7 +284,15 @@ public class RestRagStore implements IRestRagStore {
         // Before the write: a removal whose cleanup the vault grant would refuse is
         // refused here (403), rather than saved with its content left retrievable.
         sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
+        boolean leavesPersonalContent = !isHistoricalVersion(id, version) && leavesPersonalContent(id, previous, ragConfiguration);
+        if (leavesPersonalContent) {
+            removeBeforeMove(id, previous);
+        }
         Response response = restVersionInfo.update(id, version, ragConfiguration);
+        if (leavesPersonalContent) {
+            // Again: an ingestion could write between the removal and the save.
+            removeVectorsQuietly(id, previous);
+        }
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
         forgetIngestionStateOnMove(id, previous, ragConfiguration);
         // Before the schedules, and only once the write succeeded: a source that is
@@ -296,6 +300,42 @@ public class RestRagStore implements IRestRagStore {
         discardRemovedSources(id, previous, ragConfiguration);
         syncIngestionSchedules(response, id, ragConfiguration, previousSourceIds);
         return withEmbeddingSpaceWarning(response, id, previous, ragConfiguration);
+    }
+
+    /**
+     * Whether an update moves one person's knowledge base away from a vector store
+     * that may hold their documents. An ordinary knowledge base leaves its chunks
+     * behind ({@link #forgetIngestionStateOnMove}); here a later deletion or an
+     * erasure must find everything, and it only knows the new location. Nothing was
+     * ever written where no embedding model is recorded, so a store that was
+     * configured wrongly can still be corrected.
+     */
+    private boolean leavesPersonalContent(String id, RagConfiguration previous, RagConfiguration updated) {
+        if (!KnowledgeBaseAudience.isOwnerOnly(previous)
+                || Objects.equals(KnowledgeBaseStorage.locationKey(id, previous), KnowledgeBaseStorage.locationKey(id, updated))) {
+            return false;
+        }
+        return vectorSpaceGuard == null || !VectorSpaceGuard.applies(id, previous) || vectorSpaceGuard.holdsRecord(id, previous);
+    }
+
+    private void removeBeforeMove(String id, RagConfiguration previous) {
+        try {
+            embeddingStoreFactory.removeKnowledgeBaseVectors(id, previous);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Personal knowledge base %s was not moved, its vectors could not be removed: %s", LogSanitizer.sanitize(id),
+                    e.getClass().getSimpleName());
+            throw new ServiceUnavailableException("Nothing was saved: this personal knowledge base would leave its documents behind in the "
+                    + "current vector store, and they could not be removed from it. Try again when that store is reachable.");
+        }
+    }
+
+    private void removeVectorsQuietly(String id, RagConfiguration knowledgeBase) {
+        try {
+            embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Could not remove the vectors of personal knowledge base %s: %s", LogSanitizer.sanitize(id),
+                    e.getClass().getSimpleName());
+        }
     }
 
     /**
@@ -550,7 +590,9 @@ public class RestRagStore implements IRestRagStore {
     private RagConfiguration readQuietly(String id, Integer version) {
         try {
             return restVersionInfo.read(id, version);
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
+            // Exception: a missing version arrives as an undeclared checked one, and it is
+            // the ordinary case of a permanent delete that follows a soft one.
             return null;
         }
     }
@@ -841,12 +883,7 @@ public class RestRagStore implements IRestRagStore {
             if (KnowledgeBaseAudience.isOwnerOnly(deleted)) {
                 // Its sources' content went with the schedules; this is what was ingested
                 // directly. One person's documents must not outlive the knowledge base.
-                try {
-                    embeddingStoreFactory.removeKnowledgeBaseVectors(id, deleted);
-                } catch (RuntimeException e) {
-                    LOGGER.errorf("Could not remove the vectors of deleted personal knowledge base %s: %s", LogSanitizer.sanitize(id),
-                            e.getClass().getSimpleName());
-                }
+                removeVectorsQuietly(id, deleted);
             }
             // Same rule as the schedules: deleting an old version of a knowledge base
             // that is still live at a newer one must not empty its in-memory store.
@@ -955,7 +992,9 @@ public class RestRagStore implements IRestRagStore {
         // The copy names the original's connections, and its owner may run them: the
         // rule create applies. VIEW on a published original is no USE on its Drive.
         requireMayUseSourceConnections(config);
-        // The copy of an OWNER knowledge base belongs to whoever makes it.
+        // The copy of an OWNER knowledge base belongs to whoever makes it, who would
+        // read in it what the original does not show them.
+        ownerGuard.hideFromOthers(config);
         ownerGuard.adopt(config);
         // A copy is a new knowledge base, so it gets a store of its own. A copy of a
         // 6.5.0 name-layout knowledge base used to share the original's store

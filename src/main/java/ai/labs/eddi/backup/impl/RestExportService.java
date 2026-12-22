@@ -29,6 +29,7 @@ import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.snippets.IPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.model.PromptSnippet;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -85,6 +86,17 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
 @ApplicationScoped
 @OrgBound
 public class RestExportService extends AbstractBackupService implements IRestExportService {
+
+    /**
+     * Leaves out what only the owner of a knowledge base with audience
+     * {@code OWNER} may see.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
     private final IDocumentDescriptorStore documentDescriptorStore;
     private final IAgentStore agentStore;
     private final IWorkflowStore workflowStore;
@@ -844,6 +856,7 @@ public class RestExportService extends AbstractBackupService implements IRestExp
         for (Map.Entry<IResourceId, ?> e : configurationMap.entrySet()) {
             try {
                 if (e.getValue() instanceof RagConfiguration knowledgeBase) {
+                    ownerGuard.hideFromOthers(knowledgeBase);
                     // A user id. Like a descriptor's ownership, it does not travel.
                     knowledgeBase.setOwner(null);
                 }

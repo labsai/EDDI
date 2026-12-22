@@ -92,6 +92,16 @@ class PersonalIngestionInFlightTest {
     }
 
     @Test
+    @DisplayName("and when it was moved to another store")
+    void moved() throws Exception {
+        RagConfiguration elsewhere = PersonalKnowledgeBases.ownedBy("alice");
+        elsewhere.setStoreType("qdrant");
+        when(ragStore.read(KB, 1)).thenReturn(elsewhere);
+        assertTrue(ingest().startsWith("failed"));
+        verify(vectors).removeAll(any(Filter.class));
+    }
+
+    @Test
     @DisplayName("and when it was deleted")
     void deleted() throws Exception {
         when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));

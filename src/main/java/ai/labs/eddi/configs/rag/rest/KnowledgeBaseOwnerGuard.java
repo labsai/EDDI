@@ -9,7 +9,6 @@ import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
-import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
@@ -80,6 +79,18 @@ public class KnowledgeBaseOwnerGuard {
         return KnowledgeBaseAudience.isOwnedBy(config, verifiedCaller().orElse(null));
     }
 
+    /**
+     * Takes out of a configuration about to be shown, copied or exported what is
+     * the owner's to know: whose it is and which of their folders it reads. For
+     * anybody but the owner; the argument must not be the stored object.
+     */
+    public void hideFromOthers(RagConfiguration config) {
+        if (KnowledgeBaseAudience.isOwnerOnly(config) && !isOwner(config)) {
+            config.setOwner(null);
+            config.setSources(null);
+        }
+    }
+
     /** Refuses a caller who is not the owner; ordinary knowledge bases pass. */
     public void requireOwner(RagConfiguration config) {
         if (!KnowledgeBaseAudience.isOwnerOnly(config)) {
@@ -131,11 +142,6 @@ public class KnowledgeBaseOwnerGuard {
             throw new BadRequestException("owner is set by the server and cannot be changed. Leave it out.");
         }
         requireEligible(updated);
-        if (KnowledgeBaseAudience.isOwnerOnly(updated) && KnowledgeBaseStorage.movesServer(previous, updated)) {
-            // The old store would keep the documents, with nothing left that names it.
-            throw new BadRequestException("A knowledge base with audience '" + KnowledgeBaseAudience.OWNER
-                    + "' cannot be moved to another vector store. Create a new one and delete this one, which removes its content.");
-        }
         if (interactive && KnowledgeBaseAudience.isOwnerOnly(updated)) {
             requireUsableGrants(updated);
         }

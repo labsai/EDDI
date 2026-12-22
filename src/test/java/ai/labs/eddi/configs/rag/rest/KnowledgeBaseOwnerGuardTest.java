@@ -29,6 +29,7 @@ import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.security.Principal;
 import java.net.URI;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -46,10 +48,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -216,13 +221,93 @@ class KnowledgeBaseOwnerGuardTest {
         assertThrows(BadRequestException.class, () -> guard.prepareUpdate(stored, PersonalKnowledgeBases.ownedBy(null), true));
     }
 
+    private RagConfiguration storedIn(String type) {
+        RagConfiguration config = PersonalKnowledgeBases.ownedBy("alice");
+        config.setStoreNamespace("id");
+        config.setStoreType(type);
+        return config;
+    }
+
     @Test
-    @DisplayName("it cannot move to another vector store, which would leave its documents behind")
-    void cannotMove() {
-        RagConfiguration moved = PersonalKnowledgeBases.ownedBy("alice");
-        moved.setStoreType("qdrant");
-        moved.setStoreParameters(Map.of("host", "elsewhere"));
-        assertThrows(BadRequestException.class, () -> guard.prepareUpdate(PersonalKnowledgeBases.ownedBy("alice"), moved, false));
+    @DisplayName("moving to another vector store removes the documents from the old one first, or saves nothing")
+    void moveLeavesNothingBehind() throws Exception {
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("in-memory"));
+        doThrow(new IllegalStateException("down")).when(stores).removeKnowledgeBaseVectors(any(), any());
+        assertThrows(ServiceUnavailableException.class, () -> rest.updateRag(KB, 1, storedIn("pgvector")));
+        verify(ragStore, never()).update(anyString(), anyInt(), any());
+
+        doReturn(null).when(stores).removeKnowledgeBaseVectors(any(), any());
+        rest.updateRag(KB, 1, storedIn("pgvector"));
+        verify(ragStore).update(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("a save that keeps the store removes nothing")
+    void ordinarySaveKeepsVectors() {
+        rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy("alice"));
+        verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
+    }
+
+    @Test
+    @DisplayName("what the Manager sends: only the audience to create, then the whole document with the owner in it")
+    void managerFlow() throws Exception {
+        RagConfiguration created = new RagConfiguration();
+        created.setAudience("OWNER");
+        rest.createRag(created);
+        assertEquals("alice", created.getOwner());
+
+        when(ragStore.read(KB, 1)).thenReturn(created);
+        RagConfiguration edited = storedIn("pgvector");
+        edited.setSources(null);
+        rest.updateRag(KB, 1, edited);
+        verify(ragStore).update(KB, 1, edited);
+    }
+
+    @Test
+    @DisplayName("a copy made by somebody else does not carry the owner's sources; the owner's own copy does")
+    void copyHidesSources() throws Exception {
+        rest.duplicateRag(KB, 1);
+        signIn("bob");
+        rest.duplicateRag(KB, 1);
+        var copies = ArgumentCaptor.forClass(RagConfiguration.class);
+        verify(ragStore, times(2)).create(copies.capture());
+        assertEquals("alice", copies.getAllValues().get(0).getOwner());
+        assertEquals(1, copies.getAllValues().get(0).getSources().size());
+        assertEquals("bob", copies.getAllValues().get(1).getOwner());
+        assertTrue(copies.getAllValues().get(1).getSources() == null || copies.getAllValues().get(1).getSources().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a permanent delete of a live one that could not remove its content can be repeated")
+    void permanentDeleteOfALiveOne() throws Exception {
+        IResourceStore.IResourceId live = mock(IResourceStore.IResourceId.class);
+        when(live.getId()).thenReturn(KB);
+        when(live.getVersion()).thenReturn(1);
+        var deleted = new AtomicBoolean();
+        when(ragStore.getCurrentResourceId(KB)).thenAnswer(invocation -> {
+            if (deleted.get()) {
+                throw new IResourceStore.ResourceNotFoundException("gone");
+            }
+            return live;
+        });
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> {
+            if (deleted.get()) {
+                throw new IResourceStore.ResourceNotFoundException("gone");
+            }
+            return PersonalKnowledgeBases.ownedBy("alice");
+        });
+        doAnswer(invocation -> {
+            deleted.set(true);
+            return null;
+        }).when(ragStore).delete(KB, 1);
+        when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+        doThrow(new IllegalStateException("down")).doNothing().when(sources).eraseContent(any(), any());
+
+        assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
+        assertTrue(deleted.get());
+        verify(ragStore, never()).deleteAllPermanently(any());
+        rest.deleteRag(KB, 1, true, true);
+        verify(ragStore).deleteAllPermanently(KB);
     }
 
     @Test

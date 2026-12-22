@@ -17,8 +17,16 @@ that person's OneDrive with their own `PER_USER` grant. Rules and limits:
   folder scope for both.
 
 **Independent review:** it found that an administrator writing in the owner's conversation got answers, that
-moving the vector store stranded documents, and that a direct ingestion could finish after an erasure. These and
-its other findings are fixed with tests.
+moving the vector store stranded documents, and that a direct ingestion could finish after an erasure. These are
+fixed with tests. Moving the store now removes the documents from the old one first, and a copy or export made by
+somebody else leaves the sources out. What was not changed is listed under known limits.
+
+**Also fixed:** a permanent delete that followed an ordinary delete of any knowledge base answered 404
+(`RestRagStore.readQuietly` let the undeclared "not found" through). A personal knowledge base needs that retry.
+
+**Known limits:** the note to the model that a knowledge base was not searched is marked as retrieved content, like
+the rest of the context. An erasure is several steps, not one transaction; a failed one can be repeated until the
+stored versions are blanked.
 
 **Not tested** against a live tenant. Google "My Drive" stays refused.
 
