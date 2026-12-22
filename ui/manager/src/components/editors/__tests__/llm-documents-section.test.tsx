@@ -328,7 +328,7 @@ describe("LlmDocumentsSection — live keys only", () => {
         "documents-field-images.minEdgePx",
       ]),
     );
-    // WP-2b.4 makes these live by appending to live-keys.ts; until then they are hidden.
+    // Built ahead of their keys and shown since WP-2b.4 appended them to live-keys.ts.
     const pending: Record<string, string> = {
       "images.pageRender": "documents-images-page-render",
       "images.renderDpi": "documents-field-images.renderDpi",

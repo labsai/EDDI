@@ -94,6 +94,7 @@ import ai.labs.eddi.engine.internal.groups.PhaseOutcome;
 import ai.labs.eddi.engine.internal.groups.RunningDiscussionWrites;
 import ai.labs.eddi.engine.internal.groups.ServiceConvergenceJudge;
 import ai.labs.eddi.engine.internal.groups.DocumentSplitEstimator;
+import ai.labs.eddi.engine.internal.groups.ChapterSummaryCache;
 import ai.labs.eddi.engine.internal.groups.DocumentSplitSource;
 import ai.labs.eddi.engine.internal.groups.StructureAvailability;
 import ai.labs.eddi.engine.internal.groups.TaskAttachmentResolver;
@@ -653,6 +654,8 @@ public class GroupConversationService implements IGroupConversationService, User
                         () -> documentStructureService != null && documentStructureService.isResolvable() ? documentStructureService.get() : null),
                 (storageRef, conversationId) -> attachmentStore != null ? attachmentStore.ownerOf(storageRef, conversationId) : null,
                 this::memberModelPrice, templatingEngine));
+        // WP 3.3: the SUMMARY cache of chapter results, on the document's root.
+        this.taskForceEngine.setSummaryCache(new ChapterSummaryCache(() -> attachmentStore, this::memberProducer));
         // Constructed last, same reasoning as memberTurnExecutor above: needs `this`
         // for the executeDiscussion/resolvePhases/cleanupEphemeralAgents callbacks
         // resumeDiscussion and cleanupAfterTerminalState make back into the facade.
@@ -681,6 +684,31 @@ public class GroupConversationService implements IGroupConversationService, User
             }
             return agentModelPrices.get().of(memberId, agent.getAgentVersion())
                     .map(prices -> new DocumentSplitEstimator.MemberPrice(prices.override(), prices.pricingModel()));
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * What produces a member's chapter results, for the {@code SUMMARY} cache key:
+     * the member agent's latest ready version and the {@code <type>/<model>} of its
+     * first LLM task. Empty when either cannot be known — the chapter is then
+     * neither looked up nor cached.
+     */
+    Optional<ChapterSummaryCache.Producer> memberProducer(String memberId) {
+        if (agentModelPrices == null || !agentModelPrices.isResolvable() || agentFactory == null) {
+            return Optional.empty();
+        }
+        try {
+            var agent = agentFactory.getLatestReadyAgent(Environment.production, memberId);
+            if (agent == null || agent.getAgentVersion() == null) {
+                return Optional.empty();
+            }
+            int version = agent.getAgentVersion();
+            return agentModelPrices.get().of(memberId, version)
+                    .map(AgentModelPrices.Prices::pricingModel)
+                    .filter(model -> !model.isBlank())
+                    .map(model -> new ChapterSummaryCache.Producer(version, model));
         } catch (Exception e) {
             return Optional.empty();
         }
@@ -725,6 +753,14 @@ public class GroupConversationService implements IGroupConversationService, User
             throw new RejectedExecutionException(
                     "This node is shutting down and no longer accepts new group discussion work — retry against another node");
         }
+    }
+
+    /**
+     * {@code eddi.groups.max-depth}: the deepest a discussion may run. Read by
+     * {@code delegate_to_group}, which is offered only while one more level fits.
+     */
+    public int maxDepth() {
+        return maxDepth;
     }
 
     @Override
@@ -793,6 +829,60 @@ public class GroupConversationService implements IGroupConversationService, User
                                            GroupDiscussionEventListener listener, List<Attachment> attachments, Double inheritedCostCeiling,
                                            String attachmentSourceConversationId, DiscussionControlToken parentToken, Integer inheritedMaxTurns)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, false, listener, attachments, inheritedCostCeiling,
+                attachmentSourceConversationId, parentToken, inheritedMaxTurns, null, null);
+    }
+
+    /**
+     * As
+     * {@link #discussNested(String, String, String, int, GroupDiscussionEventListener, List, Double, String, DiscussionControlToken, Integer)},
+     * for a sub-group of a discussion whose files arrived by
+     * {@code delegate_to_group}: its members inherit the same file-share hop state.
+     */
+    public GroupConversation discussNested(String groupId, String question, String userId, int depth,
+                                           GroupDiscussionEventListener listener, List<Attachment> attachments, Double inheritedCostCeiling,
+                                           String attachmentSourceConversationId, DiscussionControlToken parentToken, Integer inheritedMaxTurns,
+                                           Integer shareDepth, Integer shareDepthMax)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, false, listener, attachments, inheritedCostCeiling,
+                attachmentSourceConversationId, parentToken, inheritedMaxTurns, shareDepth, shareDepthMax);
+    }
+
+    /**
+     * A discussion a {@code delegate_to_group} call starts: one level deeper than
+     * its caller, but with no parent discussion paying for it, so the target team's
+     * budget admits it (a refusal is a {@code TeamBudgetRefusedException}), caps it
+     * and is charged for it, as for a root discussion. Its own GROUP members still
+     * run inside it, uncharged separately.
+     */
+    public GroupConversation discussDelegated(String groupId, String question, String userId, int depth,
+                                              GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                              String attachmentSourceConversationId)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return discussDelegated(groupId, question, userId, depth, listener, attachments, attachmentSourceConversationId, -1, -1);
+    }
+
+    /**
+     * As above, carrying the file-share hop state of the handed-on files: every
+     * member turn is given {@code shareDepth} (the hops the files have travelled)
+     * and {@code shareDepthMax} (the ceiling they arrived with), so a member's own
+     * share policy starts from them and the sender's {@code maxDepth} holds across
+     * the group hop. Negative: no files were handed on.
+     */
+    public GroupConversation discussDelegated(String groupId, String question, String userId, int depth,
+                                              GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                              String attachmentSourceConversationId, int shareDepth, int shareDepthMax)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return runDiscussion(groupId, question, userId, depth, true, listener, attachments, null, attachmentSourceConversationId, null, null,
+                shareDepth >= 0 ? shareDepth : null, shareDepthMax >= 0 ? shareDepthMax : null);
+    }
+
+    private GroupConversation runDiscussion(String groupId, String question, String userId, int depth, boolean delegated,
+                                            GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                            Double inheritedCostCeiling, String attachmentSourceConversationId,
+                                            DiscussionControlToken parentToken, Integer inheritedMaxTurns, Integer shareDepth,
+                                            Integer shareDepthMax)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
 
         if (depth > maxDepth) {
             throw new GroupDepthExceededException("Maximum group discussion depth (%d) exceeded".formatted(maxDepth));
@@ -834,12 +924,14 @@ public class GroupConversationService implements IGroupConversationService, User
         // runs.
         GroupMemberPreflight.requireMembers(config);
 
-        GroupConversation gc = createGroupConversation(groupId, question, userId, depth);
+        GroupConversation gc = createGroupConversation(groupId, question, userId, depth, delegated);
         materializeAttachments(gc, attachments, attachmentSourceConversationId);
         requireSubmittedFilesStored(config, gc, attachments);
         requireEveryPartDelivered(gc, attachments);
         gc.setInheritedCostCeiling(inheritedCostCeiling);
         gc.setInheritedMaxTurns(inheritedMaxTurns);
+        gc.setInheritedShareDepth(shareDepth);
+        gc.setInheritedShareDepthMax(shareDepthMax);
         Runnable unlinkParent = () -> {
         };
         DiscussionControlToken installedToken = null;
@@ -935,7 +1027,7 @@ public class GroupConversationService implements IGroupConversationService, User
         GroupMemberPreflight.requireMembers(config);
 
         // Create the conversation synchronously so we can return its ID
-        GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
+        GroupConversation gc = createGroupConversation(groupId, question, userId, 0, false);
         materializeAttachments(gc, attachments, null);
         requireSubmittedFilesStored(config, gc, attachments);
 
@@ -1046,7 +1138,7 @@ public class GroupConversationService implements IGroupConversationService, User
         // runs.
         GroupMemberPreflight.requireMembers(config);
 
-        GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
+        GroupConversation gc = createGroupConversation(groupId, question, userId, 0, false);
         gc.setInheritedCostCeiling(maxCostPerRun);
         gc.setRequiresGroupLease(true);
         discussionControls.put(gc.getId(), new DiscussionControlToken());
@@ -1505,6 +1597,8 @@ public class GroupConversationService implements IGroupConversationService, User
                     // would only see post-pause entries. Read-and-clear with the same
                     // one-shot discipline as the speaker bookmark above.
                     int transcriptSizeBeforeRepeat = gc.getTranscript().size();
+                    // WP 3.3: this repeat's SYNTHESIS was a CONCATENATE merge.
+                    boolean concatenatedChapters = false;
                     if (gc.getPausedRepeatSliceBase() >= 0) {
                         transcriptSizeBeforeRepeat = Math.min(gc.getPausedRepeatSliceBase(), transcriptSizeBeforeRepeat);
                         gc.setPausedRepeatSliceBase(-1);
@@ -1516,7 +1610,12 @@ public class GroupConversationService implements IGroupConversationService, User
                     // AWAITING_HUMAN_INPUT pause and ends this leg, exactly like the
                     // commitPause call sites below end theirs.
                     try {
-                        if (phase.type() == PhaseType.PLAN || phase.type() == PhaseType.EXECUTE || phase.type() == PhaseType.VERIFY) {
+                        if (phase.type() == PhaseType.SYNTHESIS && taskForceEngine.concatenatesChapters(gc, config)) {
+                            // WP 3.3: merge.strategy CONCATENATE — the chapter results in
+                            // document order are the answer, with no model call.
+                            taskForceEngine.concatenateChapters(gc, config, phase, phaseIdx, listener);
+                            concatenatedChapters = true;
+                        } else if (phase.type() == PhaseType.PLAN || phase.type() == PhaseType.EXECUTE || phase.type() == PhaseType.VERIFY) {
                             executeTaskPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener, turnCounter, phaseMaxTurns);
                         } else if (phase.targetEachPeer()) {
                             phaseExecutionEngine.executePeerTargetedPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener,
@@ -1612,7 +1711,9 @@ public class GroupConversationService implements IGroupConversationService, User
                     boolean sliceablePhase = phase.type() != PhaseType.PLAN && phase.type() != PhaseType.EXECUTE
                             && phase.type() != PhaseType.VERIFY;
                     List<TranscriptEntry> repeatEntries = List.of();
-                    if (sliceablePhase) {
+                    // A CONCATENATE merge is answered without a model call: no convergence judge
+                    // either.
+                    if (sliceablePhase && !concatenatedChapters) {
                         synchronized (gc.getTranscript()) {
                             int size = gc.getTranscript().size();
                             repeatEntries = transcriptSizeBeforeRepeat <= size
@@ -1740,7 +1841,9 @@ public class GroupConversationService implements IGroupConversationService, User
                                     phase.name());
                             arbitrated = !hadDecision && gc.getDecision() != null;
                         }
-                        if (config.isRecordDissents()) {
+                        // A concatenation is no member's synthesis to dissent from, and
+                        // CONCATENATE promises no model call.
+                        if (config.isRecordDissents() && !concatenatedChapters) {
                             phaseExecutionEngine.runDissentRound(gc, config, phase, protocol, phaseIdx, speakers, listener,
                                     turnCounter, phaseMaxTurns);
                         }
@@ -3352,11 +3455,16 @@ public class GroupConversationService implements IGroupConversationService, User
 
     private GroupConversation createGroupConversation(String groupId, String question, String userId, int depth)
             throws IResourceStore.ResourceStoreException, GroupDiscussionException {
+        return createGroupConversation(groupId, question, userId, depth, false);
+    }
+
+    private GroupConversation createGroupConversation(String groupId, String question, String userId, int depth, boolean delegated)
+            throws IResourceStore.ResourceStoreException, GroupDiscussionException {
 
         // F6: a root discussion of a team with no budget left is refused before
-        // anything is created. A nested child is never gated: its parent already paid
-        // for the slot.
-        if (depth == 0 && teamBudgetService != null) {
+        // anything is created. A nested GROUP-member child is never gated: its parent
+        // already paid for the slot. A delegated discussion has no parent, so it is.
+        if ((depth == 0 || delegated) && teamBudgetService != null) {
             teamBudgetService.admit(groupId, TeamBudgetService.Surface.DISCUSSION);
         }
 
@@ -3376,6 +3484,7 @@ public class GroupConversationService implements IGroupConversationService, User
         gc.setOriginalQuestion(question);
         gc.setCurrentPhaseIndex(0);
         gc.setDepth(depth);
+        gc.setDelegated(delegated);
         // The origin taint of whatever started the discussion: a tainted turn's tool,
         // the email poller, or the discussion one level up (MemberTurnExecutor).
         gc.setOrigin(TurnOrigin.current());
