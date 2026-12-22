@@ -436,9 +436,11 @@ public interface IngestionWorkQueueContract {
     default void theLastRequestWinsOnAnIngestedRow() {
         String run = runWithRow("doc-a", true);
 
-        store().enqueueWork(WORK_SOURCE, run,
+        List<EnqueueOutcome> outcomes = store().enqueueWork(WORK_SOURCE, run,
                 List.of(request("doc-a", IngestionWorkQueue.DELETE_TOKEN), request("doc-a", "v1")), now());
 
+        assertEquals(List.of(EnqueueOutcome.ALREADY_QUEUED, EnqueueOutcome.QUEUED), outcomes,
+                "only the last request is judged");
         assertEquals("v1", queuedToken(run));
     }
 
@@ -447,9 +449,11 @@ public interface IngestionWorkQueueContract {
     default void aLaterDeletionWins() {
         String run = runWithRow("doc-a", true);
 
-        store().enqueueWork(WORK_SOURCE, run,
+        List<EnqueueOutcome> outcomes = store().enqueueWork(WORK_SOURCE, run,
                 List.of(request("doc-a", "v2"), request("doc-a", IngestionWorkQueue.DELETE_TOKEN)), now());
 
+        assertEquals(List.of(EnqueueOutcome.ALREADY_QUEUED, EnqueueOutcome.QUEUED), outcomes,
+                "only the last request is judged");
         assertEquals(IngestionWorkQueue.DELETE_TOKEN, queuedToken(run));
     }
 
