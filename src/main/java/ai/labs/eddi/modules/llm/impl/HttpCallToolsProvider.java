@@ -17,7 +17,6 @@ import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
 import ai.labs.eddi.modules.apicalls.impl.ToolArgumentBodyEscaper;
 import ai.labs.eddi.modules.llm.capability.ResponseSchemaConverter;
 import ai.labs.eddi.modules.llm.guardrails.ToolArgumentSchemaValidator;
-import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.tools.spi.ToolArgumentValidator;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -85,14 +84,6 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
 
     private static final Logger LOGGER = Logger.getLogger(HttpCallToolsProvider.class);
     private static final String HTTPCALLS_TYPE = "eddi://ai.labs.httpcalls";
-
-    /**
-     * Cap for tool arguments echoed into a log line. Deliberately small: a log is
-     * for identifying WHICH call failed to parse, not for reproducing its payload,
-     * and an unbounded model-supplied string is a log-flooding vector on top of the
-     * redaction concern below.
-     */
-    private static final int ARGS_LOG_MAX_BYTES = 512;
 
     /**
      * Bounds the cause walk in {@link #connectFailureKind} so a self-referential
@@ -283,7 +274,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
                     executors.put(apiCall.getName(), new HttpCallToolExecutor() {
                         @Override
                         public List<String> argumentViolations(ToolExecutionRequest toolRequest) {
-                            return argumentViolationsOf(apiCall, toolRequest);
+                            return violationsOf(apiCall, toolRequest);
                         }
 
                         @Override
@@ -349,7 +340,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
             // here because an approved call resumed after the configuration changed, or
             // any other path straight to the executor, must not send what the schema
             // now refuses.
-            List<String> violations = argumentViolationsOf(apiCall, toolRequest);
+            List<String> violations = violationsOf(apiCall, toolRequest);
             if (!violations.isEmpty()) {
                 return RefusalAwareToolExecutor.Outcome.refused(ToolArgumentSchemaValidator.refusal(violations));
             }
@@ -423,25 +414,13 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
                 safeTemplateMerge(templateData, args);
                 return new ToolCallData(templateData, protectRequest(apiCall, templateData, args.keySet(), Map.of()));
             } catch (IOException e) {
-                // Redacted and capped, never raw: these are model-supplied arguments
-                // that routinely carry credentials — the pause record keeps only a
-                // SecretRedactionFilter'd copy for exactly this reason, and a log line
-                // is no safer a place for the plaintext than that record was.
-                //
-                // The throwable is deliberately NOT passed: a Jackson parse error
-                // quotes the offending source in its own message, which would undo the
-                // redaction on the line right next to it. See errorType.
-                // Order is load-bearing. Redact FIRST, on the full string: capping
-                // first would cut a credential mid-token, and the fragment left behind
-                // no longer matches the shape rules — a partial secret in the log
-                // instead of a marker. Sanitize LAST: these arguments are model-chosen
-                // and therefore prompt-injectable, and SecretRedactionFilter only
-                // substitutes secret-shaped VALUES — it leaves \r and \n untouched, so
-                // a model could forge whole log records in the HITL audit stream. The
-                // tool name beside it was already sanitized for exactly this reason;
-                // the argument string is the more attacker-controllable of the two.
-                LOGGER.warnf("Failed to parse arguments for tool '%s' (%s): %s", sanitize(toolRequest.name()), errorType(e),
-                        sanitize(capUtf8(SecretRedactionFilter.redact(toolRequest.arguments()), ARGS_LOG_MAX_BYTES)));
+                // Normally unreachable: arguments that do not parse are refused before
+                // the gate and again before execution (violationsOf). Logged by type and
+                // length only — these are model-supplied arguments, they may carry
+                // credentials or personal data that no shape rule recognises, and a
+                // Jackson parse error quotes the source, so the throwable is not passed.
+                LOGGER.warnf("Failed to parse arguments for tool '%s' (%s, %d characters)", sanitize(toolRequest.name()), errorType(e),
+                        toolRequest.arguments().length());
             }
         }
         return new ToolCallData(templateData, null);
@@ -486,6 +465,37 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      */
     static boolean hasArgumentSchema(ApiCall apiCall) {
         return apiCall.getArgumentSchema() != null && !apiCall.getArgumentSchema().isEmpty();
+    }
+
+    /**
+     * The refusal of arguments that are not one JSON object. A call without an
+     * {@code argumentSchema} used to run with its arguments silently dropped —
+     * after an approver had been shown them — because the request was built from
+     * whatever parsed, which was nothing. Value-free: the model is told what to
+     * fix, the log and the trace see no argument.
+     */
+    static final String UNPARSEABLE_ARGUMENTS = "the arguments are not a valid JSON object — nothing was sent; call the tool again "
+            + "with its arguments as one JSON object";
+
+    /**
+     * Every reason this call's arguments are refused before anything runs: the
+     * schema's violations for a typed call, and for a call without a schema,
+     * non-blank arguments that do not parse as one JSON object — parsed exactly as
+     * the request is later built from them.
+     */
+    List<String> violationsOf(ApiCall apiCall, ToolExecutionRequest toolRequest) {
+        if (hasArgumentSchema(apiCall)) {
+            return argumentViolationsOf(apiCall, toolRequest);
+        }
+        String arguments = toolRequest.arguments();
+        if (arguments == null || arguments.isBlank()) {
+            return List.of();
+        }
+        try {
+            return jsonSerialization.deserialize(arguments, Map.class) != null ? List.of() : List.of(UNPARSEABLE_ARGUMENTS);
+        } catch (IOException | RuntimeException e) {
+            return List.of(UNPARSEABLE_ARGUMENTS);
+        }
     }
 
     /** The call's schema violations; always empty for a call without a schema. */
@@ -921,11 +931,6 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      */
     private static String errorType(Throwable e) {
         return e == null ? "unknown" : e.getClass().getSimpleName();
-    }
-
-    /** @see ToolApprovalGateSupport#capUtf8 */
-    private static String capUtf8(String s, int maxBytes) {
-        return ToolApprovalGateSupport.capUtf8(s, maxBytes);
     }
 
     /** {@link #indexOutsideTemplate}: a <code>{</code> that is never closed. */

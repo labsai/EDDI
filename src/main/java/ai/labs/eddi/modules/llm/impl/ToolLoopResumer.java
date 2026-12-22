@@ -412,7 +412,12 @@ class ToolLoopResumer {
             // Approval binds to a REQUEST, not to a tool name: re-resolve now and refuse
             // if what is about to be sent is not what was approved. Checked before the
             // journal claim so a refusal consumes nothing and stays replayable.
-            String changed = requestChangedSinceApproval(c, amended, setup.toolRequestResolvers());
+            // Re-resolved as the approver, like the execution below: the request is
+            // compared with the one they approved, built with the identity that will
+            // send it. Outside the binding a ${caller:...} reference has no caller (the
+            // rest of a non-owner's resumed turn runs with none) and the re-resolve
+            // failed closed on every cross-user approval.
+            String changed = CALLER_CONTEXT.callAsApprover(() -> requestChangedSinceApproval(c, amended, setup.toolRequestResolvers()));
             if (changed != null) {
                 auditRequestChanged(memory, c, changed);
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
@@ -428,7 +433,8 @@ class ToolLoopResumer {
             // endpoint, the Slack buttons and the MCP resume_conversation tool all
             // execute an approved call through this loop, and a control living in
             // only one of them is a control with three documented bypasses.
-            String selfTargeted = targetsOwnConversation(c, amended, setup.toolRequestResolvers(), conversationId);
+            String selfTargeted = CALLER_CONTEXT
+                    .callAsApprover(() -> targetsOwnConversation(c, amended, setup.toolRequestResolvers(), conversationId));
             if (selfTargeted != null) {
                 auditRequestChanged(memory, c, selfTargeted);
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
@@ -445,7 +451,8 @@ class ToolLoopResumer {
             // reason as the check above — the Manager's self-guard/gate-guard only
             // govern the Manager, while Slack, MCP resume_conversation and REST
             // /resume all execute the approved call here.
-            String selfUngating = selfUngating(c, amended, setup.toolRequestResolvers(), protection);
+            final SelfUngatingGuard.Protection approvedProtection = protection;
+            String selfUngating = CALLER_CONTEXT.callAsApprover(() -> selfUngating(c, amended, setup.toolRequestResolvers(), approvedProtection));
             if (selfUngating != null) {
                 auditRequestChanged(memory, c, selfUngating);
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),

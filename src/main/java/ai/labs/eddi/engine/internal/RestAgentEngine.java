@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.agents.AgentConfigurationCache;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -1209,7 +1210,11 @@ public class RestAgentEngine implements IRestAgentEngine {
             summary.put("planHash", planHash != null ? planHash : "");
             summary.put("pauseReason", paused && snapshot.getHitlPauseReason() != null ? snapshot.getHitlPauseReason() : "");
             summary.put("timeoutPolicy", paused && snapshot.getHitlTimeoutPolicy() != null ? snapshot.getHitlTimeoutPolicy().name() : "");
-            summary.put("approvalTimeout", paused && snapshot.getHitlApprovalTimeout() != null ? snapshot.getHitlApprovalTimeout() : "");
+            // Only under a finite policy: a deadline that never fires is not one to render.
+            String reportedTimeout = paused && snapshot.getHitlTimeoutPolicy() != null
+                    ? HitlTimeoutPolicy.reportedTimeout(snapshot.getHitlTimeoutPolicy().name(), snapshot.getHitlApprovalTimeout())
+                    : null;
+            summary.put("approvalTimeout", reportedTimeout != null ? reportedTimeout : "");
             // Structured pauseDetails (Task 11) — computed at read time, never
             // persisted. Absent entirely once the conversation is no longer
             // paused, same suppression rule as the bookmark fields above.

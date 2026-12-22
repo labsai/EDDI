@@ -6,7 +6,9 @@ package ai.labs.eddi.engine.documents.job;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
@@ -25,6 +27,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -236,6 +239,34 @@ class DocumentJobSweeperTest {
                 new ActingAs("u2", List.of(), null), "u2", NOW));
         assertEquals(0, sweeper.sweep().claimed());
         assertEquals(State.QUEUED, store.read(teamJob.id()).orElseThrow().state());
+    }
+
+    @Test
+    @DisplayName("a team's own maxConcurrentJobs lowers max-concurrent-per-team, never raises it")
+    void teamSettingLowersPerTeamLimit() {
+        limits = new DocumentJobLimits(5, 5, 2, 3, 50, 3, Duration.ofMinutes(5));
+        @SuppressWarnings("unchecked")
+        Instance<TeamLibraryPolicy> policy = mock(Instance.class);
+        TeamLibraryPolicy teamSaysOne = mock(TeamLibraryPolicy.class);
+        when(teamSaysOne.maxConcurrentJobs("team-tenant", 2)).thenReturn(1);
+        when(policy.isResolvable()).thenReturn(true);
+        when(policy.get()).thenReturn(teamSaysOne);
+        sweeper.teamLibraryPolicy = policy;
+        DocumentJob running = store.create(DocumentJob.queued(OwnerScope.TEAM, "team-tenant", root(), List.of(Stage.OUTLINE), "cfg",
+                new ActingAs("u1", List.of(), null), "u1", NOW));
+        store.claim(running.id(), "node-b/boot", NOW);
+        String teamRoot = root();
+        Instant at = NOW;
+        when(attachments.getLibraryEntry("team-tenant", teamRoot)).thenReturn(Optional.of(new LibraryEntry(teamRoot, "Handbook", "handbook",
+                OwnerScope.TEAM, "team-tenant", null, "u2", "handbook.pdf", "application/pdf", 10, 1, at, at, null, null)));
+        DocumentJob teamJob = store.create(DocumentJob.queued(OwnerScope.TEAM, "team-tenant", teamRoot, List.of(Stage.OUTLINE), "cfg",
+                new ActingAs("u2", List.of(), null), "u2", NOW));
+        assertEquals(0, sweeper.sweep().claimed(), "one running job is the team's own limit");
+        assertEquals(State.QUEUED, store.read(teamJob.id()).orElseThrow().state());
+
+        when(teamSaysOne.maxConcurrentJobs("team-tenant", 2)).thenReturn(9);
+        assertEquals(1, sweeper.sweep().claimed(), "a team value above the operator's is the operator's");
+        assertEquals(State.READY, store.read(teamJob.id()).orElseThrow().state());
     }
 
     @Test

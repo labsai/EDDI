@@ -12,6 +12,9 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor.TitleSource;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
+import ai.labs.eddi.engine.org.OrgTestRequests;
 import ai.labs.eddi.engine.pricing.SpendEvent;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
@@ -26,6 +29,8 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -200,6 +205,37 @@ class ConversationTitleServiceTest {
             assertTrue(content.getValue().contains("User: What is the weather in Vienna?"), content.getValue());
             assertTrue(content.getValue().contains("Agent: Sunny, 24 degrees."), content.getValue());
             verify(descriptorStore).writeGeneratedTitle("conv-1", "Vienna weather", TitleSource.LLM);
+        }
+
+        @Test
+        @DisplayName("the model call and its charge run in the turn's org on the generation thread (plan §6.3)")
+        void generationRunsInTheTurnsOrg() throws Exception {
+            enableLlmTitles();
+            when(summarizationService.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                    .thenReturn(new SummarizationService.SummarizationResult("Vienna weather", 1000, 500));
+            AtomicReference<Optional<OrgId>> boundAtCharge = new AtomicReference<>();
+            when(quotaService.recordCost(anyString(), anyDouble())).thenAnswer(i -> {
+                boundAtCharge.set(OrgContext.current());
+                return QuotaCheckResult.OK;
+            });
+            // a real separate thread, as in production
+            var offThread = new ConversationTitleService(descriptorStore, configurationCache, summarizationService, quotaService, spendSinks,
+                    meters, 80, command -> {
+                        Thread worker = Thread.ofPlatform().start(command);
+                        try {
+                            worker.join();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    });
+            var memory = conversation();
+            plainTurn(memory, "What is the weather in Vienna?", "Sunny.");
+
+            List<String> fallbacks = OrgTestRequests
+                    .fallbacksDuring(() -> OrgContext.runAs(OrgId.DEFAULT, () -> offThread.afterTurn(memory, false)));
+
+            assertEquals(Optional.of(OrgId.DEFAULT), boundAtCharge.get());
+            assertTrue(fallbacks.isEmpty(), "the quota key was read unbound at " + fallbacks);
         }
 
         @Test

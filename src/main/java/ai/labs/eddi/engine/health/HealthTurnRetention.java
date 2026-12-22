@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.health.model.HealthDeletedRows;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import io.quarkus.scheduler.Scheduled;
@@ -155,6 +156,10 @@ public class HealthTurnRetention {
 
     @Scheduled(every = "24h", delayed = "15m", identity = "health-turn-retention")
     void sweep() {
+        OrgJobs.run("job:HealthTurnRetention.sweep", () -> sweepBound());
+    }
+
+    private void sweepBound() {
         deleteExpired();
         removeOrphans();
         scanForOrphans();
