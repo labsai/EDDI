@@ -193,6 +193,11 @@ class Infra:
             # scenario 3 reads "nats" and "degraded" from the readiness check, which only
             # carries that data when verbose (eddi.health.verbose, off by default)
             "EDDI_HEALTH_VERBOSE": "true",
+            # The mock LLM is plain http on another host than the node's loopback. The setup call
+            # vaults the API key with allowedHosts, and such a secret is refused over plaintext to
+            # any remote host: without this no LLM call leaves the node, while the turns still
+            # answer 200 (with a task error and the conversation in ERROR).
+            "EDDI_VAULT_ALLOW_PLAINTEXT_REMOTE_HOSTS": "true",
         }
         if cluster:
             env.update({
@@ -323,6 +328,23 @@ def wait_ready_everywhere(agent, version=1, timeout=60):
                                   .get("status") == "READY" for n in NODES), timeout)
 
 
+def require_llm(infra, agent):
+    """One turn has to reach the mock LLM and leave its conversation READY, or the run stops here.
+    A turn whose LLM task failed still answers 200, so against nodes that cannot call the mock the
+    ordering, NATS and restart scenarios would pass or fail without a single LLM call behind them."""
+    for i, node in enumerate(NODES):
+        conv = start_conv(node, agent)
+        tag = f"[pre-{(conv or 'none')[-6:]}]"
+        s, _, b, _ = say(node, conv, f"{tag} hello")
+        state = wait_until(lambda: conv_state(conv, node) == "READY" and "READY", 15) or conv_state(conv, node)
+        calls = len(mock_entries(tag))
+        if s != 200 or state != "READY" or calls < 1:
+            errors = [l for l in infra.logs(i).splitlines() if " ERROR " in l or "Exception: " in l]
+            raise SystemExit(f"preflight: a turn on node {i + 1} answered {s}, left its conversation {state} and made {calls} "
+                             f"mock LLM call(s); the LLM scenarios would prove nothing.\n"
+                             f"Response: {b[:500]}\nLast errors of the node:\n" + "\n".join(l[:600] for l in errors[-8:]))
+
+
 def start_conv(base, agent, user="demo-user"):
     s, h, b, _ = http(base, "POST", f"/agents/{agent}/start?userId={user}")
     m = re.search(r"conversations/([0-9a-f-]+)", h.get("Location", "") or "")
@@ -398,12 +420,17 @@ def s1_ordering(infra, ctx):
     stored2 = stored_after(conv2, [t for t, r in res2 if r[0] == 200])
     ok2 = [t for t, r in res2 if r[0] == 200]
     chained2 = all(b.get("prev_user") == a["user"] for a, b in zip(entries2, entries2[1:]))
+    # Every check on `entries` holds for an empty list, so the calls themselves are a condition:
+    # each turn answered 200 has to be one the mock LLM saw.
+    no_call = sorted(set(ok_inputs) - {e["user"] for e in entries}) + sorted(set(ok2) - {e["user"] for e in entries2})
     record("1", "strict ordering across nodes (18 concurrent 2 s turns + 120 instant turns)",
-           overlaps == 0 and increasing and chained and not dupes and not lost and overlaps2 == 0
+           bool(ok_inputs) and bool(ok2) and not no_call
+           and overlaps == 0 and increasing and chained and not dupes and not lost and overlaps2 == 0
            and chained2 and not (set(ok2) - set(stored2)),
            slow={"statuses": dict(statuses), "llm_calls": len(entries), "overlaps": overlaps, "message_counts": counts,
                  "grows_until_window": increasing, "each_turn_saw_previous": chained, "stored": len(stored), "duplicates": dupes, "lost": lost,
                  "wall_s": round(wall, 1)},
+           turns_without_llm_call=no_call[:5],
            fast={"statuses": dict(collections.Counter(r[0] for _, r in res2)), "llm_calls": len(entries2), "overlaps": overlaps2,
                  "each_turn_saw_previous": chained2,
                  "stored": len(stored2), "lost": sorted(set(ok2) - set(stored2))[:5],
@@ -866,6 +893,7 @@ def main():
             infra.up()
         ctx = {"llm": setup_llm_agent(NODES[0], f"p11-llm-{int(time.time())}", "sk-demo-0123456789")}
         wait_ready_everywhere(ctx["llm"])
+        require_llm(infra, ctx["llm"])
         if args.baseline:
             s14_baseline(infra, ctx)
         else:
