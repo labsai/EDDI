@@ -11,6 +11,7 @@ import org.junit.jupiter.api.io.TempDir;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentParts;
@@ -44,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -81,6 +83,15 @@ class LexicalDocumentSearchTest {
         var part = new WindowPart(first, last, new int[texts.length], List.of(), false, List.of(), blocks, false);
         store.storeDerived(DocumentParts.encodeText(part), DocumentParts.MIME, DocumentParts.textFileName(first, last),
                 Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(first, last)), CONV);
+        scan(part);
+    }
+
+    /** The window's scan part, which the worker writes after its text part. */
+    private void scan(WindowPart part) throws AttachmentStoreException {
+        String unit = DocumentParts.windowUnit(part.firstPage(), part.lastPage());
+        store.storeDerived(DocumentParts.encodeScan(part), DocumentParts.MIME,
+                DocumentParts.scanFileName(part.firstPage(), part.lastPage()),
+                Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, unit), CONV);
     }
 
     private DocumentSearchResult stored(String query) throws AttachmentStoreException {
@@ -104,6 +115,7 @@ class LexicalDocumentSearchTest {
                     false);
             store.storeDerived(DocumentParts.encodeText(part), DocumentParts.MIME, DocumentParts.textFileName(1, 3),
                     Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(1, 3)), CONV);
+            scan(part);
 
             DocumentSearchResult result = stored("torque");
 
@@ -140,6 +152,113 @@ class LexicalDocumentSearchTest {
     }
 
     @Nested
+    @DisplayName("overlapping parts, unknown outcomes and the scan limit")
+    class Coverage {
+
+        private long sizeOf(int first, int last) throws AttachmentStoreException {
+            return store.listDerived(BOOK, Derivation.Kind.TEXT_PART, CONV).stream()
+                    .filter(a -> a.filename().equals(DocumentParts.textFileName(first, last))).findFirst().orElseThrow().sizeBytes();
+        }
+
+        @Test
+        @DisplayName("an oversized part's pages that a later part holds are searched from that part")
+        void oversizedThenOverlapping() throws Exception {
+            window(1, "lorem ipsum dolor ".repeat(200), "x", "y");
+            window(2, "torque", "b", "c", "d");
+
+            DocumentSearchResult result = search.searchStored(store, BOOK, CONV, "torque", null, 1500, 5, null);
+
+            assertEquals(List.of(2), pages(result));
+            assertEquals(List.of(new PageSpan(2, 5)), result.searched());
+            assertEquals(List.of(new PageSpan(1, 1)), result.tooLarge());
+        }
+
+        @Test
+        @DisplayName("at the scan limit, pages from the resume point on are not called unsearchable")
+        void resumeBeforeOversized() throws Exception {
+            window(1, "a", "b");
+            window(3, "lorem ipsum dolor ".repeat(200), "x");
+            window(4, "torque".repeat(20), "z");
+            long cap = sizeOf(1, 2) + sizeOf(4, 5) - 1;
+
+            DocumentSearchResult result = search.searchStored(store, BOOK, CONV, "torque", null, cap, 5, null);
+
+            assertEquals(Cut.SCAN_LIMIT, result.cut());
+            assertEquals(4, result.resumeFrom());
+            assertEquals(List.of(new PageSpan(3, 3)), result.tooLarge());
+        }
+
+        @Test
+        @DisplayName("a part longer than its stored size that had the whole budget leaves its pages unsearchable, and a later overlapping part "
+                + "is the next place to resume")
+        void lyingSize() throws Exception {
+            window(1, "alpha", "lorem ipsum dolor ".repeat(200));
+            window(2, "torque", "b");
+            doAnswer(invocation -> {
+                @SuppressWarnings("unchecked")
+                List<IAttachmentStore.Attachment> real = (List<IAttachmentStore.Attachment>) invocation.callRealMethod();
+                return real.stream()
+                        .map(a -> a.filename().equals(DocumentParts.textFileName(1, 2))
+                                ? new IAttachmentStore.Attachment(a.storageRef(), a.filename(), a.mimeType(), 10, a.conversationId())
+                                : a)
+                        .toList();
+            }).when(store).listDerived(eq(BOOK), eq(Derivation.Kind.TEXT_PART), eq(CONV));
+
+            DocumentSearchResult result = search.searchStored(store, BOOK, CONV, "torque", null, 600, 5, null);
+
+            assertEquals(List.of(new PageSpan(1, 1)), result.searched());
+            assertEquals(Cut.SCAN_LIMIT, result.cut());
+            assertEquals(2, result.resumeFrom());
+            assertEquals(List.of(), result.tooLarge());
+        }
+
+        @Test
+        @DisplayName("a window with no scan part is searched, but its pages are not reported as searched whole")
+        void unconfirmed() throws Exception {
+            window(1, "a", "b");
+            var part = new WindowPart(3, 4, new int[2], List.of(), false, List.of(),
+                    List.of(new TextBlock(3, 1f, 0, "torque", false)), false);
+            store.storeDerived(DocumentParts.encodeText(part), DocumentParts.MIME, DocumentParts.textFileName(3, 4),
+                    Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(3, 4)), CONV);
+
+            DocumentSearchResult result = stored("torque");
+
+            assertEquals(List.of(3), pages(result));
+            assertEquals(List.of(new PageSpan(1, 2)), result.searched());
+            assertEquals(List.of(new PageSpan(3, 4)), result.incomplete());
+        }
+
+        @Test
+        @DisplayName("an unread window is not opened, and a later part that holds its pages is searched")
+        void unreadThenOverlapping() throws Exception {
+            var unread = WindowPart.unreadable(1, 2);
+            store.storeDerived(DocumentParts.encodeText(unread), DocumentParts.MIME, DocumentParts.textFileName(1, 2),
+                    Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(1, 2)), CONV);
+            scan(unread);
+            window(2, "torque", "b");
+
+            DocumentSearchResult result = stored("torque");
+
+            assertEquals(List.of(new PageSpan(2, 3)), result.searched());
+            assertEquals(List.of(new PageSpan(1, 1)), result.incomplete());
+        }
+
+        @Test
+        @DisplayName("a part that cannot be decoded is named as not searched in full")
+        void failedPartIsNamed() throws Exception {
+            window(1, "a");
+            store.storeDerived("not json".getBytes(StandardCharsets.UTF_8), DocumentParts.MIME, DocumentParts.textFileName(2, 3),
+                    Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(2, 3)), CONV);
+            window(4, "torque");
+
+            DocumentSearchResult result = stored("torque");
+
+            assertEquals(List.of(new PageSpan(1, 1), new PageSpan(4, 4)), result.searched());
+            assertEquals(List.of(new PageSpan(2, 3)), result.incomplete());
+        }
+    }
+
+    @Nested
     @DisplayName("a part that fails part way")
     class FailsPartWay {
 
@@ -155,6 +274,7 @@ class LexicalDocumentSearchTest {
             byte[] cut = Arrays.copyOf(whole, whole.length * 2 / 3);
             store.storeDerived(cut, DocumentParts.MIME, DocumentParts.textFileName(1, 40),
                     Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(1, 40)), CONV);
+            scan(part);
 
             DocumentSearchResult result = stored("alpha");
 

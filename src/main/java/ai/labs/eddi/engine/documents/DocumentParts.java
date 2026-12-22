@@ -322,7 +322,55 @@ public final class DocumentParts {
      * records the window's outcome, so such a window is unfinished, not complete.
      */
     public static Optional<List<int[]>> unreadWindows(IAttachmentStore store, String rootRef, String conversationId, int first, int last) {
+        Optional<WindowStates> states = windowStates(store, rootRef, conversationId, first, last);
+        if (states.isEmpty() || !states.get().unconfirmed().isEmpty()) {
+            return Optional.empty();
+        }
         List<int[]> unread = new ArrayList<>();
+        for (int[] range : states.get().unread()) {
+            unread.add(new int[]{Math.max(first, range[0]), Math.min(last, range[1])});
+        }
+        unread.sort(Comparator.comparingInt(range -> range[0]));
+        return Optional.of(unread);
+    }
+
+    /**
+     * What a job recorded about each window, by {@link #windowUnit}.
+     *
+     * @param unread
+     *            windows recorded as unread
+     * @param unconfirmed
+     *            windows with a text part and no readable scan part: their outcome
+     *            is not known
+     */
+    public record WindowOutcomes(Set<String> unread, Set<String> unconfirmed) {
+    }
+
+    /**
+     * The outcomes of a root's windows; empty when the parts cannot be read, so no
+     * window's outcome is known.
+     */
+    public static Optional<WindowOutcomes> windowOutcomes(IAttachmentStore store, String rootRef, String conversationId) {
+        return windowStates(store, rootRef, conversationId, 1, Integer.MAX_VALUE).map(states -> new WindowOutcomes(
+                units(states.unread()), units(states.unconfirmed())));
+    }
+
+    private static Set<String> units(List<int[]> ranges) {
+        Set<String> units = new HashSet<>();
+        for (int[] range : ranges) {
+            units.add(windowUnit(range[0], range[1]));
+        }
+        return units;
+    }
+
+    private record WindowStates(List<int[]> unread, List<int[]> unconfirmed) {
+    }
+
+    /** The windows overlapping {@code first..last} that are not plainly read. */
+    private static Optional<WindowStates> windowStates(IAttachmentStore store, String rootRef, String conversationId, int first,
+                                                       int last) {
+        List<int[]> unread = new ArrayList<>();
+        List<int[]> unconfirmed = new ArrayList<>();
         try {
             Set<String> scanned = new HashSet<>();
             for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
@@ -334,23 +382,22 @@ public final class DocumentParts {
                 if (window.isEmpty() || window.get().firstPage() != range[0] || window.get().lastPage() != range[1]) {
                     continue;
                 }
-                scanned.add(range[0] + "-" + range[1]);
+                scanned.add(windowUnit(range[0], range[1]));
                 if (window.get().unread()) {
-                    unread.add(new int[]{Math.max(first, range[0]), Math.min(last, range[1])});
+                    unread.add(range);
                 }
             }
             for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.TEXT_PART, conversationId)) {
                 int[] range = range(part.filename(), "text-");
-                if (range != null && range[1] >= first && range[0] <= last && !scanned.contains(range[0] + "-" + range[1])) {
-                    return Optional.empty();
+                if (range != null && range[1] >= first && range[0] <= last && !scanned.contains(windowUnit(range[0], range[1]))) {
+                    unconfirmed.add(range);
                 }
             }
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("A document's scan parts could not be read: %s", LogSanitizer.sanitize(e.getMessage()));
             return Optional.empty();
         }
-        unread.sort(Comparator.comparingInt(range -> range[0]));
-        return Optional.of(unread);
+        return Optional.of(new WindowStates(unread, unconfirmed));
     }
 
     // ------------------------------------------------------------------ streamed

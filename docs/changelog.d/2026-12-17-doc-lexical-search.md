@@ -45,3 +45,9 @@ A large document is read by a background job and reaches a model as a card. Befo
 **Review follow-up (coverage).** A page whose text was cut at extraction (now marked in the stored part) and the pages of an unread window are
 named as not searched in full instead of counting as searched. A stored part larger than the whole scan limit is skipped and named,
 so the answer no longer offers the same page range again.
+
+**Review follow-up (coverage, second round).** Pages of a stored part that is skipped as too large stay open for a later part that holds them;
+at the scan limit the result names the page to resume from instead of deriving it from the covered pages. Window outcomes are checked against
+the scan parts on every stored search: an unread window is not opened (a later part may hold its pages), an unreadable part's pages and pages
+with no recorded outcome are named as not searched in full. In the inline read, a page that alone exceeds the allowance is named as such and
+the next range starts after it; a page that only reaches the allowance counts as searched.

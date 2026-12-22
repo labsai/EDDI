@@ -27,9 +27,9 @@ import java.util.Objects;
  *            the page spans that were searched, in page order, contiguous spans
  *            merged
  * @param incomplete
- *            page spans whose stored text is not all of their text (cut when it
- *            was extracted, or a window that could not be read); never part of
- *            {@code searched}
+ *            page spans whose stored text is not all of their text, or is not
+ *            known to be (cut when it was extracted, could not be read, or the
+ *            window's outcome is not recorded); never part of {@code searched}
  * @param tooLarge
  *            page spans whose stored text is larger than one whole search may
  *            read, so that no search can cover them; never part of
@@ -38,16 +38,19 @@ import java.util.Objects;
  *            the stored bytes read for this search (0 for text read inline)
  * @param cut
  *            why the search stopped before the requested pages, if it did
+ * @param resumeFrom
+ *            the page a next search continues from, when the search stopped at
+ *            the scan limit; 0 otherwise
  *
  * @since 6.8.0
  */
 public record DocumentSearchResult(Mode mode, List<String> terms, List<Passage> passages, int matching, List<PageSpan> searched,
-        List<PageSpan> incomplete, List<PageSpan> tooLarge, long scannedBytes, Cut cut) {
+        List<PageSpan> incomplete, List<PageSpan> tooLarge, long scannedBytes, Cut cut, int resumeFrom) {
 
     /** A result in which every searched page was searched whole. */
     public DocumentSearchResult(Mode mode, List<String> terms, List<Passage> passages, int matching, List<PageSpan> searched, long scannedBytes,
             Cut cut) {
-        this(mode, terms, passages, matching, searched, List.of(), List.of(), scannedBytes, cut);
+        this(mode, terms, passages, matching, searched, List.of(), List.of(), scannedBytes, cut, 0);
     }
 
     /** How a search found its passages. */
@@ -163,7 +166,7 @@ public record DocumentSearchResult(Mode mode, List<String> terms, List<Passage> 
             }
         }
         return new DocumentSearchResult(mode, terms, passages, matching, whole, LexicalDocumentSearch.merged(partly), tooLarge,
-                scannedBytes, cut);
+                scannedBytes, cut, resumeFrom);
     }
 
     /** The number of pages searched. */

@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentParts.TextPartRef;
+import ai.labs.eddi.engine.documents.DocumentParts.WindowOutcomes;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Cut;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Mode;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult.PageSpan;
@@ -29,6 +30,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.IntFunction;
 
@@ -51,7 +53,13 @@ import java.util.function.IntFunction;
  * ({@code eddi.documents.search.max-scan-bytes}): a part that would pass the
  * cap is not opened, and the result says which pages were searched. A part
  * larger than the whole cap is skipped and named, since no later search could
- * open it either. A query holds at most {@value #MAX_TERMS} distinct words.
+ * open it either; a later part that also holds its pages is still searched. A
+ * query holds at most {@value #MAX_TERMS} distinct words.
+ * <p>
+ * <b>Only what was read counts.</b> Each part's window outcome is checked
+ * against the job's scan parts (metadata, not counted against the cap): an
+ * unread window is not opened, and pages of a window with no recorded outcome
+ * are searched but reported as not searched in full.
  * <p>
  * <b>Document text is data.</b> Snippets go to the model behind the tool's data
  * header; nothing from the document or the query reaches a log or a metric tag.
@@ -113,11 +121,15 @@ public class LexicalDocumentSearch {
     /**
      * Searches the text parts a background job stored for {@code rootRef}, read as
      * {@code conversationId}, in page order. A page covered by two parts (the
-     * window size changed between runs) is read from the first. Parts are opened
-     * one at a time; one whose stored size would take the bytes read past
-     * {@code maxScanBytes} is not opened, and the search ends there. One whose
-     * stored size alone passes {@code maxScanBytes} is skipped and reported in
-     * {@link DocumentSearchResult#tooLarge}, and the search goes on.
+     * window size changed between runs) is read from the first that can be read.
+     * Parts are opened one at a time; one whose stored size would take the bytes
+     * read past {@code maxScanBytes} is not opened, and the search ends there
+     * ({@link DocumentSearchResult#resumeFrom} is its first page). One whose stored
+     * size alone passes {@code maxScanBytes} is skipped, and the search goes on;
+     * its pages are reported in {@link DocumentSearchResult#tooLarge} unless a
+     * later part holds them. Pages of an unread window or of a part that could not
+     * be read, and pages of a window whose outcome is not recorded, are reported in
+     * {@link DocumentSearchResult#incomplete}.
      *
      * @param within
      *            the pages to search; {@code null} for all
@@ -136,10 +148,18 @@ public class LexicalDocumentSearch {
         Pages pages = new Pages(scorer);
         List<PageSpan> searched = new ArrayList<>();
         List<PageSpan> tooLarge = new ArrayList<>();
+        // Pages nothing was read of (an unread window, a failed part) and pages read
+        // from a window whose outcome is not recorded.
+        List<PageSpan> gaps = new ArrayList<>();
+        List<PageSpan> unconfirmed = new ArrayList<>();
         long scanned = 0;
         Cut cut = Cut.NONE;
+        int resumeFrom = 0;
         int next = lo;
-        for (TextPartRef part : DocumentParts.textParts(store, rootRef, conversationId)) {
+        List<TextPartRef> parts = DocumentParts.textParts(store, rootRef, conversationId);
+        // Looked up after the parts are listed, so no listed part lacks a lookup.
+        Optional<WindowOutcomes> outcomes = DocumentParts.windowOutcomes(store, rootRef, conversationId);
+        for (TextPartRef part : parts) {
             if (part.firstPage() > hi) {
                 break;
             }
@@ -148,57 +168,55 @@ public class LexicalDocumentSearch {
             }
             int from = Math.max(next, part.firstPage());
             int to = Math.min(part.lastPage(), hi);
+            String window = DocumentParts.windowUnit(part.firstPage(), part.lastPage());
+            // Neither an unread window (stored without text) nor a part over the cap
+            // moves next on: a later part may hold the same pages.
+            if (outcomes.map(o -> o.unread().contains(window)).orElse(false)) {
+                gaps.add(new PageSpan(from, to));
+                continue;
+            }
             if (part.sizeBytes() > maxScanBytes) {
                 // Not even a search of its own could open it: stopping here would offer the
                 // same pages again, for ever.
                 tooLarge.add(new PageSpan(from, to));
-                next = to + 1;
-                if (next > hi) {
-                    break;
-                }
                 continue;
             }
             if (scanned + part.sizeBytes() > maxScanBytes) {
                 cut = Cut.SCAN_LIMIT;
+                resumeFrom = from;
                 break;
             }
+            boolean confirmed = outcomes.map(o -> !o.unconfirmed().contains(window)).orElse(false);
             pages.restrict(from, to);
             boolean wholeBudget = scanned == 0;
             Counting in = null;
+            // The last page of this part that was scored, or from - 1.
+            int scored = from - 1;
             try {
                 in = new Counting(store.open(part.storageRef(), conversationId), maxScanBytes - scanned);
                 boolean read = DocumentParts.readText(in, part, pages);
                 pages.flush();
                 scanned += in.count;
-                if (read) {
-                    searched.add(new PageSpan(from, to));
-                    next = to + 1;
-                } else if (pages.lastFlushed >= from) {
-                    // Pages of this part were scored before it stopped: they count, or the
-                    // passages and statistics would include pages the coverage omits.
-                    int scored = Math.min(pages.lastFlushed, to);
-                    searched.add(new PageSpan(from, scored));
-                    next = scored + 1;
+                // Pages scored before a part stopped count, or the passages and statistics
+                // would include pages the coverage omits.
+                scored = read ? to : Math.max(from - 1, Math.min(pages.lastFlushed, to));
+                if (!read && scored < to) {
+                    gaps.add(new PageSpan(scored + 1, to));
                 }
             } catch (ScanLimitReached e) {
                 // The part was larger than it said: what was read completely counts.
                 scanned += in != null ? in.count : 0;
                 pages.discard();
-                if (pages.lastFlushed >= from) {
-                    searched.add(new PageSpan(from, pages.lastFlushed));
-                }
-                int rest = Math.max(from, pages.lastFlushed + 1);
-                if (wholeBudget && rest <= to) {
-                    // It had the whole budget: a search of the rest would stop here again.
-                    tooLarge.add(new PageSpan(rest, to));
-                    next = to + 1;
-                    if (next > hi) {
-                        break;
+                scored = Math.max(from - 1, Math.min(pages.lastFlushed, to));
+                if (scored < to) {
+                    if (wholeBudget) {
+                        // It had the whole budget: a search of the rest would stop here again.
+                        tooLarge.add(new PageSpan(scored + 1, to));
+                    } else {
+                        cut = Cut.SCAN_LIMIT;
+                        resumeFrom = scored + 1;
                     }
-                    continue;
                 }
-                cut = Cut.SCAN_LIMIT;
-                break;
             } catch (IOException | AttachmentStoreException | RuntimeException e) {
                 // An unreadable part is a gap, not a failed search; its pages are not
                 // reported as searched.
@@ -206,21 +224,64 @@ public class LexicalDocumentSearch {
                     scanned += in.count;
                 }
                 pages.discard();
-                if (pages.lastFlushed >= from) {
-                    // Whole pages of this part were scored before it failed: report them.
-                    int scored = Math.min(pages.lastFlushed, to);
-                    searched.add(new PageSpan(from, scored));
-                    next = scored + 1;
+                scored = Math.max(from - 1, Math.min(pages.lastFlushed, to));
+                if (scored < to) {
+                    gaps.add(new PageSpan(scored + 1, to));
                 }
                 LOGGER.debugf("A document's text part could not be searched: %s", LogSanitizer.sanitize(e.getClass().getSimpleName()));
             } finally {
                 close(in);
             }
-            if (next > hi) {
+            if (scored >= from) {
+                searched.add(new PageSpan(from, scored));
+                next = scored + 1;
+                if (!confirmed) {
+                    unconfirmed.add(new PageSpan(from, scored));
+                }
+            }
+            if (cut != Cut.NONE || next > hi) {
                 break;
             }
         }
-        return finish(scorer, terms, maxResults, merged(searched), merged(tooLarge), scanned, cut, labels).withIncomplete(pages.clippedPages);
+        List<PageSpan> read = merged(searched);
+        List<PageSpan> incomplete = minus(merged(gaps), read);
+        List<PageSpan> unsearchable = minus(minus(merged(tooLarge), read), incomplete);
+        if (cut == Cut.SCAN_LIMIT) {
+            // From here on nothing is settled: the next search starts at resumeFrom and
+            // may open a part that holds these pages.
+            incomplete = before(incomplete, resumeFrom);
+            unsearchable = before(unsearchable, resumeFrom);
+        }
+        unconfirmed.addAll(pages.clippedPages);
+        return finish(scorer, terms, maxResults, read, incomplete, unsearchable, scanned, cut, resumeFrom, labels)
+                .withIncomplete(unconfirmed);
+    }
+
+    /** {@code spans} without the pages of {@code remove}; both merged. */
+    static List<PageSpan> minus(List<PageSpan> spans, List<PageSpan> remove) {
+        List<PageSpan> out = new ArrayList<>();
+        for (PageSpan span : spans) {
+            int next = span.from();
+            for (PageSpan gone : remove) {
+                if (gone.to() < next || gone.from() > span.to()) {
+                    continue;
+                }
+                if (gone.from() > next) {
+                    out.add(new PageSpan(next, gone.from() - 1));
+                }
+                next = gone.to() + 1;
+            }
+            if (next <= span.to()) {
+                out.add(new PageSpan(next, span.to()));
+            }
+        }
+        return out;
+    }
+
+    /** The pages of {@code spans} before {@code page}. */
+    private static List<PageSpan> before(List<PageSpan> spans, int page) {
+        return spans.stream().filter(span -> span.from() < page).map(span -> new PageSpan(span.from(), Math.min(span.to(), page - 1)))
+                .toList();
     }
 
     /**
@@ -246,12 +307,13 @@ public class LexicalDocumentSearch {
             }
         }
         pages.flush();
-        return finish(scorer, terms, maxResults, searched != null ? List.of(searched) : List.of(), List.of(), 0, cut != null ? cut : Cut.NONE,
-                labels);
+        return finish(scorer, terms, maxResults, searched != null ? List.of(searched) : List.of(), List.of(), List.of(), 0,
+                cut != null ? cut : Cut.NONE, 0, labels);
     }
 
-    private DocumentSearchResult finish(Scorer scorer, List<String> terms, int maxResults, List<PageSpan> searched, List<PageSpan> tooLarge,
-                                        long scanned, Cut cut, IntFunction<String> labels) {
+    private DocumentSearchResult finish(Scorer scorer, List<String> terms, int maxResults, List<PageSpan> searched,
+                                        List<PageSpan> incomplete, List<PageSpan> tooLarge, long scanned, Cut cut, int resumeFrom,
+                                        IntFunction<String> labels) {
         int limit = Math.clamp(maxResults, 1, MAX_RESULTS);
         List<Passage> passages = new ArrayList<>();
         List<Scored> ranked = scorer.ranked();
@@ -262,7 +324,8 @@ public class LexicalDocumentSearch {
         if (meterRegistry != null) {
             meterRegistry.counter(METER_SEARCH, "mode", Mode.LEXICAL.tag()).increment();
         }
-        return new DocumentSearchResult(Mode.LEXICAL, terms, passages, ranked.size(), searched, List.of(), tooLarge, scanned, cut);
+        return new DocumentSearchResult(Mode.LEXICAL, terms, passages, ranked.size(), searched, incomplete, tooLarge, scanned, cut,
+                resumeFrom);
     }
 
     // ------------------------------------------------------------------ words

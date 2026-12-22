@@ -127,8 +127,16 @@ class DocumentToolsSearchTest {
         return tools(TINY_GUARD, DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES);
     }
 
-    /** One stored text part, page first+i holding texts[i]. */
+    /** One window as the worker stores it: text, then scan. */
     private void window(int first, String... texts) throws AttachmentStoreException {
+        textOnly(first, texts);
+        var scan = new WindowPart(first, first + texts.length - 1, new int[texts.length], List.of(), false, List.of(), List.of(), false);
+        store.storeDerived(DocumentParts.encodeScan(scan), DocumentParts.MIME, DocumentParts.scanFileName(first, scan.lastPage()),
+                Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, DocumentParts.windowUnit(first, scan.lastPage())), CONV);
+    }
+
+    /** One stored text part, page first+i holding texts[i]. */
+    private void textOnly(int first, String... texts) throws AttachmentStoreException {
         int last = first + texts.length - 1;
         List<Block> blocks = new ArrayList<>();
         for (int i = 0; i < texts.length; i++) {
@@ -314,7 +322,7 @@ class DocumentToolsSearchTest {
         @DisplayName("a finished job with unread windows (PARTIAL): their pages are named as not searched, and the state says the rest is missing")
         void partialJob() throws Exception {
             store.setPageCount(BOOK, 12);
-            window(1, "torque", "x", "y", "z", "a", "b");
+            textOnly(1, "torque", "x", "y", "z", "a", "b");
             var unread = PdfStructureExtractor.WindowPart.unreadable(7, 12);
             store.storeDerived(DocumentParts.encodeText(unread), DocumentParts.MIME, DocumentParts.textFileName(7, 12),
                     Derivation.of(BOOK, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(7, 12)), CONV);
@@ -331,6 +339,60 @@ class DocumentToolsSearchTest {
 
             assertTrue(answer.contains("Searched pages 1–6 of 12. Not searched in full: pages 7–12"), answer);
             assertTrue(answer.contains("\nProcessing: "), answer);
+        }
+
+        @Test
+        @DisplayName("a window whose scan part is not written yet: its matches are kept, its pages are not reported as searched whole")
+        void unknownOutcome() throws Exception {
+            store.setPageCount(BOOK, 12);
+            window(1, "a", "b", "c", "d", "e", "f");
+            textOnly(7, "torque", "h", "i", "j", "k", "l");
+            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING)));
+
+            String answer = large().searchDocument("book.pdf", "torque", null);
+
+            assertTrue(answer.contains("Searched pages 1–6 of 12. Not searched in full: pages 7–12"), answer);
+            assertTrue(answer.contains("1. p7-7"), answer);
+        }
+
+        private String longPages(int... lines) {
+            String file = "6560a1b2c3d4e5f6a7b8c9bb";
+            store.put(file, "long.pdf", "application/pdf", PdfFixtures.linesPerPage(lines), CONV);
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "long.pdf", 1, file))));
+            return "long.pdf";
+        }
+
+        @Test
+        @DisplayName("a page over the inline allowance by itself is named, keeps its matches and is never offered again")
+        void overlongPage() {
+            String file = longPages(60, 2);
+            var tools = tools(DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES, 300);
+
+            String answer = tools.searchDocument(file, "torque", null);
+
+            assertTrue(answer.contains("Page 1 alone has more text than one search reads"), answer);
+            assertTrue(answer.contains("Search the rest by naming pages, for example \"long.pdf#p2-2\"."), answer);
+            assertTrue(answer.contains("1. p1-1"), answer);
+            assertFalse(answer.contains("#p1-"), answer);
+
+            String alone = tools.searchDocument(file + "#p1-1", "torque", null);
+
+            assertTrue(alone.contains("Page 1 alone has more text"), alone);
+            assertFalse(alone.contains("Search the rest"), alone);
+        }
+
+        @Test
+        @DisplayName("a page that only reaches the inline allowance counts as searched, and the next range starts after it")
+        void pageThatJustFits() {
+            String file = longPages(14, 2);
+            var tools = tools(DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES, 260);
+
+            String answer = tools.searchDocument(file, "torque", null);
+
+            assertTrue(answer.contains("searched page 1 of 2"), answer);
+            assertTrue(answer.contains("\"long.pdf#p2-2\""), answer);
+            assertFalse(answer.contains("alone has more text"), answer);
         }
 
         @Test

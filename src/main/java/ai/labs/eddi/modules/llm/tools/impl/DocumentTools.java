@@ -449,6 +449,7 @@ public class DocumentTools {
             return "Could not search '" + root.displayName() + "': the file is not available.";
         }
         Integer pageCount = recordedPageCount(root);
+        Integer overlong = null;
         Labels labels = new Labels(root.rootRef());
         DocumentSearchResult result;
         String processingNote = null;
@@ -464,13 +465,7 @@ public class DocumentTools {
                 }
                 result = search.searchStored(store, root.rootRef(), conversationId, query, within, maxScanBytes, limit, labels);
                 if (processing != null) {
-                    // A window the job could not read is stored as a part without text, so
-                    // its pages count as searched: only the job's state says they are
-                    // missing (PARTIAL). Any state but READY is worth a line.
                     Status status = processing.status(root.rootRef());
-                    if (status.phase() != DocumentProcessing.Phase.READY) {
-                        result = result.withIncomplete(unreadPages(root, conversationId, within, pageCount));
-                    }
                     if (!coversAll(result, within, pageCount) || shownAfterASearch(status.phase())) {
                         recordStatus(root, status);
                         processingNote = status.sentence();
@@ -490,30 +485,42 @@ public class DocumentTools {
                 }
                 result = inline.result();
                 pageCount = inline.pageCount();
+                overlong = inline.overlong();
             }
         } catch (IAttachmentStore.AttachmentStoreException e) {
             LOGGER.debugf("searchDocument could not read a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
             return "Could not search '" + root.displayName() + "': the file is not available.";
         }
-        return renderSearch(root.displayName(), result, within, pageCount, processingNote);
-    }
-
-    /**
-     * The pages of the searched range whose window the job stored as unread; none
-     * when that cannot be told.
-     */
-    private List<PageSpan> unreadPages(ConversationListing.Entry root, String conversationId, PageSpan within, Integer pageCount) {
-        Integer last = lastPage(within, pageCount);
-        return DocumentParts.unreadWindows(store, root.rootRef(), conversationId, within != null ? within.from() : 1,
-                last != null ? last : Integer.MAX_VALUE).orElse(List.of()).stream().map(range -> new PageSpan(range[0], range[1])).toList();
+        return renderSearch(root.displayName(), result, within, pageCount, processingNote, overlong);
     }
 
     /** Passages {@code searchDocument} returns when the model asks for none. */
     static final int DEFAULT_SEARCH_RESULTS = 5;
 
-    /** An inline search: its result and the page count, or a refusal. */
-    private record Inline(DocumentSearchResult result, Integer pageCount, String refusal) {
+    /**
+     * An inline search: its result and the page count, or a refusal.
+     * {@code overlong} is a page that alone holds more text than one read takes, so
+     * only its beginning was searched; {@code null} when there is none.
+     */
+    private record Inline(DocumentSearchResult result, Integer pageCount, String refusal, Integer overlong) {
+        static Inline refused(Integer pageCount, String refusal) {
+            return new Inline(null, pageCount, refusal, null);
+        }
+    }
+
+    /** The blocks of pages {@code first..last}, read in the turn. */
+    private UnitBlocks readPages(ConversationListing.Entry root, int first, int last, ExtractionLimits limits) {
+        return structure.blocks(new AttachmentSelector(root.rootRef(), first + "-" + last, null, null), memory.getConversationId(), split,
+                null, limits);
+    }
+
+    /** The closing note of a read that stopped because the text was too long. */
+    private static NoteBlock textCut(UnitBlocks blocks) {
+        Block closing = blocks.blocks().isEmpty() ? null : blocks.blocks().getLast();
+        return closing instanceof NoteBlock note && note.text() != null && note.text().startsWith(PdfStructureExtractor.NOTE_TEXT_CUT)
+                ? note
+                : null;
     }
 
     /**
@@ -531,50 +538,67 @@ public class DocumentTools {
             try {
                 pageCount = structure.manifest(root.rootRef(), conversationId, split).pageCount();
             } catch (SelectorException e) {
-                return new Inline(null, null, "Could not search '" + root.displayName() + "': " + e.getMessage() + ".");
+                return Inline.refused(null, "Could not search '" + root.displayName() + "': " + e.getMessage() + ".");
             } catch (RuntimeException e) {
                 LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                         e.getClass().getSimpleName());
-                return new Inline(null, null, "Could not search '" + root.displayName() + "': the document could not be read.");
+                return Inline.refused(null, "Could not search '" + root.displayName() + "': the document could not be read.");
             }
         }
         int first = within != null ? within.from() : 1;
         int last = within != null ? Math.min(within.to(), pageCount) : pageCount;
         if (first > last) {
-            return new Inline(null, pageCount, beyondTheEnd(root, pageCount));
+            return Inline.refused(pageCount, beyondTheEnd(root, pageCount));
         }
         int readTo = (int) Math.min(last, (long) first + limits.maxParts() - 1);
         UnitBlocks blocks;
-        try {
-            blocks = structure.blocks(new AttachmentSelector(root.rootRef(), first + "-" + readTo, null, null), conversationId, split, null,
-                    limits);
-        } catch (SelectorException e) {
-            return new Inline(null, pageCount, "Could not search '" + root.displayName() + "': " + e.getMessage() + ".");
-        } catch (RuntimeException e) {
-            LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
-            return new Inline(null, pageCount, "Could not search '" + root.displayName() + "': the document could not be read.");
-        }
-        // Only the read's closing note says it stopped early; other notes (a heading in
-        // mid-page, text in columns) describe a page that was read.
-        Block closing = blocks.blocks().isEmpty() ? null : blocks.blocks().getLast();
         int coveredTo = readTo;
         boolean stopped = false;
-        if (closing instanceof NoteBlock note && note.text() != null) {
-            if (note.text().startsWith(PdfStructureExtractor.NOTE_TEXT_CUT)) {
-                // Cut inside this page: it counts as not searched.
-                coveredTo = Math.min(readTo, note.page() - 1);
+        Integer overlong = null;
+        try {
+            blocks = readPages(root, first, readTo, limits);
+            // Only the read's closing note says it stopped early; other notes (a heading
+            // in mid-page, text in columns) describe a page that was read.
+            Block closing = blocks.blocks().isEmpty() ? null : blocks.blocks().getLast();
+            NoteBlock cutNote = textCut(blocks);
+            if (cutNote != null) {
+                // Cut at this page: it counts as not searched.
+                coveredTo = Math.min(readTo, cutNote.page() - 1);
                 stopped = true;
-            } else if (note.text().startsWith(PdfStructureExtractor.NOTE_PAGES_CUT)) {
+            } else if (closing instanceof NoteBlock note && note.text() != null
+                    && note.text().startsWith(PdfStructureExtractor.NOTE_PAGES_CUT)) {
                 coveredTo = Math.min(readTo, note.page());
                 stopped = true;
             }
+            if (stopped && coveredTo < first) {
+                // The first page alone used up the read, so a search starting here would
+                // never get further. Read by itself, the note tells a page that fits (it
+                // only reached the limit) from one that is cut.
+                if (readTo > first) {
+                    blocks = readPages(root, first, first, limits);
+                }
+                if (textCut(blocks) != null) {
+                    overlong = first;
+                    stopped = first < last;
+                }
+                coveredTo = first;
+            }
+        } catch (SelectorException e) {
+            return Inline.refused(pageCount, "Could not search '" + root.displayName() + "': " + e.getMessage() + ".");
+        } catch (RuntimeException e) {
+            LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+            return Inline.refused(pageCount, "Could not search '" + root.displayName() + "': the document could not be read.");
         }
-        Cut cut = stopped || readTo < last ? Cut.EXTRACTION_LIMIT : Cut.NONE;
+        Cut cut = stopped || overlong == null && readTo < last ? Cut.EXTRACTION_LIMIT : Cut.NONE;
         PageSpan searched = coveredTo >= first ? new PageSpan(first, coveredTo) : null;
         // No complete page was read: nothing is searched (a null range would search
         // every block).
         List<Block> toSearch = searched != null ? blocks.blocks() : List.of();
-        return new Inline(search.searchBlocks(toSearch, query, searched, cut, limit, labels), pageCount, null);
+        DocumentSearchResult result = search.searchBlocks(toSearch, query, searched, cut, limit, labels);
+        if (overlong != null) {
+            result = result.withIncomplete(List.of(new PageSpan(overlong, overlong)));
+        }
+        return new Inline(result, pageCount, null, overlong);
     }
 
     /**
@@ -639,11 +663,8 @@ public class DocumentTools {
         }
         int first = within != null ? within.from() : 1;
         Integer last = lastPage(within, pageCount);
-        if (last == null) {
-            return !result.searched().isEmpty();
-        }
         List<PageSpan> covered = result.covered();
-        return covered.size() == 1 && covered.get(0).from() <= first && covered.get(0).to() >= last;
+        return covered.size() == 1 && covered.get(0).from() <= first && (last == null || covered.get(0).to() >= last);
     }
 
     /**
@@ -678,7 +699,7 @@ public class DocumentTools {
     }
 
     private String renderSearch(String fileName, DocumentSearchResult result, PageSpan within, Integer pageCount,
-                                String processingNote) {
+                                String processingNote, Integer overlong) {
         StringBuilder out = new StringBuilder();
         out.append(capitalized(result.mode().tag())).append(" search of '").append(fileName).append("' for: ")
                 .append(echo(String.join(", ", result.terms()))).append('.');
@@ -686,7 +707,7 @@ public class DocumentTools {
             out.append(" It matches these words, not their meaning.");
         }
         out.append('\n');
-        out.append(coverage(fileName, result, within, pageCount)).append('\n');
+        out.append(coverage(fileName, result, within, pageCount, overlong)).append('\n');
         if (result.passages().isEmpty()) {
             out.append("No searched page contains any of these words. Try the words the document itself would use, or other forms of them.");
             if (!result.incomplete().isEmpty() || !result.tooLarge().isEmpty()) {
@@ -717,7 +738,7 @@ public class DocumentTools {
     }
 
     /** Which pages were searched, and what to do about the rest. */
-    private String coverage(String fileName, DocumentSearchResult result, PageSpan within, Integer pageCount) {
+    private String coverage(String fileName, DocumentSearchResult result, PageSpan within, Integer pageCount, Integer overlong) {
         int first = within != null ? within.from() : 1;
         Integer last = lastPage(within, pageCount);
         String of = pageCount != null ? " of " + pageCount : "";
@@ -725,21 +746,28 @@ public class DocumentTools {
         String spans = searched.isEmpty() ? "no page" : spanList(searched);
         List<PageSpan> covered = result.covered();
         String gaps = "";
-        if (!result.incomplete().isEmpty()) {
-            gaps += " Not searched in full: " + spanList(result.incomplete()) + " (the text was cut when it was extracted, or could not be "
-                    + "read), so a word there can be missed.";
+        List<PageSpan> incomplete = result.incomplete();
+        if (overlong != null) {
+            incomplete = LexicalDocumentSearch.minus(incomplete, List.of(new PageSpan(overlong, overlong)));
+            gaps += " Page " + overlong + " alone has more text than one search reads of a document that has not been processed: only "
+                    + "its beginning was searched, and searching it again gives the same answer. readDocumentUnit shows at most "
+                    + textExtractor.getDefaultMaxChars() + " characters of it.";
+        }
+        if (!incomplete.isEmpty()) {
+            gaps += " Not searched in full: " + spanList(incomplete) + " (the text was cut when it was extracted, could not be read, or "
+                    + "is not yet confirmed as read whole), so a word there can be missed.";
         }
         if (!result.tooLarge().isEmpty()) {
             gaps += " Cannot be searched: " + spanList(result.tooLarge()) + " (their stored text is larger than the "
                     + bytesText(maxScanBytes) + " one search may read, so searching them again gives the same answer; read them with "
                     + "readDocumentUnit).";
         }
-        boolean complete = result.cut() == Cut.NONE && last != null && covered.size() == 1 && covered.get(0).from() <= first
-                && covered.get(0).to() >= last;
-        if (complete || (result.cut() == Cut.NONE && last == null && !covered.isEmpty())) {
+        // With no page count, a hole between the covered pages still makes it partial.
+        boolean complete = result.cut() == Cut.NONE && coversAll(result, within, pageCount);
+        if (complete) {
             return "Searched " + spans + of + "." + gaps;
         }
-        int resumeFrom = covered.isEmpty() ? first : covered.getLast().to() + 1;
+        int resumeFrom = result.resumeFrom() > 0 ? result.resumeFrom() : covered.isEmpty() ? first : covered.getLast().to() + 1;
         String why = switch (result.cut()) {
             case SCAN_LIMIT -> "one search reads at most " + bytesText(maxScanBytes) + " of stored text";
             case EXTRACTION_LIMIT -> "one search reads only so much of a document that has not been processed";
@@ -747,8 +775,14 @@ public class DocumentTools {
         };
         StringBuilder s = new StringBuilder("Partial search: searched ").append(spans).append(of).append(", because ").append(why).append('.');
         if (result.cut() != Cut.NONE && last != null && resumeFrom <= last) {
-            s.append(" Search the rest by naming pages, for example \"").append(fileName).append("#p").append(resumeFrom).append('-')
-                    .append(last).append("\".");
+            if (resumeFrom > first) {
+                s.append(" Search the rest by naming pages, for example \"").append(fileName).append("#p").append(resumeFrom).append('-')
+                        .append(last).append("\".");
+            } else {
+                // The budget went on pages that gave nothing: the same request would end
+                // here again.
+                s.append(" Searching the same pages again stops at the same place; read them with readDocumentUnit.");
+            }
         }
         return s.append(gaps).toString();
     }

@@ -101,7 +101,8 @@ class LexicalDocumentSearchIT extends MongoTestBase {
     }
 
     /**
-     * Stores the root and the text parts stage 1 writes for it; returns the root.
+     * Stores the root and the text and scan parts stage 1 writes for it; returns
+     * the root.
      */
     private String storeWithParts(IAttachmentStore store, String conversation) throws Exception {
         String root = store.store(new ByteArrayInputStream(PDF), PDF.length, "application/pdf", "manual.pdf", conversation, null, USER, null,
@@ -115,6 +116,8 @@ class LexicalDocumentSearchIT extends MongoTestBase {
             WindowPart window = extractor.window(pdf, PAGES, first, last, ExtractionLimits.defaults(), reading);
             store.storeDerived(DocumentParts.encodeText(window), DocumentParts.MIME, DocumentParts.textFileName(first, last),
                     Derivation.of(root, Derivation.Kind.TEXT_PART, DocumentParts.windowUnit(first, last)), conversation);
+            store.storeDerived(DocumentParts.encodeScan(window), DocumentParts.MIME, DocumentParts.scanFileName(first, last),
+                    Derivation.of(root, Derivation.Kind.MANIFEST_PART, DocumentParts.windowUnit(first, last)), conversation);
         }
         return root;
     }
