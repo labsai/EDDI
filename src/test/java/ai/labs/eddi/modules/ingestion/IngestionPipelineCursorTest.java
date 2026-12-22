@@ -973,6 +973,36 @@ class IngestionPipelineCursorTest {
         assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
     }
 
+    @Test
+    @DisplayName("a deletion put back for a file the source no longer serves is retried by the drain when its removal fails")
+    void aDeletionPutBackIsRetriedByTheDrain() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.delete("a"), Entry.upsert("a"));
+        feed.hugeIds.add("a");
+        feed.goneIds.add("a");
+        embeddingStore.withFailingRemoval();
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty(), "the removal failed");
+        assertFalse(tombstoned("a"));
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).waiting(), "the DELETE row is kept, with a backoff");
+
+        // The feed is past both entries: only the row still knows of the deletion.
+        embeddingStore.withWorkingRemoval();
+        feed.fetched.clear();
+        IngestionPipeline later = pipeline(feed);
+        later.clock = () -> Instant.now().plus(Duration.ofHours(2));
+        IngestionReport report = later.run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(tombstoned("a"));
+        assertEquals(1, report.documentsTombstoned());
+        assertEquals(List.of(), feed.fetched, "a queued deletion fetches nothing");
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"transient", "throttled", "refused"})
     @DisplayName("a fetch that says nothing about the file leaves the live item's chunks, and no deletion behind")
