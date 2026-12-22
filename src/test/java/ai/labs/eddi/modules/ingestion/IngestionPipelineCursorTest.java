@@ -76,6 +76,15 @@ class IngestionPipelineCursorTest {
     private static class FaultyStore extends InMemoryIngestionStateStore {
         boolean failMarkTombstoned;
         boolean failActiveRun;
+        boolean failSeen;
+
+        @Override
+        public synchronized void recordSeen(String sourceId, String documentId, String runId) {
+            if (failSeen) {
+                throw new IllegalStateException("state store unavailable");
+            }
+            super.recordSeen(sourceId, documentId, runId);
+        }
         /** The outstanding work rows of the source at each cursor save, in order. */
         final List<Long> outstandingAtSave = new ArrayList<>();
 
@@ -424,6 +433,29 @@ class IngestionPipelineCursorTest {
 
         assertEquals(List.of(false), committed, "b was deferred, and a change feed reports it only once");
         assertNull(storedCursor("default"));
+    }
+
+    @Test
+    @DisplayName("a change feed's cursor does not pass a document whose processing threw and was swallowed")
+    void aSwallowedItemErrorHoldsACommittedCursor() {
+        List<Boolean> committed = new ArrayList<>();
+        var connector = new Feed() {
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) {
+                try {
+                    context.accept(WorkItem.unchanged("a", context.partition()));
+                } catch (RuntimeException ignored) {
+                    // A lenient connector carries on.
+                }
+                committed.add(context.commitCursor("1"));
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null, null, null);
+            }
+        };
+        stateStore.failSeen = true;
+
+        run(connector, source());
+
+        assertEquals(List.of(false), committed);
     }
 
     @Test

@@ -5,7 +5,12 @@
 package ai.labs.eddi.modules.ingestion;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 /**
  * The durable per-document work table of a source: what discovery listed and
@@ -198,9 +203,52 @@ public interface IngestionWorkQueue {
      * Queues up to {@link #MAX_ENQUEUE_BATCH} documents in a few statements — one
      * listing page at a time, not one round trip per document.
      *
+     * <p>
+     * A document named more than once is judged by its last request alone
+     * ({@link #lastPerDocument}): a deletion followed by the live file again must
+     * leave the live file queued.
+     *
      * @return the outcome of each request, in order
      */
     List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests, Instant now);
+
+    /**
+     * The one collapse rule of every store: per document, the last request is
+     * written and keeps its own outcome; the earlier ones report
+     * {@link EnqueueOutcome#ALREADY_QUEUED}, or {@link EnqueueOutcome#FENCED} when
+     * the last one did. A folder chain only an earlier request named is kept.
+     *
+     * @param write
+     *            queues requests that name each document once, one outcome each
+     */
+    static List<EnqueueOutcome> lastPerDocument(List<WorkRequest> requests,
+                                                Function<List<WorkRequest>, List<EnqueueOutcome>> write) {
+        Map<String, WorkRequest> latest = new LinkedHashMap<>();
+        for (WorkRequest request : requests) {
+            latest.merge(request.documentId(), request, (earlier, later) -> later.folderChain() != null
+                    ? later
+                    : new WorkRequest(later.documentId(), later.versionToken(), later.payload(), earlier.folderChain()));
+        }
+        List<WorkRequest> distinct = List.copyOf(latest.values());
+        List<EnqueueOutcome> written = write.apply(distinct);
+        Map<String, EnqueueOutcome> byDocument = new HashMap<>();
+        Map<String, Integer> lastIndex = new HashMap<>();
+        for (int i = 0; i < distinct.size(); i++) {
+            byDocument.put(distinct.get(i).documentId(), written.get(i));
+        }
+        for (int i = 0; i < requests.size(); i++) {
+            lastIndex.put(requests.get(i).documentId(), i);
+        }
+        List<EnqueueOutcome> outcomes = new ArrayList<>(requests.size());
+        for (int i = 0; i < requests.size(); i++) {
+            String documentId = requests.get(i).documentId();
+            EnqueueOutcome outcome = byDocument.get(documentId);
+            outcomes.add(i == lastIndex.get(documentId) || outcome == EnqueueOutcome.FENCED
+                    ? outcome
+                    : EnqueueOutcome.ALREADY_QUEUED);
+        }
+        return outcomes;
+    }
 
     /**
      * Claims up to {@code limit} due rows for {@code claimer}: queued deletions

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.mongo;
 
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.utils.LogSanitizer;
 import org.jboss.logging.Logger;
@@ -37,10 +38,8 @@ import org.bson.conversions.Bson;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -958,6 +957,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        return translating("clear a cursor", () -> sources.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId)),
+                Updates.combine(Updates.pull(FIELD_CURSORS, Filters.eq(FIELD_PARTITION_ID, partitionId)),
+                        Updates.set(FIELD_REVISION, newToken())))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
     public void clearCursor(String sourceId, String partitionId) {
         translating("clear a cursor", () -> sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId),
                 Updates.combine(Updates.pull(FIELD_CURSORS, Filters.eq(FIELD_PARTITION_ID, partitionId)),
@@ -1283,6 +1294,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         if (requests.isEmpty()) {
             return List.of();
         }
+        return IngestionWorkQueue.lastPerDocument(requests, latest -> enqueueDistinct(sourceId, runId, latest, now));
+    }
+
+    /** {@link #enqueueWork} for requests that name each document once. */
+    private List<EnqueueOutcome> enqueueDistinct(String sourceId, String runId, List<WorkRequest> requests,
+                                                 Instant now) {
         return translating("queue documents", () -> {
             // One read of the page's rows decides each document; one unordered bulk
             // write applies it. The decision is safe to take outside the write: only the
@@ -1297,17 +1314,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             EnqueueOutcome[] outcomes = new EnqueueOutcome[requests.size()];
             List<WriteModel<Document>> writes = new ArrayList<>();
             List<Integer> writeIndex = new ArrayList<>();
-            Set<String> inserting = new HashSet<>();
             for (int i = 0; i < requests.size(); i++) {
                 WorkRequest request = requests.get(i);
                 String documentId = request.documentId();
                 Document row = existing.get(documentId);
                 if (row == null) {
-                    if (!inserting.add(documentId)) {
-                        // Listed twice on one page: the first insert queued it.
-                        outcomes[i] = EnqueueOutcome.ALREADY_QUEUED;
-                        continue;
-                    }
                     writes.add(new InsertOneModel<>(newWorkRow(sourceId, runId, request, now)));
                     outcomes[i] = EnqueueOutcome.QUEUED;
                 } else if (!runId.equals(row.getString(FIELD_FENCING_RUN_ID))) {
