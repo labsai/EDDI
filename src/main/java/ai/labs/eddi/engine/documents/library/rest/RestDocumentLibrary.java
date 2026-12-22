@@ -311,7 +311,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             library.countRefusal(Reason.UNAVAILABLE);
             throw unavailable("Whether this file may be saved could not be checked right now. Try again.");
         }
-        Attachment file = uploadOf(store, conversationId, storageRef);
+        Attachment file = team == null
+                ? uploadOf(store, conversationId, storageRef)
+                : uploadOrUnfinishedTeamAdd(store, conversationId, storageRef,
+                        new OwnerRef(OwnerScope.TEAM, team.ownerKey(), user.userId()));
         // Asked again now that the file is known to exist: a peer's message may have
         // stored it since the memory above was loaded, and marks the conversation
         // first.
@@ -420,6 +423,22 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             }
         }
         throw notFound();
+    }
+
+    /**
+     * {@link #uploadOf}, or the file of a team add by the same user, from this
+     * conversation and into this team, that moved the file and then failed: it is
+     * no longer listed as an upload, and the same request finishes it.
+     */
+    private static Attachment uploadOrUnfinishedTeamAdd(IAttachmentStore store, String conversationId, String storageRef, OwnerRef team) {
+        Optional<Attachment> unfinished;
+        try {
+            unfinished = store.unfinishedTeamAdd(storageRef, conversationId, team);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Reading a file of conversation '%s' failed: %s", sanitize(conversationId), e.getClass().getSimpleName());
+            throw unavailable("The conversation's files could not be read right now.");
+        }
+        return unfinished.orElseGet(() -> uploadOf(store, conversationId, storageRef));
     }
 
     private static WebApplicationException a2aConversation() {
@@ -726,22 +745,23 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         IAttachmentStore store = requireStore();
         LibraryEntry entry = teamEntry(store, caller, space, ref, AccessLevel.OWN);
         if (entry.removed() != remove) {
+            boolean changed;
             try {
-                if (remove) {
-                    store.softRemove(space.ownerKey(), entry.storageRef(), Instant.now());
-                } else {
-                    store.restore(space.ownerKey(), entry.storageRef());
-                }
+                changed = remove
+                        ? store.softRemove(space.ownerKey(), entry.storageRef(), Instant.now())
+                        : store.restore(space.ownerKey(), entry.storageRef());
             } catch (RuntimeException e) {
                 LOGGER.warnf("Changing a team library document failed: %s", e.getClass().getSimpleName());
                 throw unavailable("The document could not be changed right now.");
             }
-            entry = teamEntry(store, caller, space, ref, AccessLevel.OWN);
-            if (remove) {
+            // Recorded before the read-back: a change that happened is in the ledger even
+            // when reading the document again fails. A retry would find it done already.
+            if (changed && remove) {
                 library.audit().removed(actor(), Surface.REST, space.spaceId(), entry.storageRef());
-            } else {
+            } else if (changed) {
                 library.audit().restored(actor(), Surface.REST, space.spaceId(), entry.storageRef());
             }
+            entry = teamEntry(store, caller, space, ref, AccessLevel.OWN);
         }
         return teamView(caller, space, entry);
     }

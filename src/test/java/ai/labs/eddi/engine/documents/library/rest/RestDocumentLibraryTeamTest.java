@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.ALICES_DOC;
 import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.CAROL_CONV;
@@ -44,6 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -248,6 +251,61 @@ class RestDocumentLibraryTeamTest {
                     "TEAM_LIBRARY_MOVED", "TEAM_LIBRARY_SETTINGS_CHANGED"), actions);
             assertTrue(audit.getAllValues().stream().noneMatch(e -> String.valueOf(e.output()).contains("confidential")),
                     "no query text");
+        }
+
+        @Test
+        @DisplayName("a removal and a restore are audited even when the read-back after them fails")
+        void auditedBeforeTheReadBack() {
+            f.as("carol", "engineering");
+            var down = new AtomicBoolean();
+            var failing = spy(f.store);
+            doAnswer(invocation -> {
+                Object changed = invocation.callRealMethod();
+                down.set(true);
+                return changed;
+            }).when(failing).softRemove(any(), any(), any());
+            doAnswer(invocation -> {
+                Object changed = invocation.callRealMethod();
+                down.set(true);
+                return changed;
+            }).when(failing).restore(any(), any());
+            doAnswer(invocation -> {
+                if (down.get()) {
+                    throw new IllegalStateException("the database is away");
+                }
+                return invocation.callRealMethod();
+            }).when(failing).getLibraryEntry(any(), any());
+            f.storeInUse = failing;
+
+            assertEquals(503, status(() -> f.rest.removeDocument(ENG_DOC, "engineering")));
+            down.set(false);
+            assertEquals(503, status(() -> f.rest.restoreDocument(ENG_DOC, "engineering")));
+
+            ArgumentCaptor<AuditEntry> audit = ArgumentCaptor.forClass(AuditEntry.class);
+            verify(f.ledger, atLeast(1)).submit(audit.capture());
+            assertEquals(List.of("TEAM_LIBRARY_REMOVED", "TEAM_LIBRARY_RESTORED"),
+                    audit.getAllValues().stream().map(e -> e.input().get("action")).toList());
+        }
+
+        @Test
+        @DisplayName("an add that moved the file and then failed is finished by the same user asking again, and by nobody else")
+        void retryFinishesAHalfDoneAdd() throws Exception {
+            f.as("carol", "engineering");
+            var request = new AddLibraryDocumentRequest(CAROL_CONV, CAROL_FILE, "team", "Guide", "engineering");
+            f.store.failAfterNextPromotion = true;
+            assertEquals(503, status(() -> f.rest.addDocument(request)));
+            assertEquals(ENG.ownerKey(), f.store.getLibraryEntry(ENG.ownerKey(), CAROL_FILE).orElseThrow().ownerKey(), "it moved");
+
+            f.as("erin", "engineering");
+            assertEquals(404, status(() -> f.rest.addDocument(request)), "another user");
+            f.as("carol", "engineering", "sales");
+            assertEquals(404,
+                    status(() -> f.rest.addDocument(new AddLibraryDocumentRequest(CAROL_CONV, CAROL_FILE, "team", "Guide", "sales"))),
+                    "another team");
+
+            f.as("carol", "engineering");
+            assertEquals(201, f.rest.addDocument(request).getStatus());
+            assertEquals(404, status(() -> f.rest.addDocument(request)), "a finished add is not repeated");
         }
 
         @Test

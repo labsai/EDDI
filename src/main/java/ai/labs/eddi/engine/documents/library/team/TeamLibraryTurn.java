@@ -42,8 +42,9 @@ public final class TeamLibraryTurn {
      * Step-data key of the turn's membership snapshot: the space ids of the
      * candidate teams the conversation's user is a member of, by the token of the
      * request that started the turn. Written on the user's own turn only, and read
-     * back when the turn resumes after an approval — when the identity bound is the
-     * approver's, whose teams never count (WP-5b.0).
+     * back when the turn resumes without that token, only to keep
+     * {@code addToTeamLibrary} offered. It never admits a listing, an opening or an
+     * add: the user may have left the team since.
      */
     public static final String KEY_MEMBERSHIP = "documents:library:teamMembership";
 
@@ -99,7 +100,7 @@ public final class TeamLibraryTurn {
      *            the conversation's identity provenance
      * @param memberSpaceIds
      *            the space ids of the teams the user is a member of, by the current
-     *            token (or the turn's snapshot); never the directory
+     *            token; never the directory
      * @param group
      *            the discussion of a group member turn; {@code null} for a 1:1
      *            conversation
@@ -151,9 +152,11 @@ public final class TeamLibraryTurn {
         List<Team> decided = new ArrayList<>();
         Optional<TeamSpace> agentTeam = agentTeam(facts.agentSpaceId());
         List<TeamSpace> named = candidates(facts.configuredTeams(), null);
-        // The user as LibraryAccessCheck sees them: verified or not, in the teams the
-        // token (or the turn's snapshot) names. Never an administrator here - inside a
-        // conversation an administrator is a user like any other.
+        // The user as LibraryAccessCheck sees them: verified or not, in the teams
+        // given.
+        // Never an administrator here - inside a conversation an administrator is a
+        // user
+        // like any other.
         CallerSpaces caller = CallerSpaces.of(facts.userId(), groupPaths(facts.memberSpaceIds()));
         for (TeamSpace team : candidates(facts.configuredTeams(), facts.agentSpaceId())) {
             boolean agentNames = named.stream().anyMatch(t -> t.ownerKey().equals(team.ownerKey()));

@@ -25,6 +25,8 @@ import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.ApproverRule;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovals;
+import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution.ActingAs;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
@@ -428,6 +430,47 @@ class TeamLibraryToolsTest {
             store.put(OTHER_FILE, "accounts.pdf", "application/pdf", 900, CONV);
         }
 
+        private ToolExecutionRequest secondAddCall() {
+            return ToolExecutionRequest.builder().id("c2").name(LibraryTeamAddTool.TOOL_NAME)
+                    .arguments(addCall("1", TEAM).arguments()).build();
+        }
+
+        @Test
+        @DisplayName("two add calls of one batch: each is pinned to the file its own sentence named")
+        void eachCallIsPinnedToItsOwnLookup() {
+            ToolExecutionRequest first = ToolExecutionRequest.builder().id("c1").name(LibraryTeamAddTool.TOOL_NAME)
+                    .arguments(addCall("1", TEAM).arguments()).build();
+            String handbook = resolve(contribute(provider(), memory, teamTask(), null), first).fingerprint();
+
+            LibraryToolsProvider provider = provider();
+            var ctx = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
+            ToolContribution contribution = provider.contribute(ctx);
+            var rules = provider.mandatoryApprovals(ctx);
+            String sentence = MandatoryApprovals.evaluate(rules, first).summaryForApprover();
+            assertTrue(sentence.contains("handbook.pdf"), sentence);
+            swapListing();
+            // The whole batch is classified before any call is pinned.
+            String second = MandatoryApprovals.evaluate(rules, secondAddCall()).summaryForApprover();
+            assertTrue(second.contains("accounts.pdf"), second);
+
+            assertEquals(handbook, resolve(contribution, first).fingerprint(), "the file the first sentence named");
+            assertNotEquals(handbook, resolve(contribution, secondAddCall()).fingerprint());
+        }
+
+        @Test
+        @DisplayName("pinned before the sentence is written: the sentence names the pinned file")
+        void sentenceFollowsThePin() {
+            ToolExecutionRequest call = ToolExecutionRequest.builder().id("c1").name(LibraryTeamAddTool.TOOL_NAME)
+                    .arguments(addCall("1", TEAM).arguments()).build();
+            LibraryToolsProvider provider = provider();
+            var ctx = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
+            ToolContribution contribution = provider.contribute(ctx);
+            resolve(contribution, call);
+            swapListing();
+            String sentence = MandatoryApprovals.evaluate(provider.mandatoryApprovals(ctx), call).summaryForApprover();
+            assertTrue(sentence.contains("handbook.pdf"), sentence);
+        }
+
         @Test
         @DisplayName("executed without an approval (a missing rule, a bypass): refused, nothing moves")
         void withoutApprovalRefused() {
@@ -804,6 +847,50 @@ class TeamLibraryToolsTest {
             env.group = new GroupFacts("unverifiable", TEAM, List.of(), false, true);
             ToolContribution contribution = contribute(provider(), odd, task(List.of(TEAM), List.of("self"), "NEVER"), "g-1");
             assertFalse(run(contribution, call("listLibraryDocuments", "{}")).contains("team:engineering"));
+        }
+
+        /** The list and open of a turn, in a conversation that has not opened it. */
+        private void assertNoTeamLibrary(ToolContribution contribution) {
+            String listed = run(contribution, call("listLibraryDocuments", "{}"));
+            assertFalse(listed.contains("team:engineering"), listed);
+            String opened = run(contribution, call("openLibraryDocument", "{\"name\":\"team:engineering/handbook\"}"));
+            assertTrue(opened.startsWith("No document of that name"), opened);
+            assertFalse(store.isGranted(FILE, CONV_2));
+        }
+
+        @Test
+        @DisplayName("resumed by an administrator for the user: the membership saved before the pause lists and opens nothing")
+        void resumedByAnAdministrator() {
+            addAsAlice();
+            ConversationMemory paused = memory(CONV_2, "alice");
+            contribute(provider(), paused, teamTask(), null); // alice is a member when the turn starts
+            // She leaves the team during the pause; an administrator resumes for her.
+            env.identity = identity("root-admin", TEAM);
+            env.approverBound = true;
+            assertNoTeamLibrary(contribute(provider(), paused, teamTask(), null));
+        }
+
+        @Test
+        @DisplayName("resumed without any token (a channel button, a timeout): no team library")
+        void resumedWithoutAToken() {
+            addAsAlice();
+            ConversationMemory paused = memory(CONV_2, "alice");
+            contribute(provider(), paused, teamTask(), null);
+            env.identity = null;
+            assertNoTeamLibrary(contribute(provider(), paused, teamTask(), null));
+        }
+
+        @Test
+        @DisplayName("the personal library of a turn without a team membership is unaffected")
+        void personalLibraryUnaffected() throws Exception {
+            addAsAlice();
+            store.put(OTHER_FILE, "notes.pdf", "application/pdf", 10, CONV);
+            store.promote(OTHER_FILE, CONV, new OwnerRef(OwnerScope.USER, LibraryIdentity.ownerKeyOf("alice"), "alice"),
+                    new LibraryMeta("My notes", "my-notes", null, null));
+            env.identity = null;
+            String listed = run(contribute(provider(), memory(CONV_2, "alice"), teamTask(), null), call("listLibraryDocuments", "{}"));
+            assertTrue(listed.contains("mine/my-notes"), listed);
+            assertFalse(listed.contains("team:engineering"), listed);
         }
 
         @Test

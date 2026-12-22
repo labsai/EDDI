@@ -121,6 +121,13 @@ added). Team features fail closed there. The user directory's recorded teams
 memberships: they are never a fallback for an empty snapshot and never grant a
 team membership (a schedule uses them only to *narrow* its creator's teams).
 
+For team document libraries this covers reading as well as adding. A turn that is
+not the user's own — resumed after somebody else's approval, resumed without a
+token (a channel button, a timeout), a schedule or a self-continuation — lists,
+opens and adds no team document, even if the user was a member when the turn
+started. The personal library is not affected. A standing team's cadence run is
+the one token-less case that reads team documents, by the rule below.
+
 ### Team document libraries
 
 A team space can hold a **document library**: PDFs and other files a team

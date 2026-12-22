@@ -92,11 +92,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@code addToTeamLibrary} is assembled, every call of which
  * {@link #mandatoryApprovals} gates for the conversation user's own
  * confirmation (reason {@value LibraryTeamAddTool#REASON_TEAM_LIBRARY_ADD}).
- * Membership is read from the current token on the user's own turn and kept as
- * a step snapshot ({@link TeamLibraryTurn#KEY_MEMBERSHIP}) for the resume after
- * the approval, when the identity bound is the approver's and never counts. The
- * snapshot keeps the tool offered; the add itself needs the contributor's
- * <em>current</em> membership, which only their own token shows.
+ * Listing, opening and adding all need the user's <em>current</em> membership,
+ * which only their own token shows. A turn that is not the user's own — resumed
+ * after somebody else's approval or without a token, a schedule, a self
+ * continuation — has no team library; the personal library is not affected. (A
+ * standing team's cadence run is admitted by {@code TeamAdmission} without any
+ * membership.) The membership of the user's own turn is also kept as a step
+ * snapshot ({@link TeamLibraryTurn#KEY_MEMBERSHIP}), which only keeps the add
+ * tool offered across the approval pause.
  * <p>
  * <b>The approval is bound to one file.</b> The call gets a
  * {@link ToolRequestResolver} whose fingerprint names the conversation, the
@@ -119,13 +122,15 @@ class LibraryToolsProvider implements ToolSourceProvider {
     private TeamAddOffer teamAddOffer;
 
     /**
-     * The file each team add of this assembly was asked about, so the approver's
-     * sentence and the pinned fingerprint are one resolution. An instance lives for
-     * one assembly: a resume resolves anew, and compares.
+     * The file each team add call of this assembly named, looked up once, so the
+     * approver's sentence and the pinned fingerprint of one call are one
+     * resolution, whichever is asked first. Kept per call: another call of the same
+     * batch with the same arguments looks up for itself. An instance lives for one
+     * assembly: a resume resolves anew, and compares.
      */
     private final Map<AddKey, Optional<AddFile>> addFiles = new ConcurrentHashMap<>();
 
-    private record AddKey(String teamOwnerKey, String file) {
+    private record AddKey(String callId, String arguments) {
     }
 
     private record AddFile(String rootRef, String displayName, long sizeBytes) {
@@ -182,7 +187,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
         TeamAddOffer offer = teamAddOffer;
         Map<String, ToolRequestResolver> resolvers = offer == null
                 ? Map.of()
-                : Map.of(LibraryTeamAddTool.TOOL_NAME, request -> resolveTeamAdd(offer, request.arguments()));
+                : Map.of(LibraryTeamAddTool.TOOL_NAME, request -> resolveTeamAdd(offer, request));
         return new ToolContribution(reflected.specs(), reflected.executors(), reflected.toolSources(), Map.of(),
                 List.of(), reflected.toolCanonicalNames(), resolvers);
     }
@@ -193,15 +198,14 @@ class LibraryToolsProvider implements ToolSourceProvider {
      * <b>Never throws</b>: a call that cannot be resolved gets a fixed fingerprint,
      * so it is pinned all the same and a file that appears later does not match.
      */
-    ResolvedRequest resolveTeamAdd(TeamAddOffer offer, String arguments) {
+    ResolvedRequest resolveTeamAdd(TeamAddOffer offer, ToolExecutionRequest request) {
         try {
-            JsonNode args = JSON.readTree(arguments);
+            JsonNode args = JSON.readTree(request.arguments());
             Optional<TeamLibraryTurn.Team> team = offer.teams().find(args.path("team").asText("")).filter(TeamLibraryTurn.Team::addable);
             JsonNode file = args.get("file");
             if (team.isPresent() && file != null && file.isTextual()) {
                 TeamSpace space = team.get().space();
-                Optional<AddFile> resolved = addFiles.computeIfAbsent(new AddKey(space.ownerKey(), file.asText()),
-                        key -> lookupAddFile(offer, key.file()));
+                Optional<AddFile> resolved = addFileOf(offer, request, file.asText());
                 if (resolved.isPresent()) {
                     AddFile add = resolved.get();
                     Map<String, String> shown = new LinkedHashMap<>();
@@ -216,6 +220,11 @@ class LibraryToolsProvider implements ToolSourceProvider {
             LOGGER.debugf("Could not resolve a team add: %s", e.getClass().getSimpleName());
         }
         return new ResolvedRequest("ADD", "eddi:team-library", Map.of(), Map.of(), null, fingerprint("unresolved"));
+    }
+
+    /** The file of this call: the one lookup its sentence and its pin share. */
+    private Optional<AddFile> addFileOf(TeamAddOffer offer, ToolExecutionRequest request, String file) {
+        return addFiles.computeIfAbsent(new AddKey(request.id(), request.arguments()), key -> lookupAddFile(offer, file));
     }
 
     /** The tool's own lookup, so the approver confirms the file that is added. */
@@ -275,7 +284,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
             return Optional.empty();
         }
         return Optional.of(new MandatoryApproval(LibraryTeamAddTool.REASON_TEAM_LIBRARY_ADD, ApproverRule.CONVERSATION_USER,
-                teamAddSummary(offer, request.arguments())));
+                teamAddSummary(offer, request)));
     }
 
     /**
@@ -283,10 +292,11 @@ class LibraryToolsProvider implements ToolSourceProvider {
      * turn admitted it, the file as the conversation lists it. Model text never
      * reaches it — an argument that resolves to nothing is described generically.
      */
-    String teamAddSummary(TeamAddOffer offer, String arguments) {
+    String teamAddSummary(TeamAddOffer offer, ToolExecutionRequest request) {
         String teamText = "a team";
         String fileText = "a file of this conversation";
         try {
+            String arguments = request.arguments();
             JsonNode args = arguments == null || arguments.isBlank() ? null : JSON.readTree(arguments);
             if (args != null && args.isObject()) {
                 Optional<TeamLibraryTurn.Team> target = offer.teams().find(args.path("team").asText(""))
@@ -296,10 +306,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
                 }
                 JsonNode file = args.get("file");
                 if (file != null && file.isTextual()) {
-                    Optional<AddFile> resolved = lookupAddFile(offer, file.asText());
-                    // The sentence the approver reads and the fingerprint pinned right after it
-                    // come from this one lookup.
-                    target.ifPresent(t -> addFiles.put(new AddKey(t.space().ownerKey(), file.asText()), resolved));
+                    Optional<AddFile> resolved = addFileOf(offer, request, file.asText());
                     if (resolved.isPresent()) {
                         fileText = "the file '" + bounded(resolved.get().displayName()) + "'";
                     }
@@ -359,7 +366,8 @@ class LibraryToolsProvider implements ToolSourceProvider {
         String origin = TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId());
         TurnCounter changes = TurnCounter.onStep(memory, LibraryTools.KEY_CHANGES);
         int maxChanges = effectiveSettings.libraryMaxChangesPerTurn();
-        Supplier<TeamLibraryTurn> decideTeams = teamTurns(config, effectiveSettings, memory, groupConversationId);
+        Memberships members = memberships(config, memory);
+        Supplier<TeamLibraryTurn> decideTeams = teamTurns(config, effectiveSettings, memory, groupConversationId, members.current());
         TeamLibraryTurn teams = decideTeams.get();
         // A discussion's roster can change while the turn runs (a HUMAN member joins),
         // so
@@ -373,8 +381,13 @@ class LibraryToolsProvider implements ToolSourceProvider {
                 tools.add(new LibrarySaveTool(memory, attachmentStore, library, caller, offered, changes, maxChanges, config.memoryCard(),
                         origin, effectiveSettings.libraryRetentionFor(config.retentionDays())));
             }
-            if (!teams.addable().isEmpty()) {
-                tools.add(new LibraryTeamAddTool(memory, attachmentStore, library, caller, teams, changes, maxChanges,
+            // The add stays offered on a resume, so that the approved call finds its tool
+            // and is told why; the tool itself needs the current membership.
+            TeamLibraryTurn adding = members.offered().equals(members.current())
+                    ? teams
+                    : teamTurns(config, effectiveSettings, memory, groupConversationId, members.offered()).get();
+            if (!adding.addable().isEmpty()) {
+                tools.add(new LibraryTeamAddTool(memory, attachmentStore, library, caller, adding, changes, maxChanges,
                         new LibraryTeamAddTool.AddAuthority() {
                             @Override
                             public boolean isApprovedFile(TeamSpace team, String rootRef) {
@@ -388,30 +401,28 @@ class LibraryToolsProvider implements ToolSourceProvider {
                                 return isCurrentMember(memory, team);
                             }
                         }));
-                teamAddOffer = new TeamAddOffer(teams, memory);
+                teamAddOffer = new TeamAddOffer(adding, memory);
             }
         }
     }
 
     /**
-     * The turn's team libraries, as a question that can be asked again:
+     * The turn's team libraries for a user who is a member of
+     * {@code memberSpaceIds}, as a question that can be asked again:
      * {@link TeamLibraryTurn#none()} without a team environment, with team
-     * libraries off, or when the agent names no team and is filed in none. The
-     * user's memberships are read once, here; a group turn's discussion is read on
-     * every call.
+     * libraries off, or when the agent names no team and is filed in none. A group
+     * turn's discussion is read on every call.
      */
     private Supplier<TeamLibraryTurn> teamTurns(EffectiveDocumentsConfig.Library config, DocumentSettings effectiveSettings,
-                                                IConversationMemory memory, String groupConversationId) {
+                                                IConversationMemory memory, String groupConversationId, List<String> memberSpaceIds) {
         if (teamEnvironment == null || !teamEnvironment.enabled()) {
             return TeamLibraryTurn::none;
         }
         String agentSpace = teamEnvironment.spaceOf(memory.getAgentId()).orElse(null);
-        List<TeamSpace> candidates = TeamLibraryTurn.candidates(config.teams(), agentSpace);
-        if (candidates.isEmpty()) {
+        if (TeamLibraryTurn.candidates(config.teams(), agentSpace).isEmpty()) {
             return TeamLibraryTurn::none;
         }
         boolean teamScope = config.scopes().contains("team") && effectiveSettings.libraryAllowedScopes().contains("team");
-        List<String> members = memberSpaceIds(candidates, memory);
         return () -> {
             GroupFacts group = null;
             if (groupConversationId != null && !groupConversationId.isBlank()) {
@@ -419,17 +430,42 @@ class LibraryToolsProvider implements ToolSourceProvider {
                 group = teamEnvironment.group(groupConversationId).orElse(GroupFacts.unreadable());
             }
             return TeamLibraryTurn.of(new TeamLibraryTurn.Facts(true, teamScope, config.teams(), agentSpace, memory.getUserId(),
-                    memory.getResolutionProvenance(), members, group));
+                    memory.getResolutionProvenance(), memberSpaceIds, group));
         };
     }
 
     /**
-     * The candidate teams the conversation's user is a member of. On the user's own
-     * turn — the identity bound is theirs and no approver is — from the current
-     * token's team subjects, kept as the step's snapshot; on a resumed turn, the
-     * snapshot the user's turn wrote. Never the directory.
+     * The candidate teams of the conversation's user.
+     *
+     * @param current
+     *            from the token bound to this turn; empty when the turn is not the
+     *            user's own. The only memberships team documents are listed, opened
+     *            and added by
+     * @param offered
+     *            {@code current}, or on a turn that is not the user's own the
+     *            snapshot the user's turn wrote; it decides only whether
+     *            {@code addToTeamLibrary} is still assembled
      */
-    private List<String> memberSpaceIds(List<TeamSpace> candidates, IConversationMemory memory) {
+    private record Memberships(List<String> current, List<String> offered) {
+
+        static final Memberships NONE = new Memberships(List.of(), List.of());
+    }
+
+    /**
+     * On the user's own turn — the identity bound is theirs and no approver is —
+     * from the current token's team subjects, kept as the step's snapshot. On any
+     * other turn (resumed by somebody else or without a token, a schedule, a
+     * continuation) there is no current membership. Never the directory.
+     */
+    private Memberships memberships(EffectiveDocumentsConfig.Library config, IConversationMemory memory) {
+        if (teamEnvironment == null || !teamEnvironment.enabled()) {
+            return Memberships.NONE;
+        }
+        List<TeamSpace> candidates = TeamLibraryTurn.candidates(config.teams(),
+                teamEnvironment.spaceOf(memory.getAgentId()).orElse(null));
+        if (candidates.isEmpty()) {
+            return Memberships.NONE;
+        }
         IWritableConversationStep step = memory.getCurrentStep();
         CallerIdentity identity = teamEnvironment.identity();
         boolean ownTurn = !teamEnvironment.approverBound() && identity != null && identity.userId() != null
@@ -447,21 +483,18 @@ class LibraryToolsProvider implements ToolSourceProvider {
                 data.setPublic(false);
                 step.storeData(data);
             }
-            return snapshot;
+            return new Memberships(snapshot, snapshot);
         }
-        if (step == null) {
-            return List.of();
-        }
-        IData<List<String>> stored = step.getData(TeamLibraryTurn.KEY_MEMBERSHIP);
+        IData<List<String>> stored = step == null ? null : step.getData(TeamLibraryTurn.KEY_MEMBERSHIP);
         if (stored == null || stored.getResult() == null) {
-            return List.of();
+            return Memberships.NONE;
         }
         List<String> members = new ArrayList<>();
         for (Object value : stored.getResult()) {
-            if (value instanceof String s) {
-                members.add(s);
+            if (value instanceof String teamSpaceId) {
+                members.add(teamSpaceId);
             }
         }
-        return members;
+        return new Memberships(List.of(), members);
     }
 }

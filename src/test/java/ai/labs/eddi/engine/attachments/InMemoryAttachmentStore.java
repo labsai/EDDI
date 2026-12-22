@@ -332,6 +332,23 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         return 0;
     }
 
+    /**
+     * The next promotion moves the file and then fails, as a GridFS move whose
+     * later step fails does.
+     */
+    public boolean failAfterNextPromotion;
+    private final Set<String> unfinished = new HashSet<>();
+
+    @Override
+    public synchronized Optional<Attachment> unfinishedTeamAdd(String storageRef, String conversationId, OwnerRef newOwner) {
+        Attachment root = storageRef != null ? blobs.get(storageRef) : null;
+        LibraryEntry e = root != null ? library.get(storageRef) : null;
+        boolean his = e != null && unfinished.contains(storageRef) && !e.removed() && newOwner.scope() == OwnerScope.TEAM
+                && e.scope() == OwnerScope.TEAM && e.ownerKey().equals(newOwner.ownerKey())
+                && newOwner.ownerUserId().equals(e.contributedBy()) && root.conversationId().equals(conversationId);
+        return his ? Optional.of(root) : Optional.empty();
+    }
+
     @Override
     public synchronized LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
             throws AttachmentStoreException {
@@ -339,6 +356,10 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         Attachment root = storageRef != null ? blobs.get(storageRef) : null;
         if (root == null) {
             throw new AttachmentNotFoundException("Attachment not found");
+        }
+        if (unfinishedTeamAdd(storageRef, owningConversationId, newOwner).isPresent()) {
+            unfinished.remove(storageRef);
+            return library.get(storageRef);
         }
         if (derivations.containsKey(storageRef) || library.containsKey(storageRef) || !root.conversationId().equals(owningConversationId)) {
             throw new AttachmentAccessDeniedException("Only the owning conversation may promote a root it owns");
@@ -357,6 +378,11 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
                 meta.retentionDays(), meta.approvedBy(), meta.onBehalfOf());
         library.put(storageRef, entry);
         grants.computeIfAbsent(storageRef, k -> new HashSet<>()).add(owningConversationId);
+        if (failAfterNextPromotion) {
+            failAfterNextPromotion = false;
+            unfinished.add(storageRef);
+            throw new AttachmentStoreException("A step after the move failed");
+        }
         return entry;
     }
 

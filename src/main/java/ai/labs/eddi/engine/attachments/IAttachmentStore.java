@@ -698,6 +698,20 @@ public interface IAttachmentStore {
     LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta) throws AttachmentStoreException;
 
     /**
+     * The file of a team {@link #promote} that moved the root into {@code newOwner}
+     * and then failed before it was done — present only for the same conversation,
+     * team and adding user, and only while the document is still that team's and
+     * not removed. The same {@code promote} call finishes such an add; every other
+     * call on a file that is in a library is refused as before.
+     * <p>
+     * Empty by default: a store that promotes in one transaction has no half-done
+     * add.
+     */
+    default Optional<Attachment> unfinishedTeamAdd(String storageRef, String conversationId, OwnerRef newOwner) {
+        return Optional.empty();
+    }
+
+    /**
      * Moves a library document — the root and its lineage — from one library to
      * another, re-keyed like {@link #promote}: the new library's quota applies, the
      * slug is kept unless the new library has it already (then it is suffixed),

@@ -31,3 +31,13 @@
 **Repo:** EDDI (`docs-site/`) — also unrelated to the team library, carried on this branch.
 
 `docs-site/package-lock.json` moves `parse5` 7.3.0 → 8.1.1 (advisory range `>= 7.0.0, < 8.1.1`). `hast-util-from-html` 2.0.3 → 2.1.0 accepts parse5 8, so no `overrides` entry is needed, and `entities` moves 6.0.1 → 9.0.0 with it. Only `starlight-links-validator` uses the parser; the built site is byte-identical to the one before (130 pages), and the validator still rejects a broken raw HTML link.
+
+## 🔒 fix(documents): team reads need the current membership; grant, pin and half-done add (2026-12-22)
+
+**Repo:** EDDI (`feat/doc-team-add`), second review round.
+
+- **List and open need the current membership.** A turn resumed by an administrator, or without the user's token, took the teams from the snapshot saved before the pause, so it listed and opened team documents for a user who had left. Only the token bound to the turn counts now, for list, open and add. The snapshot only keeps `addToTeamLibrary` assembled, so an approved call finds its tool and is told why it is refused. Schedules and self-continuations have no token and get no team library; a standing team's cadence run is admitted by `TeamAdmission` without membership, as before. The personal library is unaffected.
+- **MongoDB: the conditional grant is fenced in its write.** A grant that stalled past its lease could land after another node had moved the document. The owner condition is now part of the root update that writes the grant. PostgreSQL already had it in the locking `UPDATE` of the same transaction.
+- **One lookup per add call.** Two add calls of one batch with the same arguments shared a lookup, so the first could be pinned to the second's file.
+- **MongoDB: a half-done team add can be finished.** The move sets `unfinishedAddFrom` on the root and the last step removes it. The same conversation, team and user repeating the add completes it (tool and REST); every other call on a library file is refused as before.
+- **REST removal and restore are audited before the read-back**, which can fail.

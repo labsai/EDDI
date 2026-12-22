@@ -77,6 +77,8 @@ public final class TeamLibraryRestFixture {
     public final InMemoryAttachmentStore store = new InMemoryAttachmentStore();
     public final Map<String, TeamLibrarySettings> settingsRows = new HashMap<>();
     public final RestDocumentLibrary rest;
+    /** What the REST surface reads from, when a test wraps {@link #store}. */
+    public IAttachmentStore storeInUse;
     public final TeamLibrarySettingsService settings;
     /** The team library's audit ledger, a mock. */
     public final AuditLedgerService ledger = mock(AuditLedgerService.class);
@@ -137,7 +139,7 @@ public final class TeamLibraryRestFixture {
         @SuppressWarnings("unchecked")
         Instance<IAttachmentStore> stores = mock(Instance.class);
         when(stores.isResolvable()).thenReturn(true);
-        when(stores.get()).thenReturn(store);
+        when(stores.get()).thenAnswer(i -> storeInUse != null ? storeInUse : store);
         @SuppressWarnings("unchecked")
         Instance<DocumentJobService> jobs = mock(Instance.class);
         when(jobs.isResolvable()).thenReturn(false);
