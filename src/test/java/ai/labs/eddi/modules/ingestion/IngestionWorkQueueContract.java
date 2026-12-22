@@ -703,6 +703,25 @@ public interface IngestionWorkQueueContract {
         assertEquals(EnqueueOutcome.QUEUED, store().enqueueWork(WORK_SOURCE, run, request("doc-big", "v1"), now()));
     }
 
+    @Test
+    @DisplayName("a later run that queued nothing removes a document: cleared, tombstoned, its work withdrawn")
+    default void aListingRemovalByALaterRun() {
+        String first = openRun("src-removal");
+        store().recordIngested("src-removal", "gone", "hash-1", null, null, first);
+        store().enqueueWork("src-removal", first, request("gone", "v2"), now());
+        closeRun(first, "src-removal");
+        String second = openRun("src-removal");
+
+        store().recordContentVersion("src-removal", "gone", second, null, null, null);
+        store().markTombstoned("src-removal", List.of("gone"));
+        assertTrue(store().cancelWork("src-removal", "gone", second));
+
+        var state = store().lookup("src-removal", "gone").orElseThrow();
+        assertNull(state.contentHash());
+        assertTrue(state.tombstoned());
+        assertEquals(0, store().workCounts("src-removal", now()).outstanding());
+    }
+
     private static long version(List<WorkClaim> claims, String documentId) {
         return claims.stream().filter(claim -> claim.documentId().equals(documentId)).findFirst().orElseThrow()
                 .workVersion();

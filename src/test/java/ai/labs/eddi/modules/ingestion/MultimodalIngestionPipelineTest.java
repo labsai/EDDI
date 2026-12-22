@@ -24,6 +24,7 @@ import ai.labs.eddi.modules.ingestion.drive.GoogleDriveSourceConnector;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
+import ai.labs.eddi.modules.ingestion.files.IngestedFileIds;
 import ai.labs.eddi.modules.ingestion.files.UploadSourceConnector;
 import ai.labs.eddi.modules.ingestion.media.CompanionTextGenerator;
 import ai.labs.eddi.modules.ingestion.media.ImageSegmenterTest;
@@ -62,6 +63,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -957,6 +959,9 @@ class MultimodalIngestionPipelineTest {
             assertRemovedPastTheBudget(report);
             assertEquals(calls, model.mediaRequests.size() + companion.described.size(), "nothing sent to a provider");
             assertEquals(20_000, spent("day"));
+            assertNull(stateStore.lookup(IngestionPipeline.stateKey(KB_RESOURCE_ID, source),
+                    IngestedFileIds.forFileName("z-old.png")).orElseThrow().contentHash(),
+                    "the indexed version is cleared with the vectors");
 
             // What was removed comes back once the change is undone and budget allows.
             var media = new MediaSourceSettings();
@@ -1001,6 +1006,63 @@ class MultimodalIngestionPipelineTest {
                 fileStore.store(sourceKey, name, "text/plain",
                         (name + " bikes are stored in the yard. ".repeat(8)).getBytes(StandardCharsets.UTF_8));
             }
+        }
+
+        @Test
+        @DisplayName("an upload over the limit, removed at the listing, is counted as the drain counted it")
+        void theListingRemovalIsCounted() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            indexedUpload();
+            lowerTheLimit();
+
+            IngestionReport report = run();
+
+            assertEquals(1, report.documentsSkipped(), String.valueOf(report));
+            assertEquals(1, report.media().skipped(), String.valueOf(report));
+            assertEquals(1, report.documentsTombstoned(), String.valueOf(report));
+        }
+
+        @Test
+        @DisplayName("a smaller limit in the current version applies to the listing removal too")
+        void currentLimitAppliesAtTheListing() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(48, 48, "png"));
+            currentPolicy(Set.of(MediaModality.IMAGE), 10);
+
+            assertRemovedPastTheBudget(run());
+        }
+
+        @Test
+        @DisplayName("current media settings unreadable at the listing: nothing is removed, the image waits")
+        void unreadablePolicyRemovesNothing() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(48, 48, "png"));
+            pipeline.useMediaPolicy((kb, src) -> {
+                throw new IllegalStateException("database down");
+            });
+
+            run();
+
+            assertEquals(2, embeddingStore.segments().size());
+            assertEquals(1, stateStore.workCounts(sourceKey, later).outstanding());
+        }
+
+        @Test
+        @DisplayName("a changed Drive image after media was withdrawn leaves search without a download")
+        void withdrawnDriveImageNeedsNoDownload() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            run();
+            assertEquals(2, imageEntries().size());
+            drive.rename("img1", "red-bike.png");
+            currentPolicy(Set.of(), 0);
+            int downloads = drive.countRequests("alt=media");
+
+            run();
+
+            assertTrue(imageEntries().isEmpty(), String.valueOf(imageEntries()));
+            assertEquals(downloads, drive.countRequests("alt=media"));
         }
 
         @Test
@@ -1079,8 +1141,11 @@ class MultimodalIngestionPipelineTest {
             embeddingStore.withFailingRemoval();
             switchMediaOff();
 
-            run();
+            IngestionReport report = run();
 
+            assertNull(stateStore.lookup(sourceKey, IngestedFileIds.forFileName("z-old.png")).orElseThrow().contentHash(),
+                    "the listing tried: " + report);
+            assertEquals(2, embeddingStore.segments().size(), "not removed");
             assertEquals(1, stateStore.workCounts(sourceKey, later).outstanding());
         }
 

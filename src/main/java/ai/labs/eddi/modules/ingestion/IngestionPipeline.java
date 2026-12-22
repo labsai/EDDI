@@ -6625,16 +6625,22 @@ public class IngestionPipeline {
             if (read && (bytes == null || Long.parseLong(bytes) <= maxBytes)) {
                 return false;
             }
-            // Stamped first: the clearing of the indexed version is fenced on this run.
-            stateStore.recordSeen(sourceKey, documentId, runId);
-            withdrawMedia(documentId, documentId);
+            String name = item.citation() == null ? documentId : item.citation().title();
+            LOGGER.infof("Media '%s' of source '%s' was skipped at the listing: %s", LogSanitizer.sanitize(name),
+                    LogSanitizer.sanitize(source.getName()), read
+                            ? "it is larger than settings.media.maxMediaBytes"
+                            : "settings.media does not read " + modality.id());
+            withdrawMedia(documentId, name);
             if (!stateStore.lookup(sourceKey, documentId).map(DocumentState::tombstoned).orElse(false)) {
                 return false;
             }
             // Work queued before the change has nothing left to do.
             stateStore.cancelWork(sourceKey, documentId, runId);
-            seen++;
+            // Counted as onMedia and onMediaOff count the same removal.
             skipped++;
+            if (read) {
+                mediaSkipped++;
+            }
             return true;
         }
 
