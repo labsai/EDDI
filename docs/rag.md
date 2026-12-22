@@ -2344,12 +2344,13 @@ monthly cost budget are described with the settings above; three more are off un
       waits for **Run now**, with no upper bound. The continuation that wakes the source at midnight
       lists nothing and downloads what is queued first, so with a large backlog the units can be spent
       again before the next listing, on each day the backlog lasts.
-  - **Removing images a source may no longer read** needs no budget when it arrives as a deletion (a
-    Google Drive source whose images are switched off). Where the removal happens as the file is
-    processed again (an uploaded image after `settings.media` is switched off, or a file over a lowered
-    `maxMediaBytes`), a spent day or run ceiling holds it with the rest of the queue, until the next day
-    or the next run. Under a spent monthly ceiling it waits for the next month when a document ahead of
-    it in the queue meets the ceiling first.
+  - **Removing images a source may no longer read** needs no budget. A Google Drive source whose images
+    are switched off reports it as a deletion. An uploaded image after `settings.media` is switched off
+    or over a lowered `maxMediaBytes`, and a changed Drive image after the current version withdrew
+    media, are removed while the source is listed, without a download or a provider call. That takes a
+    listing run (a cron fire or **Run now**); a continuation lists nothing, and a spent Drive unit
+    ceiling postpones the listing. A Drive listing gives no size to compare: a Drive file that changed to
+    one over `maxMediaBytes` is removed when it is downloaded, so a spent ceiling holds that one.
   - **Per-run budget:** no `resumeAfter`, and no continuation is armed — it would drain on the same
     exhausted ceiling, since continuations count against the run that queued their work. The next
     scheduled run or **Run now** starts a new chain with a new ceiling and takes the rest. A cron is not

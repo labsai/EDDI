@@ -48,6 +48,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.Duration;
 import java.time.YearMonth;
@@ -911,6 +912,176 @@ class MultimodalIngestionPipelineTest {
             pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null,
                     IIngestionStateStore.IngestionRun.Trigger.CONTINUATION);
             assertEquals(2, imageEntries().size());
+        }
+
+        // === removals need no budget ===
+
+        /**
+         * The upload connector holds its deadline against the wall clock, so these run
+         * on a morning that is never past.
+         */
+        private final Instant later = Instant.parse("2099-11-23T09:00:00Z");
+
+        /** One indexed upload; its two calls leave 0.02 spent of the day. */
+        private String indexedUpload() throws Exception {
+            String sourceKey = useUpload();
+            pipeline.clock = () -> later;
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(64, 64, "png"));
+            run();
+            assertEquals(2, embeddingStore.segments().size());
+            return sourceKey;
+        }
+
+        private void switchMediaOff() {
+            source.settings().setMedia(null);
+        }
+
+        private void lowerTheLimit() {
+            source.settings().getMedia().setMaxMediaBytes(10L);
+        }
+
+        private void assertRemovedPastTheBudget(IngestionReport report) {
+            assertTrue(embeddingStore.segments().stream().noneMatch(entry -> entry.text().contains("z-old.png")),
+                    "the removal needs no budget: " + report);
+            assertEquals(0, report.documentsFailed(), String.valueOf(report));
+        }
+
+        private void removedPastASpentDay(Runnable change) throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            indexedUpload();
+            change.run();
+            int calls = model.mediaRequests.size() + companion.described.size();
+
+            IngestionReport report = run();
+
+            assertRemovedPastTheBudget(report);
+            assertEquals(calls, model.mediaRequests.size() + companion.described.size(), "nothing sent to a provider");
+            assertEquals(20_000, spent("day"));
+
+            // What was removed comes back once the change is undone and budget allows.
+            var media = new MediaSourceSettings();
+            media.setEnabled(true);
+            media.setAcknowledgeProviderProcessing(true);
+            source.settings().setMedia(media);
+            source.settings().setMaxCostPerDayUsd(null);
+            run();
+            assertEquals(2, embeddingStore.segments().size());
+        }
+
+        @Test
+        @DisplayName("media switched off under a spent day ceiling: the image still leaves search")
+        void mediaOffPastASpentDay() throws Exception {
+            removedPastASpentDay(this::switchMediaOff);
+        }
+
+        @Test
+        @DisplayName("a lowered maxMediaBytes under a spent day ceiling: the image still leaves search")
+        void loweredLimitPastASpentDay() throws Exception {
+            removedPastASpentDay(this::lowerTheLimit);
+        }
+
+        @Test
+        @DisplayName("the current version withdrew media: a changed image leaves search under a spent day")
+        void withdrawnPermissionPastASpentDay() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(48, 48, "png"));
+            currentPolicy(Set.of(), 0);
+
+            assertRemovedPastTheBudget(run());
+        }
+
+        /**
+         * New text documents listed ahead of the removal, each costing more than half
+         * the ceiling: the second one stops the run.
+         */
+        private void textAhead(String sourceKey) {
+            source.settings().setCostPerMillionTokens(1000.0);
+            for (String name : List.of("a-1.txt", "a-2.txt", "a-3.txt")) {
+                fileStore.store(sourceKey, name, "text/plain",
+                        (name + " bikes are stored in the yard. ".repeat(8)).getBytes(StandardCharsets.UTF_8));
+            }
+        }
+
+        @Test
+        @DisplayName("media switched off, run ceiling met by documents ahead: the image still leaves search")
+        void mediaOffPastTheRunCeiling() throws Exception {
+            textAhead(indexedUpload());
+            source.settings().setMaxCostPerRunUsd(0.1);
+            switchMediaOff();
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertRemovedPastTheBudget(report);
+        }
+
+        @Test
+        @DisplayName("a lowered limit, run ceiling met by documents ahead: the image still leaves search")
+        void loweredLimitPastTheRunCeiling() throws Exception {
+            textAhead(indexedUpload());
+            source.settings().setMaxCostPerRunUsd(0.1);
+            lowerTheLimit();
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertRemovedPastTheBudget(report);
+        }
+
+        @Test
+        @DisplayName("media switched off under a spent monthly ceiling: the image still leaves search")
+        void mediaOffPastASpentMonth() throws Exception {
+            textAhead(indexedUpload());
+            source.settings().setMaxCostPerMonthUsd(0.02);
+            switchMediaOff();
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertRemovedPastTheBudget(report);
+        }
+
+        @Test
+        @DisplayName("a lowered limit under a spent monthly ceiling: the image still leaves search")
+        void loweredLimitPastASpentMonth() throws Exception {
+            textAhead(indexedUpload());
+            source.settings().setMaxCostPerMonthUsd(0.02);
+            lowerTheLimit();
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertRemovedPastTheBudget(report);
+        }
+
+        @Test
+        @DisplayName("an ordinary changed image is still held by a spent day, its old entries kept")
+        void anOrdinaryImageIsStillHeld() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(48, 48, "png"));
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertEquals(1, model.mediaRequests.size());
+            assertEquals(1, companion.described.size());
+            assertEquals(2, embeddingStore.segments().size());
+            assertEquals(1, stateStore.workCounts(sourceKey, later).outstanding());
+        }
+
+        @Test
+        @DisplayName("a removal that fails at the listing is queued and tried again")
+        void aFailedRemovalStaysOwed() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            embeddingStore.withFailingRemoval();
+            switchMediaOff();
+
+            run();
+
+            assertEquals(1, stateStore.workCounts(sourceKey, later).outstanding());
         }
 
         private long unitsOfAFullRun() {

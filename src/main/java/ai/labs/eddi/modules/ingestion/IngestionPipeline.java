@@ -4419,6 +4419,9 @@ public class IngestionPipeline {
                         return;
                     }
                 }
+                if (withdrawListedMedia(item)) {
+                    return;
+                }
                 // Changed, or new: queued rather than fetched here, so the listing stays
                 // a listing — cheap, complete, and not stopped by an embedding
                 // provider's throttle. The drain fetches it under a claim.
@@ -6457,7 +6460,7 @@ public class IngestionPipeline {
                         + "(%d bytes)", LogSanitizer.sanitize(document.displayName()),
                         LogSanitizer.sanitize(source.getName()), maxBytes);
                 // The picture indexed before is not this file any more: it leaves search.
-                withdrawMedia(document);
+                withdrawMedia(document.documentId(), document.displayName());
                 return;
             }
             List<MediaSegment> parts;
@@ -6517,7 +6520,7 @@ public class IngestionPipeline {
             LOGGER.infof("Media '%s' of source '%s' was skipped: settings.media does not read %s",
                     LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()),
                     modality.id());
-            withdrawMedia(document);
+            withdrawMedia(document.documentId(), document.displayName());
         }
 
         /**
@@ -6526,11 +6529,11 @@ public class IngestionPipeline {
          * size limit. The row stays live, and the work is retried, unless the removal
          * is confirmed.
          */
-        private void withdrawMedia(SourceDocument document) {
+        private void withdrawMedia(String documentId, String displayName) {
             if (mode != Mode.INGEST) {
                 return;
             }
-            var known = stateStore.lookup(sourceKey, document.documentId());
+            var known = stateStore.lookup(sourceKey, documentId);
             if (known.isEmpty() || known.get().tombstoned() || !stillOwnsRun(true)) {
                 return;
             }
@@ -6539,22 +6542,22 @@ public class IngestionPipeline {
             // were the removal to succeed and the tombstone write fail, re-enabling media
             // would find the old version and never embed the file again.
             try {
-                stateStore.recordContentVersion(sourceKey, document.documentId(), runId, null, null, null);
+                stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
             } catch (RuntimeException e) {
                 LOGGER.warnf(e, "Could not clear the indexed version of media '%s' of source '%s'; its vectors stay",
-                        LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
+                        LogSanitizer.sanitize(displayName), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;
                 workOutcome = WorkOutcome.retry(describe(e));
                 return;
             }
             try {
-                store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(document.documentId())
+                store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             } catch (SecretResolver.SecretNotGrantedException e) {
                 // Refused before any delete was sent: nothing was removed, so the row goes back
                 // to
                 // describing the vectors that stay, and the run ends with the refusal.
-                restoreContentVersion(document.documentId(), known.get());
+                restoreContentVersion(documentId, known.get());
                 inconclusive++;
                 recordGrantRefusal(e);
                 workOutcome = WorkOutcome.RELEASE;
@@ -6563,21 +6566,76 @@ public class IngestionPipeline {
                 // The store refuses the deletion: the vectors stay, so the row goes back to
                 // describing them rather than retiring an image that is still retrievable.
                 replaceUnsupported = true;
-                restoreContentVersion(document.documentId(), known.get());
+                restoreContentVersion(documentId, known.get());
                 return;
             } catch (RuntimeException e) {
                 // The version stays cleared: the removal may have reached the store before the
                 // call
                 // failed, and an image that returns must then be embedded again.
                 LOGGER.warnf(e, "Could not remove the vectors of media '%s' of source '%s'",
-                        LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
+                        LogSanitizer.sanitize(displayName), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;
                 workOutcome = WorkOutcome.retry(describe(e));
-                stateStore.recordUnreachable(sourceKey, document.documentId(), runId);
+                stateStore.recordUnreachable(sourceKey, documentId, runId);
                 return;
             }
-            stateStore.markTombstoned(sourceKey, List.of(document.documentId()));
+            stateStore.markTombstoned(sourceKey, List.of(documentId));
             tombstoned++;
+        }
+
+        /**
+         * Removes, at the listing, the vectors of an image this source no longer reads,
+         * or one the listing reports as over {@code maxMediaBytes}. Left to the drain
+         * it would wait behind a spent ceiling, although a removal costs no provider
+         * call. Nothing is fetched or embedded here.
+         *
+         * @return whether the image is gone; false leaves the item to be queued
+         */
+        private boolean withdrawListedMedia(WorkItem item) {
+            String media = item.hints().get(WorkItem.HINT_MEDIA);
+            if (media == null || mode != Mode.INGEST || draining) {
+                return false;
+            }
+            String documentId = item.documentId();
+            var known = stateStore.lookup(sourceKey, documentId);
+            if (known.isEmpty() || known.get().tombstoned()) {
+                return false;
+            }
+            MediaModality modality;
+            try {
+                modality = MediaModality.fromId(media);
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+            boolean read = mediaModalities().contains(modality);
+            long maxBytes = source.settings().mediaOrDefault().maxMediaBytesOrDefault();
+            // The current version's permission, as onMedia asks it.
+            MediaPolicy policy = mediaPolicy;
+            if (read && policy != null) {
+                try {
+                    MediaPermit permit = policy.current(ragConfigId, source.effectiveId());
+                    read = permit.modalities().contains(modality);
+                    maxBytes = Math.min(maxBytes, permit.maxMediaBytes());
+                } catch (RuntimeException e) {
+                    // onMedia reports it, and sends nothing.
+                    return false;
+                }
+            }
+            String bytes = item.hints().get(WorkItem.HINT_MEDIA_BYTES);
+            if (read && (bytes == null || Long.parseLong(bytes) <= maxBytes)) {
+                return false;
+            }
+            // Stamped first: the clearing of the indexed version is fenced on this run.
+            stateStore.recordSeen(sourceKey, documentId, runId);
+            withdrawMedia(documentId, documentId);
+            if (!stateStore.lookup(sourceKey, documentId).map(DocumentState::tombstoned).orElse(false)) {
+                return false;
+            }
+            // Work queued before the change has nothing left to do.
+            stateStore.cancelWork(sourceKey, documentId, runId);
+            seen++;
+            skipped++;
+            return true;
         }
 
         /**
