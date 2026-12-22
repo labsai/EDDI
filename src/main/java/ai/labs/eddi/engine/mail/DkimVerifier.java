@@ -129,14 +129,19 @@ public class DkimVerifier {
      *            empty), or null
      */
     public record Verification(List<DkimResult> results, int signaturesFound, int fromFieldCount, String messageFailure,
-            Map<String, List<String>> headers, String firstBodyLine) {
+            Map<String, List<String>> headers, String firstBodyLine, boolean bodyHasMimePart) {
         public Verification {
             results = results == null ? List.of() : List.copyOf(results);
             headers = headers == null ? Map.of() : Map.copyOf(headers);
         }
 
+        public Verification(List<DkimResult> results, int signaturesFound, int fromFieldCount, String messageFailure,
+                Map<String, List<String>> headers, String firstBodyLine) {
+            this(results, signaturesFound, fromFieldCount, messageFailure, headers, firstBodyLine, false);
+        }
+
         public Verification(List<DkimResult> results, int signaturesFound, int fromFieldCount, String messageFailure) {
-            this(results, signaturesFound, fromFieldCount, messageFailure, Map.of(), null);
+            this(results, signaturesFound, fromFieldCount, messageFailure, Map.of(), null, false);
         }
 
         /**
@@ -275,7 +280,8 @@ public class DkimVerifier {
                             "not checked: a signature of a domain aligned with From already verifies")
                     : verifyOne(message, signatures.get(i), bodyHashes, budget, at);
         }
-        return new Verification(List.of(results), signatures.size(), fromCount, null, reportedHeaders(message), firstBodyLine(message));
+        return new Verification(List.of(results), signatures.size(), fromCount, null, reportedHeaders(message), firstBodyLine(message),
+                bodyHasMimePart(message));
     }
 
     /** The validated {@code d=} of a signature field, or null. */
@@ -289,7 +295,7 @@ public class DkimVerifier {
     }
 
     /** Characters of the first body line kept for the caller. */
-    private static final int MAX_FIRST_LINE = 1000;
+    static final int MAX_FIRST_LINE = 1000;
 
     /**
      * The body's first non-blank line, trailing whitespace removed, as ISO-8859-1
@@ -313,6 +319,44 @@ public class DkimVerifier {
             pos = end + 1;
         }
         return null;
+    }
+
+    /** Body bytes {@link #bodyHasMimePart} looks at. */
+    private static final int MAX_MIME_SCAN_BYTES = 64 * 1024;
+
+    /**
+     * Whether the start of the body holds a MIME part: a line shaped like a
+     * boundary delimiter ({@link SenderAuthenticator#MIME_DELIMITER}) directly
+     * followed by a {@code Content-} header line. The first body line alone misses
+     * a multipart whose delimiter comes after a preamble ("This is a multi-part
+     * message in MIME format."); this finds it within the first
+     * {@value #MAX_MIME_SCAN_BYTES} bytes. Read as ISO-8859-1, the bytes the body
+     * hash covers.
+     */
+    private static boolean bodyHasMimePart(ParsedMessage message) {
+        byte[] b = message.bytes;
+        int limit = Math.min(b.length, message.bodyStart + MAX_MIME_SCAN_BYTES);
+        int pos = message.bodyStart;
+        boolean previousWasDelimiter = false;
+        while (pos < limit) {
+            int end = pos;
+            while (end < limit && b[end] != '\r' && b[end] != '\n') {
+                end++;
+            }
+            int contentEnd = end;
+            while (contentEnd > pos && (b[contentEnd - 1] == ' ' || b[contentEnd - 1] == '\t')) {
+                contentEnd--;
+            }
+            int length = Math.min(contentEnd - pos, MAX_FIRST_LINE);
+            String line = new String(b, pos, length, StandardCharsets.ISO_8859_1);
+            if (previousWasDelimiter && line.regionMatches(true, 0, "content-", 0, "content-".length())) {
+                return true;
+            }
+            previousWasDelimiter = SenderAuthenticator.MIME_DELIMITER.matcher(line).matches();
+            // CRLF is one line break, not a line break and an empty line.
+            pos = end < limit && b[end] == '\r' && end + 1 < limit && b[end + 1] == '\n' ? end + 2 : end + 1;
+        }
+        return false;
     }
 
     /**

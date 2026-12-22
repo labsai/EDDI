@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.mcpcalls.model.McpCall;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallMarker;
 import ai.labs.eddi.engine.hitl.tools.TaskToolApprovalsResolver;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.security.EscalationGuard;
@@ -21,6 +22,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -59,6 +61,24 @@ public class EmailAgentToolsInspector {
     private final IAgentStore agentStore;
     private final IWorkflowStore workflowStore;
     private final IResourceClientLibrary resourceClientLibrary;
+
+    /**
+     * Tells this deployment's own addresses from a foreign host; field-injected, so
+     * an inspector built by hand knows only loopback as its own.
+     */
+    @Inject
+    Instance<AgentCallMarker> agentCallMarker;
+
+    /**
+     * What an agent holds that a mail-started turn may not use: {@code held} is
+     * refused at save time, {@code foreign} — an HTTP call whose path matches a
+     * guarded one on a host that is not this deployment — only warned about.
+     */
+    record Guarded(Set<String> held, Set<String> foreign) {
+        Guarded() {
+            this(new LinkedHashSet<>(), new LinkedHashSet<>());
+        }
+    }
 
     @Inject
     public EmailAgentToolsInspector(IAgentStore agentStore, IWorkflowStore workflowStore, IResourceClientLibrary resourceClientLibrary) {
@@ -314,12 +334,48 @@ public class EmailAgentToolsInspector {
         return found;
     }
 
+    /**
+     * The targets whose agent holds an HTTP call that writes to a guarded path on a
+     * <b>foreign</b> host, as {@code "<target>: <call>"}: a save-time warning, not
+     * a refusal. The guard matches paths whatever the host (a proxy prefix must not
+     * hide a guarded path), so a third-party API that happens to have such a path
+     * used to make the integration unsaveable. The call is still refused at run
+     * time for a turn a mail started; the warning says so. A call whose host cannot
+     * be read from the configuration (a templated or relative server URL) stays
+     * with the refused ones.
+     */
+    public List<String> targetsWithGuardedPathsOnForeignHosts(List<ChannelTarget> targets) {
+        List<String> found = new ArrayList<>();
+        if (targets == null) {
+            return found;
+        }
+        for (ChannelTarget target : targets) {
+            if (target == null || target.getType() == ChannelTarget.TargetType.GROUP || target.getTargetId() == null) {
+                continue;
+            }
+            try {
+                for (String call : inspectGuarded(target.getTargetId()).foreign()) {
+                    found.add(target.getName() + ": " + call);
+                }
+            } catch (Exception e) {
+                LOGGER.debugf("Guarded-tool inspection skipped for agent %s: %s", LogSanitizer.sanitize(target.getTargetId()),
+                        LogSanitizer.sanitize(e.getMessage()));
+            }
+        }
+        return found;
+    }
+
     Set<String> guardedToolsOf(String agentId) throws Exception {
-        Set<String> found = new LinkedHashSet<>();
+        return inspectGuarded(agentId).held();
+    }
+
+    Guarded inspectGuarded(String agentId) throws Exception {
+        Guarded guarded = new Guarded();
+        Set<String> found = guarded.held();
         int version = agentStore.getCurrentResourceId(agentId).getVersion();
         AgentConfiguration agent = agentStore.read(agentId, version);
         if (agent == null || agent.getWorkflows() == null) {
-            return found;
+            return guarded;
         }
         for (URI workflowUri : agent.getWorkflows()) {
             var workflowId = RestUtilities.extractResourceId(workflowUri);
@@ -338,7 +394,7 @@ public class EmailAgentToolsInspector {
                 try {
                     switch (uri.getHost()) {
                         case LLM_AUTHORITY -> guardedLlmTools(uri, found);
-                        case API_CALLS_AUTHORITY, HTTP_CALLS_AUTHORITY -> guardedHttpCalls(uri, found);
+                        case API_CALLS_AUTHORITY, HTTP_CALLS_AUTHORITY -> guardedHttpCalls(uri, guarded);
                         case MCP_CALLS_AUTHORITY -> guardedMcpCalls(uri, found);
                         default -> {
                             // not relevant
@@ -350,7 +406,7 @@ public class EmailAgentToolsInspector {
                 }
             }
         }
-        return found;
+        return guarded;
     }
 
     private void guardedLlmTools(URI uri, Set<String> found) throws Exception {
@@ -379,12 +435,13 @@ public class EmailAgentToolsInspector {
         }
     }
 
-    private void guardedHttpCalls(URI uri, Set<String> found) throws Exception {
+    private void guardedHttpCalls(URI uri, Guarded guarded) throws Exception {
         ApiCallsConfiguration calls = resourceClientLibrary.getResource(uri, ApiCallsConfiguration.class);
         if (calls == null || calls.getHttpCalls() == null) {
             return;
         }
         String base = calls.getTargetServerUrl() == null ? "" : calls.getTargetServerUrl();
+        String foreignHost = foreignHostOf(base);
         for (ApiCall call : calls.getHttpCalls()) {
             if (call == null || call.getRequest() == null) {
                 continue;
@@ -392,9 +449,28 @@ public class EmailAgentToolsInspector {
             String path = call.getRequest().getPath() == null ? "" : call.getRequest().getPath();
             String method = call.getRequest().getMethod();
             if (EscalationGuard.isGuardedRequest(method, pathOf(base) + "/" + path)) {
-                found.add((call.getName() == null ? "httpcall" : call.getName()) + " (" + method + " " + path + ")");
+                String name = call.getName() == null ? "httpcall" : call.getName();
+                if (foreignHost == null) {
+                    guarded.held().add(name + " (" + method + " " + path + ")");
+                } else {
+                    guarded.foreign().add(name + " (" + method + " " + path + " on " + foreignHost + ")");
+                }
             }
         }
+    }
+
+    /**
+     * The host of a server URL that is plainly not this deployment, or null: null
+     * also when the URL names no literal host (relative, or a template in its
+     * authority), since nothing then says where the call goes.
+     */
+    private String foreignHostOf(String serverUrl) {
+        URI parsed = safeUri(serverUrl.strip().replace("{", "%7B").replace("}", "%7D"));
+        if (parsed == null || parsed.getHost() == null || parsed.getHost().contains("%")) {
+            return null;
+        }
+        AgentCallMarker marker = agentCallMarker != null && agentCallMarker.isResolvable() ? agentCallMarker.get() : null;
+        return AgentCallMarker.targetsSelf(marker, parsed) ? null : parsed.getHost();
     }
 
     private static String pathOf(String url) {

@@ -6229,7 +6229,8 @@
       "consultableDuplicate": "Each target a target can consult can be listed once only.",
       "consultableObserver": "An observer cannot be consulted; only an addressable target can.",
       "smimeConnectionRequired": "Signing 'required' needs a signing connection: without one every outgoing mail would be held.",
-      "smimeConnectionInvalid": "A connection name has letters, digits, '.', '_' and '-' only."
+      "smimeConnectionInvalid": "A connection name has letters, digits, '.', '_' and '-' only.",
+      "smimeNeedsSmtpHost": "Signing applies to mail sent through the SMTP relay: set an SMTP host, or switch signing off."
     },
     "warning": {
       "openTrigger": "Saved, but anyone on the internet can make this agent run: there is no sender allowlist and unauthenticated mail is processed.",
@@ -6250,6 +6251,8 @@
       "smimeUntrustedChain": "Saved, but the S/MIME certificate does not lead to a publicly trusted root, so recipients' mail clients will show the signature as untrusted.",
       "replyReviewNoInternalDomains": "Saved. Reply review is set to external replies, but no internal domain is listed: every reply waits for review.",
       "anonymousTools": "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools.",
+      "addressedNeedsSignedTo": "Saved, but \"Only mail that addresses {{productName}}\" reads only the To a sender's mail provider signs. A first mail to the mailbox from a sender whose provider does not sign To is recorded as not addressed and gets no answer.",
+      "guardedPathForeignHost": "Saved, but an agent this integration targets has an HTTP call that writes to a path the email escalation guard protects, on another system's host. A turn started by a mail is refused that call when it runs.",
       "replyAudienceThread": "Saved. Replies are copied to the thread's allowed recipients: whatever the agent looks up reaches them too, and this integration keeps no long-term memory per person."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
@@ -6265,6 +6268,7 @@
     "repliesSection": "Replies",
     "smtpHost": "SMTP host",
     "smtpHostHint": "Required. The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.",
+    "smtpHostHintOptional": "The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.",
     "smtpPort": "SMTP port",
     "fromName": "Sender name",
     "fromNameHint": "Shown next to the mailbox address on every reply.",
@@ -6304,7 +6308,7 @@
     "actWhen": "Act on",
     "actWhenAddressed": "Only mail that addresses {{productName}}",
     "actWhenAlways": "Every mail",
-    "actWhenHint": "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings.",
+    "actWhenHint": "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings. Only the To a sender's mail provider signs counts: where a provider does not sign To, a first mail to the mailbox is not addressed and gets no answer.",
     "aliases": "Aliases",
     "aliasesHint": "Other addresses that deliver to this mailbox (an alias, a distribution list), comma-separated, at most 20. They count as the mailbox's own: mail to them addresses it, mail from them is ignored.",
     "targetMentions": "Mentions",
@@ -6369,6 +6373,7 @@
       "sendFailed": "The test mail could not be sent.",
       "sentSigned": "(sent S/MIME-signed)",
       "sentUnsigned": "(sent unsigned)",
+      "earlierSettings": "This test was started before the page was last saved or reloaded: it shows the settings saved when it was started, which may differ from the ones shown here.",
       "title": "Sending-health self-test"
     },
     "sendingSection": "Sending (SMTP)",

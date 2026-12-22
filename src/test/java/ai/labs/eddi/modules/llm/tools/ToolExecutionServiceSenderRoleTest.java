@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -98,17 +99,23 @@ class ToolExecutionServiceSenderRoleTest {
     @DisplayName("under a ceiling, a tool that hands work to a group, a team or the API is refused even when the role names it")
     void spawningToolsRefusedUnderACeiling() {
         principals.bind(new ResolutionPrincipal("email:x:ann@customer-a.com", Provenance.SELF_ASSERTED, TurnOrigin.EMAIL,
-                Set.of("handoff_to_team", "addGroupTask", "eddi_discuss_with_group", "converseWithAgent", "scheduleFollowup")));
+                Set.of("handoff_to_team", "addGroupTask", "eddi_discuss_with_group", "converseWithAgent", "schedule_followup", "chat_managed",
+                        "continue_group_discussion", "eddi.followup_with_member", "run_agent_tests")));
         var runs = new AtomicInteger();
 
         String handoff = call("handoff_to_team", runs);
         assertTrue(call("addGroupTask", runs).contains("hands work to"));
         assertTrue(call("eddi_discuss_with_group", runs).contains("hands work to"), "behind an MCP namespace prefix too");
+        // the MCP tools that run another agent's or a group member's turn over the API
+        assertTrue(call("chat_managed", runs).contains("hands work to"));
+        assertTrue(call("continue_group_discussion", runs).contains("hands work to"));
+        assertTrue(call("eddi.followup_with_member", runs).contains("hands work to"));
+        assertTrue(call("run_agent_tests", runs).contains("hands work to"));
         assertEquals(0, runs.get());
         assertTrue(handoff.startsWith("Error: Refused") && handoff.contains("hands work to"), handoff);
         // in-process delegation and a follow-up carry the ceiling, so they stay allowed
         assertEquals("ran", call("converseWithAgent", runs));
-        assertEquals("ran", call("scheduleFollowup", runs));
+        assertEquals("ran", call(FollowUpTools.SCHEDULE_TOOL, runs), "the name the tool is dispatched under");
     }
 
     @Test
