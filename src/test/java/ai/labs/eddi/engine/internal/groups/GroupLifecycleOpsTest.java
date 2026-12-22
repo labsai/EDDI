@@ -1416,6 +1416,32 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
+    void followUp_thatIsSkipped_recordsNoAnswerAndLeavesTheSharesOwed() throws Exception {
+        var gc = completedGc();
+        var shared = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        GroupAttachmentBinder.addMemberShare(gc, shared, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var ops = followUpOps(gc);
+        doAnswer(inv -> {
+            List<AttachmentSelector> marks = inv.getArgument(3);
+            marks.add(shared);
+            return 1;
+        }).when(followUpFacade).deliverMemberShares(eq(gc), eq("member-conv"), any(), any());
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.IN_PROGRESS);
+        doAnswer(inv -> {
+            inv.getArgument(8, IConversationService.ConversationResponseHandler.class).onSkipped(snapshot);
+            return null;
+        }).when(followUpConversationService).say(any(), eq(AGENT_A), eq("member-conv"), any(), any(), any(), any(), anyBoolean(), any());
+
+        assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        assertFalse(gc.getMemberShares().getFirst().deliveredTo().contains("member-conv"));
+        assertTrue(gc.getTranscript().isEmpty(), "neither the question nor an earlier turn's output is recorded");
+        assertEquals(GroupConversationState.COMPLETED, gc.getState());
+        verify(followUpFacade).chargeTeamBudget(gc);
+    }
+
+    @Test
     void followUp_pastTheCostCeiling_isRefusedBeforeTheMemberRuns() throws Exception {
         var gc = completedGc();
         gc.setTotalCost(2.0);

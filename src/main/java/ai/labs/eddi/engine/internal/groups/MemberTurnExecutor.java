@@ -117,6 +117,8 @@ public class MemberTurnExecutor {
      * provider outage, an unreachable model, a failing pipeline task.
      */
     public static final String REASON_ERROR_STATE = "Agent failed to produce an answer (its conversation ended in ERROR)";
+    /** The member's conversation dropped the turn: it was busy. */
+    public static final String REASON_TURN_SKIPPED = "Agent did not process the turn (its conversation was busy)";
     /** A nested GROUP member's discussion failed or ended without an answer. */
     public static final String REASON_SUB_GROUP_FAILED = "Sub-group discussion failed";
     /** A nested GROUP member could not start: the depth limit. */
@@ -560,23 +562,14 @@ public class MemberTurnExecutor {
                 // turn, decided after the callback under onAgentFailure — never text
                 // standing in for an answer.
                 final boolean[] memberErrored = {false};
+                // The turn was dropped without consuming the input (the conversation was
+                // busy or paused by the time it ran): the snapshot is the persisted state,
+                // so there is no contribution and the shared files are still owed.
+                final boolean[] memberSkipped = {false};
 
                 Consumer<String> toolObserver = listener == null ? null : tool -> announceToolCall(member, tool, listener, cancellation);
-                ConversationResponseHandler memberHandler = snapshot -> {
-                    // The turn was processed (not merely queued, and not skipped): only now
-                    // are the shared files it was given delivered.
-                    commitShareMarks(gc, convId, pendingMarks);
-                    if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
-                        memberPaused[0] = true;
-                        pausedSnapshot[0] = snapshot;
-                    }
-
-                    String response = contextBuilder.extractResponse(snapshot);
-                    if (endedInErrorWithoutAnswer(snapshot, response)) {
-                        memberErrored[0] = true;
-                        response = null;
-                    }
-
+                // What the turn spent and created, booked whether it ran or was skipped.
+                Consumer<SimpleConversationMemorySnapshot> bookTurn = snapshot -> {
                     // This callback runs on a COORDINATOR thread, not the member-turn
                     // thread (conversationService.say hands the turn to
                     // conversationCoordinator.submitInOrder), so it can fire long after
@@ -618,8 +611,39 @@ public class MemberTurnExecutor {
                     }
                     // Outside the ledger's monitor by construction — see announceCost.
                     announceCost(gc, convKey, member.displayName(), listener);
+                };
+                ConversationResponseHandler memberHandler = new ConversationResponseHandler() {
+                    @Override
+                    public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                        // The turn was processed (not merely queued, and not skipped): only
+                        // now are the shared files it was given delivered.
+                        commitShareMarks(gc, convId, pendingMarks);
+                        if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                            memberPaused[0] = true;
+                            pausedSnapshot[0] = snapshot;
+                        }
 
-                    responseFuture.complete(response);
+                        String response = contextBuilder.extractResponse(snapshot);
+                        if (endedInErrorWithoutAnswer(snapshot, response)) {
+                            memberErrored[0] = true;
+                            response = null;
+                        }
+                        bookTurn.accept(snapshot);
+                        responseFuture.complete(response);
+                    }
+
+                    @Override
+                    public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                        // A pause left on the conversation is cancelled as usual. Its
+                        // tool call belongs to an earlier turn, so it is never resumed
+                        // for an answer here (no pausedSnapshot).
+                        if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                            memberPaused[0] = true;
+                        }
+                        memberSkipped[0] = true;
+                        bookTurn.accept(snapshot);
+                        responseFuture.complete(null);
+                    }
                 };
                 conversationService.say(DEFAULT_ENV, member.agentId(), convId, true, true, null, inputData, false,
                         toolObserver == null ? memberHandler : IConversationService.observing(toolObserver, memberHandler));
@@ -674,6 +698,17 @@ public class MemberTurnExecutor {
                     // RULE pause (needs a real human) or a TOOL_CALL graceful attempt
                     // that could not complete → existing SKIP + cancel handling.
                     return handleMemberPause(member, gc, convId, phaseIdx, phase, targetAgentId, listener);
+                }
+
+                // A skipped turn produced nothing: handled as a failed one.
+                if (memberSkipped[0]) {
+                    LOGGER.warnf("Agent %s did not process its group turn: its conversation was busy (group %s, conversation %s)",
+                            LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getGroupId()), LogSanitizer.sanitize(convId));
+                    if (protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.RETRY && retries < maxRetries) {
+                        retries++;
+                        continue;
+                    }
+                    return failedTurn(member, phaseIdx, phase, protocol, REASON_TURN_SKIPPED, targetAgentId);
                 }
 
                 // A failed member turn is a failure like an exception: RETRY retries
@@ -777,6 +812,9 @@ public class MemberTurnExecutor {
                             return handleAgentFailure(member, phaseIdx, phase, protocol, new IllegalStateException(REASON_PARTS_UNDELIVERED),
                                     REASON_PARTS_UNDELIVERED, targetAgentId);
                         }
+                        // Computed again for the new conversation: what the ended one had
+                        // shared reaches this one as another conversation's file.
+                        GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
                         LOGGER.infof("Member %s's conversation %s had ended; continuing in %s", LogSanitizer.sanitize(member.agentId()),
                                 LogSanitizer.sanitize(endedConvId), LogSanitizer.sanitize(privateConvId));
                         continue;

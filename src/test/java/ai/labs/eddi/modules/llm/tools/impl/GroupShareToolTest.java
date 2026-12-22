@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -34,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -95,6 +99,41 @@ class GroupShareToolTest {
         assertEquals(REPORT, gc.getAttachments().getFirst().getStorageRef());
         var rows = memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_SHARED).getResult();
         assertEquals(ShareReason.GROUP_SHARE.name(), rows.getFirst().get("reason"));
+    }
+
+    @Test
+    @DisplayName("a refused earlier file whose lineage cannot be resolved: nothing is shared")
+    void unresolvedWithholdingRefused() throws Exception {
+        refusedEarlierTurnWith(NOTES);
+        doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(NOTES), any());
+
+        String reply = tool(List.of(AGENT_A, AGENT_B), 20).shareWithGroup(List.of("report.pdf"));
+
+        assertEquals(GroupShareTool.WITHHELD_UNKNOWN, reply);
+        verify(store, never()).grantAccess(any(), any());
+        assertNull(gc.getMemberShares());
+    }
+
+    @Test
+    @DisplayName("a refused earlier file the store resolves does not block another one (control)")
+    void resolvedWithholdingShares() throws Exception {
+        refusedEarlierTurnWith(NOTES);
+
+        String reply = tool(List.of(AGENT_A, AGENT_B), 20).shareWithGroup(List.of("report.pdf"));
+
+        assertTrue(reply.startsWith("Shared with the group: report.pdf"), reply);
+    }
+
+    /** A turn an input guardrail refused, recording a file without its lineage. */
+    private void refusedEarlierTurnWith(String storageRef) {
+        var attachment = new Attachment();
+        attachment.setStorageRef(storageRef);
+        attachment.setFileName("notes.txt");
+        attachment.setMimeType("text/plain");
+        var step = memory.getCurrentStep();
+        step.storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.<Object>of(attachment)));
+        step.storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "task", Boolean.TRUE));
+        memory.startNextStep();
     }
 
     @Test

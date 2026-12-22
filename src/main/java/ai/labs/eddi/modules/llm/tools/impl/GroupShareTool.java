@@ -74,6 +74,8 @@ public class GroupShareTool {
     static final String NOT_RUNNING = "The discussion is not running any more, so nothing was shared.";
     static final String EARLIER_UNKNOWN = "The files this discussion already holds could not be read just now, "
             + "so nothing was shared. Try again.";
+    static final String WITHHELD_UNKNOWN = "Which files of this conversation are withheld could not be determined just now, "
+            + "so nothing was shared. Try again.";
     static final String NO_NAMES = "Name at least one file of this conversation, as listAttachments shows it.";
     static final String REFUSED_OUTSIDER = "the discussion includes a person who is not this file's owner";
     static final String REFUSED_TEAM = "this is a team file, and the team membership of the people in this discussion cannot be verified";
@@ -139,7 +141,13 @@ public class GroupShareTool {
         if (!GroupAttachmentBinder.restoreEarlierFiles(gc, store)) {
             return EARLIER_UNKNOWN;
         }
-        ConversationListing listing = ConversationListing.of(source, store, AttachmentContextExtractor.withheldStorageRefs(memory, store),
+        var withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: nothing goes to the group.
+            return WITHHELD_UNKNOWN;
+        }
+        ConversationListing listing = ConversationListing.of(source, store, withheld.refs(),
                 AttachmentContextExtractor.recordedDerived(memory));
         Resolution resolution = service.resolveNames(listing, names);
         List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
