@@ -202,10 +202,20 @@ class GoogleDriveSourceValidationTest {
         assertFalse(upload.sameTypeAs(web));
         web.setType(null);
         assertTrue(web.sameTypeAs(new IngestionSource()), "an absent type is web");
+    }
+
+    @Test
+    @DisplayName("a website and a sitemap source are one family: switching between them keeps what was ingested")
+    void webAndSitemapAreOneFamily() {
+        var web = new IngestionSource();
         var sitemap = new IngestionSource();
         sitemap.setType(IngestionSource.TYPE_SITEMAP);
-        assertTrue(web.sameTypeAs(sitemap), "web and sitemap share a lifecycle: switching keeps what was ingested");
+        assertTrue(web.sameTypeAs(sitemap));
         assertTrue(sitemap.sameTypeAs(web));
+        assertTrue(sitemap.sameScopeAs(web), "the scope test inherits the family");
+        assertFalse(sitemap.sameTypeAs(source), "a Drive folder is still a different source");
+        var upload = new IngestionSource();
+        upload.setType(IngestionSource.TYPE_UPLOAD);
         assertFalse(sitemap.sameTypeAs(upload));
     }
 }

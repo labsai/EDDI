@@ -277,6 +277,12 @@ audit trail → server log → the configuration that produced it. Follow
   exact recipient, subject and body (`list_pending_approvals`, `resume_conversation`). Only a
   sender whose role has `sendOut: true` gets the `sendMail` tool. Never widen
   `outboundRecipients` unless the user asked for exactly that address or domain.
+  To answer "who can do what by mail" for one integration, call `read_email_policy` first: it
+  returns the resolved email control settings, each target's `approvalPolicy` and `readOnlyTools`, and
+  `summary.text`, the plain-words summary the Manager's Mail control tab shows. Quote that text
+  rather than rebuilding it from the roles, lists and targets; it is read-only, so change a
+  sentence with the tool for its part (`update_email_senders`, `update_email_roles`,
+  `update_channel_integration`, `update_email_send_out`).
   Reply review (conversation mode, `emailControl.replyReview`: `never`, `always`, `firstContact`,
   `external` with `emailControl.internalDomains`) holds a reply before it is sent. `get_approval_status`
   shows it as a top-level `replyReview: true` and the reply as the first `approvalContext` item,

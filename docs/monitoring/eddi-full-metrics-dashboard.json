@@ -19474,7 +19474,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_ingestion_cursor_resets_total` — runs that listed a partition in full instead of resuming its stored change cursor, per `reason`: `invalid` (the provider rejected the cursor), `resync` (fullResyncEveryDays passed), `partition_removed`, `operator` (reset-cursor). A steady `invalid` rate means a connector keeps losing its feed.",
+          "description": "`eddi_ingestion_cursor_resets_total` — runs that listed a partition in full instead of resuming its stored change cursor, per `reason`: `invalid` (the provider rejected the cursor), `resync` (fullResyncEveryDays passed), `partition_removed`, `removal_pending` (a deleted document's chunks could not be removed), `drain-failure` (a queued document could not be settled after the feed moved past it), `operator` (reset-cursor). A steady `invalid` rate means a connector keeps losing its feed.",
           "gridPos": {
             "h": 6,
             "w": 12,

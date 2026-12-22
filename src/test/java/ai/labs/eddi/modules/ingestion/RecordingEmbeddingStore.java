@@ -4,8 +4,8 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
-import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
@@ -42,6 +42,7 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
     private final List<Filter> removeFilters = new ArrayList<>();
     private boolean removalSupported = true;
     private boolean removalFails;
+    private boolean removalRefused;
     private boolean metadataUpdatesSupported = true;
     private int metadataUpdates;
     private int metadataFailuresLeft;
@@ -61,6 +62,13 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
     /** Ends {@link #withFailingRemoval}: the backend is well again. */
     public RecordingEmbeddingStore withWorkingRemoval() {
         this.removalFails = false;
+        this.removalRefused = false;
+        return this;
+    }
+
+    /** Simulates a vault grant that refuses the store key when a delete runs. */
+    public RecordingEmbeddingStore withGrantRefusedOnRemoval() {
+        this.removalRefused = true;
         return this;
     }
 
@@ -88,7 +96,6 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
     }
 
     private Runnable afterNextAdd;
-    private boolean removalRefused;
 
     /** Runs {@code action} once the next document's chunks are in the store. */
     public RecordingEmbeddingStore afterNextAdd(Runnable action) {
