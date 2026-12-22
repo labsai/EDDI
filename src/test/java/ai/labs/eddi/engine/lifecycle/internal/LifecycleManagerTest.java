@@ -2218,4 +2218,26 @@ class LifecycleManagerTest {
         assertEquals("HTTP 400: quota exceeded", LifecycleManager.replaceJsonErrorBody("HTTP 400: {\"error\":\"quota exceeded\"}"));
         assertEquals("HTTP 400: (details omitted)", LifecycleManager.replaceJsonErrorBody("HTTP 400: {\"code\":17}"));
     }
+
+    /**
+     * The client digest (live turn, task_failed event, stored taskErrors) is read
+     * by anyone who may talk to the agent, so a vault refusal's reference,
+     * destination, allow-list and fix path stay out of it. The full text goes to
+     * the server log and, for callers who may view the agent, to the start answer.
+     */
+    @Test
+    @DisplayName("the client digest of a vault refusal does not name the reference, the allow-list or the fix path")
+    void clientDigest_omitsVaultRefusalDetail() {
+        for (String refusal : new String[]{
+                "Vault secret ${vault:acme/echo} is not resolved for agent 'a1': its grant (allowedAgents) does not include it.",
+                "API call 'w' sends ${vault:acme/k} to evil.example:443, which is not on that secret's allowedHosts [api.example]. Add the "
+                        + "host with PUT /secretstore/secrets/acme/k/grant {\"allowedHosts\": [...]} (an eddi-admin call).",
+                "LLM provider 'openai' uses ${vault:acme/llm-key}, which does not exist"}) {
+            String digest = LifecycleManager.summarizeException(new IllegalStateException(refusal));
+
+            assertFalse(digest.contains("acme"), digest);
+            assertFalse(digest.contains("api.example"), digest);
+            assertFalse(digest.contains("/secretstore"), digest);
+        }
+    }
 }
