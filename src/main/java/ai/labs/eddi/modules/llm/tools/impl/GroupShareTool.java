@@ -188,7 +188,7 @@ public class GroupShareTool {
                         continue;
                     }
                     GroupAttachmentBinder.addMemberShare(gc, s.selector(), s.fileName(), s.mimeType(), s.sizeBytes(), source,
-                            policy.currentDepth() + 1, policy.maxDepth());
+                            GroupAttachmentBinder.sharedFileDepth(gc), policy.maxDepth());
                     shared.add(s);
                 }
             }

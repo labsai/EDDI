@@ -255,6 +255,36 @@ class GroupShareToolsProviderTest {
     }
 
     @Test
+    @DisplayName("members sharing in turns do not use up the hop limit for each other")
+    void exchangedSharesDoNotAccumulateHops() throws Exception {
+        String other = "6560a1b2c3d4e5f6a7b8c902";
+        var store = new InMemoryAttachmentStore()
+                .put("6560a1b2c3d4e5f6a7b8c911", "one.pdf", "application/pdf", 1, MEMBER)
+                .put("6560a1b2c3d4e5f6a7b8c912", "two.pdf", "application/pdf", 1, other)
+                .put("6560a1b2c3d4e5f6a7b8c913", "three.pdf", "application/pdf", 1, MEMBER)
+                .put("6560a1b2c3d4e5f6a7b8c914", "four.pdf", "application/pdf", 1, other);
+        attachmentStore = store;
+        var gc = registry.getForMember(GC_ID, MEMBER).orElseThrow();
+        gc.setMemberConversationIds(new HashMap<>(Map.of("agent-a", MEMBER, "agent-b", other)));
+        var otherMemory = new ConversationMemory(other, "agent-a", 1, "user-1");
+        var mine = memory;
+
+        for (var turn : List.of(Map.entry(mine, "one.pdf"), Map.entry(otherMemory, "two.pdf"), Map.entry(mine, "three.pdf"),
+                Map.entry(otherMemory, "four.pdf"))) {
+            memory = turn.getKey();
+            memory.startNextStep();
+            var turnContext = new LinkedHashMap<String, Context>();
+            GroupAttachmentBinder.putShareHops(gc, memory.getConversationId(), turnContext);
+            turnContext.forEach((key, value) -> memory.getCurrentStep().storeData(new Data<>("context:" + key, value)));
+
+            String reply = provider().buildTool(ctx(task(true), GC_ID)).shareWithGroup(List.of(turn.getValue()));
+
+            assertTrue(reply.startsWith("Shared with the group: " + turn.getValue()), reply);
+        }
+        assertTrue(gc.getMemberShares().stream().allMatch(share -> share.shareDepth() == 1));
+    }
+
+    @Test
     @DisplayName("assembling never reaches the attachment store (I8)")
     void noStoreAtAssembly() {
         provider().contribute(ctx(task(true), GC_ID));

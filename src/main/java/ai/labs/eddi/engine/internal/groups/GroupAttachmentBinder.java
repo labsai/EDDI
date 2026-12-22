@@ -639,6 +639,17 @@ public class GroupAttachmentBinder {
     }
 
     /**
+     * The hops a file has travelled when a member receives it from another member's
+     * share: one past what the discussion itself was handed. Deliberately not one
+     * past the sharer's own count, which already includes its peers' shares: the
+     * count would then grow with every exchange until nobody could share.
+     */
+    public static int sharedFileDepth(GroupConversation gc) {
+        Integer inherited = gc.getInheritedShareDepth();
+        return (inherited != null ? inherited : 0) + 1;
+    }
+
+    /**
      * The hop state of the files of a discussion as one member holds them.
      *
      * @param depth
