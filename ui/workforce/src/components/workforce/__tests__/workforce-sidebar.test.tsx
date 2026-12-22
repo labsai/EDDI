@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { screen, waitFor, fireEvent } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { renderPage } from "@eddi/app-kit/test/test-utils";
+import { renderAs, renderPage } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { WorkforceSidebar } from "@/components/workforce/workforce-sidebar";
 
@@ -183,5 +183,24 @@ describe("WorkforceSidebar", () => {
     // Losing the board list must not take the whole shell down with it.
     expect(await screen.findByText(/dashboard/i)).toBeInTheDocument();
     expect(screen.getByText(/insights/i)).toBeInTheDocument();
+  });
+});
+
+describe("WorkforceSidebar — agent roster", () => {
+  // The roster named agents by their internal name; the designer's "Name the
+  // chat shows" (appearance.displayName) appeared only on Home's cards.
+  it("lists an agent under its display name", async () => {
+    server.use(
+      http.get("*/catalog/agents", () =>
+        HttpResponse.json([
+          { agentId: "agent-ava", version: 1, name: "support-bot-v3", appearance: { displayName: "Ava" } },
+        ]),
+      ),
+      http.get("*/catalog/groups", () => HttpResponse.json([])),
+    );
+    renderAs(["eddi-user"], "/workforce", [["/workforce", <WorkforceSidebar collapsed={false} onToggle={() => {}} />]]);
+    const row = await screen.findByTestId("sidebar-agent-agent-ava");
+    expect(row).toHaveTextContent("Ava");
+    expect(row).not.toHaveTextContent("support-bot-v3");
   });
 });

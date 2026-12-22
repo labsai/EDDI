@@ -6,6 +6,7 @@ import {
   type ConversationDescriptor,
 } from "@eddi/app-kit/lib/api/conversations";
 import { useDeployedAgents } from "@eddi/app-kit/hooks/use-chat";
+import { useAgentDisplayNames } from "@/hooks/use-agent-display-names";
 import { useMyTeamSessions } from "@/hooks/use-workforce-sessions";
 import { chatSession, memberConversationIds, type WorkforceSession } from "@/lib/workforce-sessions";
 
@@ -187,13 +188,16 @@ export function useConversationSearch(
  */
 export function useSearchedSessions(search: ConversationSearch): WorkforceSession[] {
   const { data: agents } = useDeployedAgents();
+  const displayNames = useAgentDisplayNames();
   const teams = useMyTeamSessions();
   return useMemo(() => {
+    // As the sidebar does: the name the chat shows wins over the internal one.
     const names = new Map<string, string>((agents ?? []).map((a) => [a.id, a.name ?? ""]));
+    for (const [id, name] of displayNames) names.set(id, name);
     const hidden = memberConversationIds(teams.data?.sessions ?? []);
     return search.results
       .filter((d) => !hidden.has(parseConversationUri(d.resource)))
       .map((d) => chatSession(d, names))
       .filter((s): s is WorkforceSession => s !== null);
-  }, [search.results, agents, teams.data]);
+  }, [search.results, agents, displayNames, teams.data]);
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, beforeAll, vi } from "vitest";
-import { screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, screen, waitFor, fireEvent } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { ChatPanel } from "@eddi/app-kit/components/chat/chat-panel";
 import { useChatStore } from "@eddi/app-kit/hooks/use-chat";
@@ -314,6 +314,35 @@ describe("ChatPanel", () => {
     expect(await screen.findByTestId("chat-review-notice")).toHaveTextContent("The team may read this chat.");
     await waitFor(() => expect(screen.getByTestId("chat-input")).not.toBeDisabled());
     expect(screen.getByTestId("quick-reply-btn")).toBeInTheDocument();
+  });
+
+  // "Name the chat shows" (appearance.displayName) reached Home and the catalog
+  // but no chat: the header and the screen reader named the internal agent name.
+  it("shows the agent's display name and accent, keeping the internal name in the store", async () => {
+    server.use(
+      http.get("*/agents/:agentId/profile", () =>
+        HttpResponse.json({
+          agentId: "agent1",
+          appearance: { displayName: "Ava", accentColor: "#0a7d55", starters: [] },
+        }),
+      ),
+    );
+    useChatStore.getState().setSelectedAgent("agent1", "support-bot-v3");
+    useChatStore.getState().setConversationId("conv1");
+
+    renderWithProviders(<ChatPanel />);
+
+    const name = await screen.findByTestId("agent-selector-name");
+    await waitFor(() => expect(name).toHaveTextContent("Ava"));
+    expect(name).toHaveAttribute("title", "support-bot-v3");
+    expect(screen.getByTestId("agent-selector-icon")).toHaveStyle({ color: "#0a7d55" });
+    expect(useChatStore.getState().selectedAgentName).toBe("support-bot-v3");
+
+    // A reply arriving now is announced under the display name.
+    act(() => {
+      useChatStore.getState().addMessage({ id: "r1", role: "agent", content: "Hello", timestamp: 1 });
+    });
+    await waitFor(() => expect(screen.getByTestId("reply-announcer")).toHaveTextContent("Ava said: Hello"));
   });
 
   it("toggles secret mode and sends a masked input", async () => {
