@@ -18,6 +18,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.verify;
 import static org.mockito.ArgumentMatchers.any;
@@ -89,6 +90,44 @@ class LlmStoreDocumentsValidationTest {
         task.setParameters(Map.of("modelName", "gpt-4o"));
         task.setDocuments(new DocumentsConfig());
         var config = new LlmConfiguration(List.of(task));
+        IResourceStorage.IResource<LlmConfiguration> resource = mock(IResourceStorage.IResource.class);
+        when(storage.newResource(config)).thenReturn(resource);
+
+        assertSame(resource, store.create(config));
+        verify(storage).store(resource);
+    }
+
+    private static LlmConfiguration withBridgeKey(String apiKey) {
+        var model = new DocumentsConfig.Bridge.AudioModel();
+        model.setType("openai");
+        model.setParameters(Map.of("modelName", "whisper-1", "apiKey", apiKey));
+        var bridge = new DocumentsConfig.Bridge();
+        bridge.setAudio(model);
+        var documents = new DocumentsConfig();
+        documents.setBridge(bridge);
+        var task = new LlmConfiguration.Task();
+        task.setId("t1");
+        task.setType("openai");
+        task.setParameters(Map.of("modelName", "gpt-4o"));
+        task.setDocuments(documents);
+        return new LlmConfiguration(List.of(task));
+    }
+
+    @Test
+    @DisplayName("WP-8.2: a bridge model with a literal credential is refused on create and update, and nothing is stored")
+    void bridgeLiteralCredentialRefused() {
+        var create = assertThrows(IllegalArgumentException.class, () -> store.create(withBridgeKey("sk-live-0123456789")));
+        assertTrue(create.getMessage().startsWith("langchain.task[0].documents.bridge.audio.parameters.apiKey must be a vault reference"),
+                create.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> store.update(ID, 1, withBridgeKey("sk-live-0123456789")));
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    @DisplayName("WP-8.2: a bridge model with a vault reference saves")
+    @SuppressWarnings("unchecked")
+    void bridgeWithVaultReferenceSaves() throws Exception {
+        var config = withBridgeKey("${vault:openai-api-key}");
         IResourceStorage.IResource<LlmConfiguration> resource = mock(IResourceStorage.IResource.class);
         when(storage.newResource(config)).thenReturn(resource);
 
