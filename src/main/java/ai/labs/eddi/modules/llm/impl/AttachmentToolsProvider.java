@@ -57,7 +57,7 @@ class AttachmentToolsProvider implements ToolSourceProvider {
     @Override
     public ToolContribution contribute(ToolAssemblyContext ctx) {
         List<Object> tools = new ArrayList<>();
-        contextualToolsProvider.addReadAttachmentToolIfEnabled(tools, ctx.memory(), ctx.task() != null ? ctx.task().getId() : null);
+        contextualToolsProvider.addReadAttachmentToolIfEnabled(tools, ctx.memory(), ctx.task());
         if (tools.isEmpty()) {
             return ToolContribution.empty();
         }

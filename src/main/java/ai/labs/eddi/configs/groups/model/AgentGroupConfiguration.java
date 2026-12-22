@@ -2115,6 +2115,21 @@ public class AgentGroupConfiguration {
          */
         private List<String> allowedDelegationTargets;
 
+        /**
+         * Group ids this group's members may start a discussion with through
+         * {@code delegate_to_group}. {@code null} or empty means <em>none</em>: the
+         * tool is not assembled at all. Unlike {@link #allowedDelegationTargets},
+         * absence never means "any" — starting a whole discussion is a larger step than
+         * consulting one agent, so it is offered only for groups named here.
+         * <p>
+         * Bounded at save by {@link #MAX_ALLOWED_GROUP_TARGETS}. A configuration stored
+         * before the field existed has none, and so keeps working as before: no tool.
+         */
+        private List<String> allowedGroupTargets;
+
+        /** How many entries {@link #allowedGroupTargets} may hold, checked at save. */
+        public static final int MAX_ALLOWED_GROUP_TARGETS = 50;
+
         /** Allowed LLM providers for created agents. Null = inherit parent. */
         private List<String> allowedProviders;
         /**
@@ -2188,6 +2203,12 @@ public class AgentGroupConfiguration {
         }
         public void setAllowedDelegationTargets(List<String> allowedDelegationTargets) {
             this.allowedDelegationTargets = allowedDelegationTargets;
+        }
+        public List<String> getAllowedGroupTargets() {
+            return allowedGroupTargets;
+        }
+        public void setAllowedGroupTargets(List<String> allowedGroupTargets) {
+            this.allowedGroupTargets = allowedGroupTargets;
         }
         public List<String> getAllowedProviders() {
             return allowedProviders;

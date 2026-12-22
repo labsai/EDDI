@@ -57,6 +57,19 @@ describe("connection presets", () => {
     expect(stored.oauth?.privateKey).toBe("${vault:entra-app-private-key}");
     expect(validateConnection(stored)["oauth.clientId"]).toBe("clientIdRequired");
   });
+
+  it("Entra: a new connection signs PS256 with an x5t#S256 header, as Entra's certificate-credentials page asks", () => {
+    // Only new connections made from the template: the backend default, and so
+    // every stored connection without the field, stays RS256.
+    const stored = toStoredConnection(applyPreset(preset("entra-app-certificate"), { name: "e", description: "" }));
+    expect(stored.oauth?.clientAssertionAlgorithm).toBe("PS256");
+    expect(stored.oauth?.certificateThumbprintHeader).toBe("x5t#S256");
+  });
+
+  it("Google: the grant assertion is always RS256, so its template names no algorithm", () => {
+    const stored = toStoredConnection(applyPreset(preset("google-service-account"), { name: "g", description: "" }));
+    expect(stored.oauth?.clientAssertionAlgorithm ?? null).toBeNull();
+  });
 });
 
 describe("signed-JWT conversion and validation", () => {

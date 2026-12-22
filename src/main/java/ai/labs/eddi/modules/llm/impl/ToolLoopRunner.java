@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.lifecycle.ToolDisplay;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.ToolCallTrace;
 import ai.labs.eddi.modules.llm.tools.ToolInvocation;
@@ -1509,7 +1510,8 @@ class ToolLoopRunner {
             return null;
         }
         try {
-            QuotaCheckResult held = tenantQuotaService.holdForCall(tenantQuotaService.getDefaultTenantId(), memory.getTenantCostHolds(), price);
+            QuotaCheckResult held = tenantQuotaService.holdForCall(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()),
+                    memory.getTenantCostHolds(), price);
             if (held.allowed()) {
                 return null;
             }
@@ -1961,7 +1963,8 @@ class ToolLoopRunner {
             QuotaCheckResult costCheck;
             try {
                 double unsettled = LlmSpendGate.unmeteredStepCost(memory) + (runSpend != null ? runSpend.getAsDouble() : 0.0);
-                costCheck = tenantQuotaService.checkCostBudget(tenantQuotaService.getDefaultTenantId(), Math.max(0.0, unsettled));
+                costCheck = tenantQuotaService.checkCostBudget(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()),
+                        Math.max(0.0, unsettled));
             } catch (RuntimeException e) {
                 // Same guard as LlmSpendGate: a check that throws is a defect, not an
                 // outage (the service answers those) — refuse the tool call (fail

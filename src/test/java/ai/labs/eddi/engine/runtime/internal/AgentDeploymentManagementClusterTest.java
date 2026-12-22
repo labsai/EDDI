@@ -11,6 +11,8 @@ import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.configs.migration.V6QuteMigration;
 import ai.labs.eddi.configs.migration.V6RenameMigration;
 import ai.labs.eddi.configs.migration.WorkspaceAccessIndexMigration;
@@ -39,6 +41,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
@@ -169,6 +172,67 @@ class AgentDeploymentManagementClusterTest {
         when(agent.getAgentVersion()).thenReturn(version);
         when(agent.getDeploymentStatus()).thenReturn(status);
         return agent;
+    }
+
+    /** Runs what is submitted on a separate thread, where no org is bound. */
+    private void submitOffThread() {
+        when(executor.submit(any(Runnable.class))).thenAnswer(inv -> {
+            Thread worker = Thread.ofPlatform().start((Runnable) inv.getArgument(0));
+            worker.join();
+            return null;
+        });
+    }
+
+    private AtomicReference<Optional<OrgId>> recordBindingOnDeploy() throws Exception {
+        AtomicReference<Optional<OrgId>> bound = new AtomicReference<>();
+        doAnswer(i -> {
+            bound.set(OrgContext.current());
+            return null;
+        }).when(agentFactory).deployAgent(any(), any(), any(), any());
+        return bound;
+    }
+
+    @Test
+    @DisplayName("an on-demand deploy runs in the requester's org on the worker thread (plan §6.3)")
+    void onDemandDeployRunsInTheRequestersOrg() throws Exception {
+        clustered(true);
+        submitOffThread();
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        AtomicReference<Optional<OrgId>> bound = recordBindingOnDeploy();
+
+        OrgContext.callAs(OrgId.DEFAULT,
+                () -> management.awaitClusterDeployment(Environment.production, "agent1", () -> "agent1-ready", Duration.ofSeconds(5)));
+
+        assertEquals(Optional.of(OrgId.DEFAULT), bound.get());
+    }
+
+    @Test
+    @DisplayName("a deploy another node asked for binds as a background job, though the event arrives unbound (plan §7.4)")
+    void transientDeployBindsAsAJob() throws Exception {
+        clustered(true);
+        submitOffThread();
+        AtomicReference<Optional<OrgId>> bound = recordBindingOnDeploy();
+        when(agentFactory.getAgent(Environment.production, "agent7", 3)).thenReturn(null);
+
+        management.onRemoteDeploymentChange(new ClusterEvent(1, "e1", ClusterEvent.DEPLOYMENT_CHANGED, "n2", "b2", 0L, null,
+                Map.of("env", "production", "agentId", "agent7", "version", 3, "status", DeploymentStore.TRANSIENT)));
+
+        assertEquals(Optional.of(OrgId.DEFAULT), bound.get());
+    }
+
+    @Test
+    @DisplayName("the deployment sweep binds as a background job")
+    void theSweepBindsAsAJob() throws Exception {
+        AtomicReference<Optional<OrgId>> bound = new AtomicReference<>();
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenAnswer(i -> {
+            bound.set(OrgContext.current());
+            return List.of();
+        });
+
+        management.checkDeployments();
+
+        assertEquals(Optional.of(OrgId.DEFAULT), bound.get());
+        assertEquals(Optional.empty(), OrgContext.current());
     }
 
     @Test
@@ -423,7 +487,7 @@ class AgentDeploymentManagementClusterTest {
         // strict read filtered on status in SQL (an unknown status is not 'deployed').
         // The unfiltered confirmation read reports it as skipped.
         when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
                 List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent1", 1, "PAUSED"))));
         sweepAt(t0.plusSeconds(10));

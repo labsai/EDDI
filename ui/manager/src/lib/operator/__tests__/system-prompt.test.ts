@@ -1452,8 +1452,9 @@ describe("PDF documents", () => {
     expect(flat).toContain("with `structure` ON_DEMAND or AUTO_EXPAND, adds the extractDocumentImages tool");
     expect(flat).toContain("becomes a bracketed placeholder with its page and caption");
     expect(flat).toContain("NOT visible to the model in that turn (the tool loop is text only)");
-    // Page rendering is described only as conditional on this version accepting it.
-    expect(flat).toContain("only when this version accepts `images.pageRender` / `tables.image`");
+    // Page rendering ships: the operator names the keys and when nothing is rendered.
+    expect(flat).toContain("`images.pageRender` / `tables.image` render pages or tables as images");
+    expect(flat).toContain("none without vision or fonts");
     // Keys that ship now are no longer named as unavailable.
     expect(flat).not.toMatch(/not ship yet \([^)]*AUTO_EXPAND/);
   });

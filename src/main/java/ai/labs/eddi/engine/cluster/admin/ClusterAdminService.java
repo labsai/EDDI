@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.cluster.admin;
 
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -46,6 +47,7 @@ import ai.labs.eddi.engine.model.ClusterAdminModels.StreamView;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.DeadLetterEntry;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.runtime.IAgentDeploymentManagement;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.internal.ClusterConversationCoordinator;
@@ -65,6 +67,7 @@ import io.nats.client.api.StreamInfo;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -978,6 +981,15 @@ public class ClusterAdminService implements ClusterStartable {
     }
 
     public BulkResult replay(List<String> ids, String actor) {
+        // Called from the platform plane, which binds no org. A replayed turn reads and
+        // charges org data, so it runs as a background entry point until a dead letter
+        // carries its org (plan §8.9).
+        AtomicReference<BulkResult> result = new AtomicReference<>();
+        OrgJobs.run("platform:ClusterAdminService.replay", () -> result.set(replayBound(ids, actor)));
+        return result.get();
+    }
+
+    private BulkResult replayBound(List<String> ids, String actor) {
         List<String> unique = bounded(ids);
         List<ItemOutcome> results = new ArrayList<>();
         for (String id : unique) {
@@ -1084,6 +1096,7 @@ public class ClusterAdminService implements ClusterStartable {
         }
 
         private void scheduleRenewal() {
+            // org-neutral: renews a replay claim in NATS KV
             CompletableFuture.runAsync(this::renew,
                     CompletableFuture.delayedExecutor(replayClaimRenewMillis, TimeUnit.MILLISECONDS, replayCompletions));
         }
@@ -1223,8 +1236,10 @@ public class ClusterAdminService implements ClusterStartable {
             return ReplaySubmission.done(
                     new ItemOutcome(id, "REJECTED", e.getClass().getSimpleName() + ": " + sanitize(String.valueOf(e.getMessage()))));
         }
+        // settling reads the replayed conversation: carry the org it was replayed under
+        OrgPropagation.Captured org = OrgPropagation.capture();
         answered.orTimeout(REPLAY_ANSWER_WAIT_SECONDS, TimeUnit.SECONDS).whenCompleteAsync(
-                (ran, failure) -> settleReplay(id, conversationId, key, revisionBefore, Boolean.TRUE.equals(ran), releaseClaim),
+                (ran, failure) -> org.run(() -> settleReplay(id, conversationId, key, revisionBefore, Boolean.TRUE.equals(ran), releaseClaim)),
                 replayCompletions);
         return new ReplaySubmission(new ItemOutcome(id, "REPLAYED", null), true);
     }

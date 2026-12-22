@@ -242,7 +242,13 @@ public class TenantQuotaService {
     }
 
     /**
-     * Get the current default tenant ID.
+     * The configured {@code eddi.tenant.default-id}: the single-mode quota key.
+     * <p>
+     * To key a counter for the work at hand, pass it to
+     * {@code OrgQuotaKeys.current(String)}, which keys by the bound org in multi
+     * mode and counts an unbound caller (plan Phase 1 task 4). On its own it means
+     * the default tenant whatever org is bound; {@code OrgQuotaKeyGuardTest} pins
+     * the classes that still use it that way.
      */
     public String getDefaultTenantId() {
         return defaultTenantId;

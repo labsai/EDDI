@@ -13,10 +13,9 @@
  * the control. `live-keys.test.ts` fails on a key the backend does not list.
  * The backend may list keys the Manager does not render yet: a backend package
  * makes a key live before the UI package that owns its control lands, and a
- * stored value round-trips untouched meanwhile. The reverse also happens: the
- * section already holds the controls for `images.pageRender`,
- * `images.renderDpi` and `tables.image`, hidden until WP-2b.4 appends those
- * keys here.
+ * stored value round-trips untouched meanwhile. The reverse also happens: a
+ * control may be built before its key is live, and stays hidden until the key
+ * is appended here (the page-render controls waited for WP-2b.4 this way).
  */
 export const DOCUMENTS_LIVE_KEYS: ReadonlySet<string> = new Set([
   // --- WP-2a.7: structure, split and delegation sharing ---
@@ -40,6 +39,11 @@ export const DOCUMENTS_LIVE_KEYS: ReadonlySet<string> = new Set([
   "images.maxEdgePx",
   "images.minEdgePx",
   // --- end WP-2b.5 ---
+  // --- WP-2b.4: page and region rendering (controls built by WP-2b.5) ---
+  "images.pageRender",
+  "images.renderDpi",
+  "tables.image",
+  // --- end WP-2b.4 ---
 ]);
 
 /**
