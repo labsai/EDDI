@@ -192,13 +192,13 @@ class LexicalDocumentSearchTest {
         @DisplayName("a part longer than its stored size that had the whole budget leaves its pages unsearchable, and a later overlapping part "
                 + "is the next place to resume")
         void lyingSize() throws Exception {
-            window(1, "alpha", "lorem ipsum dolor ".repeat(200));
-            window(2, "torque", "b");
+            window(1, "alpha", "x", "lorem ipsum dolor ".repeat(200));
+            window(3, "torque", "b");
             doAnswer(invocation -> {
                 @SuppressWarnings("unchecked")
                 List<IAttachmentStore.Attachment> real = (List<IAttachmentStore.Attachment>) invocation.callRealMethod();
                 return real.stream()
-                        .map(a -> a.filename().equals(DocumentParts.textFileName(1, 2))
+                        .map(a -> a.filename().equals(DocumentParts.textFileName(1, 3))
                                 ? new IAttachmentStore.Attachment(a.storageRef(), a.filename(), a.mimeType(), 10, a.conversationId())
                                 : a)
                         .toList();
@@ -208,8 +208,8 @@ class LexicalDocumentSearchTest {
 
             assertEquals(List.of(new PageSpan(1, 1)), result.searched());
             assertEquals(Cut.SCAN_LIMIT, result.cut());
-            assertEquals(2, result.resumeFrom());
-            assertEquals(List.of(), result.tooLarge());
+            assertEquals(3, result.resumeFrom());
+            assertEquals(List.of(new PageSpan(2, 2)), result.tooLarge());
         }
 
         @Test

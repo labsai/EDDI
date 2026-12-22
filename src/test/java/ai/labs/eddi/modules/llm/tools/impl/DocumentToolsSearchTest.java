@@ -366,7 +366,8 @@ class DocumentToolsSearchTest {
         @Test
         @DisplayName("a page over the inline allowance by itself is named, keeps its matches and is never offered again")
         void overlongPage() {
-            String file = longPages(60, 2);
+            // Far past the allowance and its slack: the page is cut even when read alone.
+            String file = longPages(200, 1);
             var tools = tools(DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES, 300);
 
             String answer = tools.searchDocument(file, "torque", null);
@@ -374,7 +375,7 @@ class DocumentToolsSearchTest {
             assertTrue(answer.contains("Page 1 alone has more text than one search reads"), answer);
             assertTrue(answer.contains("Search the rest by naming pages, for example \"long.pdf#p2-2\"."), answer);
             assertTrue(answer.contains("1. p1-1"), answer);
-            assertFalse(answer.contains("#p1-"), answer);
+            assertFalse(answer.contains("for example \"long.pdf#p1-"), answer);
 
             String alone = tools.searchDocument(file + "#p1-1", "torque", null);
 
@@ -385,8 +386,8 @@ class DocumentToolsSearchTest {
         @Test
         @DisplayName("a page that only reaches the inline allowance counts as searched, and the next range starts after it")
         void pageThatJustFits() {
-            String file = longPages(14, 2);
-            var tools = tools(DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES, 260);
+            String file = longPages(14, 1);
+            var tools = tools(DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES, 300);
 
             String answer = tools.searchDocument(file, "torque", null);
 

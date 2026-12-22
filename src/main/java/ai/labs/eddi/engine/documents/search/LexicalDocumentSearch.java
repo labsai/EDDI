@@ -258,7 +258,7 @@ public class LexicalDocumentSearch {
     }
 
     /** {@code spans} without the pages of {@code remove}; both merged. */
-    static List<PageSpan> minus(List<PageSpan> spans, List<PageSpan> remove) {
+    public static List<PageSpan> minus(List<PageSpan> spans, List<PageSpan> remove) {
         List<PageSpan> out = new ArrayList<>();
         for (PageSpan span : spans) {
             int next = span.from();

@@ -98,8 +98,8 @@ public final class PdfFixtures {
     }
 
     /**
-     * One page per count, holding that many short lines "torque line number n" —
-     * pages of chosen lengths, for character limits.
+     * One page per count, holding that many lines of about 170 characters ("torque
+     * line number n" repeated) — pages of chosen lengths, for character limits.
      */
     public static byte[] linesPerPage(int... lines) {
         return build(document -> {
@@ -109,11 +109,11 @@ public final class PdfFixtures {
                 document.addPage(page);
                 try (var content = new PDPageContentStream(document, page)) {
                     content.beginText();
-                    content.setFont(font, 8);
+                    content.setFont(font, 2);
                     content.newLineAtOffset(20, 780);
                     for (int line = 0; line < count; line++) {
-                        content.showText("torque line number " + line);
-                        content.newLineAtOffset(0, -9);
+                        content.showText(("torque line number " + line + " ").repeat(8));
+                        content.newLineAtOffset(0, -3);
                     }
                     content.endText();
                 }
