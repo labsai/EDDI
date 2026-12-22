@@ -26,6 +26,8 @@ import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
@@ -1385,6 +1387,32 @@ class GroupLifecycleOpsTest {
         // Refused before the claim: nothing to hand back, nothing to strand
         // IN_PROGRESS.
         verify(conversationStore, never()).compareAndSetState(any(), any(), any());
+    }
+
+    @Test
+    void followUp_deliversPendingSharesWithTheirHopState_markedOnceProcessed() throws Exception {
+        var gc = completedGc();
+        var shared = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        GroupAttachmentBinder.addMemberShare(gc, shared, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var ops = followUpOps(gc);
+        doAnswer(inv -> {
+            List<AttachmentSelector> marks = inv.getArgument(3);
+            marks.add(shared);
+            return 1;
+        }).when(followUpFacade).deliverMemberShares(eq(gc), eq("member-conv"), any(), any());
+        var sent = new InputData[1];
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            sent[0] = inv.getArgument(6);
+            inv.getArgument(8, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(followUpConversationService).say(any(), eq(AGENT_A), eq("member-conv"), any(), any(), any(), any(), anyBoolean(), any());
+
+        ops.followUpWithMember("gc-1", AGENT_A, "one more?");
+
+        assertEquals("1", sent[0].getContext().get("attachmentShareDepthMax").getValue());
+        assertTrue(gc.getMemberShares().getFirst().deliveredTo().contains("member-conv"));
     }
 
     @Test

@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededE
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.MemberShare;
 import org.jboss.logging.Logger;
@@ -488,13 +489,18 @@ public class GroupAttachmentBinder {
      * file and lose its own.
      * <p>
      * The caller holds the discussion's monitor across its cap check and this call.
+     *
+     * @param shareDepth
+     *            the hops the file has travelled when a member receives it
+     * @param shareDepthMax
+     *            the sharer's effective hop limit
      */
     public static void addMemberShare(GroupConversation gc, AttachmentSelector selector, String fileName, String mimeType, long sizeBytes,
-                                      String sharedByConversationId) {
+                                      String sharedByConversationId, int shareDepth, int shareDepthMax) {
         synchronized (gc) {
             List<MemberShare> shares = gc.getMemberShares() == null ? new ArrayList<>() : new ArrayList<>(gc.getMemberShares());
             shares.add(new MemberShare(selector, sharedByConversationId,
-                    sharedByConversationId != null ? List.of(sharedByConversationId) : List.of()));
+                    sharedByConversationId != null ? List.of(sharedByConversationId) : List.of(), shareDepth, shareDepthMax));
             gc.setMemberShares(shares);
 
             List<AttachmentSelector> selectors = gc.getAttachmentSelectors() != null
@@ -599,6 +605,96 @@ public class GroupAttachmentBinder {
             }
         }
         return delivered.size();
+    }
+
+    /**
+     * Makes sure a discussion written before the stored selectors holds its own
+     * files before a member's share is added to them: without this, a resume whose
+     * restore failed would have a share store a list naming the shared file only,
+     * and every earlier file would be lost on later resumes.
+     *
+     * @return false when the earlier files are unknown because the store did not
+     *         answer — nothing may be shared then
+     */
+    public static boolean restoreEarlierFiles(GroupConversation gc, IAttachmentStore store) {
+        synchronized (gc) {
+            if (gc.getAttachmentSelectors() != null || gc.getAttachments() != null && !gc.getAttachments().isEmpty()) {
+                return true;
+            }
+            try {
+                List<Attachment> earlier = new ArrayList<>();
+                for (var stored : store.listByConversation(gc.getId())) {
+                    earlier.add(new Attachment(stored.mimeType(), stored.filename(), stored.sizeBytes(), stored.storageRef()));
+                }
+                if (!earlier.isEmpty()) {
+                    gc.setAttachments(earlier);
+                }
+                return true;
+            } catch (Exception e) {
+                LOGGER.warnf("The earlier files of group conversation '%s' could not be listed: %s", sanitize(gc.getId()),
+                        e.getClass().getSimpleName());
+                return false;
+            }
+        }
+    }
+
+    /**
+     * The hop state of the files of a discussion as one member holds them.
+     *
+     * @param depth
+     *            the hops they have travelled
+     * @param max
+     *            the hop limit they arrived with
+     */
+    record ShareHops(int depth, int max) {
+    }
+
+    /**
+     * The strictest hop state over what the discussion was handed by delegation and
+     * what members other than {@code memberConvId} have shared with it: the
+     * greatest depth and the lowest limit. {@code null} when neither applies.
+     * <p>
+     * All member shares count, delivered or not. A file reaches a member by several
+     * routes (first turn, a later turn, a task's parts, a sub-group), and shares
+     * are only ever added, so the value never loosens from one turn to the next.
+     */
+    static ShareHops shareHops(GroupConversation gc, String memberConvId) {
+        Integer depth = null;
+        Integer max = null;
+        if (gc.getInheritedShareDepth() != null && gc.getInheritedShareDepthMax() != null) {
+            depth = gc.getInheritedShareDepth();
+            max = gc.getInheritedShareDepthMax();
+        }
+        synchronized (gc) {
+            if (gc.getMemberShares() != null) {
+                for (MemberShare share : gc.getMemberShares()) {
+                    if (memberConvId != null && memberConvId.equals(share.sharedByConversationId())) {
+                        continue;
+                    }
+                    // A share that does not say how far it may travel may travel no further.
+                    int shareDepth = share.shareDepth() != null ? share.shareDepth() : 1;
+                    int shareMax = share.shareDepthMax() != null ? share.shareDepthMax() : 0;
+                    depth = depth == null ? shareDepth : Math.max(depth, shareDepth);
+                    max = max == null ? shareMax : Math.min(max, shareMax);
+                }
+            }
+        }
+        return depth == null ? null : new ShareHops(depth, max);
+    }
+
+    /**
+     * Puts {@link #shareHops} on a member turn's context, where the member's own
+     * share tools read it.
+     */
+    public static void putShareHops(GroupConversation gc, String memberConvId, Map<String, Context> context) {
+        ShareHops hops = shareHops(gc, memberConvId);
+        if (hops == null) {
+            return;
+        }
+        context.put(ClientContextGuard.KEY_ATTACHMENT_SHARE_DEPTH,
+                new Context(Context.ContextType.string, String.valueOf(hops.depth())));
+        context.put(ClientContextGuard.KEY_ATTACHMENT_SHARE_DEPTH + "Max",
+                new Context(Context.ContextType.string, String.valueOf(hops.max())));
     }
 
     // --- end WP-3.4 ---

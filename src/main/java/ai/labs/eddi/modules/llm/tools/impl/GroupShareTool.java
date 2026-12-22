@@ -72,6 +72,8 @@ public class GroupShareTool {
     private static final Logger LOGGER = Logger.getLogger(GroupShareTool.class);
 
     static final String NOT_RUNNING = "The discussion is not running any more, so nothing was shared.";
+    static final String EARLIER_UNKNOWN = "The files this discussion already holds could not be read just now, "
+            + "so nothing was shared. Try again.";
     static final String NO_NAMES = "Name at least one file of this conversation, as listAttachments shows it.";
     static final String REFUSED_OUTSIDER = "the discussion includes a person who is not this file's owner";
     static final String REFUSED_TEAM = "this is a team file, and the team membership of the people in this discussion cannot be verified";
@@ -134,6 +136,9 @@ public class GroupShareTool {
         if (gc == null) {
             return NOT_RUNNING;
         }
+        if (!GroupAttachmentBinder.restoreEarlierFiles(gc, store)) {
+            return EARLIER_UNKNOWN;
+        }
         ConversationListing listing = ConversationListing.of(source, store, AttachmentContextExtractor.withheldStorageRefs(memory, store),
                 AttachmentContextExtractor.recordedDerived(memory));
         Resolution resolution = service.resolveNames(listing, names);
@@ -182,7 +187,8 @@ public class GroupShareTool {
                         refused.add(new ShareResult.Refused(s.fileName(), REFUSED_ALREADY));
                         continue;
                     }
-                    GroupAttachmentBinder.addMemberShare(gc, s.selector(), s.fileName(), s.mimeType(), s.sizeBytes(), source);
+                    GroupAttachmentBinder.addMemberShare(gc, s.selector(), s.fileName(), s.mimeType(), s.sizeBytes(), source,
+                            policy.currentDepth() + 1, policy.maxDepth());
                     shared.add(s);
                 }
             }

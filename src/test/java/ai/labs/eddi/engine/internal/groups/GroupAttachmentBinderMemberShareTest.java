@@ -57,7 +57,7 @@ class GroupAttachmentBinderMemberShareTest {
     }
 
     private void share(String ref, String name) {
-        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile(ref), name, "application/pdf", 1, SHARER);
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile(ref), name, "application/pdf", 1, SHARER, 1, 1);
     }
 
     @Test
@@ -109,7 +109,7 @@ class GroupAttachmentBinderMemberShareTest {
     @DisplayName("a shared part travels as its pages, on a later turn and on a first turn alike")
     void partTravelsAsPages() {
         var part = new AttachmentSelector(REPORT, "4-7", "u2", "0123456789abcdef");
-        GroupAttachmentBinder.addMemberShare(gc, part, "report.pdf", "application/pdf", 1_000, SHARER);
+        GroupAttachmentBinder.addMemberShare(gc, part, "report.pdf", "application/pdf", 1_000, SHARER, 1, 1);
 
         Map<String, Context> later = new LinkedHashMap<>();
         assertEquals(1, binder.deliverMemberShares(gc, OTHER, later, 5));
@@ -142,7 +142,7 @@ class GroupAttachmentBinderMemberShareTest {
     @DisplayName("the per-turn cap counts files given: an unreadable one does not use up the slot of a readable one")
     void unreadableDoesNotConsumeCap() {
         GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c9dd"), "gone.pdf", "application/pdf", 1,
-                SHARER);
+                SHARER, 1, 1);
         share(REPORT, "report.pdf");
         Map<String, Context> context = new LinkedHashMap<>();
 
@@ -156,7 +156,7 @@ class GroupAttachmentBinderMemberShareTest {
     @DisplayName("a file the discussion can no longer read is not delivered, and stays pending")
     void unreadableStaysPending() {
         GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c9dd"), "gone.pdf", "application/pdf", 1,
-                SHARER);
+                SHARER, 1, 1);
         assertEquals(0, binder.deliverMemberShares(gc, OTHER, new LinkedHashMap<>(), 5));
         assertFalse(gc.getMemberShares().getFirst().deliveredTo().contains(OTHER));
     }
@@ -172,5 +172,37 @@ class GroupAttachmentBinderMemberShareTest {
         assertTrue(GroupAttachmentBinder.isDiscussionFile(gc, AttachmentSelector.wholeFile(OWNED)));
         assertTrue(GroupAttachmentBinder.isDiscussionFile(gc, AttachmentSelector.wholeFile(REPORT)));
         assertFalse(GroupAttachmentBinder.isDiscussionFile(gc, AttachmentSelector.wholeFile(NOTES)));
+    }
+
+    @Test
+    @DisplayName("the strictest of the inherited and shared hop state applies; a share without one may go no further")
+    void strictestHops() {
+        gc.setInheritedShareDepth(2);
+        gc.setInheritedShareDepthMax(4);
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile(REPORT), "report.pdf", "application/pdf", 1, SHARER, 1, 3);
+        assertEquals(new GroupAttachmentBinder.ShareHops(2, 3), GroupAttachmentBinder.shareHops(gc, OTHER));
+        assertEquals(new GroupAttachmentBinder.ShareHops(2, 4), GroupAttachmentBinder.shareHops(gc, SHARER),
+                "the sharer is not limited by its own share");
+
+        gc.setMemberShares(List.of(new GroupConversation.MemberShare(AttachmentSelector.wholeFile(NOTES), SHARER, List.of(), null, null)));
+        assertEquals(new GroupAttachmentBinder.ShareHops(2, 0), GroupAttachmentBinder.shareHops(gc, OTHER));
+    }
+
+    @Test
+    @DisplayName("marking a delivery keeps the hop state")
+    void deliveryKeepsHops() {
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile(REPORT), "report.pdf", "application/pdf", 1, SHARER, 2, 3);
+        binder.deliverMemberShares(gc, OTHER, new LinkedHashMap<>(), 5);
+        assertEquals(2, gc.getMemberShares().getFirst().shareDepth());
+        assertEquals(3, gc.getMemberShares().getFirst().shareDepthMax());
+    }
+
+    @Test
+    @DisplayName("the earlier files of a discussion without a file list are restored before a share")
+    void restoresEarlierFiles() {
+        gc.setAttachments(null);
+        assertTrue(GroupAttachmentBinder.restoreEarlierFiles(gc, store));
+        share(REPORT, "report.pdf");
+        assertEquals(List.of(AttachmentSelector.wholeFile(OWNED), AttachmentSelector.wholeFile(REPORT)), gc.getAttachmentSelectors());
     }
 }

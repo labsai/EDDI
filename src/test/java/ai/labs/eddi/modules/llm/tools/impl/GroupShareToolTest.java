@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -144,7 +145,7 @@ class GroupShareToolTest {
     @Test
     @DisplayName("a file already held by the discussion is refused as already shared, without a grant")
     void duplicateRefused() throws Exception {
-        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile(REPORT), "report.pdf", "application/pdf", 1_000, OTHER);
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile(REPORT), "report.pdf", "application/pdf", 1_000, OTHER, 1, 3);
 
         String reply = tool(List.of(AGENT_A, AGENT_B), 20).shareWithGroup(List.of("report.pdf"));
 
@@ -232,6 +233,25 @@ class GroupShareToolTest {
     @DisplayName("never served from the result cache: a cached reply would share nothing")
     void neverCached() {
         assertTrue(ToolCacheService.isConversationBound(GroupShareTool.class));
+    }
+
+    @Test
+    @DisplayName("earlier files that cannot be listed: nothing is shared and nothing is granted")
+    void earlierFilesUnknown() throws Exception {
+        doThrow(new IllegalStateException("store down")).when(store).listByConversation(GC_ID);
+
+        assertEquals(GroupShareTool.EARLIER_UNKNOWN, tool(List.of(AGENT_A), 20).shareWithGroup(List.of("report.pdf")));
+        verify(store, never()).grantAccess(any(), any());
+        assertNull(gc.getAttachmentSelectors());
+    }
+
+    @Test
+    @DisplayName("the share records how far the file has travelled and the sharer's limit")
+    void recordsHops() {
+        tool(List.of(AGENT_A, AGENT_B), 20).shareWithGroup(List.of("report.pdf"));
+
+        assertEquals(1, gc.getMemberShares().getFirst().shareDepth());
+        assertEquals(3, gc.getMemberShares().getFirst().shareDepthMax());
     }
 
     @Test

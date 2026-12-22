@@ -42,3 +42,10 @@ A group member can now hand a file of its own conversation to the whole discussi
 **Whole file vs part:** the first-turn delivery marks match the whole selector (reference, pages, unit, split), so a part of a file never marks the whole-file share delivered.
 
 **Follow-up guard:** `followUpWithMember` refuses a document written by a newer schema, like a continuation (the discussion goes back to COMPLETED).
+
+## shareWithGroup: review follow-ups (2026-12-22)
+
+- **A document of a newer schema version is refused before a continuation or follow-up claims the discussion.** `continueDiscussion` and `followUpWithMember` check the stored document's schema before the `COMPLETED -> IN_PROGRESS` claim, so a refusal no longer depends on handing the claim back (a failed handback would have left the discussion `IN_PROGRESS` with no leg running). The handback after the claim stays for a document replaced by a newer version in between. Tests assert no claim is made.
+- **A member-shared file keeps the sharer's hop limit.** Each share stores how far the file has travelled and the sharer's effective `maxDepth`; every later member turn, follow-up and sub-group carries the strictest of them, so a recipient cannot share it on past that limit. A share without the values may not be shared on.
+- **A share no longer drops the earlier files of a discussion stored without a file list.** The files are listed before the share; if the store does not answer, the share is refused.
+- **A follow-up turn receives pending shared files**, like a phase turn, marked delivered once the member processed it.

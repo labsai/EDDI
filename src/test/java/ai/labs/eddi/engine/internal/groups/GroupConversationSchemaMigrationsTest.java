@@ -125,8 +125,8 @@ class GroupConversationSchemaMigrationsTest {
      */
     @Test
     void memberShareDocuments_claimAVersionAboveEight() throws Exception {
-        assertTrue(GroupConversation.CURRENT_SCHEMA_VERSION > 8, "a v8 pod must see a document carrying memberShares as newer than it understands");
         var result = GroupConversationSchemaMigrations.prepareForResume(gc(8));
+        assertTrue(result.getSchemaVersion() > 8, "a v8 pod must see a document carrying memberShares as newer than it understands");
         assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v8 document rides the identity hop");
         assertNull(result.getMemberShares(), "and has no shares");
     }

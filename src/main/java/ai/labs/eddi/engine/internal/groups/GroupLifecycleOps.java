@@ -26,6 +26,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupCostCeilingExceededException;
@@ -435,6 +436,11 @@ public class GroupLifecycleOps {
                 context.put("groupTranscript", new Context(Context.ContextType.object, followUpTranscript));
                 context.put("groupId", new Context(Context.ContextType.string, gc.getGroupId()));
                 context.put("groupConversationId", new Context(Context.ContextType.string, gc.getId()));
+                // As a phase turn: the files other members shared since this member's
+                // last turn, and the hop state they arrived with.
+                List<AttachmentSelector> pendingMarks = new ArrayList<>();
+                groupConversationService.deliverMemberShares(gc, privateConvId, context, pendingMarks);
+                GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
                 inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
 
                 CompletableFuture<String> responseFuture = new CompletableFuture<>();
@@ -451,6 +457,8 @@ public class GroupLifecycleOps {
                 try {
                     CallerIdentityContext.withCredentialsWithheldIf(withhold, () -> {
                         conversationService.say(DEFAULT_ENV, memberAgentId, memberConversationId, true, true, null, inputData, false, snapshot -> {
+                            // The turn was processed: only now are the shared files delivered.
+                            GroupAttachmentBinder.markMemberSharesDelivered(followUpGc, memberConversationId, pendingMarks);
                             // The same bookkeeping as a phase turn (MemberTurnExecutor): the
                             // tracking propagation is the only writer of createdAgentIds,
                             // which close/delete cleanup undeploys from, and the cost harvest

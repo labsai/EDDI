@@ -100,7 +100,7 @@ class GroupMemberSharePersistenceTest extends MongoTestBase {
         GroupConversationStore store = factory.get();
         var part = new AttachmentSelector("6560a1b2c3d4e5f6a7b8c9d0", "4-7", "u2", "0123456789abcdef");
         var share = new MemberShare(part, "6560a1b2c3d4e5f6a7b8c901",
-                List.of("6560a1b2c3d4e5f6a7b8c901", "6560a1b2c3d4e5f6a7b8c902"));
+                List.of("6560a1b2c3d4e5f6a7b8c901", "6560a1b2c3d4e5f6a7b8c902"), 1, 3);
         var gc = new GroupConversation();
         gc.setGroupId("g-1");
         gc.setState(GroupConversationState.IN_PROGRESS);

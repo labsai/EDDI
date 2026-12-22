@@ -118,6 +118,8 @@ public class GroupConversation {
     // pod that drops it loses pending deliveries and resets the share cap. Not
     // folded into v8, although no release has v8 either: v8 builds without the
     // field are deployed from main, and only a higher version makes them refuse.
+    // MemberShare's hop fields are part of v9: no v9 build without them was
+    // released.
     // Identity hop: a v8 document has none.
     public static final int CURRENT_SCHEMA_VERSION = 9;
     /**
@@ -2237,9 +2239,16 @@ public class GroupConversation {
      * @param deliveredTo
      *            the member conversations it has been injected into (the sharer's
      *            own is there from the start)
+     * @param shareDepth
+     *            the hops the file has travelled when a member receives it
+     * @param shareDepthMax
+     *            the hop limit it was shared under: a recipient may not share it on
+     *            once {@code shareDepth} has reached it. A share without either
+     *            value may not be shared on at all
      * @since 6.7.0
      */
-    public record MemberShare(AttachmentSelector selector, String sharedByConversationId, List<String> deliveredTo) {
+    public record MemberShare(AttachmentSelector selector, String sharedByConversationId, List<String> deliveredTo,
+            Integer shareDepth, Integer shareDepthMax) {
 
         public MemberShare {
             deliveredTo = deliveredTo == null ? List.of() : List.copyOf(deliveredTo);
@@ -2252,7 +2261,7 @@ public class GroupConversation {
             }
             List<String> more = new ArrayList<>(deliveredTo);
             more.add(memberConversationId);
-            return new MemberShare(selector, sharedByConversationId, more);
+            return new MemberShare(selector, sharedByConversationId, more, shareDepth, shareDepthMax);
         }
     }
 

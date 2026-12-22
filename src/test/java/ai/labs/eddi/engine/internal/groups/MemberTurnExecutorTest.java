@@ -670,6 +670,17 @@ class MemberTurnExecutorTest {
 
         assertEquals("1", sent[0].getContext().get("attachmentShareDepth").getValue());
         assertEquals("2", sent[0].getContext().get("attachmentShareDepthMax").getValue());
+
+        // A file another member shared under a stricter limit tightens it, on every
+        // later turn too.
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911"), "a.pdf", "application/pdf", 1,
+                "sharer-conv", 2, 2);
+        for (int turn = 0; turn < 2; turn++) {
+            executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null,
+                    null);
+            assertEquals("2", sent[0].getContext().get("attachmentShareDepth").getValue());
+            assertEquals("2", sent[0].getContext().get("attachmentShareDepthMax").getValue());
+        }
     }
 
     /**
@@ -724,8 +735,8 @@ class MemberTurnExecutorTest {
         var gc = newGc();
         var given = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
         var skipped = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
-        GroupAttachmentBinder.addMemberShare(gc, given, "a.pdf", "application/pdf", 1, "sharer-conv");
-        GroupAttachmentBinder.addMemberShare(gc, skipped, "b.pdf", "application/pdf", 1, "sharer-conv");
+        GroupAttachmentBinder.addMemberShare(gc, given, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, skipped, "b.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
         var facade = Mockito.mock(GroupConversationService.class);
         // Only the first file is injected; the second grant "failed".
         doAnswer(inv -> {
@@ -774,8 +785,8 @@ class MemberTurnExecutorTest {
         var gc = newGc();
         var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
         var b = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
-        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv");
-        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
         var facade = Mockito.mock(GroupConversationService.class);
         injectBoth(facade, gc, a, b);
 
@@ -802,8 +813,8 @@ class MemberTurnExecutorTest {
         var gc = newGc();
         var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
         var b = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
-        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv");
-        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
         var facade = Mockito.mock(GroupConversationService.class);
         when(facade.attachmentsMaxPerTurn()).thenReturn(1);
         injectBoth(facade, gc, a, b);
@@ -831,7 +842,7 @@ class MemberTurnExecutorTest {
         }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
         var gc = newGc();
         var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
-        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
         var facade = Mockito.mock(GroupConversationService.class);
         when(facade.attachmentsMaxPerTurn()).thenReturn(1);
         doAnswer(inv -> {
@@ -864,8 +875,8 @@ class MemberTurnExecutorTest {
         String ref = "6560a1b2c3d4e5f6a7b8c911";
         var part = new AttachmentSelector(ref, "1-2", "page", null);
         var whole = AttachmentSelector.wholeFile(ref);
-        GroupAttachmentBinder.addMemberShare(gc, part, "x.pdf", "application/pdf", 1, "sharer-conv");
-        GroupAttachmentBinder.addMemberShare(gc, whole, "x.pdf", "application/pdf", 1, "sharer-conv");
+        GroupAttachmentBinder.addMemberShare(gc, part, "x.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, whole, "x.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
         var facade = Mockito.mock(GroupConversationService.class);
         when(facade.attachmentsMaxPerTurn()).thenReturn(1);
         doAnswer(inv -> {
@@ -896,8 +907,8 @@ class MemberTurnExecutorTest {
         var gc = newGc();
         var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
         var b = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
-        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv");
-        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
         var facade = Mockito.mock(GroupConversationService.class);
         injectBoth(facade, gc, a, b);
         var agentFactory = Mockito.mock(IAgentFactory.class);

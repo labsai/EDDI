@@ -10,12 +10,17 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.AttachmentConfi
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentBounds;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
@@ -24,15 +29,18 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -217,6 +225,33 @@ class GroupShareToolsProviderTest {
         nestedGroup("g13", groupOf(new GroupMember("agent-b", "B", 1, null)));
 
         assertTrue(provider().contribute(ctx(task(true), GC_ID)).specs().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a recipient of a file shared at the hop limit cannot share it on, whatever its own maxDepth")
+    void recipientAtCeilingCannotReshare() throws Exception {
+        String report = "6560a1b2c3d4e5f6a7b8c911";
+        var store = spy(new InMemoryAttachmentStore().put(report, "report.pdf", "application/pdf", 1_000, MEMBER));
+        attachmentStore = store;
+        var gc = registry.getForMember(GC_ID, MEMBER).orElseThrow();
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile(report), "report.pdf", "application/pdf", 1_000,
+                "6560a1b2c3d4e5f6a7b8c902", 1, 1);
+        // What the recipient's turn carries, stored on its step as the engine stores
+        // context.
+        var turnContext = new LinkedHashMap<String, Context>();
+        GroupAttachmentBinder.putShareHops(gc, MEMBER, turnContext);
+        turnContext.forEach((key, value) -> memory.getCurrentStep().storeData(new Data<>("context:" + key, value)));
+
+        // Offered to a discussion that does not hold the file yet, so only the hop
+        // limit can refuse it.
+        gc.setMemberShares(null);
+        gc.setAttachments(null);
+        gc.setAttachmentSelectors(null);
+
+        String reply = provider().buildTool(ctx(task(true), GC_ID)).shareWithGroup(List.of("report.pdf"));
+
+        assertTrue(reply.contains(AttachmentShareService.Refusal.DEPTH.text()), reply);
+        verify(store, never()).grantAccess(any(), any());
     }
 
     @Test

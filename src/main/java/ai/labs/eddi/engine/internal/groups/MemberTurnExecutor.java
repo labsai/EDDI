@@ -38,7 +38,6 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
-import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.tenancy.QuotaRefusal;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -504,17 +503,6 @@ public class MemberTurnExecutor {
         if (gc.getOrigin() != null) {
             context.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, gc.getOrigin()));
         }
-        // Files handed to this discussion by delegate_to_group keep their hop state:
-        // the
-        // member's share policy starts from the hops already travelled and the ceiling
-        // the files arrived with, not from 0 under its own limit.
-        if (gc.getInheritedShareDepth() != null && gc.getInheritedShareDepthMax() != null) {
-            context.put(ClientContextGuard.KEY_ATTACHMENT_SHARE_DEPTH,
-                    new Context(Context.ContextType.string, String.valueOf(gc.getInheritedShareDepth())));
-            context.put(ClientContextGuard.KEY_ATTACHMENT_SHARE_DEPTH + "Max",
-                    new Context(Context.ContextType.string, String.valueOf(gc.getInheritedShareDepthMax())));
-        }
-
         // Share discussion attachments with this member on its first turn: grant the
         // member conversation access to group-owned blobs and inject attachment_*.
         // Later phases rely on extraction-in-history and the readAttachment tool.
@@ -530,6 +518,11 @@ public class MemberTurnExecutor {
             return handleAgentFailure(member, phaseIdx, phase, protocol, new IllegalStateException(REASON_PARTS_UNDELIVERED),
                     REASON_PARTS_UNDELIVERED, targetAgentId);
         }
+        // Files handed to this discussion, by delegate_to_group or by a member, keep
+        // their hop state: the member's share policy starts from the hops already
+        // travelled and the limit the files arrived with, not from 0 under its own.
+        // After the injection, so that every file it put in is covered.
+        GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
 
         inputData.setContext(context);
 
@@ -1265,15 +1258,17 @@ public class MemberTurnExecutor {
             // The child discussion is created on this thread, which runs no turn: the
             // parent's taint is bound for it explicitly.
             int childTurns = claimedTurns != null ? claimedTurns : 0;
+            // A GROUP member shares nothing itself, so every member's share counts.
+            GroupAttachmentBinder.ShareHops hops = GroupAttachmentBinder.shareHops(gc, null);
             try {
                 subConversation = TurnOrigin.callWith(gc.getOrigin(),
-                        () -> gc.getInheritedShareDepth() == null
+                        () -> hops == null
                                 ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
                                         attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
                                 // The files this discussion was handed keep their hop state in its sub-groups.
                                 : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
                                         attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
-                                        gc.getInheritedShareDepth(), gc.getInheritedShareDepthMax()));
+                                        hops.depth(), hops.max()));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {
