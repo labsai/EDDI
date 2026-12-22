@@ -41,6 +41,7 @@ import { EmailMailLog } from "@/components/channels/email-mail-log";
 import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
 import { EmailSenderRolesEditor } from "@/components/channels/email-sender-roles";
 import { NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/lib/email-sender-edits";
+import { EmailSendOutEditor } from "@/components/channels/email-send-out";
 import {
   EMAIL_TARGET_RULE_FIELDS,
   emailConfigProblems,
@@ -311,6 +312,26 @@ function EmailApprovalFields({
         </p>
       </div>
 
+      <div className="space-y-1">
+        <label className="flex items-center gap-2 text-xs font-medium">
+          <input
+            type="checkbox"
+            data-testid={`target-send-out-${index}`}
+            checked={target.sendOutTarget === true}
+            onChange={(e) => {
+              const next = { ...target };
+              if (e.target.checked) next.sendOutTarget = true;
+              else delete next.sendOutTarget;
+              onUpdate(next);
+            }}
+          />
+          {t("emailChannel.approval.sendOutTarget", "Send-out target (this agent gets sendMail)")}
+        </label>
+        <p className="text-xs text-muted-foreground">
+          {t("emailChannel.approval.sendOutTargetHint", "For senders whose role allows send-out, when send-out is on: the agent may mail an allowed outbound recipient, each external send approved by a person.")}
+        </p>
+      </div>
+
       {policy !== "none" && (
         <>
           <div className="space-y-1">
@@ -467,6 +488,7 @@ export function ChannelDetailPage() {
   // Role edits typed into the roles editor but not applied: a channel Save would
   // unmount that editor while the page re-seeds, and they would be lost.
   const [rolesUnapplied, setRolesUnapplied] = useState(false);
+  const [sendOutUnapplied, setSendOutUnapplied] = useState(false);
   const [senderDraft, setSenderDraft] = useState<{ id: string; edits: SenderEdits } | null>(null);
   const senderEdits = senderDraft !== null && senderDraft.id === id ? senderDraft.edits : NO_SENDER_EDITS;
   const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) => {
@@ -596,6 +618,10 @@ export function ChannelDetailPage() {
     if (!draft || !id || pendingSenderVersion !== null) return;
     if (rolesUnapplied) {
       toast.error(t("emailRoles.unappliedBlocksSave", "Apply or discard your changes to the sender roles first: saving the channel would lose them."));
+      return;
+    }
+    if (sendOutUnapplied) {
+      toast.error(t("emailSendOut.unappliedBlocksSave", "Apply or discard your changes to the send-out settings first: saving the channel would lose them."));
       return;
     }
     // Bot token and signing secret are references only. A plaintext value is
@@ -949,6 +975,19 @@ export function ChannelDetailPage() {
                     canEdit={access.canEdit}
                     disabled={isDirty}
                     onUnappliedChange={setRolesUnapplied}
+                    onChanged={(newVersion) => {
+                      if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
+                      setPendingSender({ id, version: newVersion });
+                      setSearchParams({ version: String(newVersion) }, { replace: true });
+                    }}
+                  />
+                  {/* So are the send-out settings. */}
+                  <EmailSendOutEditor
+                    key={`${id}-send-out`}
+                    integrationId={id}
+                    canEdit={access.canEdit}
+                    disabled={isDirty}
+                    onUnappliedChange={setSendOutUnapplied}
                     onChanged={(newVersion) => {
                       if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
                       setPendingSender({ id, version: newVersion });

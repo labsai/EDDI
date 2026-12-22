@@ -4226,7 +4226,8 @@
     "argsViewFields": "Fields",
     "argsViewJson": "JSON",
     "argsViewRaw": "Raw",
-    "amendRedactedMarker": "The amended arguments still contain <REDACTED>. Replace it with the real value, or approve without amending: an amendment is sent exactly as written."
+    "amendRedactedMarker": "The amended arguments still contain <REDACTED>. Replace it with the real value, or approve without amending: an amendment is sent exactly as written.",
+    "sendOutTruncated": "The mail's text is longer than the preview shows; it cannot be approved unseen."
   },
   "hitlReview": {
     "approveEdited": "Approve with edits",
@@ -6359,7 +6360,9 @@
       "readOnlyHint": "Tool-approval patterns a mail may use without the email gate's approval, such as http.get:* or lookup_order. {{productName}} cannot tell what changes something: list only tools that do not. The agent's own tool approvals still apply.",
       "rejectedReplyLabel": "Reply when rejected",
       "rejectedReplyPlaceholder": "Your request was not approved.",
-      "rejectedReplyHint": "Sent in conversation mode only; trigger mode never replies."
+      "rejectedReplyHint": "Sent in conversation mode only; trigger mode never replies.",
+      "sendOutTarget": "Send-out target (this agent gets sendMail)",
+      "sendOutTargetHint": "For senders whose role allows send-out, when send-out is on: the agent may mail an allowed outbound recipient, each external send approved by a person."
     },
     "mailboxLinked": "This mailbox is linked to the connection.",
     "mailboxNotLinked": "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants.",
@@ -6474,6 +6477,36 @@
     "discard": "Discard",
     "unauthenticated": "unauthenticated mail",
     "otherSenders": "other authenticated senders"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "Apply or discard your changes to the send-out settings first: saving the channel would lose them.",
+    "loading": "Loading the send-out settings…",
+    "saved": "Send-out settings saved as version {{version}}.",
+    "nothingChanged": "Nothing changed.",
+    "conflict": "Someone changed this integration meanwhile. The settings were reloaded; check them and apply again.",
+    "title": "Send-out to third parties",
+    "summaryOn": "On: a send-out target may mail {{patterns}} allowed address patterns; every send outside the internal domains waits for a person's approval.",
+    "summaryOff": "Off: no agent of this integration can mail anyone but the sender.",
+    "enabled": "Allow send-out",
+    "recipients": "Outbound recipients (one per line)",
+    "recipientsHint": "The agent can never mail an address outside this list; prefer exact addresses over *@domain. The requester is copied by the engine, never by the agent.",
+    "internalDomains": "Internal domains (one per line)",
+    "approveInternal": "Approve internal sends",
+    "approve": {
+      "every": "Every send",
+      "new": "The first send to an address",
+      "never": "Never"
+    },
+    "maxPerDay": "Sends per day",
+    "maxPerDayInvalid": "A whole number from 1 to 500, or empty to keep the current cap.",
+    "replyWindow": "Answers accepted for",
+    "externalAlways": "A send to an address outside the internal domains is always approved by a person, bound to its recipient, subject and body.",
+    "copyRequester": "Copy the requester (Cc)",
+    "allowReplies": "Accept the recipient's answer (in its own conversation, without tools, held for approval)",
+    "saveFirst": "Save or discard your other changes first; the send-out settings are applied on their own.",
+    "reason": "Why (for the audit log)",
+    "apply": "Apply send-out changes",
+    "discard": "Discard"
   },
   "feedback": {
     "title": "Feedback",

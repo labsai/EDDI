@@ -1981,7 +1981,8 @@ your tool schemas do not cover it, not as a routine first step:
   on a target agent whose tools change things. actWhen "addressed" (opt-in; signed
   To only, docs) refuses a mail not addressed to the mailbox (not_addressed), a noise filter; a target's
   allowedSenders refuse other senders of a new conversation
-  (blocked:target_not_allowed), never reroute; a reply in an existing thread
+  (blocked:target_not_allowed; send-out answers exempt), never
+  reroute; a reply in an existing thread
   keeps its agent and passes when ANY target naming that agent admits the
   sender, so tightening one target does not restrict it. consultable: docs.
   Symptoms:
@@ -2007,7 +2008,7 @@ your tool schemas do not cover it, not as a routine first step:
   Per email AGENT target approvalPolicy none|actions|firstContact|everyTurn
   (docs "email-integration"; warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
-  Reply review (emailControl.replyReview): docs "email-integration".
+  Reply review and send-out: docs "email-integration".
   smtpHost, smtpPort and fromName are valid in BOTH modes (trigger mode never
   replies; its relay serves the self-test only). Typed settings live in
   emailControl next to platformConfig (email integrations only):

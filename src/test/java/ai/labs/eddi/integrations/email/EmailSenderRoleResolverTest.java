@@ -51,6 +51,18 @@ class EmailSenderRoleResolverTest {
     }
 
     @Test
+    @DisplayName("a stored sendOut on default or anonymous is ignored: only a named role may send out")
+    void builtInRolesNeverSendOut() {
+        var control = new EmailControl(List.of(new SenderRole("staff", List.of("*@company.com"))),
+                Map.of("staff", new RolePolicy(null, null, null, true, null), "default", new RolePolicy(null, null, null, true, null),
+                        "anonymous", new RolePolicy(null, null, null, true, null)));
+
+        assertTrue(EmailSenderRoleResolver.resolve(control, "bob@company.com", true, 0).sendOut());
+        assertFalse(EmailSenderRoleResolver.resolve(control, "x@elsewhere.example", true, 0).sendOut(), "default");
+        assertFalse(EmailSenderRoleResolver.resolve(control, "bob@company.com", false, 0).sendOut(), "anonymous");
+    }
+
+    @Test
     @DisplayName("first matching entry wins")
     void firstMatchWins() {
         assertEquals("exec", EmailSenderRoleResolver.resolve(CONTROL, "cfo@company.com", true, 50).role());

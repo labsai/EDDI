@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.health.HealthSchedules;
@@ -1076,8 +1077,8 @@ public class SchedulePollerService {
             rearmAuditCheckpoint(schedule);
             return;
         }
-        if (HealthSchedules.isRollup(schedule.getMetadata())) {
-            rearmHealthRollup(schedule);
+        if (HealthSchedules.isRollup(schedule.getMetadata()) || DocumentLibrarySchedules.isReaper(schedule.getMetadata())) {
+            rearmHeartbeat(schedule);
             return;
         }
         int newFailCount = schedule.getFailCount() + 1;
@@ -1145,15 +1146,19 @@ public class SchedulePollerService {
      * five in a row stopped all daily rows until an administrator retried the
      * system schedule by hand, restarts included. Every attempt stays visible as a
      * FAILED fire log.
+     * <p>
+     * The document library reaper is re-armed the same way: one document that
+     * cannot be deleted would otherwise dead-letter it, and retention would stop
+     * for every other document.
      */
-    private void rearmHealthRollup(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+    private void rearmHeartbeat(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
         long seconds = schedule.getHeartbeatIntervalSeconds() != null && schedule.getHeartbeatIntervalSeconds() > 0
                 ? schedule.getHeartbeatIntervalSeconds()
                 : 300L;
         Instant retryAt = Instant.now().plusSeconds(seconds);
         scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
         fireFailedCounter.increment();
-        LOGGER.warnf("[SCHEDULE] Agent Health rollup pass failed (schedule %s) — re-armed for %s", schedule.getId(), retryAt);
+        LOGGER.warnf("[SCHEDULE] '%s' pass failed (schedule %s) — re-armed for %s", schedule.getName(), schedule.getId(), retryAt);
     }
 
     private ZoneId resolveTimeZone(String timeZone) {

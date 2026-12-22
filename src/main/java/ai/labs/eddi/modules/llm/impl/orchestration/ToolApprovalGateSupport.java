@@ -257,7 +257,8 @@ public class ToolApprovalGateSupport {
      * {@code alwaysGated} for a call that can be gated without any
      * {@code requireApproval} pattern: a mandatory-approval rule gates it whatever
      * the patterns say, and the email approval gate gates calls of an agent that
-     * has no tool approvals of its own. Those calls need ids just the same (their
+     * has no tool approvals of its own, and a tool that decides its own approvals
+     * (send-out) gates its calls too. Those calls need ids just the same (their
      * reason, expiry and per-call decision are all keyed by them).
      */
     public static AiMessage normalizeToolCallIds(AiMessage aiMessage, ToolApprovalsConfig effectiveToolApprovals, boolean alwaysGated) {

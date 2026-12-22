@@ -10,6 +10,8 @@ import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService;
 import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
 import ai.labs.eddi.engine.documents.job.DocumentJobSweeper;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.health.HealthRollupService;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomyMaintenanceService;
@@ -96,6 +98,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * expiry, earned-autonomy evaluation, retention)</li>
  * <li>{@code documentJobType=sweeper} — the document job sweeper: stale jobs
  * re-queued, queued ones claimed ({@link DocumentJobSweeper})</li>
+ * <li>{@code documentLibraryType=reaper} — the personal library's retention and
+ * soft-delete purge ({@link DocumentLibraryReaper})</li>
  * <li>{@code emailPoll=true} — a mailbox poll of an email channel
  * integration</li>
  * <li>{@code ragIngestion=true} — a crawl of a knowledge base's source</li>
@@ -156,6 +160,9 @@ public class ScheduleFireExecutor {
 
     @Inject
     DocumentJobSweeper documentJobSweeper;
+
+    @Inject
+    DocumentLibraryReaper documentLibraryReaper;
 
     @Inject
     ContinuationFireHandler continuationFireHandler;
@@ -338,6 +345,11 @@ public class ScheduleFireExecutor {
             // fire re-queues stale jobs, claims queued ones and hands them to the runner,
             // then returns; the job records, not this fire, are what recovery rests on.
             return fireDocumentJobSweep(schedule, instanceId, attemptNumber);
+        }
+        if (DocumentLibrarySchedules.isReaper(md)) {
+            // Library reaper fast-path — a system job like alert maintenance: deletes the
+            // library documents whose retention ran out and purges soft-removed ones.
+            return fireDocumentLibraryReap(schedule, instanceId, attemptNumber);
         }
         if (ConversationContinuations.isContinuationSchedule(md)) {
             // Self-continuation fast-path: the next turn of one conversation, armed by
@@ -1292,6 +1304,38 @@ public class ScheduleFireExecutor {
             return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
         }
         return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "document job sweep", interrupted);
+    }
+
+    /**
+     * One pass of the personal library's reaper. Like alert maintenance, a pass
+     * that did nothing writes no fire log; one in which a deletion or a step failed
+     * is logged as failed (the reaper retries at the next pass).
+     */
+    private ScheduleFireLog fireDocumentLibraryReap(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String status = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        String errorMessage = null;
+        boolean worthLogging;
+        try {
+            DocumentLibraryReaper.Result result = documentLibraryReaper.reap();
+            worthLogging = !result.isEmpty();
+            if (result.failed() > 0) {
+                status = ScheduleConfiguration.FireStatus.FAILED.name();
+                errorMessage = result.failed() + " library deletion(s) or maintenance step(s) failed; retried at the next pass";
+            }
+        } catch (Exception e) {
+            status = ScheduleConfiguration.FireStatus.FAILED.name();
+            errorMessage = failureMessage(e);
+            worthLogging = true;
+            LOGGER.warnf(e, "[SCHEDULE] Document library reaper failed (schedule %s)", schedule.getId());
+        }
+        boolean interrupted = Thread.interrupted();
+        if (!worthLogging) {
+            restoreInterrupt(interrupted);
+            return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
+        }
+        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "document library reaper",
+                interrupted);
     }
 
     private ScheduleFireLog fireHitlAutonomyMaintenance(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {

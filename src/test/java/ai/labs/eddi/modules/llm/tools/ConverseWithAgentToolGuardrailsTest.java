@@ -56,6 +56,7 @@ class ConverseWithAgentToolGuardrailsTest {
         // tests continue conversations the bound user owns.
         var ownSnapshot = new ConversationMemorySnapshot();
         ownSnapshot.setUserId("user-1");
+        ownSnapshot.setAgentId("agent-b");
         lenient().when(conversationService.getConversationMemorySnapshot(anyString())).thenReturn(ownSnapshot);
         lenient().when(conversationService.startConversation(any(), anyString(), any(), any()))
                 .thenReturn(new ConversationResult("conv-1", null));

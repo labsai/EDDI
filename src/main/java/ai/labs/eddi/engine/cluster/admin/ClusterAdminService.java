@@ -54,6 +54,7 @@ import ai.labs.eddi.engine.runtime.internal.ClusterConversationCoordinator;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.nats.client.Connection;
 import io.nats.client.JetStreamApiException;
@@ -1204,6 +1205,10 @@ public class ClusterAdminService implements ClusterStartable {
         Set<String> ceiling = TurnToolCeiling.fromValue(entry.turn().get("toolCeiling"));
         if (ceiling != null) {
             context.put(TurnToolCeiling.CONTEXT_KEY, TurnToolCeiling.toContext(ceiling));
+        }
+        // ... and as a turn of an A2A peer, which gets no document library.
+        if (Boolean.TRUE.equals(entry.turn().get(A2AConversations.CONTEXT_PEER))) {
+            context.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
         }
         InputData input = new InputData(String.valueOf(entry.turn().get("input")), context);
         String key = replayIdempotencyKey(id);

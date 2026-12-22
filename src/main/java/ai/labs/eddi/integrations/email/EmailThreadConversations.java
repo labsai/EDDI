@@ -52,8 +52,8 @@ public final class EmailThreadConversations {
 
     /**
      * The named conversations that still exist and run as their naming
-     * integration's {@code email-thread:} identity, with that integration. A
-     * conversation already gone is skipped.
+     * integration's {@code email-thread:} or {@code email-sendout:} identity, with
+     * that integration. A conversation already gone is skipped.
      *
      * @throws IllegalStateException
      *             when there is no conversation store, or one cannot be read: the
@@ -79,7 +79,11 @@ public final class EmailThreadConversations {
             } catch (IResourceStore.ResourceStoreException e) {
                 throw new IllegalStateException("A conversation named by this address's email ledger rows could not be read", e);
             }
-            if (EmailUserIdentity.isThreadIdentityOf(userId, entry.getValue())) {
+            // A send-out answer's conversation (email plan v3 §10.4) is as shared as a
+            // thread's: its identity names no address, only the ledger row of the
+            // recipient's own mail leads to it.
+            if (EmailUserIdentity.isThreadIdentityOf(userId, entry.getValue())
+                    || EmailUserIdentity.isSendOutIdentityOf(userId, entry.getValue())) {
                 found.put(entry.getKey(), entry.getValue());
             }
         }

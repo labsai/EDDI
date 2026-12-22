@@ -592,6 +592,25 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
+     * Whether an A2A peer started or continued this conversation
+     * ({@code A2AConversations}): set by the first A2A turn and never cleared, so a
+     * later turn on another surface — the same principal continuing it over REST —
+     * still knows. A peer conversation gets no document library: its files never
+     * reach one, and the library's tools and cards are not offered in it.
+     * Persisted, like {@link #getOrigin()}.
+     */
+    default boolean isA2aPeer() {
+        return false;
+    }
+
+    /**
+     * Marks the conversation as a peer conversation. Sticky: {@code false} never
+     * clears it.
+     */
+    default void setA2aPeer(boolean a2aPeer) {
+    }
+
+    /**
      * Agent-level tool-approval config carried onto memory at conversation start
      * (NOT persisted).
      */
