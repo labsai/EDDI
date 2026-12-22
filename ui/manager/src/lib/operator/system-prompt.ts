@@ -1982,7 +1982,8 @@ your tool schemas do not cover it, not as a routine first step:
   default for new integrations) refuses a mail that does not address the
   mailbox (not_addressed) — a noise filter, not security; a target's
   allowedSenders refuse other senders of a new conversation
-  (blocked:target_not_allowed), never reroute; a reply in an existing thread
+  (blocked:target_not_allowed; send-out answers exempt), never
+  reroute; a reply in an existing thread
   keeps its agent and passes when ANY target naming that agent admits the
   sender, so tightening one target does not restrict it. Usual symptoms:
   replies land in spam = the mail server does not DKIM-sign for the address's
