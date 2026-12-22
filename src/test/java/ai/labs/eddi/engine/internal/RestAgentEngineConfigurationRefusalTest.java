@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
@@ -43,18 +44,23 @@ class RestAgentEngineConfigurationRefusalTest {
 
     private IConversationService conversationService;
     private RestAgentEngine restAgentEngine;
+    private ResourceAccessGuard resourceAccessGuard;
+    private SecurityIdentity identity;
 
     @BeforeEach
     void setUp() {
         conversationService = mock(IConversationService.class);
         var descriptorStore = mock(IConversationDescriptorStore.class);
-        var identity = mock(SecurityIdentity.class);
+        identity = mock(SecurityIdentity.class);
+        resourceAccessGuard = mock(ResourceAccessGuard.class);
+        // An administrator unless a test says otherwise: the detailed answers below.
+        when(resourceAccessGuard.isAdmin()).thenReturn(true);
         var ownershipValidator = mock(OwnershipValidator.class);
         var conversationAccessGuard = new ConversationAccessGuard(identity, ownershipValidator, descriptorStore);
         var hitlAccessGuard = new HitlAccessGuard(identity, ownershipValidator, descriptorStore, conversationService,
                 mock(IGroupConversationService.class));
         restAgentEngine = new RestAgentEngine(conversationService, mock(IConversationMemoryStore.class), identity, ownershipValidator,
-                conversationAccessGuard, mock(ResourceAccessGuard.class), hitlAccessGuard, mock(IHitlToolJournalStore.class),
+                conversationAccessGuard, resourceAccessGuard, hitlAccessGuard, mock(IHitlToolJournalStore.class),
                 mock(AgentDisplayNameResolver.class), 30);
     }
 
@@ -223,6 +229,143 @@ class RestAgentEngineConfigurationRefusalTest {
 
         assertFalse(message.contains("sk-live-abcdefghijklmnopqrstuvwxyz0123456789"), message);
         assertTrue(message.length() <= RestAgentEngine.MAX_REFUSAL_MESSAGE_CHARS + 3, String.valueOf(message.length()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> body(Response response) {
+        return (Map<String, Object>) response.getEntity();
+    }
+
+    @Test
+    @DisplayName("a vault grant that leaves the agent out, on the start turn: 403 secret_not_granted naming the fix, not a bare 500")
+    void grantRefusalOnStartIs403() throws Exception {
+        var refused = new SecretResolver.SecretNotGrantedException("Vault secret ${vault:echo} is not resolved for agent 'a1': its grant "
+                + "(allowedAgents) does not include it. Fix (eddi-admin): POST /secretstore/secrets/default/echo/grant/agents/a1, or remove "
+                + "the reference.");
+        // the shape seen live: the task wraps the refusal once more
+        var task = new LifecycleException(refused.getMessage(), refused);
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(task));
+
+        Response response = start();
+
+        assertEquals(403, response.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+        assertEquals(RestAgentEngine.SECRET_NOT_GRANTED, body(response).get("error"));
+        assertEquals(false, body(response).get("retryable"));
+        String message = (String) body(response).get("message");
+        assertTrue(message.contains("${vault:echo}"), message);
+        assertTrue(message.contains("POST /secretstore/secrets/default/echo/grant/agents/a1"), message);
+    }
+
+    @Test
+    @DisplayName("an LLM vault key that no longer exists, on the start turn: 422 agent_misconfigured")
+    void missingSecretOnStartIs422() throws Exception {
+        var missing = new SecretResolver.SecretMissingException(
+                "LLM provider 'openai' uses ${vault:llm-key}, which does not exist (it may just have been deleted)");
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(missing));
+
+        Response response = start();
+
+        assertEquals(422, response.getStatus());
+        assertEquals(RestAgentEngine.AGENT_MISCONFIGURED, body(response).get("error"));
+        assertTrue(((String) body(response).get("message")).contains("${vault:llm-key}"));
+    }
+
+    @Test
+    @DisplayName("a secret being changed while its grant was checked: 503 secret_changing, retryable — never 422 or 403")
+    void changingSecretOnStartIs503() throws Exception {
+        var changing = new SecretResolver.SecretChangingException("Vault secret ${vault:k} is not resolved: its grant could not be read");
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(changing));
+
+        Response response = start();
+
+        assertEquals(503, response.getStatus());
+        assertEquals(RestAgentEngine.SECRET_CHANGING, body(response).get("error"));
+        assertEquals(true, body(response).get("retryable"));
+        assertEquals("5", response.getHeaderString("Retry-After"));
+    }
+
+    @Test
+    @DisplayName("a grant refusal thrown unwrapped as a RuntimeException is answered the same way")
+    void uncheckedGrantRefusalIs403() throws Exception {
+        when(conversationService.startConversation(any(), anyString(), any(), any()))
+                .thenThrow(new SecretResolver.SecretNotGrantedException("refused"));
+
+        assertEquals(403, start().getStatus());
+    }
+
+    @Test
+    @DisplayName("a chat user (not admin, not editor) gets the code and a generic sentence: no reference, no agent id, no admin fix")
+    void nonPrivilegedCallerGetsGenericMessages() throws Exception {
+        when(resourceAccessGuard.isAdmin()).thenReturn(false);
+        when(identity.hasRole("eddi-editor")).thenReturn(false);
+        var refused = new SecretResolver.SecretNotGrantedException("Vault secret ${vault:echo} is not resolved for agent 'a1': ... Fix "
+                + "(eddi-admin): POST /secretstore/secrets/default/echo/grant/agents/a1, or remove the reference.");
+        var missing = new SecretResolver.SecretMissingException("LLM provider 'openai' uses ${vault:llm-key}, which does not exist");
+        var changing = new SecretResolver.SecretChangingException("Vault secret ${vault:k} is not resolved: being changed");
+        var named = new SecretResolver.MisconfiguredVaultReferenceException("API call 'weather': header references ${vault:api-key}",
+                new IllegalStateException("x"));
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(refused),
+                startTurnFailure(missing), startTurnFailure(changing), startTurnFailure(named));
+
+        Response notGranted = start();
+        Response misconfigured = start();
+        Response secretChanging = start();
+        Response httpcallRefused = start();
+
+        assertEquals(403, notGranted.getStatus());
+        assertEquals(RestAgentEngine.GENERIC_NOT_GRANTED_MESSAGE, body(notGranted).get("message"));
+        assertEquals(422, misconfigured.getStatus());
+        assertEquals(RestAgentEngine.GENERIC_MISCONFIGURED_MESSAGE, body(misconfigured).get("message"));
+        assertEquals(503, secretChanging.getStatus());
+        assertEquals(RestAgentEngine.GENERIC_CHANGING_MESSAGE, body(secretChanging).get("message"));
+        assertEquals(422, httpcallRefused.getStatus());
+        assertEquals(RestAgentEngine.AGENT_MISCONFIGURED, body(httpcallRefused).get("error"));
+        for (Response r : new Response[]{notGranted, misconfigured, secretChanging, httpcallRefused}) {
+            String message = (String) body(r).get("message");
+            assertFalse(message.contains("vault"), message);
+            assertFalse(message.contains("/secretstore"), message);
+            assertFalse(message.contains("a1"), message);
+        }
+    }
+
+    @Test
+    @DisplayName("an editor who may view the agent gets the full refusal text")
+    void editorGetsTheFullMessage() throws Exception {
+        when(resourceAccessGuard.isAdmin()).thenReturn(false);
+        when(identity.hasRole("eddi-editor")).thenReturn(true);
+        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+        var refused = new SecretResolver.SecretNotGrantedException("Vault secret ${vault:echo} is not resolved for agent 'a1'. Fix "
+                + "(eddi-admin): POST /secretstore/secrets/default/echo/grant/agents/a1");
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(refused));
+
+        Response response = start();
+
+        assertEquals(403, response.getStatus());
+        assertTrue(((String) body(response).get("message")).contains("POST /secretstore/secrets/default/echo/grant/agents/a1"));
+    }
+
+    @Test
+    @DisplayName("an editor with USE but not VIEW on the agent gets the generic text for every refusal")
+    void useOnlyEditorGetsGenericMessages() throws Exception {
+        when(resourceAccessGuard.isAdmin()).thenReturn(false);
+        when(identity.hasRole("eddi-editor")).thenReturn(true);
+        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(false);
+        var refused = new SecretResolver.SecretNotGrantedException("Vault secret ${vault:echo} is not resolved for agent 'a1'. Fix "
+                + "(eddi-admin): POST /secretstore/secrets/default/echo/grant/agents/a1");
+        var named = new SecretResolver.MisconfiguredVaultReferenceException("API call 'weather': header references ${vault:api-key}",
+                new IllegalStateException("x"));
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(refused),
+                startTurnFailure(named));
+
+        Response notGranted = start();
+        Response misconfigured = start();
+
+        assertEquals(403, notGranted.getStatus());
+        assertEquals(RestAgentEngine.GENERIC_NOT_GRANTED_MESSAGE, body(notGranted).get("message"));
+        assertEquals(422, misconfigured.getStatus());
+        assertEquals(RestAgentEngine.GENERIC_MISCONFIGURED_MESSAGE, body(misconfigured).get("message"));
+        verify(resourceAccessGuard, times(2)).hasAccess("agent-1", AccessLevel.VIEW);
     }
 
     @Test

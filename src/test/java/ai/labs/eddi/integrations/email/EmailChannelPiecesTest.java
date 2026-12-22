@@ -206,6 +206,7 @@ class EmailChannelPiecesTest {
             verify(mailer).send(sent.capture(), anyList());
             String text = new String(sent.getValue().mime(), StandardCharsets.UTF_8);
             assertTrue(text.contains("2026-11-23T14:00"), text);
+            assertTrue(text.contains("1 is waiting for a decision"), "one held mail: singular - " + text);
             assertFalse(text.contains("7 day(s)"), text);
         }
 

@@ -64,6 +64,8 @@ class EscalationGuardWideningTest {
                 "PUT, /spacestore/secrets/openai-key",
                 "POST, /connections/github/authorize",
                 "DELETE, /connections/github/grant",
+                "POST, /connections/gws-mb/mailbox-grants/authorize",
+                "POST, /connections/gws-mb/mailbox-grants/unlink",
                 "PUT, /connectionstore/connections/aabbccddee1122334455aa01",
                 "POST, /connectionstore/connections",
                 "PUT, /connectionstore/settings",
@@ -93,6 +95,8 @@ class EscalationGuardWideningTest {
             assertTrue(tainted(() -> EscalationGuard.refuseRequest("GET", shares)).isEmpty());
             assertTrue(EscalationGuard.refuseRequest("POST", shares).isEmpty());
             assertTrue(EscalationGuard.refuseInbound("GET", "/secretstore/secrets/default", true, false).isEmpty());
+            // The mailbox-grant list stays readable from a tainted request.
+            assertTrue(EscalationGuard.refuseInbound("GET", "/connections/gws-mb/mailbox-grants", true, true).isEmpty());
         }
     }
 

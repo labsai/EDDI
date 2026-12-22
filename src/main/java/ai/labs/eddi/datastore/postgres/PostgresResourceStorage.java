@@ -809,6 +809,46 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
     }
 
+    @Override
+    public boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
+        Resource row = checkInternalResource(replacement);
+        Resource read = checkInternalResource(expected);
+        // jsonb equality: the whole document, evaluated inside the one UPDATE.
+        String sql = "UPDATE resources SET version = ?, data = ?::jsonb "
+                + "WHERE id = ?::uuid AND collection_name = ? AND version = ? AND data = ?::jsonb";
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, row.getVersion());
+            ps.setString(2, row.getJson());
+            ps.setString(3, row.getId());
+            ps.setString(4, collectionName);
+            ps.setInt(5, read.getVersion());
+            ps.setString(6, read.getJson());
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to replace unchanged resource", e);
+        }
+    }
+
+    @Override
+    public boolean replaceHistoryIfUnchanged(IHistoryResource<T> history, IHistoryResource<T> expected) {
+        HistoryResource row = checkInternalHistoryResource(history);
+        HistoryResource read = checkInternalHistoryResource(expected);
+        String sql = "UPDATE resources_history SET data = ?::jsonb, deleted = ? "
+                + "WHERE id = ?::uuid AND collection_name = ? AND version = ? AND deleted = ? AND data = ?::jsonb";
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, row.getJson());
+            ps.setBoolean(2, row.isDeleted());
+            ps.setString(3, row.getId());
+            ps.setString(4, collectionName);
+            ps.setInt(5, row.getVersion());
+            ps.setBoolean(6, read.isDeleted());
+            ps.setString(7, read.getJson());
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to replace unchanged history", e);
+        }
+    }
+
     private void insertHistory(Connection conn, HistoryResource pgHistory) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(INSERT_HISTORY_SQL)) {
             ps.setString(1, pgHistory.getId());

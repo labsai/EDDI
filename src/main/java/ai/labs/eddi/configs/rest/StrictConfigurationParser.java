@@ -17,10 +17,13 @@ import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import com.fasterxml.jackson.annotation.JsonValue;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Map;
+import java.util.StringJoiner;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 
@@ -239,8 +242,10 @@ public class StrictConfigurationParser {
             return "expected a JSON object here";
         }
         if (target.isEnum()) {
-            return "expected one of " + Arrays.stream(target.getEnumConstants()).map(String::valueOf).sorted()
-                    .collect(Collectors.joining(", ", "[", "]"));
+            String spelled = jsonValues(target);
+            return "expected one of " + (spelled != null
+                    ? spelled
+                    : Arrays.stream(target.getEnumConstants()).map(String::valueOf).sorted().collect(Collectors.joining(", ", "[", "]")));
         }
         if (target == String.class) {
             return "expected a string here";
@@ -259,6 +264,35 @@ public class StrictConfigurationParser {
         }
         // Everything else is a nested configuration object.
         return "expected a JSON object here";
+    }
+
+    /**
+     * The values of an enum whose JSON spelling is its {@code @JsonValue} method,
+     * as a client writes them, in declaration order — {@code [true, "required",
+     * false]}, not the constant names; null for an enum without one (its constant
+     * names are its JSON spelling).
+     */
+    private static String jsonValues(Class<?> target) {
+        Method valueMethod = null;
+        for (Method method : target.getMethods()) {
+            if (method.isAnnotationPresent(JsonValue.class) && method.getParameterCount() == 0) {
+                valueMethod = method;
+                break;
+            }
+        }
+        if (valueMethod == null) {
+            return null;
+        }
+        var values = new StringJoiner(", ", "[", "]");
+        try {
+            for (Object constant : target.getEnumConstants()) {
+                Object value = valueMethod.invoke(constant);
+                values.add(value instanceof String text ? "\"" + text + "\"" : String.valueOf(value));
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+        return values.toString();
     }
 
     /**

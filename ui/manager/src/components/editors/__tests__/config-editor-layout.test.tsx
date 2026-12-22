@@ -260,6 +260,9 @@ describe("ConfigEditorLayout", () => {
     await user.click(screen.getByTestId("trigger-change"));
     await user.click(screen.getByTestId("discard-btn"));
     expect(screen.getByText(/Discard Changes/)).toBeInTheDocument();
+    // Discarding keeps the editor open: the buttons must not promise to leave.
+    expect(screen.getByTestId("unsaved-confirm")).toHaveTextContent(/^Discard$/);
+    expect(screen.getByTestId("unsaved-cancel")).toHaveTextContent("Keep editing");
   });
 
   it("discards changes when confirmed in dialog", async () => {

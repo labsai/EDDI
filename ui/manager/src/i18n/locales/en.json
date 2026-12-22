@@ -2139,20 +2139,18 @@
     "loadError": "Couldn't load secrets",
     "allAgents": "All agents",
     "allowedAgents": "Allowed Agents",
-    "allowedAgentsHint": "Leave empty for all agents. Adding agent IDs helps track which agents use this secret.",
+    "allowedAgentsHint": "Leave empty to allow every agent. With agent IDs, only those agents may use this secret; under the default enforcement mode every other agent is refused it.",
     "allowedAgentsLabel": "Allowed Agents (optional)",
     "allowedAgentsPlaceholder": "Type agent ID and press Enter (empty = all agents)",
     "deleteKey": "Delete {{key}}",
-    "hideValue": "Hide value",
     "newValuePlaceholder": "New secret value…",
     "rotate": "Rotate",
     "rotateDesc": "Enter the new value. The existing references will continue to resolve to the updated value.",
     "rotateKey": "Rotate {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" rotated",
     "rotateTitle": "Rotate \"{{key}}\"",
-    "showValue": "Show value",
     "title": "Secrets Vault",
-    "description": "Manage encrypted secrets shared across all agents in a tenant. Values are never exposed.",
+    "description": "Manage the encrypted secrets of a tenant. Values are never exposed.",
     "tenantId": "Tenant ID",
     "refresh": "Load Secrets",
     "create": "Add Secret",
@@ -2174,7 +2172,7 @@
     "confirmDeleteMessage": "Are you sure you want to permanently delete \"{{key}}\"? Any agent configs using this secret will fail to resolve. This cannot be undone.",
     "empty": "No secrets found",
     "emptyHint": "No secrets stored for tenant \"{{tenant}}\" yet. Click \"Add Secret\" to create one.",
-    "scopeExplanation": "Secrets are scoped per tenant and shared across all agents. Reference them in configs with ${vault:keyName}. Access is controlled by configuration authorship — only admins who write the config decide which secrets to use.",
+    "scopeExplanation": "Secrets are scoped per tenant. Reference them in configs with ${vault:keyName}. Each secret names the agents that may use it (Allowed Agents) and the hosts it may be sent to; under the default enforcement mode an agent not on its list is refused it.",
     "creatingFor": "Storing in tenant \"{{tenant}}\" — available to all agents",
     "vaultUp": "Vault Online",
     "vaultDown": "Vault Offline",
@@ -4004,7 +4002,13 @@
       "incident_one": "{{failureClass}}: {{count}} agent, {{from}} to {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agents, {{from}} to {{to}}",
       "loadMore": "Load more",
-      "emptyStatus": "Agent statuses are not calculated on this deployment yet, so a status filter matches no agent."
+      "emptyStatus": "Agent statuses are not calculated on this deployment yet, so a status filter matches no agent.",
+      "subtitle": "Which agents are doing their job, and which need you first.",
+      "loadError": "The agents' health could not be loaded.",
+      "noAgents": "No agents to show yet",
+      "noAgentsHint": "An agent appears here once you may view it; its health fills in as people talk to it.",
+      "emptyFiltered": "Choose another status, or clear the filter to see every agent.",
+      "statusesUncalculated": "Agent statuses are not calculated on this deployment yet."
     },
     "measures": {
       "agentFailureRate": "Agent-caused failures",
@@ -4029,7 +4033,8 @@
       "distinctUsers": "Distinct users",
       "returningUserShare": "Returning users",
       "turnsPerSession": "Turns per session",
-      "apdexWithT": "Response time (Apdex, T = {{t}})"
+      "apdexWithT": "Response time (Apdex, T = {{t}})",
+      "apdexNoT": "Response time (Apdex)"
     },
     "sections": {
       "reliability": "Reliability",
@@ -4106,7 +4111,9 @@
     },
     "markers": {
       "title": "Changes in this period"
-    }
+    },
+    "loadError": "The agent's health could not be loaded.",
+    "noTrendSection": "Trends appear once this section has data on at least two days."
   },
   "hitl": {
     "loadingApprovalDetails": "Loading approval details…",
@@ -4259,6 +4266,20 @@
       "EXECUTION_INTERRUPTED": "Interrupted",
       "ERROR": "Error",
       "AWAITING_HUMAN": "Awaiting human"
+    },
+    "health": {
+      "title": "Agent health",
+      "window": "last 7 days",
+      "all": "All agents",
+      "error": "Agent health could not be loaded.",
+      "empty": "No agents to rate yet. Health fills in once people talk to your agents.",
+      "unrated": "Statuses are not calculated on this deployment yet.",
+      "allClear": "No agent needs attention right now.",
+      "needsLook": "Needs a look",
+      "allClearPartial": "None of the agents assessed so far needs attention. More agents were not assessed.",
+      "alertsIncomplete": "Some open health alerts could not be loaded, so the count may be too low.",
+      "openAlerts_one": "{{count}} open health alert",
+      "openAlerts_other": "{{count}} open health alerts"
     }
   },
   "gdpr": {
@@ -6649,7 +6670,15 @@
       "lt": "is less than",
       "lte": "is at most",
       "contains": "contains"
-    }
+    },
+    "sourceHealthShort": "Agent health",
+    "sourceHealth": "An agent's health gets worse",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Its status gets worse",
+      "BURN_RATE": "Failures burn the error budget",
+      "CRITICAL_TREND": "A critical measure gets significantly worse"
+    },
+    "healthStatusesHint": "Report a status change into (none chosen: both)"
   },
   "groupLearning": {
     "betToggle": "File as a bet",
