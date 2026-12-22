@@ -147,6 +147,7 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
 
             OrgContext.callAs(BETA, () -> {
                 assertNull(store.readUserConversation(intent, userId), "read");
+                assertNull(store.readUserConversationFromPrimary(intent, userId), "read from the primary");
                 assertNull(store.readUserConversationByConversationId(conversationId), "read by conversation");
                 assertTrue(store.getAllForUser(userId).isEmpty(), "list for the user");
                 assertFalse(store.deleteUserConversationIfMatches(intent, userId, conversationId), "conditional delete");
