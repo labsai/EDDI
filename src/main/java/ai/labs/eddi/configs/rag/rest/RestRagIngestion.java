@@ -1350,7 +1350,13 @@ public class RestRagIngestion implements IRestRagIngestion {
                         () -> Files.readAllBytes(file.uploadedFile())))
                 .toList();
 
-        var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming);
+        // With the media the source reads: an image is stored only on a source whose
+        // settings.media reads images, and refused with the fix everywhere else.
+        // The version may be one the editor chose: the current one has to allow the
+        // image too.
+        var media = sourceIngestionService.admissibleMedia(ragConfigId, resolved.knowledgeBase(), resolved.source());
+        var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming, media.modalities(),
+                media.maxMediaBytes());
         List<Map<String, Object>> rejected = new ArrayList<>();
         outcome.rejected().forEach(rejection -> rejected
                 .add(Map.of("fileName", rejection.fileName(), "reason", rejection.reason())));

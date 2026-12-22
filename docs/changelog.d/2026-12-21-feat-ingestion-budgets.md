@@ -1,6 +1,6 @@
 ## feat(ingestion): run and day dollar ceilings, a Drive unit ceiling, and vector-store sizing refusals, phase B (2026-12-21)
 
-**Repo:** EDDI (`feat/ingestion-budgets`, on `feat/ingestion-change-feed`)
+**Repo:** EDDI (`feat/ingestion-budgets`)
 
 ### What changed and why
 
@@ -70,8 +70,21 @@ windows that were still missing, as part of the same mechanism rather than besid
 
 The first version (written before Phase F) carried its own stop reason `BUDGET`, its own tenant check and
 charge, a `costPerThousandSegments` fallback, settlement per batch, a conservative token estimate and
-media failing closed. These are gone or folded into Phase F's: media is not embedded on `main` yet, and a
-document is settled at the provider's reported tokens, as Phase F does.
+media failing closed. These are gone or folded into Phase F's: images are priced per paid call, as
+multimodal ingestion (#1717) does, and a document is settled at the provider's reported tokens, as Phase F
+does.
+
+### With multimodal ingestion (#1717)
+
+- An image's paid calls (`mediaCostPerItemUsd` each) go through the never-fits check and the run and day
+  reservation before the first call is made; only the calls that ran are settled. Drive's daily units cover
+  image downloads, and #1717's current-permission check stays in front of any budget.
+- A scheduled fire of a stale schedule takes the newest `mediaCostPerItemUsd` with the ceilings.
+- Not changed: when a later call of an image fails, the image is not stored and its earlier calls are not
+  charged.
+- A spent day or run ceiling holds a removal that happens as a file is processed again (an uploaded image
+  after media is switched off, a file over a lowered `maxMediaBytes`) until the next day or run.
+  `docs/rag.md` says so.
 
 ### Not done
 

@@ -274,6 +274,8 @@ class IngestionPipelineCursorTest {
         final Map<String, List<List<Entry>>> pages = new HashMap<>();
         List<Partition> partitions = List.of(Partition.IMPLICIT);
         final Set<String> transientIds = new HashSet<>();
+        /** Fetches refused because the source's own daily budget is spent. */
+        final Set<String> budgetSpentIds = new HashSet<>();
         /** Documents whose download now has no text at all. */
         final Set<String> blankIds = new HashSet<>();
         /** Items too large to queue: processed where they are found. */
@@ -303,6 +305,15 @@ class IngestionPipelineCursorTest {
         int throttleAtPage = -1;
         /** Documents whose download the provider throttles past every retry. */
         final Set<String> throttledIds = new HashSet<>();
+        /** Documents whose download says they are not there. */
+        final Set<String> goneIds = new HashSet<>();
+        /**
+         * Documents whose download answers as Google Drive's does for a 404: a failure
+         * to look, caused by not-found.
+         */
+        final Set<String> unreadableIds = new HashSet<>();
+        /** Documents whose download the credential itself is refused for. */
+        final Set<String> refusedIds = new HashSet<>();
         /** Every document fetched, in order. */
         final List<String> fetched = new ArrayList<>();
         /**
@@ -390,6 +401,19 @@ class IngestionPipelineCursorTest {
             }
             if (throttledIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Throttled("429 on the download", Duration.ofSeconds(30)));
+            }
+            if (goneIds.contains(item.documentId())) {
+                throw new SourceException(new SourceError.NotFound("404"));
+            }
+            if (unreadableIds.contains(item.documentId())) {
+                throw new SourceException(new SourceError.Auth("no longer served (404)"),
+                        new SourceException(new SourceError.NotFound("404")));
+            }
+            if (refusedIds.contains(item.documentId())) {
+                throw new SourceException(new SourceError.Auth("credential refused"));
+            }
+            if (budgetSpentIds.contains(item.documentId())) {
+                throw new SourceException(new SourceError.BudgetSpent("the daily units are spent", Duration.ofHours(15)));
             }
             if (transientIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Transient("timeout"));
@@ -931,6 +955,109 @@ class IngestionPipelineCursorTest {
 
         assertFalse(embeddingStore.segmentsOf("a").isEmpty());
         assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"gone,false", "gone,true", "unreadable,false", "unreadable,true"})
+    @DisplayName("a live item too large to queue that the source no longer serves keeps the deletion queued before it")
+    void anInlineItemNoLongerServedKeepsItsDeletion(String how, boolean samePage) {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        if (samePage) {
+            feed.page("default", Entry.delete("a"), Entry.upsert("a"));
+        } else {
+            feed.page("default", Entry.delete("a")).page("default", Entry.upsert("a"));
+        }
+        feed.hugeIds.add("a");
+        ("gone".equals(how) ? feed.goneIds : feed.unreadableIds).add("a");
+
+        run(feed);
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty(), "deleted or revoked at the source: withdrawn in this run");
+        assertTrue(tombstoned("a"));
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a deletion put back for a file the source no longer serves is retried by the drain when its removal fails")
+    void aDeletionPutBackIsRetriedByTheDrain() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.delete("a"), Entry.upsert("a"));
+        feed.hugeIds.add("a");
+        feed.goneIds.add("a");
+        embeddingStore.withFailingRemoval();
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty(), "the removal failed");
+        assertFalse(tombstoned("a"));
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).waiting(), "the DELETE row is kept, with a backoff");
+
+        // The feed is past both entries: only the row still knows of the deletion.
+        embeddingStore.withWorkingRemoval();
+        feed.fetched.clear();
+        IngestionPipeline later = pipeline(feed);
+        later.clock = () -> Instant.now().plus(Duration.ofHours(2));
+        IngestionReport report = later.run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(tombstoned("a"));
+        assertEquals(1, report.documentsTombstoned());
+        assertEquals(List.of(), feed.fetched, "a queued deletion fetches nothing");
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"transient", "throttled", "refused", "budget"})
+    @DisplayName("a fetch that says nothing about the file leaves the live item's chunks, and no deletion behind")
+    void anInlineItemThatCouldNotBeFetchedKeepsItsChunks(String how) {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.delete("a"), Entry.upsert("a"));
+        feed.hugeIds.add("a");
+        switch (how) {
+            case "transient" -> feed.transientIds.add("a");
+            case "throttled" -> feed.throttledIds.add("a");
+            case "budget" -> feed.budgetSpentIds.add("a");
+            default -> feed.refusedIds.add("a");
+        }
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+        assertFalse(tombstoned("a"));
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a deletion reported after a live item whose fetch failed still removes the document")
+    void aDeletionAfterAFailedInlineFetchRemovesTheDocument() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.upsert("a"), Entry.delete("a"));
+        feed.hugeIds.add("a");
+        feed.transientIds.add("a");
+
+        run(feed);
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(tombstoned("a"));
+    }
+
+    @Test
+    @DisplayName("a live item too large to queue that is gone, with no deletion queued, is left to the listing")
+    void anInlineItemGoneWithoutAQueuedDeletionIsLeftAlone() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.upsert("a"));
+        feed.hugeIds.add("a");
+        feed.goneIds.add("a");
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+        assertFalse(tombstoned("a"));
     }
 
     @Test

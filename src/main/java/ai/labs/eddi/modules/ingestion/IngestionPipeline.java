@@ -4,10 +4,14 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.MediaModality;
+import ai.labs.eddi.configs.rag.model.MediaVectors;
+import ai.labs.eddi.configs.rag.model.MultimodalSettings;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
@@ -45,6 +49,12 @@ import ai.labs.eddi.modules.ingestion.extract.HtmlDocumentExtractor;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.UploadSourceConnector;
+import ai.labs.eddi.modules.ingestion.media.CompanionTextGenerator;
+import ai.labs.eddi.modules.ingestion.media.ImageSegmenter;
+import ai.labs.eddi.modules.ingestion.media.MediaIndexer;
+import ai.labs.eddi.modules.ingestion.media.MediaSegment;
+import ai.labs.eddi.modules.ingestion.media.MediaTypes;
+import ai.labs.eddi.modules.ingestion.media.MultimodalEmbeddingModel;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreFullException;
@@ -66,6 +76,7 @@ import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.document.splitter.DocumentSplitters;
+import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.exception.UnsupportedFeatureException;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -92,11 +103,15 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.function.UnaryOperator;
+import java.util.function.LongToDoubleFunction;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
@@ -333,6 +348,82 @@ public class IngestionPipeline {
     private final EmbeddingModelFactory embeddingModelFactory;
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final MeterRegistry meterRegistry;
+
+    /**
+     * Writes the companion text of media segments. Field-injected; null in a
+     * hand-assembled pipeline, where a media segment that needs a caption is
+     * indexed by its native vector alone (or not at all under {@code CAPTION}).
+     */
+    @Inject
+    CompanionTextGenerator companionText;
+
+    /**
+     * §9's second acknowledgement: with this on, a source reads media only when its
+     * {@code settings.media.acknowledgePaidTier} is set too — that its provider
+     * keys are on a paid tier, whose terms do not use the content to improve the
+     * model.
+     */
+    @ConfigProperty(name = "eddi.rag.multimodal.require-paid-tier-ack", defaultValue = "false")
+    boolean requirePaidTierAck = false;
+
+    /**
+     * Asked by method, not by field: another bean holds this one through a client
+     * proxy, whose fields are never configured.
+     */
+    boolean requiresPaidTierAck() {
+        return requirePaidTierAck;
+    }
+
+    /**
+     * The companion parameters that name the model: a {@code ${vars:…}} one is
+     * expanded before it is hashed, so changing the variable re-captions. The
+     * others are hashed as written — a rotated credential must not re-embed every
+     * image.
+     */
+    private static final List<String> MODEL_NAMING_PARAMETERS = List.of("modelName", "model", "deploymentName");
+
+    /**
+     * The settings a media document's entries depend on, hashed into its change
+     * key: changing any of them re-embeds the media, and nothing else does.
+     */
+    static String mediaSignature(MultimodalSettings multimodal, UnaryOperator<String> expand) {
+        if (multimodal == null) {
+            return ContentHashes.sha256("none").substring(0, 16);
+        }
+        StringBuilder signature = new StringBuilder();
+        signature.append("modalities=").append(multimodal.modalitiesOrDefault());
+        for (MediaModality modality : MediaModality.values()) {
+            signature.append(';').append(modality.id()).append('=')
+                    .append(multimodal.vectorsOrDefault().configured(modality));
+        }
+        MultimodalSettings.CompanionText companion = multimodal.getCompanionText();
+        if (companion != null && companion.configured()) {
+            Map<String, String> parameters = companion.getParameters() == null
+                    ? new TreeMap<>()
+                    : new TreeMap<>(companion.getParameters());
+            for (String name : MODEL_NAMING_PARAMETERS) {
+                parameters.computeIfPresent(name, (key, value) -> expand.apply(value));
+            }
+            signature.append(";companion=").append(companion.getProvider().trim())
+                    .append('|').append(parameters.containsKey("modelName") ? parameters.get("modelName") : parameters.get("model"))
+                    .append('|').append(companion.instructionsOrDefault())
+                    .append('|').append(companion.maxOutputTokensOrDefault())
+                    // The provider parameters too (temperature, for one): they shape the caption.
+                    .append('|').append(parameters);
+        }
+        return ContentHashes.sha256(signature.toString()).substring(0, 16);
+    }
+
+    /**
+     * Expands {@code ${vars:…}} in the companion model's name; null when assembled
+     * by hand.
+     */
+    @Inject
+    GlobalVariableResolver globalVariables;
+
+    String currentMediaSignature(MultimodalSettings multimodal) {
+        return mediaSignature(multimodal, value -> globalVariables == null ? value : globalVariables.resolveValue(value));
+    }
 
     /**
      * Where a connector gets the credential for an authenticated provider —
@@ -607,7 +698,11 @@ public class IngestionPipeline {
             Instant deadline = uploadDeadline(clock.get(), source);
             collector.deadline = deadline;
             SourceContext context = new SourceContext(source, sourceKey, runId, mode == Mode.PREVIEW,
-                    sourceCredentials, deadline);
+                    sourceCredentials, deadline,
+                    // With the media the source reads, which a connector cannot work out: it
+                    // depends on the knowledge base's multimodal block.
+                    source.mediaModalities(knowledgeBase.getMultimodal(), requirePaidTierAck),
+                    currentMediaSignature(knowledgeBase.getMultimodal()));
             // A continuation drains what an earlier listing queued and lists nothing,
             // so it concludes nothing about what is gone: INCREMENTAL coverage.
             boolean drainOnly = mode == Mode.INGEST && trigger == IngestionRun.Trigger.CONTINUATION;
@@ -943,6 +1038,37 @@ public class IngestionPipeline {
     }
 
     private volatile RemovalGate removalGate;
+
+    /**
+     * What the current version of a knowledge base lets a source read as media.
+     *
+     * <p>
+     * A run, and an upload, work from the version they were given, which an editor
+     * may choose among the stored ones. Permission to store an image or to send it
+     * to a provider is not taken from an old version: the current one has to give
+     * it too.
+     */
+    public record MediaPermit(Set<MediaModality> modalities, long maxMediaBytes) {
+        /** Nothing: the source is gone, or the current version cannot be read. */
+        public static final MediaPermit NONE = new MediaPermit(Set.of(), 0);
+    }
+
+    /** See {@link MediaPermit}. */
+    @FunctionalInterface
+    public interface MediaPolicy {
+        /**
+         * @throws RuntimeException
+         *             when the current version cannot be read
+         */
+        MediaPermit current(String ragConfigId, String sourceId);
+    }
+
+    private volatile MediaPolicy mediaPolicy;
+
+    /** Set once, by the service that owns the runs, as the removal gate is. */
+    public void useMediaPolicy(MediaPolicy policy) {
+        this.mediaPolicy = policy;
+    }
 
     /**
      * Installs the gate every run asks before it writes; see {@link RemovalGate}.
@@ -1483,7 +1609,7 @@ public class IngestionPipeline {
                 report.stopReason() == null ? null : report.stopReason().name(), trigger,
                 report.documentsThrottled(), report.resumeAfter(),
                 changeFeed == null ? null : changeFeed.status().name(),
-                changeFeed == null ? 0 : changeFeed.changes()));
+                changeFeed == null ? 0 : changeFeed.changes(), report.media()));
     }
 
     /**
@@ -3156,8 +3282,14 @@ public class IngestionPipeline {
         if (value == null) {
             return "";
         }
-        return value.length() <= maxLength ? value : value.substring(0, maxLength);
+        // Third-party text that ends up in a citation header, "[Image: <title>]", and
+        // in every chunk's metadata: no line breaks or control characters to forge a
+        // new line of context with, and no "]" to close the header early.
+        String clean = TITLE_UNSAFE.matcher(value).replaceAll(" ").strip();
+        return clean.length() <= maxLength ? clean : clean.substring(0, maxLength);
     }
+
+    private static final Pattern TITLE_UNSAFE = Pattern.compile("[\\p{Cntrl}\\]]");
 
     /**
      * The start time before which a still-RUNNING run of this source counts as
@@ -3464,6 +3596,32 @@ public class IngestionPipeline {
         private Instant nextOwnershipCheck = Instant.MIN;
         private final IngestionRun.Trigger trigger;
         private Instant nextProgressReport = Instant.MIN;
+        /** Media segments stored this run — one per image, whatever its entry count. */
+        private int mediaSegments;
+        /** Segments stored without their companion text under {@code BOTH}. */
+        private int companionFailed;
+        /**
+         * Media files not indexed: too large, or a modality neither the model nor a
+         * companion model can read.
+         */
+        private int mediaSkipped;
+        private MultimodalEmbeddingModel mediaModel;
+        /**
+         * Native media embeddings requested this run: paid, and not in the segment
+         * rate.
+         */
+        private int nativeEmbeds;
+        /** Companion-model calls made this run: paid, and not in the segment rate. */
+        private int captionCalls;
+        /** Segments stored with their caption owed. */
+        private int captionsPending;
+        /**
+         * The companion model's throttle, once it threw one, and until when it holds.
+         */
+        private ProviderThrottledException companionPause;
+        private Instant companionPausedUntil;
+        private Set<MediaModality> mediaModalities;
+        private String mediaSignature;
 
         private Collector(RagConfiguration knowledgeBase, String ragConfigId, String knowledgeBaseId,
                 IngestionSource source, String sourceKey, String runId, Mode mode, IngestionRun.Trigger trigger) {
@@ -3698,7 +3856,7 @@ public class IngestionPipeline {
             try {
                 stateStore.reportProgress(new IngestionRun(runId, sourceKey, IngestionRun.Status.RUNNING, null, null,
                         seen, ingested, unchanged, failed, tombstoned, segments, currentCost(), null, skipped, null,
-                        trigger, throttled, null));
+                        trigger, throttled, null, null, 0, mediaCounts()));
             } catch (RuntimeException e) {
                 LOGGER.debugf(e, "Could not record the progress of ingestion run %s", LogSanitizer.sanitize(runId));
             }
@@ -4240,7 +4398,7 @@ public class IngestionPipeline {
                 // is fetched and embedded again.
                 Optional<DocumentState> unchanged = item.versionToken() == null
                         ? Optional.empty()
-                        : unchangedVersion(item.documentId(), item.versionToken());
+                        : unchangedVersion(item.documentId(), versionKey(item));
                 if (unchanged.isPresent()) {
                     CitationCheck citation = item.citation() == null
                             ? CitationCheck.CURRENT
@@ -4264,7 +4422,10 @@ public class IngestionPipeline {
                 }
                 // Processed here, so nothing queued replaces a deletion the document may
                 // still have: it is live, and the deletion is withdrawn before the drain.
-                withdrawDeletion(item);
+                // Withdrawn before the fetch, so that a fetch that fails to answer cannot let
+                // the drain remove a file discovery has just reported; put back below when the
+                // fetch says the file is not there.
+                boolean withdrawn = withdrawDeletion(item);
                 // After the unchanged check, not before it: a document that has not
                 // changed needs no provider call, so it is unchanged, not throttled. One
                 // that has changed is not fetched once the provider has said no: asking
@@ -4283,6 +4444,11 @@ public class IngestionPipeline {
                 try {
                     document = connector.fetch(item, context);
                 } catch (SourceException e) {
+                    if (withdrawn && notFound(e)) {
+                        // Deleted, or no longer readable: the deletion queued before is right
+                        // after all, and the drain of this run applies it.
+                        restoreDeletion(item);
+                    }
                     if (e.error() instanceof SourceError.NotFound) {
                         // Gone between discovery and fetch. Not an error and not a miss:
                         // the next run will see it gone and reconcile it properly.
@@ -4322,7 +4488,7 @@ public class IngestionPipeline {
             if (item.action() == WorkItem.Action.DELETE) {
                 return IngestionWorkQueue.DELETE_TOKEN;
             }
-            return WorkPayloads.storedToken(item, GoogleDriveSourceConnector.HINT_VERSION,
+            return WorkPayloads.storedToken(item, versionKey(item), GoogleDriveSourceConnector.HINT_VERSION,
                     source.settings().maxSegmentsPerRunOrDefault());
         }
 
@@ -4361,20 +4527,49 @@ public class IngestionPipeline {
             return true;
         }
 
-        /** See {@link IngestionWorkQueue#cancelQueuedDeletion}. */
-        private void withdrawDeletion(WorkItem item) {
+        /**
+         * See {@link IngestionWorkQueue#cancelQueuedDeletion}.
+         *
+         * @return whether there was a deletion, queued or still buffered, to withdraw
+         */
+        private boolean withdrawDeletion(WorkItem item) {
             if (mode != Mode.INGEST || draining) {
-                return;
+                return false;
             }
             String documentId = item.documentId();
-            if (bufferedDeletes.remove(documentId)) {
+            boolean buffered = bufferedDeletes.remove(documentId);
+            if (buffered) {
                 pendingWork.removeIf(request -> request.documentId().equals(documentId)
                         && IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken()));
             }
             if (stateStore.cancelQueuedDeletion(sourceKey, documentId, runId)) {
                 // The deletion may have rewritten the row's folder chain.
                 stateStore.lookup(sourceKey, documentId).ifPresent(known -> recordFolderChain(known, item));
+                return true;
             }
+            return buffered;
+        }
+
+        /** Queues a withdrawn deletion again, written at once. */
+        private void restoreDeletion(WorkItem item) {
+            WorkItem deletion = new WorkItem(item.documentId(), null, WorkItem.Action.DELETE, item.partitionId(), Map.of(),
+                    null);
+            if (enqueue(deletion)) {
+                flushQueue();
+            } else {
+                onDeleted(item.documentId());
+            }
+        }
+
+        /**
+         * Whether a fetch says the file is not there: the source's own not-found,
+         * directly or behind a connector that reports it as a failure to look (Google
+         * Drive, whose 404 also means "no longer readable by this account"). A refused
+         * credential says nothing about the file.
+         */
+        private boolean notFound(SourceException failure) {
+            return failure.error() instanceof SourceError.NotFound
+                    || failure.getCause() instanceof SourceException cause && cause.error() instanceof SourceError.NotFound;
         }
 
         /**
@@ -5058,6 +5253,11 @@ public class IngestionPipeline {
          * definitive failure rather than a skipped page.
          */
         private void onFile(SourceDocument document, Content.FileBytes file) {
+            MediaModality modality = MediaTypes.modalityOf(file.mimeType());
+            if (modality != null) {
+                onMedia(document, file, modality);
+                return;
+            }
             ExtractionLimits limits = extractionLimits();
             try {
                 String markdown = extractors.extract(file.bytes(), file.mimeType(), limits);
@@ -5140,7 +5340,8 @@ public class IngestionPipeline {
                     ? document.versionToken()
                     : ContentHashes.sha256(markdown);
             SourceDocument.ResponseValidators validators = document.validators();
-            acceptDocument(document.documentId(), document.citationUrl(), document.title(), markdown, changeKey,
+            acceptDocument(document.documentId(), document.citationUrl(), document.title(),
+                    new TextBody(document.documentId(), document.citationUrl(), document.title(), markdown), changeKey,
                     validators == null ? null : validators.etag(),
                     validators == null ? null : validators.lastModified(),
                     validators != null);
@@ -5304,20 +5505,20 @@ public class IngestionPipeline {
          *            the text came from an HTTP response, whose validators replace the
          *            stored ones even when the content has not changed
          */
-        private void acceptDocument(String documentId, String url, String title, String markdown,
+        private void acceptDocument(String documentId, String url, String title, Body body,
                                     String changeKey, String etag, String lastModified, boolean fromResponse) {
             try {
-                acceptDocumentCounted(documentId, url, title, markdown, changeKey, etag, lastModified, fromResponse);
+                acceptDocumentCounted(documentId, url, title, body, changeKey, etag, lastModified, fromResponse);
             } finally {
                 reportProgress(false);
             }
         }
 
-        private void acceptDocumentCounted(String documentId, String url, String title, String markdown,
+        private void acceptDocumentCounted(String documentId, String url, String title, Body body,
                                            String changeKey, String etag, String lastModified,
                                            boolean fromResponse) {
 
-            if (markdown.isBlank()) {
+            if (body.isEmpty()) {
                 // A page of pure navigation converts to nothing; storing an empty
                 // document would only pollute retrieval.
                 workOutcome = WorkOutcome.DONE_OUTCOME;
@@ -5361,7 +5562,7 @@ public class IngestionPipeline {
                 if (pricePerMillionTokens() != null) {
                     // What the run would pay: splitting is local and free, so a preview
                     // can price exactly what it would send.
-                    tokenSpend += priceOf(estimateTokens(split(documentId, url, title, markdown)));
+                    tokenSpend += body.estimatedCostUsd(source.settings(), this::priceOf);
                 }
                 return;
             }
@@ -5378,16 +5579,19 @@ public class IngestionPipeline {
                 return;
             }
 
-            List<TextSegment> textSegments = split(documentId, url, title, markdown);
+            // Counted before anything is paid for — for media, before the companion call
+            // too: two entries per segment under BOTH.
+            int entries = body.entries();
             int budget = source.settings().maxSegmentsPerRunOrDefault();
-            if (textSegments.size() > budget - segments - discardedSegments) {
+            if (entries > budget - segments - discardedSegments) {
                 // Checked before the provider is paid, not after: the budget is
                 // documented as a hard ceiling, and a check after embedding let the
                 // document that crossed it through whole.
-                deferOverBudget(documentId, existing.isPresent(), textSegments.size(), budget);
+                deferOverBudget(documentId, existing.isPresent(), entries, budget);
                 return;
             }
-            double estimate = priceOf(estimateTokens(textSegments));
+            // Priced before anything is paid for; a media body's paid calls included.
+            double estimate = body.estimatedCostUsd(source.settings(), this::priceOf);
             String tooBig = exceedsWholeBudget(estimate);
             if (tooBig != null) {
                 neverFitsBudget(documentId, existing.isPresent(), estimate, tooBig);
@@ -5401,12 +5605,32 @@ public class IngestionPipeline {
 
             int stored;
             try {
-                stored = embed(documentId, textSegments, existing.isPresent());
+                stored = embed(documentId, body, existing.isPresent());
             } catch (ProviderThrottledException e) {
                 // Caught here, before onPage/onFile/onText can count the document as
                 // failed: the provider's quota ran out, which says nothing about it.
                 onThrottled(e);
                 deferThrottled(documentId, existing.isPresent());
+                return;
+            } catch (CompanionTextGenerator.CompanionThrottledException e) {
+                deferCompanion(documentId, existing.isPresent());
+                return;
+            } catch (CompanionTextGenerator.CompanionTextException e) {
+                if (e.kind() != CompanionTextGenerator.CompanionTextException.Kind.CONFIGURATION) {
+                    throw e;
+                }
+                // The companion model's key, model or parameters are wrong: every image
+                // would fail the same way. The run fails with the reason, as for a spent
+                // embedding account, and this document keeps what it had.
+                if (providerRefused == null) {
+                    // What reaches run history is fixed text: the provider's own message can carry
+                    // request details, so it stays in the log.
+                    providerRefused = "The companion model cannot be used: its key, model or settings were refused. "
+                            + "The server log has the provider's answer.";
+                    LOGGER.warnf(e, "Ingestion of source '%s' stopped: the companion model cannot be used (%s)",
+                            LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(e.getMessage()));
+                }
+                ownershipUnverified(documentId, existing.isPresent());
                 return;
             } catch (ProviderBillingException e) {
                 // The account is out of balance: every later document would fail the
@@ -5431,7 +5655,7 @@ public class IngestionPipeline {
                 releaseReservations();
             }
             if (stored < 0) {
-                discardedSegments += textSegments.size();
+                discardedSegments += entries;
                 ownershipUnverified(documentId, existing.isPresent());
                 return;
             }
@@ -5452,7 +5676,7 @@ public class IngestionPipeline {
                 workOutcome = WorkOutcome.RELEASE;
             } else {
                 ingested++;
-                stateStore.recordIngested(sourceKey, documentId, changeKey, etag, lastModified, runId,
+                stateStore.recordIngested(sourceKey, documentId, changeKey + body.changeKeySuffix(), etag, lastModified, runId,
                         ContentHashes.citation(cap(title, MAX_TITLE_LENGTH), url, currentFolderIds));
                 recordInlineFolderChain(documentId, existing);
             }
@@ -5721,6 +5945,19 @@ public class IngestionPipeline {
          * A document's chunks, carrying the metadata every one of them is stored with.
          */
         private List<TextSegment> split(String documentId, String url, String title, String markdown) {
+            var splitter = DocumentSplitters.recursive(
+                    knowledgeBase.chunkSizeOrDefault(), knowledgeBase.chunkOverlapOrDefault());
+
+            return splitter.split(Document.from(markdown, chunkMetadata(documentId, url, title)));
+        }
+
+        /**
+         * The metadata every chunk of a document is stored with — text chunks and both
+         * entries of a media segment alike. One builder, so a media entry cannot miss
+         * the folder chain the retrieval-time scope filter reads, or the knowledge-base
+         * id isolation reads.
+         */
+        private Metadata chunkMetadata(String documentId, String url, String title) {
             Metadata metadata = Metadata.from(METADATA_DOCUMENT_ID, documentId)
                     .put(METADATA_URL, url)
                     // Capped: the title comes from a third-party page and is copied onto
@@ -5739,11 +5976,7 @@ public class IngestionPipeline {
                 // folder scope before the next complete listing has.
                 metadata.put(SourceMetadataKeys.FOLDER_IDS, currentFolderIds);
             }
-
-            var splitter = DocumentSplitters.recursive(
-                    knowledgeBase.chunkSizeOrDefault(), knowledgeBase.chunkOverlapOrDefault());
-
-            return splitter.split(Document.from(markdown, metadata));
+            return metadata;
         }
 
         /**
@@ -5757,8 +5990,8 @@ public class IngestionPipeline {
          * @return the number of segments stored, or -1 when the run lost its source
          *         while the embeddings were being computed and nothing was written
          */
-        private int embed(String documentId, List<TextSegment> textSegments, boolean known) {
-            if (textSegments.isEmpty()) {
+        private int embed(String documentId, Body body, boolean known) {
+            if (body.entries() == 0) {
                 return 0;
             }
             EmbeddingStore<TextSegment> embeddingStore = store();
@@ -5771,20 +6004,21 @@ public class IngestionPipeline {
             // reverted was reported "unchanged" for ever with nothing in the store. A
             // crash in that window did the same with no exception. This order costs a
             // moment of duplication instead, which the runId filter then removes.
-            // The instance that embeds is the one whose vector space is read below: asking
-            // the
-            // pipeline for the model again would read the grant a second time, and a grant
-            // narrowed in between would fail the run after the embedding was already paid
-            // for.
-            EmbeddingModel embedder = model();
-            var response = embedder.embedAll(textSegments);
-            var embeddings = response.content();
-            // The provider's count when it reports one; many embedding APIs do not.
-            Integer reported = response.tokenUsage() == null ? null : response.tokenUsage().inputTokenCount();
+            Embedded embedded = body.embed();
+            List<TextSegment> textSegments = embedded.segments();
+            var embeddings = embedded.embeddings();
             // Charged the moment the provider has answered: paid for whether or not the
-            // vectors are then kept, and before anything below can throw past it.
-            long chargedTokens = reported != null && reported > 0 ? reported : estimateTokens(textSegments);
-            charge(priceOf(chargedTokens), chargedTokens);
+            // vectors are then kept, and before anything below can throw past it. A media
+            // body's native and caption calls report no tokens: the calls that ran are
+            // priced at mediaCostPerItemUsd each.
+            long chargedTokens = 0;
+            double usd = embedded.paidMediaCalls() * source.settings().mediaCostPerItemUsdOrDefault();
+            if (body.estimatedTokens() > 0) {
+                Integer reported = embedded.reportedTokens();
+                chargedTokens = reported != null && reported > 0 ? reported : body.estimatedTokens();
+                usd += priceOf(chargedTokens);
+            }
+            charge(usd, chargedTokens);
             try {
                 // The store's grant, after the embedding call and before anything below
                 // records the knowledge base's model or vector size: a grant narrowed
@@ -5852,6 +6086,9 @@ public class IngestionPipeline {
                 }
                 embeddingStore.addAll(embeddings, textSegments);
                 published = true;
+                // Here, not by the caller: a failure to remove the superseded vectors
+                // below throws, and the new ones are stored all the same.
+                body.onStored();
 
                 try {
                     // And again before the delete: a large addAll takes time too.
@@ -5891,6 +6128,502 @@ public class IngestionPipeline {
                 throw e;
             }
             return textSegments.size();
+        }
+
+        /** What a document is stored as, whatever produced it. */
+        private interface Body {
+            /** Nothing worth storing: a page of navigation, an empty file. */
+            boolean isEmpty();
+
+            /**
+             * The store entries this body writes — known before anything is paid for, so
+             * the segment budget is checked first.
+             */
+            int entries();
+
+            /** Pays the providers and returns the entries, written by the caller. */
+            Embedded embed();
+
+            /**
+             * The tokens the cost ceilings and the spend ledger price this body at, 0 for a
+             * media body: its native and caption calls report no tokens and are priced per
+             * call ({@link #paidMediaCalls}).
+             */
+            default long estimatedTokens() {
+                return 0;
+            }
+
+            /**
+             * The paid media calls this body makes (native embeddings and captions), priced
+             * at {@code mediaCostPerItemUsd} for the ceilings, since they report no token
+             * count.
+             */
+            default int paidMediaCalls() {
+                return 0;
+            }
+
+            /**
+             * What the cost ceilings and the ledger take this body to cost, before the
+             * provider reports.
+             */
+            default double estimatedCostUsd(IngestionSource.IngestionSettings settings, LongToDoubleFunction price) {
+                return price.applyAsDouble(estimatedTokens()) + paidMediaCalls() * settings.mediaCostPerItemUsdOrDefault();
+            }
+
+            /** Called once the entries are stored. */
+            default void onStored() {
+            }
+
+            /**
+             * What is embedded: {@code text}, or a media modality id. For a budget that
+             * prices only text — the native media embed and the caption call are not in
+             * {@code costPerThousandSegments} — and must refuse what it cannot price.
+             */
+            default String modality() {
+                return "text";
+            }
+
+            /**
+             * Appended to the change key recorded after a store, so a document stored with
+             * work owed (a caption) does not read as unchanged next run.
+             */
+            default String changeKeySuffix() {
+                return "";
+            }
+        }
+
+        /** Store entries and their vectors, aligned. */
+        private record Embedded(List<Embedding> embeddings, List<TextSegment> segments, Integer reportedTokens,
+                int paidMediaCalls) {
+
+            Embedded(List<Embedding> embeddings, List<TextSegment> segments, Integer reportedTokens) {
+                this(embeddings, segments, reportedTokens, 0);
+            }
+
+            Embedded(List<Embedding> embeddings, List<TextSegment> segments) {
+                this(embeddings, segments, null);
+            }
+        }
+
+        /** A document's text, split into chunks. */
+        private final class TextBody implements Body {
+            private final String documentId;
+            private final String url;
+            private final String title;
+            private final String markdown;
+            private List<TextSegment> chunks;
+
+            TextBody(String documentId, String url, String title, String markdown) {
+                this.documentId = documentId;
+                this.url = url;
+                this.title = title;
+                this.markdown = markdown;
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return markdown.isBlank();
+            }
+
+            private List<TextSegment> chunks() {
+                if (chunks == null) {
+                    chunks = split(documentId, url, title, markdown);
+                }
+                return chunks;
+            }
+
+            @Override
+            public int entries() {
+                return chunks().size();
+            }
+
+            @Override
+            public Embedded embed() {
+                var response = model().embedAll(chunks());
+                // The provider's count when it reports one; many embedding APIs do not.
+                Integer reported = response.tokenUsage() == null ? null : response.tokenUsage().inputTokenCount();
+                return new Embedded(response.content(), chunks(), reported);
+            }
+
+            @Override
+            public long estimatedTokens() {
+                return estimateTokens(chunks());
+            }
+        }
+
+        /**
+         * A media file's segments, stored with the vectors {@code mode} names: under
+         * {@code BOTH}, a native entry and a companion-text entry per segment.
+         */
+        private final class MediaBody implements Body {
+            private final String documentId;
+            private final String url;
+            private final String title;
+            private final List<MediaSegment> parts;
+            private final MediaVectors.Mode vectors;
+            private int companionFailures;
+            private int captionsPending;
+
+            MediaBody(String documentId, String url, String title, List<MediaSegment> parts,
+                    MediaVectors.Mode vectors) {
+                this.documentId = documentId;
+                this.url = url;
+                this.title = title;
+                this.parts = parts;
+                this.vectors = vectors;
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return parts.isEmpty();
+            }
+
+            @Override
+            public int entries() {
+                return MediaIndexer.entriesFor(parts, vectors);
+            }
+
+            @Override
+            public int paidMediaCalls() {
+                return entries();
+            }
+
+            @Override
+            public Embedded embed() {
+                MediaIndexer.Entries entries = MediaIndexer.index(documentId, cap(title, MAX_TITLE_LENGTH), url,
+                        parts, vectors, chunkMetadata(documentId, url, title), knowledgeBase.getMultimodal(),
+                        companion(), countingMediaModel(), model());
+                companionFailures = entries.companionFailures();
+                captionsPending = entries.captionsPending();
+                // The calls that ran: one per entry, and one for each caption the model was
+                // asked for and could not write. A caption still owed was not embedded.
+                return new Embedded(entries.embeddings(), entries.segments(), null,
+                        entries.segments().size() + companionFailures);
+            }
+
+            @Override
+            public String modality() {
+                return parts.isEmpty() ? MediaModality.IMAGE.id() : parts.getFirst().modality().id();
+            }
+
+            @Override
+            public String changeKeySuffix() {
+                return captionsPending > 0 ? MediaIndexer.CAPTION_PENDING : "";
+            }
+
+            @Override
+            public void onStored() {
+                mediaSegments += parts.size();
+                if (captionsPending > 0) {
+                    Collector.this.captionsPending += captionsPending;
+                    LOGGER.infof("Media '%s' of source '%s' was indexed by its native vector; its caption is owed "
+                            + "and is written by the next run", LogSanitizer.sanitize(title),
+                            LogSanitizer.sanitize(source.getName()));
+                }
+                if (companionFailures > 0) {
+                    companionFailed += companionFailures;
+                    LOGGER.warnf("Media '%s' of source '%s' was indexed without its companion text for %d "
+                            + "segment(s): the companion model could not describe it",
+                            LogSanitizer.sanitize(title), LogSanitizer.sanitize(source.getName()), companionFailures);
+                }
+            }
+        }
+
+        /**
+         * The run's embedding model as a native media embedder; see {@link #model()}.
+         */
+        private MultimodalEmbeddingModel mediaModel() {
+            if (mediaModel == null) {
+                mediaModel = MultimodalEmbeddingModel.over(model());
+            }
+            return mediaModel;
+        }
+
+        /** The modalities this source reads; empty when media is off. */
+        Set<MediaModality> mediaModalities() {
+            if (mediaModalities == null) {
+                mediaModalities = source.mediaModalities(knowledgeBase.getMultimodal(), requirePaidTierAck);
+            }
+            return mediaModalities;
+        }
+
+        /**
+         * The native embedder, counting what it is asked for: every request is paid,
+         * whether or not the document is stored in the end.
+         */
+        private MultimodalEmbeddingModel countingMediaModel() {
+            MultimodalEmbeddingModel delegate = mediaModel();
+            return new MultimodalEmbeddingModel() {
+                @Override
+                public Set<MediaModality> supportedModalities() {
+                    return delegate.supportedModalities();
+                }
+
+                @Override
+                public List<Embedding> embedMedia(List<MediaSegment> segments) {
+                    nativeEmbeds += segments.size();
+                    return delegate.embedMedia(segments);
+                }
+            };
+        }
+
+        /**
+         * The companion model, counting its calls, and paused once its provider
+         * throttled: later segments of this run are not sent at all, and under
+         * {@code BOTH} are stored by their native vector with the caption owed.
+         */
+        private CompanionTextGenerator companion() {
+            if (companionText == null) {
+                return null;
+            }
+            return (segment, settings) -> {
+                if (companionPause != null && clock.get().isBefore(companionPausedUntil)) {
+                    throw companionPause;
+                }
+                captionCalls++;
+                try {
+                    return companionText.describe(segment, settings);
+                } catch (ProviderThrottledException e) {
+                    Instant now = clock.get();
+                    Instant until = resumeAfter(e, now);
+                    companionPause = e;
+                    companionPausedUntil = until != null ? until : now.plus(throttleCooldown);
+                    throw e;
+                }
+            };
+        }
+
+        /**
+         * A document whose caption — all it would be stored as, under {@code CAPTION} —
+         * the companion model's quota refused. It waits for the quota; the run and its
+         * other documents carry on, unlike an embedding-provider throttle.
+         */
+        private void deferCompanion(String documentId, boolean known) {
+            workOutcome = WorkOutcome.deferUntil(companionPausedUntil != null
+                    ? companionPausedUntil
+                    : clock.get().plus(throttleCooldown));
+            throttled++;
+            inconclusive++;
+            if (known && mode == Mode.INGEST) {
+                try {
+                    stateStore.recordUnreachable(sourceKey, documentId, runId);
+                } catch (RuntimeException e) {
+                    LOGGER.debugf(e, "Could not mark document %s unreachable", LogSanitizer.sanitize(documentId));
+                }
+            }
+        }
+
+        /**
+         * A media file: segmented, described by the companion model and embedded
+         * natively, as the knowledge base's {@code multimodal.vectors} and the
+         * embedding model's capabilities decide.
+         */
+        private void onMedia(SourceDocument document, Content.FileBytes file, MediaModality modality) {
+            if (!mediaModalities().contains(modality)) {
+                onMediaOff(document, modality);
+                return;
+            }
+            long maxBytes = source.settings().mediaOrDefault().maxMediaBytesOrDefault();
+            // Asked for each image, before anything is decoded or sent to a provider: the
+            // version this run was given may be older than a withdrawn permission.
+            MediaPolicy policy = mediaPolicy;
+            if (policy != null && mode == Mode.INGEST) {
+                MediaPermit permit;
+                try {
+                    permit = policy.current(ragConfigId, source.effectiveId());
+                } catch (RuntimeException e) {
+                    LOGGER.warnf(e, "Could not read the current media settings of source '%s'; no image is sent",
+                            LogSanitizer.sanitize(source.getName()));
+                    onFailure(document.documentId(), new SourceError.Transient("The knowledge base's current "
+                            + "configuration could not be read, so no image was sent; it is tried again"));
+                    return;
+                }
+                if (!permit.modalities().contains(modality)) {
+                    onMediaOff(document, modality);
+                    return;
+                }
+                maxBytes = Math.min(maxBytes, permit.maxMediaBytes());
+            }
+            if (file.bytes().length > maxBytes) {
+                workOutcome = WorkOutcome.DONE_OUTCOME;
+                skipped++;
+                mediaSkipped++;
+                LOGGER.infof("Media '%s' of source '%s' was skipped: it is larger than settings.media.maxMediaBytes "
+                        + "(%d bytes)", LogSanitizer.sanitize(document.displayName()),
+                        LogSanitizer.sanitize(source.getName()), maxBytes);
+                // The picture indexed before is not this file any more: it leaves search.
+                withdrawMedia(document);
+                return;
+            }
+            List<MediaSegment> parts;
+            try {
+                parts = ImageSegmenter.segment(file.bytes(), file.mimeType());
+            } catch (UnreadableDocumentException e) {
+                onUnreadable(document, describe(e));
+                return;
+            } catch (ImageSegmenter.DecodeBusyException e) {
+                // Every decode slot was taken: says nothing about the file.
+                ownershipUnverified(document.documentId(), mode == Mode.INGEST
+                        && stateStore.lookup(sourceKey, document.documentId()).isPresent());
+                return;
+            }
+            seen++;
+            try {
+                // The model is the authority on what it embeds natively: a model that
+                // cannot embed the modality never receives it, and the text path
+                // (CAPTION) indexes the companion text instead.
+                boolean nativeSupported = mediaModel().supportedModalities().contains(modality);
+                MediaVectors.Mode mode = knowledgeBase.getMultimodal().effectiveMode(modality, nativeSupported);
+                if (mode == null) {
+                    workOutcome = WorkOutcome.DONE_OUTCOME;
+                    skipped++;
+                    mediaSkipped++;
+                    LOGGER.warnf("Media '%s' of source '%s' was skipped: the embedding model cannot embed %s "
+                            + "natively and no companionText model is configured",
+                            LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()),
+                            modality.id());
+                    return;
+                }
+                SourceDocument.ResponseValidators validators = document.validators();
+                String version = document.versionToken() != null
+                        ? document.versionToken()
+                        : ContentHashes.sha256Bytes(file.bytes());
+                acceptDocument(document.documentId(), document.citationUrl(), document.title(),
+                        new MediaBody(document.documentId(), document.citationUrl(), document.title(), parts, mode),
+                        mediaChangeKey(version, document.title(), document.citationUrl()),
+                        validators == null ? null : validators.etag(),
+                        validators == null ? null : validators.lastModified(), validators != null);
+            } catch (RuntimeException e) {
+                recordDocumentFailure(document.documentId(), e);
+            }
+        }
+
+        /**
+         * A media file on a source that does not read its modality — media was switched
+         * off after it was stored. Skipped, not failed; vectors it had are removed,
+         * since what the source is configured to index no longer includes it.
+         */
+        private void onMediaOff(SourceDocument document, MediaModality modality) {
+            // Settled only once there is nothing left to remove or the removal is
+            // confirmed: a
+            // transient failure below leaves the work to be retried, not completed.
+            workOutcome = WorkOutcome.DONE_OUTCOME;
+            skipped++;
+            LOGGER.infof("Media '%s' of source '%s' was skipped: settings.media does not read %s",
+                    LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()),
+                    modality.id());
+            withdrawMedia(document);
+        }
+
+        /**
+         * Removes the vectors a media document had, when what is at the source now is
+         * not indexed: its modality is no longer read, or it has grown past the media
+         * size limit. The row stays live, and the work is retried, unless the removal
+         * is confirmed.
+         */
+        private void withdrawMedia(SourceDocument document) {
+            if (mode != Mode.INGEST) {
+                return;
+            }
+            var known = stateStore.lookup(sourceKey, document.documentId());
+            if (known.isEmpty() || known.get().tombstoned() || !stillOwnsRun(true)) {
+                return;
+            }
+            // The indexed version is cleared before the vectors go, as withdrawBlanked
+            // does:
+            // were the removal to succeed and the tombstone write fail, re-enabling media
+            // would find the old version and never embed the file again.
+            try {
+                stateStore.recordContentVersion(sourceKey, document.documentId(), runId, null, null, null);
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not clear the indexed version of media '%s' of source '%s'; its vectors stay",
+                        LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
+                inconclusive++;
+                workOutcome = WorkOutcome.retry(describe(e));
+                return;
+            }
+            try {
+                store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(document.documentId())
+                        .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
+            } catch (SecretResolver.SecretNotGrantedException e) {
+                // Refused before any delete was sent: nothing was removed, so the row goes back
+                // to
+                // describing the vectors that stay, and the run ends with the refusal.
+                restoreContentVersion(document.documentId(), known.get());
+                inconclusive++;
+                recordGrantRefusal(e);
+                workOutcome = WorkOutcome.RELEASE;
+                return;
+            } catch (UnsupportedFeatureException e) {
+                // The store refuses the deletion: the vectors stay, so the row goes back to
+                // describing them rather than retiring an image that is still retrievable.
+                replaceUnsupported = true;
+                restoreContentVersion(document.documentId(), known.get());
+                return;
+            } catch (RuntimeException e) {
+                // The version stays cleared: the removal may have reached the store before the
+                // call
+                // failed, and an image that returns must then be embedded again.
+                LOGGER.warnf(e, "Could not remove the vectors of media '%s' of source '%s'",
+                        LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
+                inconclusive++;
+                workOutcome = WorkOutcome.retry(describe(e));
+                stateStore.recordUnreachable(sourceKey, document.documentId(), runId);
+                return;
+            }
+            stateStore.markTombstoned(sourceKey, List.of(document.documentId()));
+            tombstoned++;
+        }
+
+        /**
+         * A media document's change key: its version, the settings that shape its
+         * entries and its citation, so changing the vectors or the companion model, or
+         * renaming the file, re-embeds it, while an unchanged file under unchanged
+         * settings is neither fetched nor embedded. The same key at the listing
+         * ({@link #versionKey}) and after the fetch.
+         */
+        private String mediaChangeKey(String version, String title, String url) {
+            if (mediaSignature == null) {
+                mediaSignature = currentMediaSignature(knowledgeBase.getMultimodal());
+            }
+            // The citation too: it is part of every entry's text (the header), which
+            // no store rewrites in place, so a renamed image is embedded again.
+            return version + "|media:" + mediaSignature + "|" + ContentHashes.citation(title, url).substring(0, 12);
+        }
+
+        /**
+         * The key a listed item's version is compared under: a media item's carries the
+         * media signature, as {@link #mediaChangeKey} records it.
+         */
+        private String versionKey(WorkItem item) {
+            String version = item.versionToken();
+            String media = item.hints().get(WorkItem.HINT_MEDIA);
+            if (version == null || media == null) {
+                return version;
+            }
+            MediaModality modality;
+            try {
+                modality = MediaModality.fromId(media);
+            } catch (IllegalArgumentException e) {
+                return version;
+            }
+            // A modality the source no longer reads keys under the bare version, which
+            // no media row was recorded under: the file is fetched once more, and
+            // onMediaOff removes what it had indexed.
+            if (!mediaModalities().contains(modality)) {
+                return version;
+            }
+            // So does a file stored before the limit was lowered below its size: it is
+            // fetched, found too large, and its earlier vectors removed. Keyed on the
+            // stored size rather than putting the limit into the media key, which would
+            // embed and caption every image again.
+            String bytes = item.hints().get(WorkItem.HINT_MEDIA_BYTES);
+            if (bytes != null && Long.parseLong(bytes) > source.settings().mediaOrDefault().maxMediaBytesOrDefault()) {
+                return version;
+            }
+            return item.citation() == null
+                    ? version
+                    : mediaChangeKey(version, item.citation().title(), item.citation().url());
         }
 
         /**
@@ -5942,7 +6675,13 @@ public class IngestionPipeline {
                     Duration.between(startedAt, Instant.now()),
                     message != null ? message : summary,
                     throttled,
-                    reportedResumeAfter());
+                    reportedResumeAfter(),
+                    mediaCounts());
+        }
+
+        IIngestionStateStore.MediaCounts mediaCounts() {
+            return new IIngestionStateStore.MediaCounts(mediaSegments, companionFailed, mediaSkipped, captionsPending,
+                    nativeEmbeds, captionCalls);
         }
 
         /**
@@ -6001,7 +6740,24 @@ public class IngestionPipeline {
             Duration duration,
             String message,
             int documentsThrottled,
-            Instant resumeAfter) {
+            Instant resumeAfter,
+            IIngestionStateStore.MediaCounts media) {
+
+        public IngestionReport {
+            media = media == null ? IIngestionStateStore.MediaCounts.NONE : media;
+        }
+
+        /** A report from before media was counted. */
+        public IngestionReport(String runId, String sourceId, Outcome outcome, int documentsSeen,
+                int documentsIngested, int documentsUnchanged, int documentsSkipped, int documentsFailed,
+                int documentsTombstoned, int segmentsStored, double costUsd, boolean replaceUnsupported,
+                boolean tombstoningSkipped, WebCrawler.StopReason stopReason, Duration duration, String message,
+                int documentsThrottled, Instant resumeAfter) {
+            this(runId, sourceId, outcome, documentsSeen, documentsIngested, documentsUnchanged, documentsSkipped,
+                    documentsFailed, documentsTombstoned, segmentsStored, costUsd, replaceUnsupported,
+                    tombstoningSkipped, stopReason, duration, message, documentsThrottled, resumeAfter,
+                    IIngestionStateStore.MediaCounts.NONE);
+        }
 
         /** A report from before throttled runs were told apart. */
         public IngestionReport(String runId, String sourceId, Outcome outcome, int documentsSeen,

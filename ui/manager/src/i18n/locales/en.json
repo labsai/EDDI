@@ -2824,6 +2824,17 @@
       "resetCursorDescription": "Runs normally read only what changed. Use this when the change feed may have missed something: the next run reads every file again and re-embeds only what changed. A deleted file is removed only once a run has listed the whole library in one go (a run stopped by its file limit has not) and the file has been missing for the configured number of runs.",
       "resetCursorConfirm": "Reset"
     },
+    "media": {
+      "title": "Media",
+      "off": "Off: images are not indexed (settings.media)",
+      "kbDisabled": "Enabled on this source, but multimodal is off on the knowledge base, so no media is indexed",
+      "notAcknowledged": "Enabled, but acknowledgeProviderProcessing is not set: the knowledge base will not save",
+      "imageSkipped": "Images are skipped: the embedding model cannot embed them and no companion model is configured",
+      "imageFallback": "Images: a caption vector only, because the embedding model cannot embed images itself",
+      "imageMedia": "Images: a native image vector only",
+      "imageCaption": "Images: a caption vector only",
+      "imageBoth": "Images: a native image vector and a caption vector per image"
+    },
     "chunkStrategyLegacy": "{{value}} (saved as Recursive)",
     "saveBeforeIngest": "Save your changes first — documents are ingested with the saved knowledge base's store and embedding model, not the edits on screen.",
     "chunkStrategyUnsupported": "{{value}} (not supported)",
@@ -2866,6 +2877,10 @@
       "cost": "Estimated cost",
       "stopReason": "How it ended",
       "changeFeed": "Change feed",
+      "media": "Media",
+      "mediaCounts": "{{segments}} images indexed, {{companionFailed}} without a caption, {{skipped}} skipped",
+      "mediaCallsLabel": "Media calls",
+      "mediaCalls": "{{nativeEmbeds}} image embeddings and {{captionCalls}} caption calls, not in the cost estimate; {{captionsPending}} captions owed to the next run",
       "feedStarted": "Listed the whole source, and started reading its changes from before the listing",
       "feedNotStarted": "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
       "feedApplied": "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",

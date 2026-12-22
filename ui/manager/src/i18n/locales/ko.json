@@ -2741,6 +2741,17 @@
       "resetCursorDescription": "실행은 보통 변경된 것만 읽습니다. 변경 피드가 무언가를 놓쳤을 수 있을 때 사용하세요. 다음 실행에서 모든 파일을 다시 읽고 변경된 것만 다시 임베딩합니다. 삭제된 파일은 한 번의 실행이 라이브러리 전체를 나열하고(파일 한도에서 멈춘 실행은 해당하지 않음) 설정된 실행 횟수 동안 그 파일이 없었을 때에만 제거됩니다.",
       "resetCursorConfirm": "재설정"
     },
+    "media": {
+      "title": "미디어",
+      "off": "꺼짐: 이미지는 색인되지 않습니다 (settings.media)",
+      "kbDisabled": "이 소스에서 켜져 있지만 지식 베이스의 multimodal이 꺼져 있어 미디어가 색인되지 않습니다",
+      "notAcknowledged": "켜져 있지만 acknowledgeProviderProcessing이 설정되지 않아 지식 베이스를 저장할 수 없습니다",
+      "imageSkipped": "이미지를 건너뜁니다: 임베딩 모델이 이미지를 임베딩할 수 없고 보조 모델도 구성되지 않았습니다",
+      "imageFallback": "이미지: 설명 벡터만 저장됩니다. 임베딩 모델이 이미지를 직접 임베딩할 수 없기 때문입니다",
+      "imageMedia": "이미지: 네이티브 이미지 벡터만",
+      "imageCaption": "이미지: 설명 벡터만",
+      "imageBoth": "이미지: 이미지마다 네이티브 이미지 벡터와 설명 벡터"
+    },
     "chunkStrategyLegacy": "{{value}} (재귀로 저장됨)",
     "saveBeforeIngest": "먼저 변경 사항을 저장하세요. 문서는 화면의 편집 내용이 아니라 저장된 지식 베이스의 저장소와 임베딩 모델로 수집됩니다.",
     "chunkStrategyUnsupported": "{{value}} (지원되지 않음)",
@@ -2783,6 +2794,10 @@
       "cost": "예상 비용",
       "stopReason": "종료 방식",
       "changeFeed": "변경 피드",
+      "media": "미디어",
+      "mediaCounts": "색인된 이미지: {{segments}}, 설명 없음: {{companionFailed}}, 건너뜀: {{skipped}}",
+      "mediaCallsLabel": "미디어 호출",
+      "mediaCalls": "이미지 임베딩: {{nativeEmbeds}}, 설명 호출: {{captionCalls}} (예상 비용에 포함되지 않음), 다음 실행으로 미룬 설명: {{captionsPending}}",
       "feedStarted": "소스 전체를 나열하고, 나열 이전 시점부터 변경 사항을 읽기 시작했습니다",
       "feedNotStarted": "전체 소스를 나열했지만 변경 사항을 읽을 시작 지점을 가져오지 못했습니다. 다음 실행에서 다시 시도합니다",
       "feedApplied": "마지막 실행 이후 변경된 것만 읽었습니다(피드에 {{changes}}개). 아무것도 나열하지 않았습니다",

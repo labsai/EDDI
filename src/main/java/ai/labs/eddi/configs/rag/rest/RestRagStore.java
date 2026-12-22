@@ -11,8 +11,10 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
+import ai.labs.eddi.configs.rag.model.MediaSourceSettings;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.StoreParameters;
 import ai.labs.eddi.configs.rag.model.VectorSpace;
@@ -41,8 +43,10 @@ import jakarta.inject.Provider;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -250,6 +254,10 @@ public class RestRagStore implements IRestRagStore {
         // source. Read as a new one, the stored one counts as removed, and the
         // cleanup below deletes everything it ingested and its uploaded files.
         IngestionSourceIdentity.keep(id, previous, ragConfiguration);
+        // After the identity is restored: a source that arrives without its stored id
+        // is
+        // found under it, so its recorded acknowledgement is kept, not stamped anew.
+        acknowledgeMediaOrRefuse(ragConfiguration, previous);
         // Before the change is stored, and failing the update when it cannot be
         // recorded:
         // without a record of the previous space the first use would adopt the new
@@ -457,6 +465,7 @@ public class RestRagStore implements IRestRagStore {
         prepareForWrite(ragConfiguration);
         requireMayUseSourceConnections(ragConfiguration);
         requireMayAuthorProvider(ragConfiguration, null);
+        acknowledgeMediaOrRefuse(ragConfiguration, null);
         storageGuard.prepareNew(ragConfiguration, true);
         Response response = restVersionInfo.create(ragConfiguration);
         syncIngestionSchedules(response, null, ragConfiguration, Set.of());
@@ -635,6 +644,67 @@ public class RestRagStore implements IRestRagStore {
         }
     }
 
+    /**
+     * §9: with {@code eddi.rag.multimodal.require-paid-tier-ack} on, a source that
+     * reads media must also acknowledge a paid tier. And every acknowledgement is
+     * recorded — who, and when — by the server: a value the request carries is
+     * replaced, so it cannot be backdated or attributed to someone else. Kept
+     * across saves while the acknowledgement stays given.
+     */
+    private void acknowledgeMediaOrRefuse(RagConfiguration config, RagConfiguration previous) {
+        try {
+            acknowledgeMedia(config, previous);
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException(e.getMessage(), e);
+        }
+    }
+
+    void acknowledgeMedia(RagConfiguration config, RagConfiguration previous) {
+        if (config.getSources() == null) {
+            return;
+        }
+        for (IngestionSource source : config.getSources()) {
+            MediaSourceSettings media = source.getSettings() == null ? null : source.getSettings().getMedia();
+            if (media == null || !media.isEnabled()) {
+                continue;
+            }
+            if (requirePaidTierAck && !media.isAcknowledgePaidTier()) {
+                throw new IllegalArgumentException("settings.media of ingestion source '" + source.getName()
+                        + "': this deployment requires acknowledgePaidTier — the provider keys used for media must "
+                        + "be on a paid tier, whose terms do not use the content to improve the model");
+            }
+            if (!media.isAcknowledgeProviderProcessing()) {
+                media.setAcknowledgedBy(null);
+                media.setAcknowledgedAt(null);
+                continue;
+            }
+            MediaSourceSettings before = previousMedia(previous, source);
+            if (before != null && before.isEnabled() && before.isAcknowledgeProviderProcessing()
+                    && before.getAcknowledgedBy() != null) {
+                media.setAcknowledgedBy(before.getAcknowledgedBy());
+                media.setAcknowledgedAt(before.getAcknowledgedAt());
+                continue;
+            }
+            String principal = resourceAccessGuard == null ? null : resourceAccessGuard.currentPrincipal();
+            media.setAcknowledgedBy(principal == null ? "anonymous" : principal);
+            media.setAcknowledgedAt(Instant.now().toString());
+            LOGGER.infof("Media provider processing acknowledged for source '%s' of knowledge base '%s' by %s",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(config.getName()),
+                    LogSanitizer.sanitize(media.getAcknowledgedBy()));
+        }
+    }
+
+    private static MediaSourceSettings previousMedia(RagConfiguration previous, IngestionSource source) {
+        if (previous == null) {
+            return null;
+        }
+        IngestionSource before = previous.findSource(source.effectiveId());
+        return before == null || before.getSettings() == null ? null : before.getSettings().getMedia();
+    }
+
+    @ConfigProperty(name = "eddi.rag.multimodal.require-paid-tier-ack", defaultValue = "false")
+    boolean requirePaidTierAck = false;
+
     // Visible for testing
     /**
      * Parameter names, in {@code embeddingParameters} and {@code storeParameters},
@@ -686,6 +756,11 @@ public class RestRagStore implements IRestRagStore {
         }
         collectPlaintextSecrets(config.getEmbeddingParameters(), "embeddingParameters", found);
         collectPlaintextSecrets(config.getStoreParameters(), "storeParameters", found);
+        if (config.getMultimodal() != null && config.getMultimodal().getCompanionText() != null) {
+            // The companion model's key is as much a credential as the embedding model's.
+            collectPlaintextSecrets(config.getMultimodal().getCompanionText().getParameters(),
+                    "multimodal.companionText.parameters", found);
+        }
         return found;
     }
 

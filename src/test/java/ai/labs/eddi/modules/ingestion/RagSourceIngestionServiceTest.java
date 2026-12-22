@@ -4,9 +4,12 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.MediaSourceSettings;
+import ai.labs.eddi.configs.rag.model.MultimodalSettings;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.StoredFile;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -842,6 +845,7 @@ class RagSourceIngestionServiceTest {
             settings.setMaxCostPerRunUsd(2.0);
             settings.setMaxCostPerDayUsd(1.0);
             settings.setCostPerMillionTokens(0.5);
+            settings.setMediaCostPerItemUsd(0.25);
             capped.setSettings(settings);
             newestVersionIs(knowledgeBase(capped));
             var ran = ArgumentCaptor.forClass(IngestionSource.class);
@@ -856,6 +860,7 @@ class RagSourceIngestionServiceTest {
             assertEquals(2.0, effective.getMaxCostPerRunUsd());
             assertEquals(1.0, effective.getMaxCostPerDayUsd());
             assertEquals(0.5, effective.getCostPerMillionTokens(), "a ceiling needs the price that goes with it");
+            assertEquals(0.25, effective.getMediaCostPerItemUsd(), "the price of a media call goes with it too");
         }
 
         private void newestVersionIs(RagConfiguration newest) throws Exception {
@@ -930,6 +935,95 @@ class RagSourceIngestionServiceTest {
             IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
 
             assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
+        private RagConfiguration mediaKnowledgeBase(boolean acknowledged) {
+            var source = driveSource("folderA", "0 2 * * *");
+            var settings = new IngestionSource.IngestionSettings();
+            var media = new MediaSourceSettings();
+            media.setEnabled(true);
+            media.setAcknowledgeProviderProcessing(acknowledged);
+            settings.setMedia(media);
+            source.setSettings(settings);
+            RagConfiguration config = knowledgeBase(source);
+            var multimodal = new MultimodalSettings();
+            multimodal.setEnabled(true);
+            config.setMultimodal(multimodal);
+            return config;
+        }
+
+        private IngestionPipeline.MediaPolicy wiredPolicy() {
+            ArgumentCaptor<IngestionPipeline.MediaPolicy> policy = ArgumentCaptor.forClass(IngestionPipeline.MediaPolicy.class);
+            verify(pipeline).useMediaPolicy(policy.capture());
+            return policy.getValue();
+        }
+
+        @Test
+        @DisplayName("the policy a run asks answers from the current version, not the one it was given")
+        void mediaPolicyReadsTheCurrentVersion() throws Exception {
+            var policy = wiredPolicy();
+
+            newestVersionIs(mediaKnowledgeBase(true));
+            assertEquals(Set.of(MediaModality.IMAGE), policy.current(KB_ID, SOURCE_ID).modalities());
+
+            newestVersionIs(mediaKnowledgeBase(false));
+            assertEquals(Set.of(), policy.current(KB_ID, SOURCE_ID).modalities());
+
+            newestVersionIs(new RagConfiguration());
+            assertEquals(IngestionPipeline.MediaPermit.NONE, policy.current(KB_ID, SOURCE_ID));
+
+            when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IllegalStateException("database down"));
+            assertThrows(IllegalStateException.class, () -> policy.current(KB_ID, SOURCE_ID));
+        }
+
+        @Test
+        @DisplayName("an upload against an older version admits only what the current one allows too")
+        void admissibleMediaFollowsTheCurrentVersion() throws Exception {
+            RagConfiguration selected = mediaKnowledgeBase(true);
+            IngestionSource source = selected.findSource(SOURCE_ID);
+
+            RagConfiguration stricter = mediaKnowledgeBase(true);
+            stricter.findSource(SOURCE_ID).settings().getMedia().setMaxMediaBytes(1000L);
+            newestVersionIs(stricter);
+            var allowed = service.admissibleMedia(KB_ID, selected, source);
+            assertEquals(Set.of(MediaModality.IMAGE), allowed.modalities());
+            assertEquals(1000L, allowed.maxMediaBytes());
+
+            newestVersionIs(mediaKnowledgeBase(false));
+            assertEquals(Set.of(), service.admissibleMedia(KB_ID, selected, source).modalities());
+
+            when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IllegalStateException("database down"));
+            assertEquals(Set.of(), service.admissibleMedia(KB_ID, selected, source).modalities());
+        }
+
+        @Test
+        @DisplayName("an old schedule does not send images to a provider once the newest version withdrew media")
+        void aNewerVersionThatWithdrewMediaStopsTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaKnowledgeBase(true));
+            newestVersionIs(mediaKnowledgeBase(false));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+
+            newestVersionIs(mediaKnowledgeBase(true));
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+            assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+        }
+
+        @Test
+        @DisplayName("with the paid-tier acknowledgement required, withdrawing only that one stops the fire too")
+        void aWithdrawnPaidTierAcknowledgementStopsTheFire() throws Exception {
+            when(pipeline.requiresPaidTierAck()).thenReturn(true);
+            RagConfiguration acknowledged = mediaKnowledgeBase(true);
+            acknowledged.findSource(SOURCE_ID).settings().getMedia().setAcknowledgePaidTier(true);
+            when(ragStore.read(KB_ID, 1)).thenReturn(acknowledged);
+            newestVersionIs(mediaKnowledgeBase(true));
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
             verify(pipeline, never()).reserveRun(anyString(), any());
         }
 
