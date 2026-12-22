@@ -1,2 +1,3 @@
 # Lines of the default operator instructions that revision note 2026-12-19-email-mail-control added. Generated; see history.txt.
-6b731fa7
+8e6c912b
+be137f92

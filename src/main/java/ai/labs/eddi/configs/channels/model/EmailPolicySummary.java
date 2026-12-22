@@ -424,7 +424,8 @@ public final class EmailPolicySummary {
             if (sendOut.allowReplies()) {
                 out.add(statement("sendOut.repliesToEarlier", Map.of(),
                         "An authenticated answer to a mail sent earlier, within the reply window, still reaches a separate conversation "
-                                + "without tools and waits for approval before the agent runs."));
+                                + "without tools and waits for approval before the agent runs. The agent that sent it must still be a "
+                                + "target of this integration."));
             }
             return;
         }

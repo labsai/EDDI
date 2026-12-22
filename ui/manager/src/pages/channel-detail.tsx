@@ -52,7 +52,7 @@ import {
 } from "@/lib/email-channel";
 import { EmailReplyReviewSection } from "@/components/channels/email-reply-review";
 import { EmailHeldMailFields } from "@/components/channels/email-held-settings";
-import { platformConfigForType, adoptStoredVersion, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
+import { platformConfigForType, adoptStoredVersion, targetsBroughtBack, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
 import { emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
 import { EmailSelfTestPanel } from "@/components/channels/email-self-test";
 import {
@@ -492,6 +492,16 @@ export function ChannelDetailPage() {
         const base = JSON.parse(previous) as typeof config;
         const prev = draftRef.current;
         const oldBaseKeys = baseTargetKeys.current;
+        const broughtBack = prev ? targetsBroughtBack(prev, base, config) : [];
+        if (broughtBack.length > 0) {
+          toast.warning(
+            t("channelDetail.targetsBroughtBack", {
+              targets: broughtBack.join(", "),
+              defaultValue:
+                "The stored integration no longer has the target {{targets}}, but your unsaved routing still does: saving would bring it back. Check the targets before you save.",
+            }),
+          );
+        }
         const adopted = prev
           ? adoptStoredVersion(prev, base, config, { draftKeys: targetKeysRef.current, baseKeys: oldBaseKeys })
           : { ...config };
@@ -521,7 +531,7 @@ export function ChannelDetailPage() {
       baseTargetKeys.current = seededKeys;
       setTargetKeys(seededKeys);
     }
-  }, [config, id, version, resolvedVersion, pendingSenderVersion]);
+  }, [config, id, version, resolvedVersion, pendingSenderVersion, t]);
 
   // The server matches channel types case-insensitively and stores what it was
   // given, so a REST-created "DISCORD" must still pick the Discord settings.

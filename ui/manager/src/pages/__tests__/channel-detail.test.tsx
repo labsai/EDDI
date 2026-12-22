@@ -884,6 +884,35 @@ describe("ChannelDetailPage — email integration", () => {
     expect((versions[3]!.targets as Record<string, unknown>[])[0]).toMatchObject({ name: "urgent2", approvalPolicy: "everyTurn" });
   });
 
+  it("warns when the adopted version removed a target that an unsaved routing edit still holds", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    installHandlers(
+      http.get("*/channelstore/channels/:id", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") !== "2") return HttpResponse.json(emailChannel);
+        await held;
+        // Someone else removed the "urgent" target meanwhile.
+        return HttpResponse.json({ ...emailChannel, targets: emailChannel.targets.slice(0, 1) });
+      }),
+    );
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1, true);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    await user.type(await screen.findByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    // The new version is still loading; the editor changes the routing in Settings.
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    await user.type(screen.getByTestId("target-name-0"), "-desk");
+    release();
+
+    expect(await screen.findByText(/no longer has the target urgent/)).toBeInTheDocument();
+    expect(screen.getByTestId("target-name-1")).toHaveValue("urgent");
+  });
+
   it("guards leaving the page while sender entries are added but not applied", async () => {
     useEmailChannel();
     renderChannelDetail("mail1", 1, false, "mail-control");

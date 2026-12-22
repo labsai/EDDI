@@ -164,6 +164,23 @@ function mergeApproval(target: ApprovalRow, base: ApprovalRow | undefined, match
 }
 
 /**
+ * The names of targets the user's unsaved routing still holds although the newer
+ * stored version no longer has them (removed, renamed or given another agent by
+ * someone else). `adoptStoredVersion` keeps an edited routing whole, so saving it
+ * would bring them back: the page says so.
+ */
+export function targetsBroughtBack<T extends object>(draft: T, base: T, stored: T): string[] {
+  type Routed = { targets?: ChannelTarget[]; defaultTargetName?: string };
+  const [mine, seeded, theirs] = [draft as Routed, base as Routed, stored as Routed];
+  const routing = (config: Routed) => JSON.stringify([config.targets, config.defaultTargetName]);
+  if (routing(mine) === routing(seeded)) return [];
+  const identity = (target: ChannelTarget) => JSON.stringify([target.name, target.type, target.targetId]);
+  const inStore = new Set((theirs.targets ?? []).map(identity));
+  const wasThere = new Set((seeded.targets ?? []).map(identity));
+  return (mine.targets ?? []).filter((target) => wasThere.has(identity(target)) && !inStore.has(identity(target))).map((target) => target.name);
+}
+
+/**
  * The draft after the page adopts a newer stored version (the one a targeted
  * sender-list change wrote). Every field takes its stored value — another
  * editor's change to the host or the routing must not be written back from an

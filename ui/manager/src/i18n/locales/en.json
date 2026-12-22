@@ -3778,6 +3778,7 @@
     "duplicated": "Channel duplicated"
   },
   "channelDetail": {
+    "targetsBroughtBack": "The stored integration no longer has the target {{targets}}, but your unsaved routing still does: saving would bring it back. Check the targets before you save.",
     "saveSuccess": "Channel saved",
     "addTarget": "Add Target",
     "addTrigger": "Add trigger...",
@@ -6618,7 +6619,7 @@
         "sendOut": {
           "off": "No mail goes to third parties.",
           "unreachable": "Send-out is on, but no role may ask for it or no target is a send-out target, so nothing is sent.",
-          "repliesToEarlier": "An authenticated answer to a mail sent earlier, within the reply window, still reaches a separate conversation without tools and waits for approval before the agent runs.",
+          "repliesToEarlier": "An authenticated answer to a mail sent earlier, within the reply window, still reaches a separate conversation without tools and waits for approval before the agent runs. The agent that sent it must still be a target of this integration.",
           "on": "Send-out agents may mail only addresses on the outbound recipient list, when asked by {{roles}}; each send outside the internal domains is approved by a person.",
           "internalEvery": "Each internal send is approved too.",
           "internalNever": "Internal sends need no approval.",

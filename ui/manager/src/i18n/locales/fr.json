@@ -3769,6 +3769,7 @@
     "duplicated": "Canal dupliqué"
   },
   "channelDetail": {
+    "targetsBroughtBack": "L'intégration enregistrée n'a plus la cible {{targets}}, mais votre routage non enregistré la contient encore : l'enregistrement la rétablirait. Vérifiez les cibles avant d'enregistrer.",
     "saveSuccess": "Canal enregistré",
     "addTarget": "Ajouter une cible",
     "addTrigger": "Ajouter un déclencheur…",
@@ -6674,7 +6675,7 @@
         "sendOut": {
           "off": "Aucun e-mail ne part vers des tiers.",
           "unreachable": "L'envoi à des tiers est activé, mais aucun rôle ne peut le demander ou aucune cible n'est une cible d'envoi : rien n'est envoyé.",
-          "repliesToEarlier": "Une réponse authentifiée à un courrier envoyé plus tôt atteint, dans le délai de réponse, une conversation distincte sans outils et attend une approbation avant l'exécution de l'agent.",
+          "repliesToEarlier": "Une réponse authentifiée à un courrier envoyé plus tôt atteint, dans le délai de réponse, une conversation distincte sans outils et attend une approbation avant l'exécution de l'agent. L'agent qui l'a envoyé doit toujours être une cible de cette intégration.",
           "on": "Les agents d'envoi ne peuvent écrire qu'aux adresses de la liste des destinataires, à la demande de {{roles}} ; chaque envoi hors des domaines internes est approuvé par une personne.",
           "internalEvery": "Chaque envoi interne est aussi approuvé.",
           "internalNever": "Les envois internes ne nécessitent aucune approbation.",

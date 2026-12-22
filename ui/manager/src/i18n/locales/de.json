@@ -3737,6 +3737,7 @@
     "duplicated": "Kanal dupliziert"
   },
   "channelDetail": {
+    "targetsBroughtBack": "Die gespeicherte Integration hat das Ziel {{targets}} nicht mehr, Ihr ungespeichertes Routing enthält es aber noch: Speichern würde es wiederherstellen. Prüfen Sie vor dem Speichern die Ziele.",
     "saveSuccess": "Kanal gespeichert",
     "addTarget": "Ziel hinzufügen",
     "addTrigger": "Trigger hinzufügen…",
@@ -6618,7 +6619,7 @@
         "sendOut": {
           "off": "Keine Mail geht an Dritte.",
           "unreachable": "Der Versand an Dritte ist an, aber keine Rolle darf ihn anfordern oder kein Ziel ist ein Versandziel, daher wird nichts gesendet.",
-          "repliesToEarlier": "Eine authentifizierte Antwort auf eine früher gesendete Mail erreicht innerhalb des Antwortfensters weiterhin eine eigene Konversation ohne Werkzeuge und wartet auf Freigabe, bevor der Agent läuft.",
+          "repliesToEarlier": "Eine authentifizierte Antwort auf eine früher gesendete Mail erreicht innerhalb des Antwortfensters weiterhin eine eigene Konversation ohne Werkzeuge und wartet auf Freigabe, bevor der Agent läuft. Der Agent, der sie gesendet hat, muss noch ein Ziel dieser Integration sein.",
           "on": "Versand-Agenten dürfen nur Adressen der Empfängerliste anschreiben, auf Bitte von {{roles}}; jeder Versand außerhalb der internen Domains wird von einer Person freigegeben.",
           "internalEvery": "Auch jeder interne Versand wird freigegeben.",
           "internalNever": "Interne Sendungen brauchen keine Freigabe.",

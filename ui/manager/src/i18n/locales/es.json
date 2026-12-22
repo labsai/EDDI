@@ -3769,6 +3769,7 @@
     "duplicated": "Canal duplicado"
   },
   "channelDetail": {
+    "targetsBroughtBack": "La integración guardada ya no tiene el destino {{targets}}, pero su enrutamiento sin guardar todavía lo tiene: al guardar volvería. Revise los destinos antes de guardar.",
     "saveSuccess": "Canal guardado",
     "addTarget": "Agregar destino",
     "addTrigger": "Agregar activador…",
@@ -6674,7 +6675,7 @@
         "sendOut": {
           "off": "Ningún correo sale hacia terceros.",
           "unreachable": "El envío a terceros está activado, pero ningún rol puede pedirlo o ningún destino es de envío, así que no se envía nada.",
-          "repliesToEarlier": "Una respuesta autenticada a un correo enviado antes, dentro del plazo de respuesta, sigue llegando a una conversación aparte sin herramientas y espera aprobación antes de que se ejecute el agente.",
+          "repliesToEarlier": "Una respuesta autenticada a un correo enviado antes, dentro del plazo de respuesta, sigue llegando a una conversación aparte sin herramientas y espera aprobación antes de que se ejecute el agente. El agente que lo envió debe seguir siendo un destino de esta integración.",
           "on": "Los agentes de envío solo pueden escribir a direcciones de la lista de destinatarios, a petición de {{roles}}; cada envío fuera de los dominios internos lo aprueba una persona.",
           "internalEvery": "Cada envío interno también se aprueba.",
           "internalNever": "Los envíos internos no necesitan aprobación.",

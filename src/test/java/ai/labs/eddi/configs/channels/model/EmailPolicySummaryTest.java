@@ -389,6 +389,8 @@ class EmailPolicySummaryTest {
             assertTrue(codes(noRole).contains("sendOut.unreachable"), codes(noRole).toString());
             assertFalse(noRole.effective().sendOut().reachable());
             assertTrue(codes(noRole).contains("sendOut.repliesToEarlier"), "an earlier send-out's answer still arrives: " + codes(noRole));
+            // Only while its agent is still a target (EmailInboundProcessor.sendOutAnswer).
+            assertTrue(noRole.summary().text().contains("must still be a target"), noRole.summary().text());
 
             View noTarget = EmailPolicySummary.of(1, integration(conversation(), control(true, true, null), agent("desk", null)));
             assertTrue(codes(noTarget).contains("sendOut.unreachable"), codes(noTarget).toString());
