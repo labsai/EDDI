@@ -2465,15 +2465,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // name …) is kept and said at WARN: the archive cannot be edited first. Done
         // whether or not there are sources — the check used to be skipped without them.
         RestRagStore.tolerateLegacySettings(config);
-        if (config.getSources() != null) {
-            for (var source : config.getSources()) {
-                // An archive of an earlier release may carry the scrubber's placeholder for an
-                // id: two sources would share it, and with it their ingestion state.
-                if (source != null && (source.getId() == null || source.getId().isBlank() || source.getId().contains(SecretScrubber.REDACTED))) {
-                    source.setId(UUID.randomUUID().toString());
-                }
-            }
-        }
+        RestRagStore.replaceUnusableSourceIds(config);
         // Throws on a source the engine cannot honour. Importing it instead would
         // produce a knowledge base whose runs fail for ever, and the failure would
         // only be visible in a run history nobody is watching yet.
@@ -2570,6 +2562,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             config.setStoreNamespace(null);
             // So is whose it is.
             config.setOwner(null);
+            if (store instanceof RestRagStore local) {
+                local.keepPersonalSources(localId, localVersion, config);
+            }
         }
         // The clamps run inside the write, so they cover the rollback compensation as
         // well as the update: see updateRagClamped.

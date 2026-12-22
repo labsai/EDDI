@@ -101,6 +101,18 @@ class VectorSpaceGuardTest {
     }
 
     @Test
+    @DisplayName("whether anything was recorded is read fresh: a cached absence is no record, and another node's record counts")
+    void holdsRecordReadsFresh() {
+        RagConfiguration config = pgvector("emb-8", Map.of());
+        guard.status(ID, config);
+        assertFalse(guard.holdsRecord(ID, config));
+        assertFalse(guard.holdsRecord(ID, config));
+
+        new VectorSpaceGuard(stateStore, variables).requireCompatibleForWrite(ID, config);
+        assertTrue(guard.holdsRecord(ID, config));
+    }
+
+    @Test
     @DisplayName("a knowledge base with no record adopts the configured space on its first write, and keeps working")
     void adoptsOnFirstUse() {
         RagConfiguration config = pgvector("emb-8", Map.of());

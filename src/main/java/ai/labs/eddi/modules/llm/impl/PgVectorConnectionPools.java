@@ -75,8 +75,13 @@ final class PgVectorConnectionPools {
     /** How long a caller waits for a free connection, or for a new one to open. */
     static final Duration ACQUISITION_TIMEOUT = Duration.ofSeconds(30);
 
-    /** How long a borrow waits for a pooled connection to prove it is alive. */
-    static final int VALIDATION_TIMEOUT_SECONDS = 5;
+    /**
+     * How long a borrow waits for a pooled connection to prove it is alive. Agroal
+     * checks idle connections one after another, outside
+     * {@link #ACQUISITION_TIMEOUT}: against a server that drops packets instead of
+     * refusing them, a borrow can wait this long for each one.
+     */
+    static final int VALIDATION_TIMEOUT_SECONDS = 2;
 
     /** What a pool is opened with. The password is never logged. */
     record Login(String host, int port, String database, String user, String password, int maxSize) {
@@ -318,7 +323,7 @@ final class PgVectorConnectionPools {
                         // back into the pool after every failure and was handed out again, so a
                         // knowledge base in use stayed broken long after the server was back. The
                         // check is one round trip on a borrow that is about to run a query; the sorter
-                        // drops a connection that dies while it is in use.
+                        // drops one whose failure says the connection is gone (SQLState 08).
                         .validateOnBorrow(true)
                         .connectionValidator(ConnectionValidator.defaultValidatorWithTimeout(VALIDATION_TIMEOUT_SECONDS))
                         .exceptionSorter(new PostgreSQLExceptionSorter())

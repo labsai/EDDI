@@ -19,6 +19,8 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
+import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.BadRequestException;
@@ -30,6 +32,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.security.Principal;
 import java.net.URI;
@@ -52,6 +55,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -239,6 +243,113 @@ class KnowledgeBaseOwnerGuardTest {
         doReturn(null).when(stores).removeKnowledgeBaseVectors(any(), any());
         rest.updateRag(KB, 1, storedIn("pgvector"));
         verify(ragStore).update(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("a move forgets what was embedded before it removes it, and stops a running source before the second removal")
+    void moveOrder() throws Exception {
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("qdrant"));
+        rest.updateRag(KB, 1, storedIn("pgvector"));
+        InOrder order = inOrder(sources, stores, ragStore);
+        order.verify(sources).forgetContent(any(), any());
+        order.verify(stores).removeKnowledgeBaseVectors(any(), any());
+        order.verify(ragStore).update(anyString(), anyInt(), any());
+        order.verify(sources).forgetStateAfterRename(any(), any());
+        order.verify(stores).removeKnowledgeBaseVectors(any(), any());
+        order.verify(sources).forgetContent(any(), any());
+    }
+
+    @Test
+    @DisplayName("a move whose save fails has the sources read everything again, and stops a running one")
+    void failedSaveForgetsAgain() throws Exception {
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("qdrant"));
+        when(ragStore.update(anyString(), anyInt(), any())).thenThrow(new IResourceStore.ResourceModifiedException("changed"));
+        assertThrows(Exception.class, () -> rest.updateRag(KB, 1, storedIn("pgvector")));
+        InOrder order = inOrder(sources, ragStore);
+        order.verify(ragStore).update(anyString(), anyInt(), any());
+        order.verify(sources).forgetStateAfterRename(any(), any());
+    }
+
+    @Test
+    @DisplayName("an import without sources keeps the stored ones; a person's save removes them")
+    void importWithoutSourcesKeepsThem() {
+        RagConfiguration incoming = PersonalKnowledgeBases.ownedBy(null);
+        incoming.setSources(null);
+        signIn("bob");
+        rest.keepPersonalSources(KB, 1, incoming);
+        assertTrue(incoming.getSources().isEmpty(), "somebody else's import must not be given the owner's sources");
+
+        signIn("alice");
+        rest.keepPersonalSources(KB, 1, incoming);
+        assertEquals(PersonalKnowledgeBases.SOURCE_ID, incoming.getSources().getFirst().getId());
+
+        RagConfiguration saved = PersonalKnowledgeBases.ownedBy(null);
+        saved.setSources(null);
+        rest.updateRag(KB, 1, saved);
+        assertTrue(saved.getSources().isEmpty());
+    }
+
+    @Test
+    @DisplayName("an ordinary knowledge base still loses the sources an import no longer has")
+    void ordinaryImportRemovesSources() throws Exception {
+        RagConfiguration ordinary = PersonalKnowledgeBases.ownedBy(null);
+        ordinary.setAudience(null);
+        when(ragStore.read(KB, 1)).thenReturn(ordinary);
+        RagConfiguration incoming = new RagConfiguration();
+        rest.keepPersonalSources(KB, 1, incoming);
+        assertTrue(incoming.getSources() == null || incoming.getSources().isEmpty());
+    }
+
+    @Test
+    @DisplayName("an import with redacted source ids is accepted: a known source keeps its id, a new one gets its own")
+    void redactedIdsOnMerge() {
+        RagConfiguration incoming = PersonalKnowledgeBases.ownedBy(null);
+        var second = PersonalKnowledgeBases.oneDrive();
+        second.setName("more files");
+        incoming.getSources().add(second);
+        incoming.getSources().forEach(source -> source.setId(SecretScrubber.REDACTED));
+        RestRagStore.updateOlderConfig(rest, KB, 1, incoming);
+        assertEquals(PersonalKnowledgeBases.SOURCE_ID, incoming.getSources().get(0).getId());
+        assertFalse(incoming.getSources().get(1).getId().contains(SecretScrubber.REDACTED));
+    }
+
+    @Test
+    @DisplayName("a single redacted id: the stored source with the placeholder is the same one under a new name, otherwise it gets its own")
+    void singleRedactedId() throws Exception {
+        RagConfiguration stored = PersonalKnowledgeBases.ownedBy("alice");
+        stored.getSources().getFirst().setId(SecretScrubber.REDACTED);
+        when(ragStore.read(KB, 1)).thenReturn(stored);
+        RagConfiguration renamed = PersonalKnowledgeBases.ownedBy(null);
+        renamed.getSources().getFirst().setId(SecretScrubber.REDACTED);
+        renamed.getSources().getFirst().setName("renamed");
+        RestRagStore.updateOlderConfig(rest, KB, 1, renamed);
+        assertEquals(SecretScrubber.REDACTED, renamed.getSources().getFirst().getId());
+
+        when(ragStore.read(KB, 1)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+        RestRagStore.updateOlderConfig(rest, KB, 1, renamed);
+        assertFalse(renamed.getSources().getFirst().getId().contains(SecretScrubber.REDACTED));
+    }
+
+    @Test
+    @DisplayName("somebody else's copy is not refused over, or told about, the owner's connection")
+    void copyDoesNotNameTheConnection() throws Exception {
+        SourceConnectionAccess access = mock(SourceConnectionAccess.class);
+        when(access.refusalFor(any(RagConfiguration.class))).thenAnswer(invocation -> {
+            RagConfiguration copied = invocation.getArgument(0);
+            return copied.getSources() == null || copied.getSources().isEmpty() ? Optional.empty() : Optional.of(PersonalKnowledgeBases.CONNECTION);
+        });
+        rest.useSourceConnectionAccess(access);
+        signIn("bob");
+        rest.duplicateRag(KB, 1);
+        verify(ragStore).create(any());
+    }
+
+    @Test
+    @DisplayName("a delete that cannot read the configuration deletes nothing")
+    void unreadableConfigurationIsNotDeleted() throws Exception {
+        when(ragStore.read(KB, 1)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> rest.deleteRag(KB, 1, false, false));
+        verify(ragStore, never()).delete(anyString(), anyInt());
     }
 
     @Test

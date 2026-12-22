@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -395,7 +396,19 @@ public class RagSourceIngestionService {
         // the state (RestRagStore): a name-layout knowledge base switched to
         // storeNamespace "id" keeps its name and still moved.
         if (!Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, ranWith), KnowledgeBaseStorage.locationKey(ragConfigId, current))) {
-            settleAfterMove(ragConfigId, source);
+            try {
+                settleAfterMove(ragConfigId, source);
+            } finally {
+                // One person's documents must not stay in a store nothing points to. The
+                // save removed them, but not what this run was writing at that moment. An
+                // in-memory store went with the save.
+                if (KnowledgeBaseAudience.isOwnerOnly(ranWith) && !"in-memory".equals(ranWith.getStoreType())
+                        && !pipeline.forgetRun(ragConfigId, ranWith, source, runId)) {
+                    LOGGER.errorf("Personal knowledge base %s moved while run %s was writing, and what it wrote could NOT be removed from "
+                            + "the previous vector store. No later deletion or erasure looks there: remove the chunks with that run id by hand",
+                            LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(runId));
+                }
+            }
             return;
         }
         // Same type, same place: the scope is what can still have changed.
@@ -932,6 +945,22 @@ public class RagSourceIngestionService {
      */
     public void forgetStateAfterRename(String ragConfigId, IngestionSource source) {
         stateStore.purgeSource(IngestionPipeline.stateKey(ragConfigId, source));
+    }
+
+    /**
+     * Forgets what every document of a knowledge base's sources was embedded as, so
+     * their next runs embed all of them again.
+     */
+    public void forgetContent(String ragConfigId, RagConfiguration knowledgeBase) {
+        if (knowledgeBase.getSources() == null) {
+            return;
+        }
+        for (IngestionSource source : knowledgeBase.getSources()) {
+            if (source == null) {
+                continue;
+            }
+            stateStore.invalidateContent(IngestionPipeline.stateKey(ragConfigId, source));
+        }
     }
 
     /**

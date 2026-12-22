@@ -2018,8 +2018,9 @@ files in somebody else's drive are not read.
   conversation, or a conversation another agent opened. The model is told that the knowledge base was not searched.
 - **It cannot be a document index**, and cannot use the `name` store layout or an explicit table or collection.
 - **Moving it to another vector store** first removes everything it holds from the old one. If that store cannot
-  be reached, the save fails and nothing changes. Sources fill the new store on their next run; documents that were
-  ingested directly have to be ingested again.
+  be reached, or the save fails for another reason after that, the knowledge base stays where it is, but part or
+  all of what it held may be gone, and its sources read everything again on their next run. After a move the sources
+  fill the new store on their next run. Documents that were ingested directly have to be ingested again.
 - **Every run uses the owner's own grant**, never a service one, and is written to the audit ledger. After the
   owner unlinks the account, the next run fails with `NOT_CONNECTED`; what was ingested stays until the source or
   the knowledge base is deleted.
@@ -2027,7 +2028,8 @@ files in somebody else's drive are not read.
 - **Deleting** the knowledge base removes its vectors. A permanent delete fails, and can be repeated, while the
   vector store cannot be reached. GDPR erasure of the owner removes the content and blanks every stored version.
 - **Export, copy and import.** An export carries no owner, and one made by somebody else no sources either; the
-  same goes for a copy. Whoever imports it becomes the owner.
+  same goes for a copy. Whoever imports it becomes the owner. A merge, sync or upgrade that arrives without any
+  sources keeps the stored ones, so importing never removes the last source; do that in the Manager or over REST.
 
 **Known limits.** The answers become part of the conversation, which an administrator can read, as any other.
 An agent whose HTTP call opens a new conversation on EDDI with `${caller:token}` starts one that carries no

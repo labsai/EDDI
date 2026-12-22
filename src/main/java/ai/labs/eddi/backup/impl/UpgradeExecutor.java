@@ -51,6 +51,7 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.RestRagStore;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseStorageGuard;
 import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
@@ -1337,6 +1338,7 @@ public class UpgradeExecutor {
                 // The ceiling the import and the update path apply: stored unchanged, a
                 // source from before it would keep a value its next save refuses.
                 RestImportService.clampImportedPageCaps(rag);
+                RestRagStore.replaceUnusableSourceIds(rag);
                 if (sourceConnectionAccess != null) {
                     // A source naming a connection the caller may not use would copy that
                     // account's files on its schedule. Recorded as this resource failing,
@@ -1465,7 +1467,11 @@ public class UpgradeExecutor {
                     // Whose the target is does not come from the source instance.
                     (id, version, config) -> {
                         config.setOwner(null);
-                        return RestImportService.updateRagClamped(getStore(IRestRagStore.class), id, version, config);
+                        IRestRagStore ragStore = getStore(IRestRagStore.class);
+                        if (ragStore instanceof RestRagStore local) {
+                            local.keepPersonalSources(id, version, config);
+                        }
+                        return RestImportService.updateRagClamped(ragStore, id, version, config);
                     },
                     IRestRagStore.resourceURI,
                     IRestRagStore.versionQueryParam);

@@ -34,7 +34,7 @@ class SecretScrubberSourceLocatorTest {
     void sourceLocatorsSurvive() throws Exception {
         String json = """
                 {"name": "kb", "sources": [
-                  {"id": "3f2b9c1e-7a4d-4e8b-9c0f-1d2e3a4b5c6d", "name": "one", "type": "microsoft365Files", "microsoft365Files": {
+                  {"id": "3f2b9c1e-7a4d-4e8b-9c0f-1d2e3a4b5c6d", "name": "HR-Policies-2023-Q4", "type": "microsoft365Files", "microsoft365Files": {
                     "connection": "contoso-graph-files", "site": "contoso.sharepoint.com:/sites/Human-Resources",
                     "driveName": "PolicyDocuments", "driveId": "b!Xk9pQ2mL7zR4tVw8", "folders": [{"path": "Projects/Alpha", "label": "ProjectsAlphaTeam"}],
                     "excludeFolders": [{"path": "Projects/Drafts"}, {"id": "01ABCDEF2GHIJK3LMNOP"}]}},
@@ -42,8 +42,9 @@ class SecretScrubberSourceLocatorTest {
                     "connection": "google-workspace-docs", "sharedDriveId": "0AbCdEfGhIjKlUk9PVA", "folderIds": ["1a2B3c4D5e6F7g8H9i0J"],
                     "folders": [{"path": "Projects/Drafts"}], "excludeFolders": [{"id": "1Z9y8X7w6V5u4T3s2R1q"}],
                     "mimeTypes": ["application/vnd.google-apps.document"], "excludeNamePatterns": ["Entwurf-2026-geheim*"]}},
-                  {"id": "s", "name": "three", "type": "web", "web": {"startUrl": "https://docs.example.com", "pathPrefix": "/documentation/guides",
-                    "excludePatterns": ["/documentation/archive-2024"]}}]}
+                  {"id": "s", "name": "three", "type": "web", "web": {"userAgent": "AcmeDocsCrawler/1.0", "startUrl": "https://docs.example.com", "pathPrefix": "/documentation/guides",
+                    "excludePatterns": ["/documentation/archive-2024"]}},
+                  {"id": "t", "name": "four", "type": "sitemap", "sitemap": {"userAgent": "AcmeDocsCrawler/1.0"}}]}
                 """;
         assertEquals(mapper.readTree(json), scrub(json));
     }

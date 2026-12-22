@@ -41,6 +41,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
 /** What an archive says about one person's knowledge base. */
+@SharedWorkingDirTmp
 class PersonalKnowledgeBaseExportTest {
 
     private static RagConfiguration exportedBy(boolean owner) throws Exception {

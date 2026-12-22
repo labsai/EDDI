@@ -323,11 +323,14 @@ public class VectorSpaceGuard {
     /**
      * Whether an embedding model is recorded for this knowledge base where it is
      * stored. Every write records one first, so without it nothing was written.
-     * Reads the record only, never the vector store.
+     * Reads the record only, never the vector store, and not this node's cache:
+     * another node may have written the first one since. A cached absence is an
+     * empty string.
      */
     public boolean holdsRecord(String ragConfigId, RagConfiguration config) {
         Identity identity = identityOf(variables, ragConfigId, config);
-        return identity != null && read(identity.modelKey(), false) != null;
+        String record = identity == null ? null : read(identity.modelKey(), true);
+        return record != null && !record.isEmpty();
     }
 
     private static boolean isRebuilding(String raw) {

@@ -204,13 +204,15 @@ public class SecretScrubber {
     /**
      * Where a knowledge base's ingestion sources say what to read: ids, folder
      * paths, names and filters, by their path from the document's root. None of
-     * them can hold a credential — a source names a connection for that — but the
+     * them is meant to hold a credential — a source names a connection for that,
+     * and one pasted here is only caught when it has a credential's shape — but the
      * entropy heuristic cannot tell {@code Projects/Drafts}, a Drive folder id or a
      * source's UUID from a key, and an archive with a redacted folder was refused
      * on import. By path, because {@code path} and {@code id} are judged everywhere
      * else. The credential shape rules still apply — see {@link #sourceLocators}.
      */
-    private static final Set<String> SOURCE_LOCATOR_PATHS = Set.of("sources[].id",
+    private static final Set<String> SOURCE_LOCATOR_PATHS = Set.of("sources[].id", "sources[].name", "sources[].web.userAgent",
+            "sources[].sitemap.userAgent",
             "sources[].web.pathPrefix", "sources[].web.excludePatterns[]",
             "sources[].sitemap.pathPrefix", "sources[].sitemap.excludePatterns[]",
             "sources[].googleDrive.connection", "sources[].googleDrive.sharedDriveId", "sources[].googleDrive.folderIds[]",
