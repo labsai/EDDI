@@ -203,8 +203,9 @@ a peer's file is in the conversation and can be saved, and a cancelled turn
 leaves the mark behind; a message refused after that leaves the conversation
 marked. A turn of the same conversation that was already running when the mark
 was set reads it again before each library read or save and before it delegates
-to another agent. Discussions started with `delegateToGroup` do not inherit the
-mark.
+to another agent. The mark is handed on: to the conversations
+`converse_with_agent` and `create_sub_agent` start, and, for a discussion
+`delegateToGroup` starts, to every member conversation and nested discussion.
 
 **URIs.** Under `inline-and-uri`, the server fetches the URI the peer named.
 That URI is chosen by a remote party, so the fetch goes through EDDI's outbound

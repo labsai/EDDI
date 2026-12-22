@@ -287,6 +287,12 @@ public class GroupConversation {
      * §5.3). An old document reads as untainted.
      */
     private String origin;
+    /**
+     * Whether a conversation an A2A peer reached delegated this discussion: every
+     * member conversation and nested discussion is then a peer's too, and gets no
+     * document library.
+     */
+    private boolean a2aPeer;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */
     private int round = 1;
 
@@ -1850,6 +1856,15 @@ public class GroupConversation {
         if (this.origin == null) {
             this.origin = origin;
         }
+    }
+
+    public boolean isA2aPeer() {
+        return a2aPeer;
+    }
+
+    /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
+    public void setA2aPeer(boolean a2aPeer) {
+        this.a2aPeer = this.a2aPeer || a2aPeer;
     }
 
     public int getRound() {

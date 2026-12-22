@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
@@ -888,6 +889,11 @@ public class MemberTurnExecutor {
         if (gc.getOrigin() != null) {
             groupContext.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, gc.getOrigin()));
         }
+        // A discussion an A2A peer's conversation delegated: its members are peer
+        // conversations, so they get no document library.
+        if (gc.isA2aPeer()) {
+            groupContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
+        }
         var result = conversationService.startConversation(DEFAULT_ENV, member.agentId(), gc.getUserId(), groupContext);
         String conversationId = result.conversationId();
         gc.getMemberConversationIds().put(convKey, conversationId);
@@ -1206,14 +1212,14 @@ public class MemberTurnExecutor {
             // parent's taint is bound for it explicitly.
             int childTurns = claimedTurns != null ? claimedTurns : 0;
             try {
-                subConversation = TurnOrigin.callWith(gc.getOrigin(),
+                subConversation = A2AConversations.callAsPeerDiscussion(gc.isA2aPeer(), () -> TurnOrigin.callWith(gc.getOrigin(),
                         () -> gc.getInheritedShareDepth() == null
                                 ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
                                         attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
                                 // The files this discussion was handed keep their hop state in its sub-groups.
                                 : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
                                         attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
-                                        gc.getInheritedShareDepth(), gc.getInheritedShareDepthMax()));
+                                        gc.getInheritedShareDepth(), gc.getInheritedShareDepthMax())));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {

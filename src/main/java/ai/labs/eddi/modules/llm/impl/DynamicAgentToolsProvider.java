@@ -710,7 +710,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         AttachmentShareBinding shareBinding = shareBinding(memory, documents, maxContextTokens);
         var tool = new DelegateToGroupTool(launcher, memory.getUserId(), memory.getConversationId(), dynamicConfig, groupDepth,
                 resolveContextString(memory, "context:" + ClientContextGuard.KEY_GROUP_ID), useCheck, delegations, shareBinding,
-                groupWaitMillis(dynamicConfig, toolTimeoutMs));
+                groupWaitMillis(dynamicConfig, toolTimeoutMs))
+                .markPeerOrigin(() -> reachedByA2aPeer(memory, memory.getConversationId()));
         if (shareBinding != null && hasStoredFile(memory)) {
             tools.add(new DelegateToGroupAndFilesTool(tool));
         } else {

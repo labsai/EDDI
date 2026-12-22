@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
@@ -3488,6 +3489,8 @@ public class GroupConversationService implements IGroupConversationService, User
         // The origin taint of whatever started the discussion: a tainted turn's tool,
         // the email poller, or the discussion one level up (MemberTurnExecutor).
         gc.setOrigin(TurnOrigin.current());
+        // Likewise the A2A peer mark of a delegating conversation.
+        gc.setA2aPeer(A2AConversations.isPeerDiscussion());
         gc.setCreated(Instant.now());
         gc.setLastModified(Instant.now());
 
