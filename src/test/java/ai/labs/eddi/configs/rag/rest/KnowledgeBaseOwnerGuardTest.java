@@ -246,6 +246,35 @@ class KnowledgeBaseOwnerGuardTest {
     }
 
     @Test
+    @DisplayName("an import from an instance with another vector store keeps this one's, and is saved")
+    void importKeepsTheStore() throws Exception {
+        RagConfiguration stored = storedIn("qdrant");
+        stored.setStoreParameters(Map.of("host", "qdrant.production"));
+        when(ragStore.read(KB, 1)).thenReturn(stored);
+        RagConfiguration incoming = storedIn("pgvector");
+        incoming.setOwner(null);
+        incoming.setStoreParameters(Map.of("host", "db.staging"));
+
+        rest.keepPersonalSettings(KB, 1, incoming);
+        RestRagStore.updateOlderConfig(rest, KB, 1, incoming);
+
+        assertEquals("qdrant", incoming.getStoreType());
+        assertEquals(Map.of("host", "qdrant.production"), incoming.getStoreParameters());
+        verify(ragStore).update(KB, 1, incoming);
+        verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
+    }
+
+    @Test
+    @DisplayName("an import that names another vector store is refused and removes nothing")
+    void importDoesNotMove() throws Exception {
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("qdrant"));
+        assertThrows(BadRequestException.class, () -> RestRagStore.updateOlderConfig(rest, KB, 1, storedIn("pgvector")));
+        verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
+        verify(sources, never()).forgetContent(any(), any());
+        verify(ragStore, never()).update(anyString(), anyInt(), any());
+    }
+
+    @Test
     @DisplayName("a move forgets what was embedded before it removes it, and stops a running source before the second removal")
     void moveOrder() throws Exception {
         when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("qdrant"));
@@ -276,11 +305,11 @@ class KnowledgeBaseOwnerGuardTest {
         RagConfiguration incoming = PersonalKnowledgeBases.ownedBy(null);
         incoming.setSources(null);
         signIn("bob");
-        rest.keepPersonalSources(KB, 1, incoming);
+        rest.keepPersonalSettings(KB, 1, incoming);
         assertTrue(incoming.getSources().isEmpty(), "somebody else's import must not be given the owner's sources");
 
         signIn("alice");
-        rest.keepPersonalSources(KB, 1, incoming);
+        rest.keepPersonalSettings(KB, 1, incoming);
         assertEquals(PersonalKnowledgeBases.SOURCE_ID, incoming.getSources().getFirst().getId());
 
         RagConfiguration saved = PersonalKnowledgeBases.ownedBy(null);
@@ -296,7 +325,7 @@ class KnowledgeBaseOwnerGuardTest {
         ordinary.setAudience(null);
         when(ragStore.read(KB, 1)).thenReturn(ordinary);
         RagConfiguration incoming = new RagConfiguration();
-        rest.keepPersonalSources(KB, 1, incoming);
+        rest.keepPersonalSettings(KB, 1, incoming);
         assertTrue(incoming.getSources() == null || incoming.getSources().isEmpty());
     }
 

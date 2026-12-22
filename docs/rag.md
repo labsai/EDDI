@@ -2028,8 +2028,9 @@ files in somebody else's drive are not read.
 - **Deleting** the knowledge base removes its vectors. A permanent delete fails, and can be repeated, while the
   vector store cannot be reached. GDPR erasure of the owner removes the content and blanks every stored version.
 - **Export, copy and import.** An export carries no owner, and one made by somebody else no sources either; the
-  same goes for a copy. Whoever imports it becomes the owner. A merge, sync or upgrade that arrives without any
-  sources keeps the stored ones, so importing never removes the last source; do that in the Manager or over REST.
+  same goes for a copy. Whoever imports it becomes the owner. A merge, sync or upgrade by the
+  owner keeps the knowledge base's own vector store, whatever the archive names, and keeps the stored sources when it
+  arrives without any. To move it or to remove its last source, use the Manager or REST.
 
 **Known limits.** The answers become part of the conversation, which an administrator can read, as any other.
 An agent whose HTTP call opens a new conversation on EDDI with `${caller:token}` starts one that carries no

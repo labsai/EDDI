@@ -2563,7 +2563,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // So is whose it is.
             config.setOwner(null);
             if (store instanceof RestRagStore local) {
-                local.keepPersonalSources(localId, localVersion, config);
+                local.keepPersonalSettings(localId, localVersion, config);
             }
         }
         // The clamps run inside the write, so they cover the rollback compensation as

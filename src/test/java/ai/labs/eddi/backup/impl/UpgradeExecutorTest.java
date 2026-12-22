@@ -1750,7 +1750,7 @@ class UpgradeExecutorTest {
 
                 assertFalse(result.hasFailures(), result.failures().toString());
                 verify(ragStore).updateRagLenient(eq(extId), eq(2), any(RagConfiguration.class));
-                verify(ragStore).keepPersonalSources(eq(extId), eq(2), any(RagConfiguration.class));
+                verify(ragStore).keepPersonalSettings(eq(extId), eq(2), any(RagConfiguration.class));
                 verify(ragStore, never()).updateRag(anyString(), any(), any());
             }
         }

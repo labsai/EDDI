@@ -1469,7 +1469,7 @@ public class UpgradeExecutor {
                         config.setOwner(null);
                         IRestRagStore ragStore = getStore(IRestRagStore.class);
                         if (ragStore instanceof RestRagStore local) {
-                            local.keepPersonalSources(id, version, config);
+                            local.keepPersonalSettings(id, version, config);
                         }
                         return RestImportService.updateRagClamped(ragStore, id, version, config);
                     },

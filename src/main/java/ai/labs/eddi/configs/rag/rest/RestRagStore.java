@@ -195,21 +195,37 @@ public class RestRagStore implements IRestRagStore {
     }
 
     /**
-     * Keeps the sources of a personal knowledge base that an archive, a sync or an
-     * upgrade is about to update and that arrives without any. An export made by
-     * somebody other than the owner leaves them out and does not say so; read as
-     * "all sources removed", the update deleted everything they had ingested. For
-     * the incoming document only, not for the undo of a failed import, which has to
-     * put back what was stored.
+     * Keeps what an archive, a sync or an upgrade must not change in its owner's
+     * personal knowledge base, before the update is written.
+     * <p>
+     * Where its vectors are stored: a fact about this deployment, like
+     * {@code storeNamespace}, and moving on an archive's word would remove the
+     * documents from the present store, some of which exist nowhere else. And its
+     * sources, when the archive has none: an export made by somebody else leaves
+     * them out and does not say so, and read as "all sources removed" the update
+     * deleted everything they had ingested.
+     * <p>
+     * For the incoming document only, not for the undo of a failed import, which
+     * has to put back what was stored. And only for the owner: anybody else's
+     * update is refused, and with the sources in the document an earlier check
+     * would name them and their connection.
      */
-    public void keepPersonalSources(String id, Integer version, RagConfiguration incoming) {
-        if (incoming == null || (incoming.getSources() != null && !incoming.getSources().isEmpty())) {
+    public void keepPersonalSettings(String id, Integer version, RagConfiguration incoming) {
+        if (incoming == null) {
             return;
         }
         RagConfiguration stored = readUnredacted(id, version);
-        // Only for the owner. Anybody else's update is refused, and with the sources in
-        // the document an earlier check would name them and their connection.
-        if (KnowledgeBaseAudience.isOwnerOnly(stored) && ownerGuard.isOwner(stored) && stored.getSources() != null
+        if (!KnowledgeBaseAudience.isOwnerOnly(stored) || !ownerGuard.isOwner(stored)) {
+            return;
+        }
+        if (!Objects.equals(incoming.getStoreType(), stored.getStoreType())
+                || !Objects.equals(incoming.getStoreParameters(), stored.getStoreParameters())) {
+            LOGGER.warnf("Knowledge base %s belongs to one person; an import does not move it, so it keeps its vector store",
+                    LogSanitizer.sanitize(id));
+            incoming.setStoreType(stored.getStoreType());
+            incoming.setStoreParameters(stored.getStoreParameters());
+        }
+        if ((incoming.getSources() == null || incoming.getSources().isEmpty()) && stored.getSources() != null
                 && !stored.getSources().isEmpty()) {
             LOGGER.warnf("Knowledge base %s belongs to one person and arrives without sources; its stored sources are kept",
                     LogSanitizer.sanitize(id));
@@ -338,6 +354,12 @@ public class RestRagStore implements IRestRagStore {
         // refused here (403), rather than saved with its content left retrievable.
         sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
         boolean leavesPersonalContent = !isHistoricalVersion(id, version) && leavesPersonalContent(id, previous, ragConfiguration);
+        if (leavesPersonalContent && !interactive) {
+            // A safety net: keepPersonalSettings keeps the store of an import. Moving on an
+            // archive's word would remove documents that may exist nowhere else.
+            throw new BadRequestException("This personal knowledge base stores its documents in another vector store than the imported "
+                    + "configuration names. An import does not move it: change the store in the knowledge base itself.");
+        }
         Response response = leavesPersonalContent
                 ? moveWithoutLeavingContent(id, version, previous, ragConfiguration)
                 : restVersionInfo.update(id, version, ragConfiguration);

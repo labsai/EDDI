@@ -132,7 +132,7 @@ class RestImportServiceLegacyRagTest {
         }
 
         verify(ragStore).updateRagLenient(eq("kb-1"), eq(3), any(RagConfiguration.class));
-        verify(ragStore).keepPersonalSources(eq("kb-1"), eq(3), any(RagConfiguration.class));
+        verify(ragStore).keepPersonalSettings(eq("kb-1"), eq(3), any(RagConfiguration.class));
         verify(ragStore, never()).updateRag(anyString(), any(), any());
     }
 

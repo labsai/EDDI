@@ -42,7 +42,10 @@ somebody else leaves the sources out. What was not changed is listed under known
   again. They are forgotten before the removal now, and a failed save also stops a running source.
 - Merging or upgrading from an export made by somebody other than the owner arrived without sources, which counted
   as "all removed" and deleted what they had ingested. The stored sources are kept.
-- A redacted source id is replaced on merge, sync and upgrade too, not only on create.
+- An import, sync or upgrade that named another vector store moved the knowledge base, and removed its documents. It
+  keeps its own store now; only the owner's own save moves it.
+- A redacted source id is replaced on merge, sync and upgrade too, not only on create, unless the stored source has the
+  placeholder for its id itself.
 - An export could redact a source's name (`HR-Policies-2023-Q4`), by which an import recognises it, and a crawler's user agent.
 - Copying somebody's personal knowledge base could name their source and connection in the refusal.
 - A knowledge base with nothing stored yet could not leave an unreachable store for 30 seconds, and a node that had
