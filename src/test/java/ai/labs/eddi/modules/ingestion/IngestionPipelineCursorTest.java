@@ -101,6 +101,8 @@ class IngestionPipelineCursorTest {
         boolean failClearContentVersion;
         /** The release of a run's claims does not land, as when the database blips. */
         boolean releaseFails;
+        /** The next release of a run's claims fails with an error, then it recovers. */
+        boolean releaseThrows;
 
         @Override
         public synchronized List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests,
@@ -125,6 +127,10 @@ class IngestionPipelineCursorTest {
 
         @Override
         public synchronized int releaseClaims(String sourceId, String claimer) {
+            if (releaseThrows) {
+                releaseThrows = false;
+                throw new IllegalStateException("work table down");
+            }
             return releaseFails ? 0 : super.releaseClaims(sourceId, claimer);
         }
 
@@ -1054,6 +1060,23 @@ class IngestionPipelineCursorTest {
         assertEquals(List.of("z"), feed.fetched);
         assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "z waits for its retry, x is withdrawn");
         assertEquals("arm", wakes.get(wakes.size() - 1));
+    }
+
+    @Test
+    @DisplayName("a deleted document stays held back when the run's claims could not be released")
+    void keptClaimsKeepTheHold() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        leaveQueued(feed, "x");
+        feed.page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
+        feed.transientIds.add("z");
+        stateStore.cancelWorkFailures = 2;
+        stateStore.releaseThrows = true;
+        List<String> wakes = new ArrayList<>();
+
+        recordingWakes(feed, wakes).run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+
+        assertEquals(List.of("z"), feed.fetched);
+        assertEquals("disarm", wakes.get(wakes.size() - 1), "x may still be claimed, and a continuation would index it");
     }
 
     @Test

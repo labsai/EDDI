@@ -617,7 +617,11 @@ public class IngestionPipeline {
                 collector.retryWithdrawals();
                 drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
                 sourceRun = afterDrain(sourceRun, collector);
-                collector.retryWithdrawals();
+                if (!collector.claimsKept) {
+                    // cancelWork leaves this run's own claims alone and reports nothing
+                    // withdrawn: with claims still held, a held document must stay held.
+                    collector.retryWithdrawals();
+                }
                 armContinuation(ragConfigId, source, sourceKey, collector);
             }
 
@@ -2328,6 +2332,7 @@ public class IngestionPipeline {
             try {
                 stateStore.releaseClaims(sourceKey, runId);
             } catch (RuntimeException e) {
+                collector.claimsKept = true;
                 LOGGER.warnf(e, "Could not release the queued documents run %s still held; they wait for the "
                         + "reaper", LogSanitizer.sanitize(runId));
             }
@@ -2871,6 +2876,11 @@ public class IngestionPipeline {
          * withdrawn: the drain leaves them alone.
          */
         private final Set<String> notWithdrawn = new HashSet<>();
+
+        /**
+         * The claims the drain left could not be released, so rows may still be held.
+         */
+        private boolean claimsKept;
         private boolean replaceUnsupported;
         /**
          * Set by {@code embed} when the superseded chunks could not be removed because

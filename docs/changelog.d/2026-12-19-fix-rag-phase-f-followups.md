@@ -94,6 +94,11 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 - **A deletion checks run ownership again right before it removes the chunks**, as the reconciliation already does, so a run reaped during the withdrawal or the hash clear does not remove what its successor published. The window of the single removal call itself remains (#1745).
 - **The cursors are reset after a failed removal even when the tombstones cannot be written.** The exception left before the reset, and later incremental runs would not have retried the removal.
 
+**Review round 7: CodeRabbit's review of `8071270`**
+
+- **A deleted document stays held back when the run's claims could not be released.** The late withdrawal reports nothing withdrawn for a row this run still claims, and the hold was dropped as if it had worked.
+- **A late call no longer resets a tenant's new month.** Both database stores rolled the month whenever the stored one differed, so a call that read its clock just before the month turned, or a node whose clock lags, set the new month's spend back to zero. Only an earlier month is rolled now; a late charge or reservation counts into the later month, and the budget check and the usage snapshot read that month's spend instead of zero, as the day and minute windows already did (`MongoTenantQuotaStore`, `PostgresTenantQuotaStore`). The rule is older than this PR, but the PR's retry when a run ends added a way to reach it.
+
 **Not tested:** midnight falling between the ceiling check and the write that follows it.
 
 **Left for a maintainer:** whether a website run already admitted should be retired when a save without source ids switches the source to a sitemap. Today it finishes, and the next complete sitemap listing reconciles what it added.

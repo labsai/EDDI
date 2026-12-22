@@ -190,6 +190,35 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
 
     private static final long TTL = 600_000L;
 
+    /** The stores more than one node shares, so whose clocks can disagree. */
+    static Stream<Arguments> sharedStores() {
+        Function<Clock, ITenantQuotaStore> mongo = clock -> new MongoTenantQuotaStore(getDatabase(), clock);
+        Function<Clock, ITenantQuotaStore> postgres = clock -> new PostgresTenantQuotaStore(
+                PostgresTestBase.createDataSourceInstance(), clock);
+        return Stream.of(Arguments.of("mongo", mongo), Arguments.of("postgres", postgres));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("sharedStores")
+    @DisplayName("monthly cost: a call still on the old month never resets the new month's spend")
+    void lateCallKeepsTheNewMonth(String storeName, Function<Clock, ITenantQuotaStore> factory) {
+        ITenantQuotaStore current = factory.apply(FIXED_CLOCK);
+        ITenantQuotaStore late = factory.apply(Clock.fixed(Instant.parse("2026-05-31T23:59:59Z"), ZoneOffset.UTC));
+        String tenant = freshTenant(storeName);
+        assertTrue(late.tryAddCost(tenant, 40.0, 100.0).allowed());
+        assertTrue(current.tryAddCost(tenant, 7.0, 100.0).allowed());
+        assertEquals(7.0, current.getMonthlyCost(tenant), 1e-9, storeName + ": the month rolled forward");
+
+        assertTrue(late.tryAddCost(tenant, 2.0, 100.0).allowed());
+
+        assertEquals(9.0, current.getMonthlyCost(tenant), 1e-9, storeName + ": a late charge counts into the new month");
+        assertEquals(9.0, late.getMonthlyCost(tenant), 1e-9, storeName + ": the budget gate of a late caller sees it");
+        assertEquals(9.0, late.getUsage(tenant).monthlyCostUsd(), 1e-9, storeName + ": and so does its usage snapshot");
+        assertFalse(late.tryReserveCost(tenant, 1.5, 10.0, TTL).granted(), storeName + ": 9 + 1.5 passes 10");
+        assertTrue(late.tryReserveCost(tenant, 1.0, 10.0, TTL).granted(), storeName + ": 9 + 1 fits");
+        assertEquals(9.0, current.getMonthlyCost(tenant), 1e-9, storeName + ": a late reservation resets nothing");
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("stores")
     @DisplayName("cost reservation: a hold counts against the budget, a release gives it back")
