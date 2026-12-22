@@ -27,6 +27,8 @@ import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.BlobLoader;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.Bridged;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.LoadedImage;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.MediaBridge;
+import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProvider;
+import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProviders;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
@@ -72,6 +74,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.UnaryOperator;
 
 /**
  * The modality bridge (WP-8.2): for a model that cannot take a medium, a
@@ -103,6 +106,11 @@ import java.util.concurrent.TimeoutException;
  * and the text stored as a {@code DESCRIPTION} blob of the root, which the
  * store gives the root's owner.</li>
  * </ol>
+ * A model name or endpoint held in a global variable ({@code ${vars:…}}) is
+ * expanded first, so the price check, the estimate, the charge and the cache
+ * key all see the model that answers; a name that stays unresolved is not
+ * called.
+ * <p>
  * The text is a model's rendering of the document's medium: the assembler
  * fences it with the document's text as data. No line of a description or a
  * transcript is logged, and a provider's error text never reaches a log line or
@@ -185,6 +193,12 @@ public class DocumentModalityBridge {
 
     static final String DESCRIBE_REQUEST = "Describe this figure.";
 
+    /** The parameters a provider builder reads the model name from. */
+    private static final List<String> MODEL_NAME_KEYS = List.of("modelName", "model", "deploymentName", "modelId");
+
+    /** The parameters that name the provider endpoint. */
+    private static final List<String> ENDPOINT_KEYS = List.of("baseUrl", "endpoint");
+
     private static final ObjectMapper JSON = new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     private static final ExecutorService CALLS = Executors.newVirtualThreadPerTaskExecutor();
@@ -215,24 +229,57 @@ public class DocumentModalityBridge {
     private final MeterRegistry meterRegistry;
     private final ImageDescriber describer;
     private final Transcriber transcriber;
+    private final UnaryOperator<Map<String, String>> variables;
 
     @Inject
     public DocumentModalityBridge(IAttachmentStore store, DocumentSpendGate spendGate, ChatModelRegistry registry, DocumentSettings settings,
             MeterRegistry meterRegistry, OutboundTargetPolicy targetPolicy) {
         this(store, spendGate, settings, meterRegistry, (model, image, mime, access) -> describeWith(registry, model, image, mime, access),
                 (model, audio, mime, access) -> transcribeWith(registry, OutboundTargetPolicy.orPermissive(targetPolicy), model, audio, mime,
-                        access));
+                        access),
+                params -> registry.withVariablesExpanded(params));
     }
 
-    /** With the two model calls supplied (tests). */
+    /** With the two model calls supplied, and no variables (tests). */
     DocumentModalityBridge(IAttachmentStore store, DocumentSpendGate spendGate, DocumentSettings settings, MeterRegistry meterRegistry,
             ImageDescriber describer, Transcriber transcriber) {
+        this(store, spendGate, settings, meterRegistry, describer, transcriber, UnaryOperator.identity());
+    }
+
+    /** With the model calls and the variable expansion supplied (tests). */
+    DocumentModalityBridge(IAttachmentStore store, DocumentSpendGate spendGate, DocumentSettings settings, MeterRegistry meterRegistry,
+            ImageDescriber describer, Transcriber transcriber, UnaryOperator<Map<String, String>> variables) {
         this.store = store;
         this.spendGate = spendGate;
         this.settings = settings;
         this.meterRegistry = meterRegistry;
         this.describer = describer;
         this.transcriber = transcriber;
+        this.variables = variables;
+    }
+
+    /**
+     * {@code model} with the variables in its name and endpoint expanded — what a
+     * price, a charge and a cache key go by. The call itself gets the configured
+     * model, which the registry expands the same way. {@code null} when a reference
+     * stays or the variables cannot be read: nothing is priced, cached or called on
+     * a model that is not known. No credential parameter is expanded here.
+     */
+    private EffectiveDocumentsConfig.Bridge.Model expanded(EffectiveDocumentsConfig.Bridge.Model model) {
+        Map<String, String> identity = new HashMap<>(model.parameters());
+        identity.keySet().removeIf(k -> !MODEL_NAME_KEYS.contains(k) && !ENDPOINT_KEYS.contains(k));
+        try {
+            identity = variables.apply(identity);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (identity.values().stream().anyMatch(v -> v.contains("${"))) {
+            return null;
+        }
+        Map<String, String> parameters = new HashMap<>(model.parameters());
+        parameters.putAll(identity);
+        return new EffectiveDocumentsConfig.Bridge.Model(model.type(), parameters, model.inputPricePer1M(), model.outputPricePer1M(),
+                model.maxOutputTokens(), model.pricePerMinute());
     }
 
     /**
@@ -315,9 +362,13 @@ public class DocumentModalityBridge {
                 }
 
                 private Bridged bridged(boolean image, String mediaId, int page, AudioBlock audio, BlobLoader loader) {
-                    EffectiveDocumentsConfig.Bridge.Model model = image ? bridge.images() : bridge.audio();
-                    if (model == null || mediaId == null) {
+                    EffectiveDocumentsConfig.Bridge.Model configured = image ? bridge.images() : bridge.audio();
+                    if (configured == null || mediaId == null) {
                         return Bridged.refused("no bridge model is configured");
+                    }
+                    EffectiveDocumentsConfig.Bridge.Model model = expanded(configured);
+                    if (model == null) {
+                        return Bridged.refused("the bridge model's variable could not be resolved");
                     }
                     try {
                         if (root == null) {
@@ -400,8 +451,8 @@ public class DocumentModalityBridge {
                         addCall();
                         try {
                             answer = call(image
-                                    ? () -> describer.describe(model, loaded.bytes(), mime, access)
-                                    : () -> new ModelAnswer(transcriber.transcribe(model, loaded.bytes(), mime, access), null),
+                                    ? () -> describer.describe(configured, loaded.bytes(), mime, access)
+                                    : () -> new ModelAnswer(transcriber.transcribe(configured, loaded.bytes(), mime, access), null),
                                     Math.min(CALL_TIMEOUT.toNanos(), callNanos));
                         } catch (TimeoutException e) {
                             stop(image);
@@ -562,7 +613,7 @@ public class DocumentModalityBridge {
      */
     static String endpoint(EffectiveDocumentsConfig.Bridge.Model model) {
         Map<String, String> p = model.parameters();
-        for (String key : List.of("baseUrl", "endpoint")) {
+        for (String key : ENDPOINT_KEYS) {
             String value = p.get(key);
             if (value != null && !value.isBlank()) {
                 String normalized = value.strip().toLowerCase(Locale.ROOT);
@@ -708,17 +759,18 @@ public class DocumentModalityBridge {
 
     /**
      * The model name among the provider's parameters, wherever its builder reads
-     * it.
+     * it; else the default a named OpenAI-compatible provider's builder sends, or
+     * {@code null}.
      */
     static String modelName(EffectiveDocumentsConfig.Bridge.Model model) {
         Map<String, String> p = model.parameters();
-        for (String key : List.of("modelName", "model", "deploymentName", "modelId")) {
+        for (String key : MODEL_NAME_KEYS) {
             String value = p.get(key);
             if (value != null && !value.isBlank()) {
                 return value.strip();
             }
         }
-        return null;
+        return OpenAiCompatibleProviders.find(model.type()).map(OpenAiCompatibleProvider::defaultModel).orElse(null);
     }
 
     private static String imageMime(LoadedImage image) {

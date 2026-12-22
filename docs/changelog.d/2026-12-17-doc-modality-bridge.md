@@ -35,3 +35,5 @@
 
 **Review follow-up (strict pricing).** Under `REFUSE` / `REFUSE_WHEN_BUDGETED` an audio bridge without `pricePerMinute` is now refused even
 when the price catalog has token prices for the model name: a transcription is metered by duration only.
+
+**Review follow-up (variable-named models).** A bridge model name or endpoint held in a global variable (`${vars:…}`) was priced and keyed as the reference text: a catalogued model was refused under strict pricing, and without it the call was estimated and recorded at $0 unless the task set its own prices. Both are now expanded (as `ChatModelRegistry` expands them for the build; no credential parameter, no vault reference) before the price check, the estimate, the charge and the cache key; a name that stays unresolved is not called. A named OpenAI-compatible provider without a model is priced as its default model. Cache keys of literally written models are unchanged; a variable-named one renders once under its new key, and again whenever the variable changes. Transcription was priced by `pricePerMinute` alone and only its cache key changes.

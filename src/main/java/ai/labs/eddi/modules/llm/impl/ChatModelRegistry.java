@@ -278,6 +278,16 @@ public class ChatModelRegistry {
     }
 
     /**
+     * {@code params} with their {@code ${vars:…}} expanded as a build expands them
+     * ({@link #expandVariables}), vault references left as references: for a caller
+     * that prices or keys on the model before it is built (the modality bridge).
+     * Pass the parameters that name the model and its endpoint, never a credential.
+     */
+    Map<String, String> withVariablesExpanded(Map<String, String> params) {
+        return expandVariables(params);
+    }
+
+    /**
      * Refuses {@code access} a model whose expanded parameters name a vault secret
      * it is not granted. Runs before the cache lookup; see {@link #getOrCreate}.
      */

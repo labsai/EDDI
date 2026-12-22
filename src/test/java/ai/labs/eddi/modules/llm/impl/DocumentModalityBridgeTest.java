@@ -43,6 +43,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
@@ -113,6 +114,11 @@ class DocumentModalityBridgeTest {
     }
 
     private DocumentModalityBridge bridge(DocumentSpendGate spendGate) {
+        return bridge(spendGate, Map.of());
+    }
+
+    /** A bridge whose global variables are {@code vars}: name → value. */
+    private DocumentModalityBridge bridge(DocumentSpendGate spendGate, Map<String, String> vars) {
         return new DocumentModalityBridge(store, spendGate, DocumentSettings.none(), new SimpleMeterRegistry(), (model, image, mime, access) -> {
             describeCalls.incrementAndGet();
             if (failure.get() != null) {
@@ -122,7 +128,20 @@ class DocumentModalityBridgeTest {
         }, (model, audio, mime, access) -> {
             transcribeCalls.incrementAndGet();
             return "Welcome to the annual meeting.";
+        }, params -> {
+            var out = new HashMap<>(params);
+            out.replaceAll((k, v) -> v.startsWith("${vars:") ? vars.getOrDefault(v.substring(7, v.length() - 1), v) : v);
+            return out;
         });
+    }
+
+    private static Bridge.Model variableVision() {
+        return new Bridge.Model("openai", Map.of("modelName", "${vars:vision}"), null, null, 300, null);
+    }
+
+    private static void publishPrices(UnpricedPolicy policy) {
+        ModelPriceCatalogs.publish(PriceCatalogSnapshot.of(new ModelPriceCatalog(1, policy, null, null,
+                List.of(ModelPriceEntry.of("openai", "priced-vision", 2.0, 8.0))), UnpricedPolicy.ALLOW));
     }
 
     private static ConversationMemory memory(String conversationId, String userId) {
@@ -366,6 +385,85 @@ class DocumentModalityBridgeTest {
 
             assertNull(result.text());
             assertEquals(0, transcribeCalls.get());
+        } finally {
+            ModelPriceCatalogs.publish(null);
+        }
+    }
+
+    @Test
+    @DisplayName("a model named by a variable is charged at the catalog price of the model it names, with or without strict pricing")
+    void variableNamedModelIsChargedAtTheCatalogPrice() {
+        for (UnpricedPolicy policy : List.of(UnpricedPolicy.ALLOW, UnpricedPolicy.REFUSE)) {
+            publishPrices(policy);
+            try {
+                double before = spend.spent(SubjectKind.USER, OWNER_USER, TODAY);
+                Bridged result = part(bridge(gate, Map.of("vision", "priced-vision")), memory(OWNER_CONV, OWNER_USER),
+                        new Bridge(variableVision(), null, 0.25), true).describe(figure("i-" + policy), LOADER);
+
+                assertNotNull(result.text(), result.refusal());
+                // 1,000 in at $2/M + 100 out at $8/M
+                assertEquals(0.0028, spend.spent(SubjectKind.USER, OWNER_USER, TODAY) - before, 1e-12, policy.name());
+            } finally {
+                ModelPriceCatalogs.publish(null);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("strict pricing refuses a variable that names an unpriced model, and an unknown variable is never called")
+    void variableNamedUnpricedOrUnresolved() {
+        publishPrices(UnpricedPolicy.REFUSE);
+        try {
+            var config = new Bridge(variableVision(), null, 0.25);
+            Bridged unpriced = part(bridge(gate, Map.of("vision", "unlisted")), memory(OWNER_CONV, OWNER_USER), config, true)
+                    .describe(figure("i-1"), LOADER);
+            Bridged unresolved = part(bridge(gate), memory(OWNER_CONV, OWNER_USER), config, true).describe(figure("i-1"), LOADER);
+
+            assertEquals("the bridge model has no price, and this deployment refuses unpriced calls", unpriced.refusal());
+            assertEquals("the bridge model's variable could not be resolved", unresolved.refusal());
+            assertEquals(0, describeCalls.get());
+        } finally {
+            ModelPriceCatalogs.publish(null);
+        }
+    }
+
+    @Test
+    @DisplayName("the cache follows the variable's value: a changed model or endpoint misses, the same name written out hits")
+    void cacheFollowsTheVariable() {
+        var model = new Bridge.Model("openai", Map.of("modelName", "${vars:vision}", "baseUrl", "${vars:url}"), 1.0, 1.0, 300, null);
+        var config = new Bridge(model, null, 0.25);
+        var first = Map.of("vision", "model-a", "url", "https://a.example/v1");
+        part(bridge(gate, first), memory(OWNER_CONV, OWNER_USER), config, true).describe(figure("i-1"), LOADER);
+
+        var written = new Bridge.Model("openai", Map.of("modelName", "model-a", "baseUrl", "https://a.example/v1"), 1.0, 1.0, 300, null);
+        part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(written, null, 0.25), true).describe(figure("i-1"), LOADER);
+        assertEquals(1, describeCalls.get(), "the same model, however it is written");
+
+        part(bridge(gate, Map.of("vision", "model-b", "url", "https://a.example/v1")), memory(OWNER_CONV, OWNER_USER), config, true)
+                .describe(figure("i-1"), LOADER);
+        assertEquals(2, describeCalls.get(), "another model");
+        part(bridge(gate, Map.of("vision", "model-a", "url", "https://b.example/v1")), memory(OWNER_CONV, OWNER_USER), config, true)
+                .describe(figure("i-1"), LOADER);
+        assertEquals(3, describeCalls.get(), "another endpoint");
+    }
+
+    @Test
+    @DisplayName("a transcription named by a variable is priced per minute, and a changed variable transcribes again")
+    void variableNamedTranscription() {
+        publishPrices(UnpricedPolicy.REFUSE);
+        try {
+            var model = new Bridge.Model("openai", Map.of("modelName", "${vars:speech}"), null, null, 0, 0.006);
+            var config = new Bridge(null, model, 0.25);
+            var audio = new AudioBlock(2, 50f, 1, "a-1", "audio/mpeg", CLIP.length, 30.0, "ceo.mp3");
+
+            Bridged result = part(bridge(gate, Map.of("speech", "whisper-1")), memory(OWNER_CONV, OWNER_USER), config, true)
+                    .transcribe(audio, LOADER);
+            part(bridge(gate, Map.of("speech", "whisper-2")), memory(OWNER_CONV, OWNER_USER), config, true).transcribe(audio, LOADER);
+
+            assertNotNull(result.text(), result.refusal());
+            assertEquals(2, transcribeCalls.get());
+            // 2 x 30 s at $0.006/min
+            assertEquals(0.006, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12);
         } finally {
             ModelPriceCatalogs.publish(null);
         }
