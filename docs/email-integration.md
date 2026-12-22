@@ -1242,7 +1242,7 @@ and every check runs again. An unanswered send expires as a rejection after `edd
 whatever the agent's timeout policy. Each call sends at most once.
 
 **Limit: a crash can send an unapproved mail twice.** If the node dies after an internal send that needed no approval
-was submitted, but before the turn was stored, the inbound mail is [submitted again](#operations) and the model runs
+was submitted, but before the turn was stored, the inbound mail is [submitted again](#how-a-mail-is-processed) and the model runs
 again. A provider that issues a new tool-call id then produces a send the ledger does not recognise, within the daily
 cap. Sends that need approval are not affected. Tracked in [#1758](https://github.com/labsai/EDDI/issues/1758).
 
@@ -1454,8 +1454,8 @@ requester). One that an earlier version already built is left as it is. The buil
 processing on a large ledger, and nodes of this version issue no other DDL while it runs (they create only what is
 missing). Until an index exists, the query it serves scans. A failed build is retried after 30 seconds, 2 minutes and
 10 minutes, then logged as a WARN and tried again on the next restart; an index an interrupted build left invalid is
-dropped and rebuilt. To build them ahead of an upgrade instead, first add the columns they need (nothing happens for
-one that exists):
+dropped and rebuilt. To build them ahead of an upgrade instead, first add the columns they need, while no index build is
+running (each statement takes a brief table lock, even for a column that exists):
 
 ```sql
 ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS thread_key VARCHAR(64);
@@ -1517,11 +1517,11 @@ once that check passes.
 **Rolling back after a send-out.** A release without send-out cannot read a ledger row of kind `SENDOUT`, so enable
 send-out only once every node is upgraded. After a rollback, and until those rows leave by
 `eddi.email.ledger-retention`, the old release fails wherever it reads one: a mail-log page that contains it (filter
-the log by another `kind` to page past them), a Message-ID lookup of a send-out or of an answer to it, and GDPR export
-and erasure for an address a send-out went to. To clear this at once, remove the rows:
+the log by another `kind` to page past them), a Message-ID lookup of a send-out, the processing of an inbound mail that
+looks up a send-out it references, and GDPR export and erasure for an address a send-out went to. To clear this at once, remove the rows:
 `DELETE FROM email_message_ledger WHERE kind = 'SENDOUT';` (PostgreSQL) or
 `db.email_message_ledger.deleteMany({kind: "SENDOUT"})` (MongoDB). That also removes their record: after upgrading
-again they no longer count towards a daily cap, `approveInternal: new` treats those addresses as new and an answer to
+again they no longer count towards a daily cap, a repeated call is no longer recognised and can be sent again, `approveInternal: new` treats those addresses as new and an answer to
 such a mail is an ordinary mail. The old release also does not know the `email-sendout:` identity: its export and
 erasure leave recipients' answer conversations out, and an erasure removes the ledger row that leads to one. So run
 a recipient's export or erasure before rolling back, or after upgrading again.
