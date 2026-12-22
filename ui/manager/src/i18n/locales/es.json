@@ -4220,7 +4220,8 @@
     "argsViewFields": "Campos",
     "argsViewJson": "JSON",
     "argsViewRaw": "Sin formato",
-    "amendRedactedMarker": "Los argumentos modificados aún contienen <REDACTED>. Sustitúyalo por el valor real o apruebe sin modificar: una modificación se envía tal como está escrita."
+    "amendRedactedMarker": "Los argumentos modificados aún contienen <REDACTED>. Sustitúyalo por el valor real o apruebe sin modificar: una modificación se envía tal como está escrita.",
+    "sendOutTruncated": "El texto del correo es más largo de lo que muestra la vista previa; no se puede aprobar sin verlo."
   },
   "hitlReview": {
     "approveEdited": "Aprobar con cambios",
@@ -6414,7 +6415,9 @@
       "readOnlyHint": "Patrones de aprobación de herramientas que un correo puede usar sin la aprobación de la compuerta de correo, como http.get:* o lookup_order. {{productName}} no sabe qué cambia algo: indique solo herramientas que no cambian nada. Las aprobaciones de herramientas del propio agente siguen vigentes.",
       "rejectedReplyLabel": "Respuesta si se rechaza",
       "rejectedReplyPlaceholder": "Su solicitud no fue aprobada.",
-      "rejectedReplyHint": "Solo se envía en modo conversación; el modo disparador nunca responde."
+      "rejectedReplyHint": "Solo se envía en modo conversación; el modo disparador nunca responde.",
+      "sendOutTarget": "Destino de envío (este agente recibe sendMail)",
+      "sendOutTargetHint": "Para remitentes cuyo rol permite el envío, con el envío activado: el agente puede escribir a un destinatario permitido; cada envío externo lo aprueba una persona."
     },
     "mailboxLinked": "Este buzón está vinculado a la conexión.",
     "mailboxNotLinked": "Este buzón aún no está vinculado a la conexión, así que no se puede leer. Vincúlelo en Conexiones → Concesiones de buzón.",
@@ -6529,6 +6532,36 @@
     "discard": "Descartar",
     "unauthenticated": "correo no autenticado",
     "otherSenders": "otros remitentes autenticados"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "Aplique o descarte primero sus cambios en los ajustes de envío saliente: guardar el canal los perdería.",
+    "loading": "Cargando la configuración de envío…",
+    "saved": "Configuración de envío guardada como versión {{version}}.",
+    "nothingChanged": "Nada ha cambiado.",
+    "conflict": "Alguien ha cambiado esta integración entretanto. Se ha recargado la configuración; revísala y vuelve a aplicarla.",
+    "title": "Envío a terceros",
+    "summaryOn": "Activado: un destino de envío puede escribir a {{patterns}} patrones de dirección permitidos; cada envío fuera de los dominios internos espera la aprobación de una persona.",
+    "summaryOff": "Desactivado: ningún agente de esta integración puede escribir a nadie salvo al remitente.",
+    "enabled": "Permitir el envío",
+    "recipients": "Destinatarios salientes (uno por línea)",
+    "recipientsHint": "El agente nunca puede escribir a una dirección fuera de esta lista; prefiere direcciones exactas a *@dominio. El motor pone en copia al solicitante, nunca el agente.",
+    "internalDomains": "Dominios internos (uno por línea)",
+    "approveInternal": "Aprobar envíos internos",
+    "approve": {
+      "every": "Cada envío",
+      "new": "El primer envío a una dirección",
+      "never": "Nunca"
+    },
+    "maxPerDay": "Envíos por día",
+    "maxPerDayInvalid": "Un número entero de 1 a 500, o vacío para conservar el límite actual.",
+    "replyWindow": "Respuestas aceptadas durante",
+    "externalAlways": "Un envío a una dirección fuera de los dominios internos siempre lo aprueba una persona, vinculado a su destinatario, asunto y cuerpo.",
+    "copyRequester": "Copiar al solicitante (CC)",
+    "allowReplies": "Aceptar la respuesta del destinatario (en su propia conversación, sin herramientas, retenida para aprobación)",
+    "saveFirst": "Guarda o descarta primero tus otros cambios; la configuración de envío se aplica por separado.",
+    "reason": "Por qué (para el registro de auditoría)",
+    "apply": "Aplicar los cambios de envío",
+    "discard": "Descartar"
   },
   "feedback": {
     "title": "Valoraciones",

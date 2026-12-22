@@ -1,0 +1,495 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integrations.email.sendout;
+
+import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
+import ai.labs.eddi.engine.mail.AddressNormalizer;
+import ai.labs.eddi.engine.mail.MailAddress;
+import ai.labs.eddi.engine.mail.MailSendException;
+import ai.labs.eddi.engine.mail.MessageIds;
+import ai.labs.eddi.engine.mail.OutboundMail;
+import ai.labs.eddi.engine.mail.PlainTextMailRenderer;
+import ai.labs.eddi.engine.security.SendOutGrant;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
+import ai.labs.eddi.integrations.email.EmailSenderRoleResolver;
+import ai.labs.eddi.integrations.email.SenderPatterns;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
+import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
+import ai.labs.eddi.integrations.email.transport.ImapMailTransport;
+import ai.labs.eddi.integrations.email.transport.MailTransport;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * Sends a send-out agent's mail to a third party (email plan v3 §10.3). Every
+ * check runs in code, in this order, both when the call is screened (before any
+ * approval is asked for) and again when it runs: the integration still allows
+ * send-out → the recipient is one bare address → it matches
+ * {@code outboundRecipients} → it is not suppressed → the integration's daily
+ * cap is not spent → the approval the send needs.
+ * <p>
+ * The model never adds a copy: the one exception to {@code outboundRecipients}
+ * is the requester (the authenticated sender who asked), whom the engine copies
+ * when {@code copyRequester} is on. The mail leaves from the integration's own
+ * address, through its SMTP settings, as one {@code SENDOUT} ledger row that
+ * names the requester — and no conversation, so an answer can never be
+ * correlated into the requester's conversation (§10.4).
+ */
+@ApplicationScoped
+public class EmailSendOutService {
+
+    private static final Logger LOGGER = Logger.getLogger(EmailSendOutService.class);
+
+    /** The thread key every send-out row carries: the daily cap counts it. */
+    public static final String THREAD_KEY = "sendout";
+
+    static final int MAX_SUBJECT_CHARS = 200;
+    /**
+     * The longest body, in UTF-8 bytes: the approver's preview shows at most this
+     * much, and a person must never approve text they cannot see.
+     */
+    static final int MAX_BODY_BYTES = PendingToolCallBatch.PREVIEW_BODY_MAX_BYTES;
+    /** The ledger note of a send refused because the day's cap was reached. */
+    static final String DAILY_CAP = "sendout:daily_cap";
+
+    /** Bidirectional format characters: shown escaped, never sent, in a subject. */
+    private static final Pattern BIDI = Pattern.compile("[\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F]");
+
+    /** What a call needs. */
+    public enum Need {
+        /** Refused: nothing is sent and nobody is asked. */
+        REFUSED,
+        /** A person must approve this exact recipient, subject and body. */
+        APPROVAL,
+        /**
+         * Sent without an approval of its own (an internal address under {@code never}
+         * or a known one under {@code new}).
+         */
+        DIRECT
+    }
+
+    /**
+     * The outcome of the checks.
+     *
+     * @param refusal
+     *            why it is refused (naming the rule, never a value), or null
+     * @param hash
+     *            SHA-256 over (recipient, subject, body) — what an approval binds
+     */
+    public record Decision(Need need, String refusal, String recipient, String subject, String body, String hash, boolean internal,
+            boolean copyRequester) {
+
+        static Decision refused(String why) {
+            return new Decision(Need.REFUSED, why, null, null, null, null, false, false);
+        }
+    }
+
+    /** The parsed arguments of one call. */
+    record Request(String recipient, String subject, String body) {
+    }
+
+    private final EmailIntegrationDirectory directory;
+    private final IEmailMessageLedger ledger;
+    private final IEmailSuppressionStore suppressions;
+    private final MailTransport transport;
+    private final Duration retention;
+    private final Clock clock;
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    @Inject
+    public EmailSendOutService(EmailIntegrationDirectory directory, IEmailMessageLedger ledger, IEmailSuppressionStore suppressions,
+            ImapMailTransport transport, @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d") Duration retention) {
+        this(directory, ledger, suppressions, (MailTransport) transport, retention, Clock.systemUTC());
+    }
+
+    /** For tests: any transport and clock. */
+    public EmailSendOutService(EmailIntegrationDirectory directory, IEmailMessageLedger ledger, IEmailSuppressionStore suppressions,
+            MailTransport transport, Duration retention, Clock clock) {
+        this.directory = directory;
+        this.ledger = ledger;
+        this.suppressions = suppressions;
+        this.transport = transport;
+        this.retention = retention;
+        this.clock = clock;
+    }
+
+    /**
+     * Runs every check on {@code arguments} (the tool call's JSON) under
+     * {@code grant}, for the agent {@code agentId} whose turn calls the tool. Never
+     * throws.
+     */
+    public Decision check(SendOutGrant.Grant grant, String agentId, String arguments) {
+        if (grant == null) {
+            return Decision.refused("sendMail is not available in this conversation.");
+        }
+        if (agentId == null || !agentId.equals(grant.agentId())) {
+            return Decision.refused("sendMail is not available to this agent; nothing was sent.");
+        }
+        Optional<EmailIntegrationDirectory.EmailIntegration> found;
+        try {
+            found = directory.find(grant.integrationId());
+        } catch (RuntimeException e) {
+            return Decision.refused("The email integration could not be read; nothing was sent. Try again later.");
+        }
+        if (found.isEmpty()) {
+            return Decision.refused("The email integration this mail came in on no longer exists; nothing was sent.");
+        }
+        EmailSendOut.Effective settings = EmailSendOut.of(found.get().configuration().getEmailControl());
+        if (!settings.enabled()) {
+            return Decision.refused("Send-out is switched off for this email integration; nothing was sent.");
+        }
+        // Again now, not only when the mail arrived: the agent must still be a send-out
+        // target of the integration, and the requester's role must still allow it.
+        ChannelIntegrationConfiguration configuration = found.get().configuration();
+        boolean sendOutAgent = configuration.getTargets() != null && configuration.getTargets().stream()
+                .anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.AGENT && t.sendsOut() && agentId.equals(t.getTargetId()));
+        if (!sendOutAgent) {
+            return Decision.refused("This agent is no longer a send-out target of the email integration; nothing was sent.");
+        }
+        if (!EmailSenderRoleResolver.resolve(configuration.getEmailControl(), grant.requester(), true,
+                found.get().settings().maxTurnsPerSenderPerDay()).sendOut()) {
+            return Decision.refused("The requester's role no longer allows send-out; nothing was sent.");
+        }
+        Request request;
+        try {
+            request = parse(arguments);
+        } catch (IllegalArgumentException e) {
+            return Decision.refused(e.getMessage());
+        }
+        if (!SenderPatterns.matchesAny(request.recipient(), settings.outboundRecipients())) {
+            return Decision.refused("The recipient is not on this integration's list of outbound recipients; nothing was sent and "
+                    + "nobody was asked. Only an administrator can add an address to that list.");
+        }
+        try {
+            if (suppressions.isSuppressed(grant.integrationId(), request.recipient())) {
+                return Decision.refused("The recipient is on this integration's suppression list (an earlier mail bounced); nothing was "
+                        + "sent.");
+            }
+            if (ledger.countByThreadSince(grant.integrationId(), THREAD_KEY, Kind.SENDOUT, startOfUtcDay(clock.instant())) >= settings
+                    .maxPerDay()) {
+                return Decision.refused("This integration's send-out limit for today (" + settings.maxPerDay() + ") is reached; nothing "
+                        + "was sent.");
+            }
+        } catch (RuntimeException e) {
+            return Decision.refused("The send-out limits could not be checked; nothing was sent. Try again later.");
+        }
+        boolean internal = EmailSendOut.isInternal(settings.internalDomains(), request.recipient());
+        Need need = Need.APPROVAL;
+        if (internal) {
+            if (EmailSendOut.APPROVE_NEVER.equals(settings.approveInternal())) {
+                need = Need.DIRECT;
+            } else if (EmailSendOut.APPROVE_NEW.equals(settings.approveInternal())) {
+                need = knownRecipient(grant.integrationId(), request.recipient()) ? Need.DIRECT : Need.APPROVAL;
+            }
+        }
+        return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal, settings.copyRequester());
+    }
+
+    private boolean knownRecipient(String integrationId, String recipient) {
+        try {
+            return ledger.hasSentOut(integrationId, recipient);
+        } catch (RuntimeException e) {
+            // Unknown is new: it needs an approval.
+            return false;
+        }
+    }
+
+    /**
+     * The recipient {@code arguments} name, normalised, or null when they name none
+     * that could be sent to.
+     */
+    String recipientOf(String arguments) {
+        try {
+            return parse(arguments).recipient();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The hash an approval of {@code arguments} binds to, or null when they cannot
+     * be read.
+     */
+    String hashOf(String arguments) {
+        try {
+            return hash(parse(arguments));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Sends a checked mail. At most once per call: a second attempt for the same
+     * (conversation, call) answers with the first one's outcome.
+     *
+     * @return the tool result (JSON)
+     */
+    public String send(SendOutGrant.Grant grant, String agentId, String conversationId, String callId, Decision decision) {
+        Optional<EmailIntegrationDirectory.EmailIntegration> found = directory.find(grant.integrationId());
+        if (found.isEmpty()) {
+            return result("REFUSED", "The email integration no longer exists; nothing was sent.");
+        }
+        EmailChannelSettings settings = found.get().settings();
+        EmailSendOut.Effective sendOut = EmailSendOut.of(found.get().configuration().getEmailControl());
+        // At most once per (conversation, call, mail): providers repeat call ids, so
+        // the id alone would answer a different approved mail with "already sent".
+        String call = digest(conversationId + "\n" + callId);
+        String key = IEmailMessageLedger.sendOutKey(call, digest(conversationId + "\n" + callId + "\n" + decision.hash()));
+        Optional<LedgerEntry> earlier = ledger.findByIdempotencyKey(key);
+        if (earlier.isPresent()) {
+            return switch (earlier.get().state()) {
+                case SENT -> result("SENT", "This mail was already sent.");
+                // In flight, or its worker died: the mail server may have it.
+                case PENDING -> result("UNKNOWN", "This mail was already attempted and its outcome is not recorded: it may have been sent. "
+                        + "It is not sent again.");
+                default -> result("NOT_SENT", "This mail was already attempted and not sent (" + earlier.get().state() + ").");
+            };
+        }
+        // An erasure strips the row's key to the call alone, so what the call sent
+        // can no longer be compared: it is not sent again.
+        if (ledger.hasErasedSendOut(grant.integrationId(), call)) {
+            return result("ALREADY_HANDLED", "This call was already handled and its record has since been erased. It is not sent again.");
+        }
+        Instant now = clock.instant();
+        String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
+        String copy = sendOut.copyRequester() && !grant.requester().equals(decision.recipient()) ? grant.requester() : null;
+        PlainTextMailRenderer.RenderedMail mail;
+        try {
+            mail = PlainTextMailRenderer.render(new OutboundMail(new MailAddress(settings.address(), settings.fromName()),
+                    List.of(new MailAddress(decision.recipient(), null)), copy == null ? List.of() : List.of(new MailAddress(copy, null)),
+                    decision.subject(), decision.body(), messageId, null, List.of(), OutboundMail.Kind.AUTO_GENERATED, null));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return result("REFUSED", "The mail could not be built: " + e.getMessage());
+        }
+        LedgerEntry row = new LedgerEntry(UUID.randomUUID().toString(), grant.integrationId(), Kind.SENDOUT, Direction.OUT, mail.messageId(), null,
+                "sendout:" + agentId, key, decision.recipient(), State.PENDING, 1, now.plus(Duration.ofMinutes(5)),
+                UUID.randomUUID().toString(), null, null, now, now, now.plus(retention), THREAD_KEY).withRequester(grant.requester());
+        if (!ledger.insertIfAbsent(row)) {
+            return result("NOT_SENT", "This mail is already being sent.");
+        }
+        // The daily cap, reserved: the row is written first and counted with every
+        // other pending or sent row of the day, so of two sends racing for the last
+        // slot at most one goes out (both may be refused; never both sent).
+        if (ledger.countByThreadSince(grant.integrationId(), THREAD_KEY, Kind.SENDOUT, startOfUtcDay(now)) > sendOut.maxPerDay()) {
+            complete(grant.integrationId(), row, State.SUPPRESSED, null, DAILY_CAP);
+            return result("REFUSED", "This integration's send-out limit for today (" + sendOut.maxPerDay() + ") is reached; nothing was sent.");
+        }
+        String provider;
+        try {
+            provider = transport.send(grant.integrationId(), settings, mail.mime(), decision.recipient());
+        } catch (MailSendException e) {
+            complete(grant.integrationId(), row, State.FAILED, null, e.getCategory() + ": " + clip(e.getMessage()));
+            LOGGER.warnf("Email integration %s: send-out %s failed: %s", sanitize(grant.integrationId()), row.id(), e.getCategory());
+            return result("FAILED", "The mail server did not accept the mail (" + e.getCategory() + "); it was not sent.");
+        } catch (RuntimeException e) {
+            complete(grant.integrationId(), row, State.FAILED, null, "OTHER: " + e.getClass().getSimpleName());
+            LOGGER.warnf("Email integration %s: send-out %s failed unexpectedly: %s", sanitize(grant.integrationId()), row.id(),
+                    e.getClass().getSimpleName());
+            return result("FAILED", "The mail could not be sent.");
+        }
+        recordSent(grant.integrationId(), row, provider);
+        LOGGER.infof("Email integration %s: send-out %s sent for conversation %s", sanitize(grant.integrationId()), row.id(),
+                sanitize(conversationId));
+        boolean copied = false;
+        if (copy != null) {
+            // The requester's copy: the same message, delivered to the one address the
+            // engine adds. Its failure does not undo the send.
+            try {
+                transport.send(grant.integrationId(), settings, mail.mime(), copy);
+                copied = true;
+            } catch (MailSendException | RuntimeException e) {
+                LOGGER.warnf("Email integration %s: the requester's copy of send-out %s was not delivered", sanitize(grant.integrationId()),
+                        row.id());
+            }
+        }
+        return result("SENT", copy == null
+                ? "The mail was sent."
+                : copied ? "The mail was sent; the requester got a copy." : "The mail was sent; the requester's copy could not be delivered.");
+    }
+
+    /**
+     * Writes the SENT state once the mail server accepted the mail. The mail is
+     * out, so a ledger failure here is retried once and never reported as a failed
+     * send: the caller is told it was sent, and the row stays {@code PENDING}
+     * (counted for its day) until retention removes it.
+     */
+    private void recordSent(String integrationId, LedgerEntry row, String provider) {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                complete(integrationId, row, State.SENT, provider, null);
+                return;
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Email integration %s: send-out %s was sent but its ledger row could not be completed (attempt %d): %s",
+                        sanitize(integrationId), row.id(), attempt, e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /**
+     * Records the outcome on the send's reservation. An erasure may have stripped
+     * the row while the send was in flight: the outcome is then recorded without
+     * the server's reply or the error text, which can quote an address. A
+     * reservation that is gone is logged and left gone — nothing is rewritten, and
+     * the mail is never sent again.
+     */
+    private void complete(String integrationId, LedgerEntry row, State state, String provider, String lastError) {
+        if (ledger.complete(row.id(), row.claimToken(), state, provider, lastError, clock.instant())
+                || ledger.complete(row.id(), IEmailMessageLedger.ERASED_CLAIM, state, null, IEmailMessageLedger.reasonCategory(lastError),
+                        clock.instant())) {
+            return;
+        }
+        LOGGER.warnf("Email integration %s: the reservation of send-out %s is no longer pending; its outcome %s was not recorded",
+                sanitize(integrationId), row.id(), state);
+    }
+
+    /**
+     * The call's arguments: one bare recipient address (no display name, no list),
+     * a subject on one line, a body.
+     *
+     * @throws IllegalArgumentException
+     *             naming the rule broken, never the value
+     */
+    Request parse(String arguments) {
+        JsonNode node;
+        try {
+            node = arguments == null || arguments.isBlank() ? null : mapper.readTree(arguments);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("The arguments are not valid JSON; nothing was sent.");
+        }
+        if (node == null || !node.isObject()) {
+            throw new IllegalArgumentException("Give recipient, subject and body; nothing was sent.");
+        }
+        String recipient = text(node, "recipient");
+        if (recipient == null) {
+            throw new IllegalArgumentException("Give exactly one recipient address; nothing was sent.");
+        }
+        // One bare address: no display name, no list, no quoted local part.
+        // '%' and '!' are old source-routing forms ("a%b@relay", "host!user@relay"): a
+        // relay could deliver them to an address the list never named.
+        if (recipient.chars().anyMatch(c -> c == '<' || c == '>' || c == ',' || c == ';' || c == '"' || c == '(' || c == ')' || c == '%'
+                || c == '!' || Character.isWhitespace(c))) {
+            throw new IllegalArgumentException("The recipient must be one plain address such as name@example.com - no name, no list; "
+                    + "nothing was sent.");
+        }
+        String normalised;
+        try {
+            normalised = AddressNormalizer.normalize(recipient);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("The recipient is not a valid address; nothing was sent.");
+        }
+        String subject = text(node, "subject");
+        if (subject == null) {
+            throw new IllegalArgumentException("Give a subject; nothing was sent.");
+        }
+        // One line: a CR or LF in a subject would be a header injection.
+        // And no bidirectional overrides, which make an approver read another subject.
+        subject = BIDI.matcher(subject.replaceAll("[\\p{Cntrl}\\u2028\\u2029]+", " ")).replaceAll("").strip();
+        if (subject.isEmpty() || subject.length() > MAX_SUBJECT_CHARS) {
+            throw new IllegalArgumentException("The subject must be 1-" + MAX_SUBJECT_CHARS + " characters; nothing was sent.");
+        }
+        String body = text(node, "body");
+        // The approver is shown the ESCAPED body (escapeForApprover), and a bidi
+        // character
+        // grows from 3 bytes to 8 when written out: a body inside the cap as sent can
+        // pass
+        // it as shown and be clipped, so the cap applies to both forms.
+        if (body == null || body.getBytes(StandardCharsets.UTF_8).length > MAX_BODY_BYTES
+                || escapeForApprover(body).getBytes(StandardCharsets.UTF_8).length > MAX_BODY_BYTES) {
+            throw new IllegalArgumentException("The body must be 1-" + MAX_BODY_BYTES + " bytes (what an approver can see in full); nothing "
+                    + "was sent. Shorten it.");
+        }
+        return new Request(normalised, subject, body);
+    }
+
+    /**
+     * {@code text} as the approver is shown it: every bidirectional format
+     * character written out ({@code <U+202E>}), so what is read is what is sent.
+     */
+    static String escapeForApprover(String text) {
+        if (text == null) {
+            return null;
+        }
+        return BIDI.matcher(text).replaceAll(match -> String.format("<U+%04X>", (int) match.group().charAt(0)));
+    }
+
+    static String hash(Request request) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(request.recipient().getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(request.subject().getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(request.body().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    static String digest(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    private static String text(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || !value.isTextual()) {
+            return null;
+        }
+        String text = value.asText();
+        return text.isBlank() ? null : text;
+    }
+
+    static Instant startOfUtcDay(Instant now) {
+        return now.atOffset(ZoneOffset.UTC).truncatedTo(ChronoUnit.DAYS).toInstant();
+    }
+
+    String result(String status, String message) {
+        try {
+            return mapper.writeValueAsString(Map.of("status", status, "message", message));
+        } catch (Exception e) {
+            return "{\"status\":\"" + status + "\"}";
+        }
+    }
+
+    private static String clip(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.length() > 200 ? value.substring(0, 200) : value;
+    }
+}

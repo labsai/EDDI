@@ -4220,7 +4220,8 @@
     "argsViewFields": "Campos",
     "argsViewJson": "JSON",
     "argsViewRaw": "Bruto",
-    "amendRedactedMarker": "Os argumentos alterados ainda contêm <REDACTED>. Substitua pelo valor real ou aprove sem alterar: uma alteração é enviada exatamente como escrita."
+    "amendRedactedMarker": "Os argumentos alterados ainda contêm <REDACTED>. Substitua pelo valor real ou aprove sem alterar: uma alteração é enviada exatamente como escrita.",
+    "sendOutTruncated": "O texto do e-mail é mais longo do que a pré-visualização mostra; não pode ser aprovado sem ser visto."
   },
   "hitlReview": {
     "approveEdited": "Aprovar com alterações",
@@ -6414,7 +6415,9 @@
       "readOnlyHint": "Padrões de aprovação de ferramentas que um e-mail pode usar sem a aprovação do portão de e-mail, como http.get:* ou lookup_order. O {{productName}} não sabe o que altera algo: liste apenas ferramentas que não alteram nada. As aprovações de ferramentas do próprio agente continuam a valer.",
       "rejectedReplyLabel": "Resposta quando rejeitado",
       "rejectedReplyPlaceholder": "O seu pedido não foi aprovado.",
-      "rejectedReplyHint": "Enviada apenas no modo conversa; o modo gatilho nunca responde."
+      "rejectedReplyHint": "Enviada apenas no modo conversa; o modo gatilho nunca responde.",
+      "sendOutTarget": "Destino de envio (este agente recebe sendMail)",
+      "sendOutTargetHint": "Para remetentes cujo papel permite o envio, com o envio ligado: o agente pode escrever a um destinatário permitido, cada envio externo aprovado por uma pessoa."
     },
     "mailboxLinked": "Esta caixa está vinculada à conexão.",
     "mailboxNotLinked": "Esta caixa ainda não está vinculada à conexão, então não pode ser lida. Vincule-a em Conexões → Concessões de caixa de correio.",
@@ -6529,6 +6532,36 @@
     "discard": "Descartar",
     "unauthenticated": "e-mail não autenticado",
     "otherSenders": "outros remetentes autenticados"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "Aplique ou descarte primeiro as suas alterações às definições de envio externo: guardar o canal perdê-las-ia.",
+    "loading": "A carregar as definições de envio…",
+    "saved": "Definições de envio guardadas como versão {{version}}.",
+    "nothingChanged": "Nada mudou.",
+    "conflict": "Alguém alterou esta integração entretanto. As definições foram recarregadas; verifique-as e aplique novamente.",
+    "title": "Envio a terceiros",
+    "summaryOn": "Ligado: um destino de envio pode escrever para {{patterns}} padrões de endereço permitidos; cada envio fora dos domínios internos aguarda a aprovação de uma pessoa.",
+    "summaryOff": "Desligado: nenhum agente desta integração pode escrever a ninguém além do remetente.",
+    "enabled": "Permitir o envio",
+    "recipients": "Destinatários de saída (um por linha)",
+    "recipientsHint": "O agente nunca pode escrever para um endereço fora desta lista; prefira endereços exatos a *@domínio. O requerente é copiado pelo motor, nunca pelo agente.",
+    "internalDomains": "Domínios internos (um por linha)",
+    "approveInternal": "Aprovar envios internos",
+    "approve": {
+      "every": "Cada envio",
+      "new": "O primeiro envio para um endereço",
+      "never": "Nunca"
+    },
+    "maxPerDay": "Envios por dia",
+    "maxPerDayInvalid": "Um número inteiro de 1 a 500, ou vazio para manter o limite atual.",
+    "replyWindow": "Respostas aceites durante",
+    "externalAlways": "Um envio para um endereço fora dos domínios internos é sempre aprovado por uma pessoa, vinculado ao destinatário, assunto e corpo.",
+    "copyRequester": "Copiar o requerente (Cc)",
+    "allowReplies": "Aceitar a resposta do destinatário (na sua própria conversa, sem ferramentas, retida para aprovação)",
+    "saveFirst": "Guarde ou descarte primeiro as suas outras alterações; as definições de envio são aplicadas à parte.",
+    "reason": "Porquê (para o registo de auditoria)",
+    "apply": "Aplicar alterações de envio",
+    "discard": "Descartar"
   },
   "feedback": {
     "title": "Avaliações",

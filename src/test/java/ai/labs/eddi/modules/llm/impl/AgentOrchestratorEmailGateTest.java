@@ -15,12 +15,22 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
+import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
+import ai.labs.eddi.integrations.email.sendout.SendMailTool;
+import dev.langchain4j.data.message.ChatMessage;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.integrations.email.sendout.SendMailToolsProvider;
+import ai.labs.eddi.integrations.email.sendout.SendOutTestSupport;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
@@ -38,6 +48,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Map;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -51,6 +64,9 @@ import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -309,5 +325,156 @@ class AgentOrchestratorEmailGateTest {
         assertDoesNotThrow(() -> orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("hi")), twoToolTask(), memory, cfg,
                 0));
         verify(calculatorTool, never()).calculate(anyString());
+    }
+
+    /**
+     * A mail turn holding the send-out grant, on a target whose gate is
+     * {@code none}, of an agent with no {@code toolApprovals}.
+     */
+    private SendOutTestSupport sendOutTurn() {
+        var support = new SendOutTestSupport();
+        orchestrator.sendMailToolsProvider = new SendMailToolsProvider(support.service);
+        when(memory.getOrigin()).thenReturn(TurnOrigin.EMAIL);
+        when(memory.getUserId()).thenReturn("email:" + SendOutTestSupport.INTEGRATION + ":" + SendOutTestSupport.REQUESTER);
+        when(memory.getAgentId()).thenReturn(SendOutTestSupport.AGENT);
+        IData<Object> gate = new Data<>("context:" + EmailApprovalGate.CONTEXT_KEY,
+                EmailApprovalGate.contextValue("none", List.of(), false, null, null));
+        when(currentStep.getData("context:" + EmailApprovalGate.CONTEXT_KEY)).thenReturn(gate);
+        IData<Object> grant = new Data<>("context:" + SendOutGrant.CONTEXT_KEY,
+                SendOutGrant.contextValue(SendOutTestSupport.INTEGRATION, SendOutTestSupport.REQUESTER, "row-1",
+                        SendOutTestSupport.AGENT));
+        when(currentStep.getData("context:" + SendOutGrant.CONTEXT_KEY)).thenReturn(grant);
+        return support;
+    }
+
+    private static ToolExecutionRequest sendMail(String recipient) {
+        return ToolExecutionRequest.builder().id("s1").name("sendMail")
+                .arguments(SendOutTestSupport.args(recipient, "Offer", "Here it is.")).build();
+    }
+
+    @Test
+    @DisplayName("send-out: an external sendMail pauses under its own gate, pinned, with no toolApprovals and gate none; nothing is sent")
+    void sendMailPausesOnItsOwn() throws Exception {
+        var support = sendOutTurn();
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(sendMail(SendOutTestSupport.JANE)));
+
+        var pause = assertThrows(ToolApprovalRequiredException.class, () -> orchestrator.executeIfToolsEnabled(chatModel, "sys",
+                List.of(UserMessage.from("send Jane the offer")), twoToolTask(), memory, null, 0));
+
+        var call = pause.getBatch().getCalls().get(0);
+        assertEquals("sendMail", call.getToolName());
+        assertEquals(SendOutGrant.GATE_REASON, call.getGateReason());
+        assertEquals(64, call.getRequestFingerprint().length(), "the approval is pinned to recipient, subject and body");
+        verify(support.transport, never()).send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("send-out: an unlisted recipient is refused in the loop without a pause, and nothing is sent")
+    void unlistedRecipientNoPause() throws Exception {
+        var support = sendOutTurn();
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(sendMail("mallory@evil.example")), text("I could not send it."));
+
+        assertDoesNotThrow(() -> orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("send it")), twoToolTask(),
+                memory, null, 0));
+        verify(support.transport, never()).send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("send-out: blank and repeated call ids are made unique, so each sendMail pauses under its own id")
+    void blankAndDuplicateIds() throws Exception {
+        sendOutTurn();
+        ChatModel chatModel = mock(ChatModel.class);
+        var a = ToolExecutionRequest.builder().id("").name("sendMail").arguments(SendOutTestSupport.args(SendOutTestSupport.JANE, "A", "a")).build();
+        var b = ToolExecutionRequest.builder().id("").name("sendMail").arguments(SendOutTestSupport.args(SendOutTestSupport.JANE, "B", "b")).build();
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(a, b));
+
+        var pause = assertThrows(ToolApprovalRequiredException.class, () -> orchestrator.executeIfToolsEnabled(chatModel, "sys",
+                List.of(UserMessage.from("send both")), twoToolTask(), memory, null, 0));
+
+        var calls = pause.getBatch().getCalls();
+        assertEquals(2, calls.size());
+        assertTrue(!calls.get(0).getCallId().isBlank() && !calls.get(1).getCallId().isBlank(), "no blank id");
+        assertNotEquals(calls.get(0).getCallId(), calls.get(1).getCallId(), "two calls, two ids");
+    }
+
+    /** A paused, pinned sendMail as the live path persists it. */
+    private PendingToolCallBatch sendOutPause(ToolExecutionRequest request, String fingerprint) {
+        var call = new PendingToolCallBatch.PendingToolCall();
+        call.setCallId(request.id());
+        call.setToolName("sendMail");
+        call.setSource("email");
+        call.setArgumentsRaw(request.arguments());
+        call.setArgsTruncated(false);
+        call.setGateReason(SendOutGrant.GATE_REASON);
+        call.setRequestFingerprint(fingerprint);
+        var batch = new PendingToolCallBatch();
+        batch.setPauseEpoch("epoch-1");
+        batch.setLlmTaskId("llmTask-A");
+        batch.setLlmTaskIndex(0);
+        batch.setIterationIndex(0);
+        batch.setActivatedToolNames(List.of());
+        batch.setPauseCountThisTurn(1);
+        batch.setAutoApproveCount(0);
+        batch.setCalls(List.of(call));
+        batch.setTraceSoFar(new ArrayList<>());
+        List<ChatMessage> transcript = new ArrayList<>();
+        transcript.add(UserMessage.from("send Jane the offer"));
+        transcript.add(AiMessage.from(List.of(request)));
+        var res = new ChatTranscriptCodec().serialize(transcript, PendingToolCallBatch.TRANSCRIPT_MAX_BYTES_DEFAULT);
+        batch.setChatTranscriptJson(res.json());
+        batch.setTranscriptOmitted(res.omitted());
+        return batch;
+    }
+
+    private static HitlDecision approved(Map<String, ToolCallDecision> perCall) {
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        decision.setDecidedBy("approver-1");
+        decision.setToolDecisions(perCall);
+        return decision;
+    }
+
+    /**
+     * The pin the live path records for {@code request}, from the tool's own
+     * resolver.
+     */
+    private String pinOf(SendOutTestSupport support, ToolExecutionRequest request) throws Exception {
+        return new SendMailTool(support.service, memory).resolver().resolve(request).fingerprint();
+    }
+
+    @Test
+    @DisplayName("send-out resume: the approved mail is sent exactly once through ToolLoopResumer, and a re-approval does not send again")
+    void resumeSendsOnce() throws Exception {
+        var support = sendOutTurn();
+        var request = sendMail(SendOutTestSupport.JANE);
+        when(journalStore.tryClaim(eq("conv-1"), eq("epoch-1"), eq("s1"), eq("sendMail"), anyString())).thenReturn(true, false);
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("Sent."));
+
+        orchestrator.resumeToolLoop(chatModel, twoToolTask(), memory, sendOutPause(request, pinOf(support, request)), approved(null), true);
+        orchestrator.resumeToolLoop(chatModel, twoToolTask(), memory, sendOutPause(request, pinOf(support, request)), approved(null), true);
+
+        verify(support.transport, times(1)).send(eq(SendOutTestSupport.INTEGRATION), any(), any(), eq(SendOutTestSupport.JANE));
+        assertEquals(1, support.ledger.countByThreadSince(SendOutTestSupport.INTEGRATION, "sendout", Kind.SENDOUT, Instant.EPOCH));
+    }
+
+    @Test
+    @DisplayName("send-out resume: an approver who changes the recipient sends nothing")
+    void resumeAmendedRecipientRefused() throws Exception {
+        var support = sendOutTurn();
+        var request = sendMail(SendOutTestSupport.JANE);
+        when(journalStore.tryClaim(eq("conv-1"), eq("epoch-1"), eq("s1"), eq("sendMail"), anyString())).thenReturn(true);
+        var amend = new ToolCallDecision();
+        amend.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        amend.setAmendedArguments(SendOutTestSupport.args("joe@customer.com", "Offer", "Here it is."));
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("Not sent."));
+
+        orchestrator.resumeToolLoop(chatModel, twoToolTask(), memory, sendOutPause(request, pinOf(support, request)), approved(Map.of("s1", amend)),
+                true);
+
+        verify(support.transport, never()).send(anyString(), any(), any(), anyString());
     }
 }

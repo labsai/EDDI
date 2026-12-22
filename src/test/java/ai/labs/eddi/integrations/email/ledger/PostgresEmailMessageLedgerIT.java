@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import ai.labs.eddi.integrations.email.sendout.EmailSendOutErasureContract;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -23,7 +24,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@link EmailMessageLedgerContract} against PostgreSQL (Testcontainers). */
-class PostgresEmailMessageLedgerIT extends PostgresTestBase implements EmailMessageLedgerContract, EmailLedgerLogContract {
+class PostgresEmailMessageLedgerIT extends PostgresTestBase
+        implements
+            EmailMessageLedgerContract,
+            EmailSendOutErasureContract,
+            EmailLedgerLogContract {
 
     private static PostgresEmailMessageLedger store;
     private static DataSource dataSource;

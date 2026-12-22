@@ -70,6 +70,9 @@ public final class ReservedPrincipals {
             // Conversations of an email integration whose replies copy the thread,
             // memory-less: email-thread:<integrationId>:<digest>
             EmailUserIdentity.THREAD_PREFIX,
+            // A send-out recipient's answer, memory-less:
+            // email-sendout:<integrationId>:<hash>
+            EmailUserIdentity.SENDOUT_PREFIX,
             // Agent test-harness conversations (PR #1065), which switch tool mocking on
             "agent-test:",
             // Dedicated-mailbox grants of MAILBOX connections: mailbox:<address>
@@ -135,13 +138,17 @@ public final class ReservedPrincipals {
      * readable by the next forger — and nothing it could recall belongs to it;</li>
      * <li>the identity of an email conversation whose replies copy the thread
      * ({@code email-thread:}): colleagues read the answer, so one person's memory
-     * must not be in it (email v2 plan §9.2);</li>
+     * must not be in it (email v2 plan §9.2).</li>
+     * <li>the identity of a send-out recipient's answer ({@code email-sendout:}): a
+     * third party, so nothing the requester's side remembered is theirs to read and
+     * nothing they write may become anyone's memory (email plan v3 §10.4);</li>
      * <li>an agent an email turn consults ({@code email-consult:…}): it must not
      * read the sender's memory, nor write anything about the sender.</li>
      * </ul>
      */
     public static boolean hasNoPersistentMemory(String userId) {
         return userId != null && (userId.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX) || userId.startsWith(EmailUserIdentity.THREAD_PREFIX)
+                || userId.startsWith(EmailUserIdentity.SENDOUT_PREFIX)
                 || userId.startsWith(EmailUserIdentity.CONSULT_PREFIX));
     }
 

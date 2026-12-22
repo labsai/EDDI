@@ -94,6 +94,8 @@ class ReservedPrincipalsTest {
             Map.entry("msg:", "SlackEventHandler de-duplication key of one Slack message (msg:<workspace>:<channel>:<ts>)"),
             Map.entry("eddi-audit-entry:", "audit agent-signature domain-separation prefix (AuditAgentSigner.SIGNED_PREFIX), not a principal"),
             Map.entry("workflow:", "ResourceInUseGuard de-duplication key for a workflow id, never a principal"),
+            Map.entry("mailto:", "URI scheme of the send-out preview an approver sees (SendMailTool), not a principal"),
+            Map.entry("sendout:", "source and idempotency prefix of an email send-out ledger row, not a principal"),
             Map.entry("agent:", "tool-cache scope tag"),
             Map.entry("context:", "cache/template key"),
             Map.entry("file:", "URL scheme"),

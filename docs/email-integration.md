@@ -295,7 +295,7 @@ email-only, refused on any other channel type:
 | `triggers` | Words matched against the **plus-tag** of the mailbox address (`invoices+urgent@contoso.com` → `urgent`) and against **words of the subject** (letters and digits, case-insensitive) |
 | `mentions` | Handles that address this target when written as `@handle` in the sender's own text ([Mentions](#mentions)): `[a-z0-9][a-z0-9_-]{0,39}`, without the `@`, case-insensitive, at most 10 per target, unique across the integration's targets. Unlike `triggers` they never match a subject word |
 | `addresses` | Full addresses that address this target in `To` or `Cc`, e.g. `finance-agent@contoso.com`. Each must be in `aliases` or be a plus-address of `address` — otherwise the mailbox never receives it — and may address one target only |
-| `allowedSenders` | Sender patterns (the `senderAllowlist` syntax). When set, only an **authenticated** sender matching one may start a conversation with this target, by any path, the default included ([Per-target senders](#per-target-senders)) |
+| `allowedSenders` | Sender patterns (the `senderAllowlist` syntax). When set, only an **authenticated** sender matching one may start a conversation with this target, by any path, the default included; a send-out recipient's answer is the one exception ([Per-target senders](#per-target-senders)) |
 | `consultable` | Names of other `AGENT` targets this target's agent may consult when a mail names them ([Bringing in another agent](#bringing-in-another-agent)): at most 10, each with a different agent |
 
 `observeMode` targets are refused. A `GROUP` target starts a group discussion with the rendered input as its question
@@ -386,6 +386,12 @@ a target for some senders only, give it `allowedSenders`. Then a mail routed to 
 included — runs only when its sender is **authenticated** and matches one of the patterns; otherwise it is refused
 `blocked:target_not_allowed`. There is **no fallback** to the default target: that would turn a refusal into a
 silent reroute. The patterns apply on top of the integration's `senderAllowlist`, never instead of it.
+
+**One exception:** the answer of a [send-out](#send-out-to-third-parties) recipient reaches the agent that sent the
+mail even when that agent's target names `allowedSenders` which do not match the recipient. The recipient is a third
+party that the send's approval chose, not one of the senders the list is about. The answer is bound to that one
+address, has no tools and waits for a person before the agent runs. If a restricted agent must not be reached by
+third parties at all, set `sendOut.allowReplies: false`.
 
 A mail that **continues** a conversation runs in that conversation, with its agent, whatever the route says. So the
 routed target does not decide; the conversation's agent does. The sender passes when any target of that agent admits
@@ -638,6 +644,9 @@ cost); an unpriced model counts as zero.
   approvals.
 - Prefer `requireAuthentication: true` and a `senderAllowlist`. Without authentication the allowlist only matches a
   claim: anyone can write `From: billing@supplier-a.com`.
+- With `sendOut.allowReplies`, the authenticated recipient of an approved send reaches the sending agent even though
+  neither `senderAllowlist` nor the target's `allowedSenders` names them: no tools, no memory, and every answer waits
+  for a person first ([Send-out](#send-out-to-third-parties)).
 - The model never chooses a recipient: trigger mode sends nothing at all, and conversation mode answers only the
   authenticated sender, or with `honorReplyTo` that mail's single `Reply-To` ([Who gets a reply](#who-gets-a-reply)).
 - Sockets go through `SafeSocketConnector`'s author policy: DNS names only, no private, loopback, link-local or
@@ -1045,7 +1054,7 @@ in the integration's typed `emailControl` object, next to `platformConfig`:
 | `tools` | The only tool names the role's turns may call | A ceiling, intersected with what the agent has: LLM tools of every source, `mcpcalls` and rule-driven `httpcalls` (by call name). It holds from the `CONVERSATION_START` turn on, survives a HITL resume, and is carried into an in-process delegation (`converseWithAgent`) and a follow-up check-back (`schedule_followup`, both conversation strategies). The model is only offered the permitted tools; LAZY loading is off under a ceiling (`discover_tools` is dropped and the permitted tools are offered directly). Tools that hand work to somewhere the ceiling cannot follow are **refused under any ceiling, even when named**: `handoff_to_team`, `addGroupTask` (the backlog a cadence works later), and EDDI's own MCP tools that start a group discussion, a conversation, a schedule or a cadence over the API (`discuss_with_group`, `start_group_discussion`, `add_team_task`, `chat_with_agent`, `chat_managed`, `talk_to_agent`, `create_conversation`, `run_agent_tests`, `create_schedule`, `followup_with_member`, `continue_group_discussion`, …). The ceiling also covers an LLM task's `httpCallRag`: the named httpcall runs only when the role's `tools` name it, so a role that may call no tool gets no retrieval call either. The ceiling does not cross an HTTP hop either (only the origin taint does), so under a ceiling an httpcall whose resolved request starts or runs a conversation (a write to `/agents/{id}/start`, `/agents/{conversationId}`, `/groups/{id}/conversations…` or `/a2a/…`) is refused whatever the call is named, and an A2A delegation is refused outright. A role with `tools` cannot reach a **GROUP** target — named, or through `["*"]` / no targets — whose members use their own tools |
 | `maxTurnsPerSenderPerDay` | The per-sender daily cap | At most the integration's `maxTurnsPerSenderPerDay`; absent or `0` inherits it; the lower one always applies |
 | `approvalPolicy` | Not set on a role: the email approval gate is configured per target ([`approvalPolicy` of the target](#the-approval-gate-of-a-target)) | Only `"none"` is accepted; anything else is refused at save. Restrict the role's `tools` instead |
-| `sendOut` | Reserved for send-out to third parties | Only `false` is accepted until send-out ships |
+| `sendOut` | Whether the role's mail may cause a [send to a third party](#send-out-to-third-parties) | `true` or `false` (absent: `false`). Never for `anonymous` or `default`: saving refuses it and the runtime ignores it. A role with `tools` must also name `sendMail` |
 
 Saving refuses a widening policy (a cap above the integration's, a target it does not have, `"*"` mixed with named targets), two targets whose names differ only in case or padding, two policy keys that differ only in padding, an `anonymous` policy
 with tools, reserved names (`default`, `anonymous`) in `senderRoles`, and `emailControl` on any other channel type.
@@ -1281,8 +1290,147 @@ anonymously with every tool its agent has — and saving one warns `email.anonym
 Held mail shows in the [mail log](#troubleshooting-why-didnt-eddi-act-on-a-mail) with state `HELD` (`state=HELD` filters it), and the daily digest counts
 it as `held`. **Not in this version:** held-mail cards in Slack.
 
+## Send-out to third parties
+
+"Please send customer Jane the offer we discussed": an authorised sender asks, a purpose-built agent writes the mail,
+a person approves it, and EDDI sends it — to an address the administrator allowed, and to nobody else except, with
+`copyRequester` on, the requester's own copy. This amends
+the email plan's "no LLM-chosen recipients" rule (v2 §2.3) in exactly three ways: the model never sends to an address
+outside `outboundRecipients` (refused in code before anyone is asked); a send outside `internalDomains` is approved
+by a person **every time**, bound to the exact recipient, subject and body; and only a sender whose role allows
+send-out can cause one.
+
+```json
+"targets": [
+  { "name": "clerk", "type": "AGENT", "targetId": "<mail clerk agent>", "triggers": ["send"], "sendOutTarget": true }
+],
+"emailControl": {
+  "senderRoles":  [{ "role": "staff", "senders": ["*@company.com"] }],
+  "rolePolicies": { "staff": { "sendOut": true } },
+  "internalDomains": ["company.com"],
+  "sendOut": {
+    "enabled": true,
+    "outboundRecipients": ["*@customer-a.com", "jane@partner.example"],
+    "approveExternal": "every",
+    "approveInternal": "new",
+    "maxPerDay": 20,
+    "copyRequester": true,
+    "allowReplies": true,
+    "replyWindow": "P14D"
+  }
+}
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `sendOut.enabled` | `false` | Give `sendMail` to a send-out target, for senders whose role has `sendOut: true` |
+| `sendOut.outboundRecipients` | — (required when enabled) | `user@domain`, `*@domain` or `*@*.domain`, at most 500. Nothing outside it is ever mailed, except the requester's own copy (`copyRequester`) |
+| `sendOut.approveExternal` | `every` | Fixed: every send outside `internalDomains` is approved. Any other value is refused at save |
+| `sendOut.approveInternal` | `new` | `every`, `new` (the first send to an address, counted from the ledger and so for `eddi.email.ledger-retention`) or `never` |
+| `sendOut.maxPerDay` | `20` | Sends per integration and UTC day, at most 500 |
+| `sendOut.copyRequester` | `true` | The engine copies the requester — the authenticated sender who asked — in `Cc`. The one exception to `outboundRecipients`: only that address, added by the send path, never by the model |
+| `sendOut.allowReplies` | `true` | The recipient's answer opens a separate conversation (below) |
+| `sendOut.replyWindow` | `P14D` | How long after the send an answer is accepted, at most `P90D` |
+| `internalDomains` | empty | `example.com` or `*.example.com`; with none, every address is external |
+| target `sendOutTarget` | `false` | This AGENT target's agent gets `sendMail`; refused on GROUP targets and other channel types |
+
+Saving refuses send-out without `outboundRecipients`, without a send-out target, and — in this version — on a
+trigger-mode integration: the mail leaves through the integration's SMTP settings, which only conversation mode has.
+
+**The tool.** `sendMail(recipient, subject, body)` takes one plain address (no display name, no list, no `%` or `!`
+source routing), a subject on one line (CR, LF and bidirectional format characters are removed) and a body of at most
+8 KB in UTF-8 — what the approver's preview shows in full, so nobody approves text they cannot see; bidirectional
+overrides in the body are written out (`<U+202E>`) in the preview. Only the send-out target's own agent gets the tool:
+a mail that continues another agent's conversation runs that agent without it. At every check the agent must still be
+a send-out target and the requester's role must still allow send-out; the `default` and `anonymous` roles never may. In code, in this order: send-out still on → one bare address → on
+`outboundRecipients` → not on the suppression list → today's cap not spent → the approval. A call that fails a check
+is refused before an approval is asked for, with a reason for the model that names the rule, never a value.
+
+**The approval binds the mail.** A send that needs approval pauses like any [tool approval](hitl.md), on its own:
+neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `toolApprovals` block, nor a target
+gate of `none` lets it through. The approver sees the recipient, the requester's copy, the subject and the body, and
+the pause pins a SHA-256 over recipient, subject and body. `copyRequester` is **not** pinned: it is read when the mail
+leaves, so a change after the preview adds or drops a copy the approver did not see. For a send that needs approval,
+the tool itself refuses unless it runs as that approved call and what it would send hashes as approved — so a path
+that never paused cannot send it either. (An internal send that needs no approval under `approveInternal` runs
+directly.) The
+approver may edit subject and body, **never the recipient**: an amended call runs only with the approved recipient,
+and every check runs again. An unanswered send expires as a rejection after `eddi.email.approval-gate.expiry`,
+whatever the agent's timeout policy. Each call sends at most once.
+
+**Limit: a crash can send an unapproved mail twice.** If the node dies after an internal send that needed no approval
+was submitted, but before the turn was stored, the inbound mail is [submitted again](#how-a-mail-is-processed) and the model runs
+again. A provider that issues a new tool-call id then produces a send the ledger does not recognise, within the daily
+cap. Sends that need approval are not affected. Tracked in [#1758](https://github.com/labsai/EDDI/issues/1758).
+
+**What leaves.** One mail from the integration's address, to the recipient, the requester in `Cc` — the same message
+submitted to both. Its ledger row is kind `SENDOUT`, names the requester (new column `requester`, both stores) and the
+agent, and names **no conversation**: an answer can never be correlated into the requester's conversation. The mail
+is not S/MIME-signed in this version.
+
+**The recipient's answer** runs in a **separate conversation** and never in the requester's, which holds internal
+context and `sendMail`. A mail is an answer only when its `In-Reply-To` (or, failing that, the last id of its
+`References` that EDDI sent) is a sent `SENDOUT` row of this integration, its authenticated `From` is **exactly** that
+row's recipient, and it arrives within `replyWindow`. That replaces the allowlist check, and the agent's target
+[`allowedSenders`](#per-target-senders) do not apply either; loop, blocklist, authentication and replay checks still
+run. An answer that arrives before the send is recorded as sent waits (`sendout_pending`) while the send's
+five-minute lease runs. Anyone else carrying the Message-ID — the requester answering all
+included — is an ordinary mail. The answer:
+
+- runs as `email-sendout:<integrationId>:<sha256(Message-ID of the sent mail)>` — a reserved identity with **no
+  persistent memory** — in a conversation of the agent that sent the mail, one per send-out thread;
+- has **no tools at all** and never `sendMail`, and **waits for a person before the agent runs** (`everyTurn`): the
+  approver sees the answer, as for any [held mail](#waiting-before-the-agent-runs);
+- is **not mailed back** in this version: the agent's answer to
+  a third party stays in the conversation, where the Manager, the approvals page and MCP show it.
+
+Edit the settings without rewriting the integration:
+
+| Method | Path | Body |
+|---|---|---|
+| `GET` | `/channelstore/channels/{id}/email-send-out` | — answers `{version, sendOut, internalDomains}` (view access) |
+| `PUT` | `/channelstore/channels/{id}/email-send-out` | `{expectedVersion, sendOut, internalDomains, reason}` (edit access); the roles are kept |
+
+The `PUT` is a JSON merge patch: a field left out keeps its stored value (so a partial update never falls back to a
+looser default), and an empty list clears it — `internalDomains` included; `{"enabled": false}` switches send-out
+off. A stale `expectedVersion` answers `409` with the current settings. Every change — here or in a whole-document save —
+is a new version of the integration. When the audit ledger accepts the write (it is best effort), one `EMAIL_SEND_OUT_CHANGED` audit entry names the changed fields and how
+many recipient patterns were added or removed, never a pattern. The MCP tools are `list_email_send_out` and
+`update_email_send_out`. Like every channel write, a conversation an email started can never change them: the path and
+the tool are on the [escalation guard](#a-mail-cannot-change-its-own-rules)'s lists. The Platform Operator can read
+them but not change them.
+
+**Not in this version:** a contact lookup (`contactSource`, plan §10.2), signing, mailing the answer conversation's
+replies, the starter "Mail clerk" configuration, send-out counts in the owner digest, and bounce handling or retries
+for a send (a failed send is reported to the agent as not sent). The daily cap is reserved by writing the send's row
+first and counting it with the day's others: of two sends racing for the last slot at most one goes out.
+
+
 ## Personal data
 
+- **Send-out** rows keep the recipient, the requester, the Message-ID, the sending agent and the outcome — no subject,
+  body or conversation id; the body stays in the requester's conversation, as the approved tool call. Erasure and
+  export by address reach those rows as recipient and as requester.
+- **Erasure keeps an anonymous send-out row.** The row carries the day's send cap and the record that its call was
+  handled, so erasure does not remove it: it clears the recipient, the requester and the server's reply, cuts an error to
+  its category, reduces the row's key to a digest of the conversation and call ids, and leaves it to retention. It goes on
+  counting towards that day's cap, and the same call is answered `ALREADY_HANDLED` instead of being sent again (also a
+  different mail under a repeated call id of that conversation). The address counts as new again for
+  `approveInternal: new`, so its next internal send needs an approval.
+- **Erasure and a send under way.** Erasure does not wait for a send and does not recall the mail: one already being
+  submitted still goes out, the requester's copy included, and its outcome is recorded on the anonymous row. The
+  requester's erasure cancels their running turn, which then starts no further tool; a send already running at that
+  moment can still reserve its row after the ledger step, and that row keeps both addresses until retention. It does not
+  cancel an approval that another person's conversation is waiting on either: after an erasure of the recipient's
+  address, approving such a pause still mails the address.
+- **A recipient's answer** is stored as its own conversation of the sending agent, under an
+  `email-sendout:<integrationId>:<hash>` identity that names no address. Export and erasure by the recipient's address
+  reach it through the ledger row of the answer mail, and only where that conversation runs as this integration's
+  send-out identity; erasure deletes it whole, before the address's ledger rows go, and the rows stay while it still
+  exists, so a retried erasure finds it again. Export lists the address's own mails of it, nothing anyone else wrote.
+- **Reply window and retention.** A recipient's answer qualifies only while the `SENDOUT` row exists: set `replyWindow`
+  no longer than `eddi.email.ledger-retention` (default 30 days), or an answer after the row is cleaned up is an
+  ordinary mail again.
 - **No raw mail is stored.** The rendered input enters conversation memory like any user input; attachments are
   stored only with `attachments: store`, under the attachment store's retention.
 - The ledger row of a mail holds its Message-ID, the sender's address, its state and conversation — no body or
@@ -1403,7 +1551,7 @@ What the reason means. The category is the part before the first `:`:
 | `parse_error:<reason>` | `REFUSED` | The MIME could not be parsed |
 | `failed:<exception>` | `REFUSED` or `RECEIVED` | Submitting the turn failed; retried with back-off, then refused |
 | `stranded`, `stranded:not_in_mailbox` | `REFUSED` | A node stopped mid-turn; see the crash table above (owners get the `lost` notice) |
-| `auth_temporary`, `budget`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget` and `throttled`, on the next UTC day |
+| `auth_temporary`, `budget`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `sendout_pending`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget` and `throttled`, on the next UTC day |
 | `requeued_stale_claim` | `RECEIVED` | A claim outlived its node; the next poll processes the mail |
 | `unauthenticated:unsigned_message_id`, `duplicate:replayed_signature` | `REFUSED` | Signed headers only: a mail whose aligned DKIM signature does not cover its `Message-ID`, or a replay of a signature already seen. Its marker rows (`signature_seen`) are hidden from the log |
 
@@ -1415,46 +1563,85 @@ folders are not) or have arrived before the integration existed. Check the mailb
 
 ## Operations
 
-**Upgrading on PostgreSQL.** Two indexes are built in the background with `CREATE INDEX CONCURRENTLY` the first time
-the ledger is used: `idx_email_ledger_thread` for the per-thread reply cap and `idx_email_ledger_integration_created`
-for the mail log. The build itself does not block mail processing on a large ledger, and nodes of this version issue
-no other DDL while it runs (they create only what is missing). Until an index exists, the query it serves scans the
-integration's rows. A failed build is retried after 30 seconds, 2 minutes and 10 minutes, then logged as a WARN and
-tried again on the next restart; an index an interrupted build left invalid is dropped and rebuilt. To build them
-ahead of an upgrade instead:
-`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_thread ON email_message_ledger (integration_id, thread_key, kind, created_at);`
-and
-`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_integration_created ON email_message_ledger (integration_id, created_at DESC, id COLLATE "C" DESC);`
-(the first needs the `thread_key` column, which the first start of this version adds).
+**Upgrading on PostgreSQL.** Six indexes are built in the background with `CREATE INDEX CONCURRENTLY` the first time
+the ledger is used, whether or not send-out is enabled: `idx_email_ledger_thread` (per-thread reply cap),
+`idx_email_ledger_integration_created` (mail log), `idx_email_ledger_approval`, `idx_email_ledger_held`,
+`idx_email_ledger_held_at` (approval gate and held mail) and `idx_email_ledger_requester` (export and erasure by
+requester). One that an earlier version already built is left as it is. The build itself does not block mail
+processing on a large ledger, and nodes of this version issue no other DDL while it runs (they create only what is
+missing). Until an index exists, the query it serves scans. A failed build is retried after 30 seconds, 2 minutes and
+10 minutes, then logged as a WARN and tried again on the next restart; an index an interrupted build left invalid is
+dropped and rebuilt. To build them ahead of an upgrade instead, first add the columns they need, while no index build is
+running (each statement takes a brief table lock, even for a column that exists):
+
+```sql
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS thread_key VARCHAR(64);
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS approval_state VARCHAR(64);
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS held_at TIMESTAMP;
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS requester VARCHAR(320);
+```
+
+then run each index statement on its own, outside a transaction:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_thread ON email_message_ledger (integration_id, thread_key, kind, created_at);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_integration_created ON email_message_ledger (integration_id, created_at DESC, id COLLATE "C" DESC);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_approval ON email_message_ledger (approval_state, next_attempt_at) WHERE approval_state IS NOT NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_held ON email_message_ledger (integration_id, state, created_at);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_held_at ON email_message_ledger (integration_id, held_at) WHERE held_at IS NOT NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_requester ON email_message_ledger (requester) WHERE requester IS NOT NULL;
+```
+
 A statement that ran without an error has not necessarily built a usable index: `IF NOT EXISTS` skips any index of
 that name, including one an earlier interrupted `CONCURRENTLY` build left **invalid**, and such an index serves no
-query (a node of this version would drop and rebuild it in the background). So check both on the ledger table itself
+query (a node of this version would drop and rebuild it in the background). So check all six on the ledger table itself
 before relying on them:
-`SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'email_message_ledger'::regclass AND c.relname IN ('idx_email_ledger_thread', 'idx_email_ledger_integration_created');`
-must return both names with `true`. An index is also `false` while its build is still running, so first make sure
+
+```sql
+SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'email_message_ledger'::regclass AND c.relname IN ('idx_email_ledger_thread', 'idx_email_ledger_integration_created', 'idx_email_ledger_approval', 'idx_email_ledger_held', 'idx_email_ledger_held_at', 'idx_email_ledger_requester');
+```
+
+It must return all six names with `true`. An index is also `false` while its build is still running, so first make sure
 `SELECT * FROM pg_stat_progress_create_index;` shows no build (yours or a node's) in progress; only then is a `false`
 row a leftover: run `DROP INDEX CONCURRENTLY IF EXISTS <name>;`, then its statement above again, and check once more.
 A name missing from the result was not created on this table.
 
-**Upgrading on MongoDB.** The same two indexes (`idx_email_ledger_thread` and `idx_email_ledger_integration_created`)
-are built on a background thread the first time the ledger is used, not while the ledger starts: mail processing never
-waits for them, and a slow or failing build cannot delay or prevent the ledger's start. Until an index exists, the
-query it serves scans the integration's rows and returns the same results. A failed build is retried after 30 seconds,
-2 minutes and 10 minutes, then logged as a WARN and tried again on the next restart. To build them ahead of an upgrade
-instead, in `mongosh`:
-`db.email_message_ledger.createIndex({integrationId: 1, threadKey: 1, kind: 1, createdAt: 1}, {name: "idx_email_ledger_thread"})`
-and
-`db.email_message_ledger.createIndex({integrationId: 1, createdAt: -1, _id: -1}, {name: "idx_email_ledger_integration_created"})`.
+**Upgrading on MongoDB.** The same six indexes are built on a background thread the first time the ledger is used, not
+while the ledger starts: mail processing never waits for them, and a slow or failing build cannot delay or prevent the
+ledger's start. Until an index exists, the query it serves scans and returns the same results. A failed build is
+retried after 30 seconds, 2 minutes and 10 minutes, then logged as a WARN and tried again on the next restart. To
+build them ahead of an upgrade instead, in `mongosh` (keep `sparse` where shown: the node's own build expects it):
+
+```js
+db.email_message_ledger.createIndex({integrationId: 1, threadKey: 1, kind: 1, createdAt: 1}, {name: "idx_email_ledger_thread"})
+db.email_message_ledger.createIndex({integrationId: 1, createdAt: -1, _id: -1}, {name: "idx_email_ledger_integration_created"})
+db.email_message_ledger.createIndex({approvalState: 1, nextAttemptAt: 1}, {name: "idx_email_ledger_approval", sparse: true})
+db.email_message_ledger.createIndex({integrationId: 1, state: 1, createdAt: 1}, {name: "idx_email_ledger_held"})
+db.email_message_ledger.createIndex({integrationId: 1, heldAt: 1}, {name: "idx_email_ledger_held_at", sparse: true})
+db.email_message_ledger.createIndex({requester: 1}, {name: "idx_email_ledger_requester", sparse: true})
+```
 
 **Rolling upgrades and rollbacks.** A node of an **earlier** version behaves differently: on its first use of the
 ledger it runs `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` unconditionally, and both
 take a table lock before they check whether there is anything to do. Issued while the concurrent build runs, that DDL
 waits for the build, and every ledger write queues behind it, which stalls mail processing on all nodes until the
 build ends. So do not start or restart an earlier-version node while the build runs. Upgrade every node, then let the
-build finish: it is done once `SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_email_ledger_integration_created'::regclass`
-(and the same for `idx_email_ledger_thread`) returns `true` (`pg_stat_progress_create_index` shows a build in progress). On a rollback, wait for a running build
-to finish first. Or build the indexes ahead of the upgrade with the statements above, which leaves nothing to build in the
-background once the validity check above returns `true` for both.
+build finish: it is done once the validity check above returns all six with `true`
+(`pg_stat_progress_create_index` shows a build in progress). On a rollback, wait for a running build to finish first.
+Or build the indexes ahead of the upgrade with the statements above, which leaves nothing to build in the background
+once that check passes.
+
+**Rolling back after a send-out.** A release without send-out cannot read a ledger row of kind `SENDOUT`, so enable
+send-out only once every node is upgraded. After a rollback, and until those rows leave by
+`eddi.email.ledger-retention`, the old release fails wherever it reads one: a mail-log page that contains it (filter
+the log by another `kind` to page past them), a Message-ID lookup of a send-out, the processing of an inbound mail that
+looks up a send-out it references, and GDPR export and erasure for an address a send-out went to. To clear this at once, remove the rows:
+`DELETE FROM email_message_ledger WHERE kind = 'SENDOUT';` (PostgreSQL) or
+`db.email_message_ledger.deleteMany({kind: "SENDOUT"})` (MongoDB). That also removes their record: after upgrading
+again they no longer count towards a daily cap, a repeated call is no longer recognised and can be sent again, `approveInternal: new` treats those addresses as new and an answer to
+such a mail is an ordinary mail. The old release also does not know the `email-sendout:` identity: its export and
+erasure leave recipients' answer conversations out, and an erasure removes the ledger row that leads to one. So run
+a recipient's export or erasure before rolling back, or after upgrading again.
 
 | Property | Default | |
 |---|---|---|

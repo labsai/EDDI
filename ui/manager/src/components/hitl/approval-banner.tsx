@@ -273,7 +273,16 @@ export function ApprovalBanner({
   // batch rather than only for itself: the per-call verdicts are submitted
   // together, and letting the rest through would still run the batch that
   // contains the write we are refusing to authorise.
-  const blocked = blockedCalls ?? [];
+  // A send-out (sendMail) is approved as the exact mail it sends: one whose
+  // preview was cut cannot be approved, since part of it was never seen. The
+  // backend refuses such bodies already; this holds for an older server too.
+  const truncatedSendOuts = (isToolCall ? toolPause!.calls : [])
+    .filter((call) => call.toolName === "sendMail" && call.requestPreview?.bodyTruncated)
+    .map((call) => ({
+      callId: call.callId,
+      reason: t("hitl.sendOutTruncated", "The mail's text is longer than the preview shows; it cannot be approved unseen."),
+    }));
+  const blocked = [...(blockedCalls ?? []), ...truncatedSendOuts];
   const approvalBlocked = blocked.length > 0;
 
   const setCall = (callId: string, patch: Partial<CallState>) => {
