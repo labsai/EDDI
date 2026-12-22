@@ -71,6 +71,10 @@ public final class DocumentBounds {
     /** Bound on {@code library.maxCardsRecalled}; built-in 5. */
     public static final String MAX_CARDS_RECALLED_PROPERTY = "eddi.documents.library.max-cards-recalled";
     // --- end WP-5a.3 ---
+    // --- WP-8.2: the modality bridge ---
+    /** Bound on {@code bridge.maxCostPerTurn}, in dollars; built-in 1.00. */
+    public static final String BRIDGE_MAX_COST_PER_TURN_PROPERTY = "eddi.documents.bridge.max-cost-per-turn.max";
+    // --- end WP-8.2 ---
 
     /**
      * Designer path → the operator property that bounds it. <b>Append-only</b>:
@@ -93,8 +97,11 @@ public final class DocumentBounds {
             Map.entry("images.renderDpi", MAX_RENDER_DPI_PROPERTY),
             // --- end WP-2b.4 ---
             // --- WP-5a.3: memory cards ---
-            Map.entry("library.maxCardsRecalled", MAX_CARDS_RECALLED_PROPERTY)
-    // --- end WP-5a.3 ---
+            Map.entry("library.maxCardsRecalled", MAX_CARDS_RECALLED_PROPERTY),
+            // --- end WP-5a.3 ---
+            // --- WP-8.2 ---
+            Map.entry("bridge.maxCostPerTurn", BRIDGE_MAX_COST_PER_TURN_PROPERTY)
+    // --- end WP-8.2 ---
     );
 
     /**
@@ -116,8 +123,11 @@ public final class DocumentBounds {
             Map.entry("images.renderDpi", "200"),
             // --- end WP-2b.4 ---
             // --- WP-5a.3: memory cards ---
-            Map.entry("library.maxCardsRecalled", "5")
-    // --- end WP-5a.3 ---
+            Map.entry("library.maxCardsRecalled", "5"),
+            // --- end WP-5a.3 ---
+            // --- WP-8.2 ---
+            Map.entry("bridge.maxCostPerTurn", "1.00")
+    // --- end WP-8.2 ---
     );
 
     private static final Logger LOGGER = Logger.getLogger(DocumentBounds.class);
@@ -216,6 +226,9 @@ public final class DocumentBounds {
             // --- WP-5a.3 ---
             case MAX_CARDS_RECALLED_PROPERTY -> config.getOptionalValue(MAX_CARDS_RECALLED_PROPERTY, String.class);
             // --- end WP-5a.3 ---
+            // --- WP-8.2 ---
+            case BRIDGE_MAX_COST_PER_TURN_PROPERTY -> config.getOptionalValue(BRIDGE_MAX_COST_PER_TURN_PROPERTY, String.class);
+            // --- end WP-8.2 ---
             default -> Optional.empty();
         };
     }

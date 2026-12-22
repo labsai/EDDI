@@ -198,6 +198,25 @@ import java.util.TreeSet;
 @ApplicationScoped
 public class PdfStructureExtractor {
 
+    /**
+     * How the closing note of a block read starts when the read stopped inside a
+     * page, at its character limit. A reader that must know whether every page was
+     * read (lexical search) looks for it.
+     */
+    public static final String NOTE_TEXT_CUT = "[The text of this part stops here";
+
+    /**
+     * How the closing note of a block read starts when it read only its first
+     * pages, each of them whole.
+     */
+    public static final String NOTE_PAGES_CUT = "[Only the first ";
+
+    /**
+     * The note a document job stores on a page it read only in part, because the
+     * page holds more text than one page read takes.
+     */
+    public static final String NOTE_PAGE_CLIPPED = "[The rest of this page's text was not read";
+
     private final ImageNormalizer normalizer;
     private final PdfPageRenderer renderer;
 
@@ -1158,6 +1177,9 @@ public class PdfStructureExtractor {
                 @Override
                 public boolean ended(int page, String text, boolean cut) {
                     endPage(page, text, lines);
+                    if (cut && blocks != null) {
+                        blocks.add(endNote(blocks, page, NOTE_PAGE_CLIPPED + ": the page is longer than one read may take.]"));
+                    }
                     lines.clear();
                     return true;
                 }
@@ -1821,11 +1843,11 @@ public class PdfStructureExtractor {
                         + "audio files past that point are not included.]"));
             }
             if (cut) {
-                result.add(endNote(result, read, "[The text of this part stops here: it is longer than the "
+                result.add(endNote(result, read, NOTE_TEXT_CUT + ": it is longer than the "
                         + limits.maxCharacters() + " characters one read may take. Ask for fewer pages to read the "
                         + "rest.]"));
             } else if (read < unit.lastPage()) {
-                result.add(endNote(result, read, "[Only the first " + (read - unit.firstPage() + 1) + " pages of "
+                result.add(endNote(result, read, NOTE_PAGES_CUT + (read - unit.firstPage() + 1) + " pages of "
                         + "this part were read; pages " + (read + 1) + "–" + unit.lastPage() + " are not included.]"));
             }
             if (imagesTruncated) {
