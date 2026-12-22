@@ -321,12 +321,14 @@ class PostgresConnectionGrantStoreUnitTest {
         assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
         assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
 
-        // the table, then the column a later release added to it
-        verify(probe, times(2)).setString(1, "connection_grants");
+        // the table, then the columns later releases added to it: every insert names
+        // the org
+        verify(probe, times(3)).setString(1, "connection_grants");
         verify(probe).setString(2, "credential_binding");
+        verify(probe).setString(2, "org_id");
         verify(statement, times(1)).execute(anyString());
-        verify(found, times(2)).close();
-        verify(probe, times(2)).close();
+        verify(found, times(3)).close();
+        verify(probe, times(3)).close();
     }
 
     @Test

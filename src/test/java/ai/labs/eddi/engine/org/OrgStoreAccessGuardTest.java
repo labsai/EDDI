@@ -37,7 +37,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OrgStoreAccessGuardTest {
 
     private static final Path MAIN = Path.of("src", "main", "java");
-    private static final Pattern DIRECT_ACCESS = Pattern.compile("MongoCollection<|GridFSBucket|\\bDataSource\\b");
+    /**
+     * A JDBC {@code javax.sql.DataSource}, not any type of that simple name: an
+     * email attachment's {@code jakarta.activation.DataSource} reaches no database.
+     */
+    private static final Pattern DIRECT_ACCESS = Pattern.compile("MongoCollection<|GridFSBucket|\\bjavax\\.sql\\.(DataSource\\b|\\*)");
     private static final Pattern ROUTED = Pattern.compile("\\bOrgCollections\\.|\\bOrgSql\\.");
     /** Block and line comments; "://" is skipped so a URL in a string survives. */
     private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|(?<!:)//[^\\n]*", Pattern.DOTALL);
@@ -76,7 +80,30 @@ class OrgStoreAccessGuardTest {
             "PostgresSlackApprovalRecordStore", "PostgresSpendControlChangeStore", "PostgresStartupSchemaLock", "PostgresSubstringSearchIndexes",
             "PostgresSystemSettingStore", "PostgresTenantQuotaStore", "PostgresToolQuotaStore",
             "PostgresUserDirectoryStore", "PostgresUserMemoryStore", "PostgresWorkspaceNotificationStore", "PropertiesMigrationService",
-            "UserMemoryIdentityIndexes", "V6QuteMigration", "V6RenameMigration");
+            "UserMemoryIdentityIndexes", "V6QuteMigration", "V6RenameMigration",
+            // came with main while packages 7a-7f were in review; routed with the later
+            // packages, beside the stores each one belongs to
+            // configuration change log
+            "ConfigChangeStore", "PostgresConfigChangeStore",
+            // attachments, their documents and team libraries: with the attachment stores
+            "GridFsBlobBackend", "PgChunksBlobBackend", "MongoDocumentJobStore", "PostgresDocumentJobStore", "MongoDocumentSpendStore",
+            "PostgresDocumentSpendStore", "MongoTeamLibrarySettingsStore", "PostgresTeamLibrarySettingsStore",
+            // audit checkpoints: with the audit ledger
+            "MongoAuditCheckpointStore", "PostgresAuditCheckpointStore", "MongoAuditCheckpointPublicationStore",
+            "PostgresAuditCheckpointPublicationStore",
+            // erasure records: with the user-data stores
+            "MongoErasedSubjectStore", "PostgresErasedSubjectStore", "ErasureTombstoneStore", "PostgresErasureTombstoneStore",
+            // agent health
+            "MongoHealthAlertStateStore", "MongoHealthDailyStore", "MongoHealthDirtyDayStore", "MongoHealthEventStore", "MongoHealthMarkerStore",
+            "MongoHealthOutcomeStore", "MongoHealthProfileStore", "MongoHealthReportLinkStore", "MongoHealthTurnStore",
+            "PostgresHealthAlertStateStore", "PostgresHealthDailyStore", "PostgresHealthDirtyDayStore", "PostgresHealthEventStore",
+            "PostgresHealthMarkerStore", "PostgresHealthOutcomeStore", "PostgresHealthProfileStore", "PostgresHealthReportLinkStore",
+            "PostgresHealthRollupState", "PostgresHealthTurnStore",
+            // Teams conversation references, pending sub-agent deletes, provider cooldowns
+            "MongoTeamsConversationReferenceStore", "PostgresTeamsConversationReferenceStore", "MongoPendingSubAgentDeleteStore",
+            "PostgresPendingSubAgentDeleteStore", "MongoProviderCooldownStore", "PostgresProviderCooldownStore",
+            // infrastructure: a text-sanitizing wrapper and the schema runner, no store
+            "PostgresSanitizingDataSource", "PostgresSchema");
 
     @Test
     void directDatabaseAccessGoesThroughTheOrgHelpers() throws IOException {
