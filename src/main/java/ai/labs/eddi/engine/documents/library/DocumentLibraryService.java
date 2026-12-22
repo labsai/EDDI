@@ -317,6 +317,7 @@ public class DocumentLibraryService {
      * and {@code scope}; at most {@code maxShown} of them.
      */
     public Listing list(Caller caller, String query, Scope scopeOrNull, int maxShown) throws LibraryRefusal {
+        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
         String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
         Scan scan = scan(caller);
         List<LibraryEntry> shown = new ArrayList<>();
@@ -351,6 +352,7 @@ public class DocumentLibraryService {
             throw refuse(Reason.NOT_FOUND, "Name a document of the library: a name listLibraryDocuments shows, such as mine/annual-report.");
         }
         String text = name.strip();
+        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
         List<LibraryEntry> visible = scan(caller).entries();
         if (QualifiedName.isQualified(text)) {
             Optional<QualifiedName> parsed = QualifiedName.parse(text);
@@ -412,14 +414,17 @@ public class DocumentLibraryService {
         return save(caller, rootRef, withheldRootRefs, scope, title, fileName, true, null);
     }
 
+    private static final String NO_LIBRARY_FOR_PEERS = "This conversation was started or continued by an A2A peer: "
+            + "there is no document library in it.";
+
     /**
-     * Refuses a save from a conversation an A2A peer reached, by the stored mark: a
-     * turn's memory, loaded before a peer's message, does not carry it yet, while
-     * the peer's file is already listed. The mark is stored before the file.
+     * Refuses a library read or save from a conversation an A2A peer reached, by
+     * the stored mark: a turn's memory, loaded before a peer's message, does not
+     * carry it yet. The mark is stored before the peer's files and turn.
      */
-    private void requireNoA2aPeer(String conversationId) throws LibraryRefusal {
+    private void requireNoA2aPeer(String conversationId, String refusal) throws LibraryRefusal {
         if (reachedByA2aPeer(conversationId)) {
-            throw refuse(Reason.NOT_OWNED, "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
+            throw refuse(Reason.NOT_OWNED, refusal);
         }
     }
 
@@ -485,7 +490,8 @@ public class DocumentLibraryService {
             throw refuse(Reason.WITHHELD, "This file was part of a message that was refused, so it cannot be saved to the library.");
         }
         IAttachmentStore store = requireStore();
-        requireNoA2aPeer(caller.conversationId());
+        requireNoA2aPeer(caller.conversationId(),
+                "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
         Scope effectiveScope = scope != null ? scope : Scope.SELF;
         String cleanTitle = sanitizeTitle(title);
         boolean fromFileName = cleanTitle.isEmpty();

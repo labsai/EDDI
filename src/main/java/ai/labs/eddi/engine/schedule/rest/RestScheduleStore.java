@@ -668,6 +668,12 @@ public class RestScheduleStore implements IRestScheduleStore {
                 // otherwise reach that operation through here.
                 return Response.status(Response.Status.FORBIDDEN).entity("Firing the audit checkpoint schedule requires eddi-admin.").build();
             }
+            if (DocumentLibrarySchedules.isReaper(schedule != null ? schedule.getMetadata() : null) && !resourceAccessGuard.isAdmin()) {
+                // A fire runs a deployment-wide retention pass that deletes documents of
+                // every user: the same authority as recovering its schedule.
+                return Response.status(Response.Status.FORBIDDEN).entity("Firing the document library reaper schedule requires eddi-admin.")
+                        .build();
+            }
 
             if (isHitlSchedule(schedule)) {
                 LOGGER.warnf("Refused manual fire of HITL timeout schedule %s (name=%s) — "

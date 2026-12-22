@@ -198,9 +198,13 @@ stored conversation: it is offered no library tool (one an A2A message starts
 also recalls no library card),
 and `POST /documentlibrary/documents` refuses its files (`409 A2A_CONVERSATION`),
 also when the same user later continues it over REST. The mark is stored before
-the message's files are, so there is no moment at which a peer's file is in the
-conversation and can be saved; a message refused after that leaves the
-conversation marked.
+the message's files are and before its turn runs, so there is no moment at which
+a peer's file is in the conversation and can be saved, and a cancelled turn
+leaves the mark behind; a message refused after that leaves the conversation
+marked. A turn of the same conversation that was already running when the mark
+was set reads it again before each library read or save and before it delegates
+to another agent. Discussions started with `delegateToGroup` do not inherit the
+mark.
 
 **URIs.** Under `inline-and-uri`, the server fetches the URI the peer named.
 That URI is chosen by a remote party, so the fetch goes through EDDI's outbound

@@ -537,7 +537,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                             ? liveDiscussionRegistry.getForMember(groupConversationId, callerConversationId).orElse(null)
                             : null)
                     .withChangeContext(changeContext)
-                    .withAuthoringCheck(authoringCheck));
+                    .withAuthoringCheck(authoringCheck)
+                    .markPeerOrigin(() -> reachedByA2aPeer(memory, callerConversationId)));
             LOGGER.debugf("[DYNAMIC] CreateSubAgentTool enabled for agent='%s' (%d already created)",
                     sanitize(parentAgentId), sharedCreatedIds.size());
             anyDynamicToolAdded = true;
@@ -567,7 +568,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             TurnCounter delegations = TurnCounter.onStep(memory, KEY_DELEGATIONS_PREFIX + (taskId != null ? taskId : "default"));
             AttachmentShareBinding shareBinding = shareBinding(memory, documents, maxContextTokens);
             var converse = new ConverseWithAgentTool(conversationService, userId, dynamicConfig, delegationDepth, delegationUseCheck,
-                    resolveDelegationCeiling(memory), delegations, delegationBudget, shareBinding).markPeerOrigin(memory.isA2aPeer());
+                    resolveDelegationCeiling(memory), delegations, delegationBudget, shareBinding)
+                    .markPeerOrigin(() -> reachedByA2aPeer(memory, callerConversationId));
             // Exactly one of the two classes (I8): the files argument exists only when
             // delegation may hand files on and memory shows a stored file to hand on.
             boolean withFiles = shareBinding != null && dynamicConfig.isEnabled() && dynamicConfig.isAllowDelegation() && hasStoredFile(memory);
@@ -1366,5 +1368,21 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             }
         }
         return null;
+    }
+
+    /**
+     * The turn's memory, or the stored mark set after it was loaded. An unreadable
+     * mark counts as set: the child then gets no document library.
+     */
+    private boolean reachedByA2aPeer(IConversationMemory memory, String conversationId) {
+        if (memory.isA2aPeer()) {
+            return true;
+        }
+        try {
+            return conversationId != null && conversationService.isA2aPeer(conversationId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read a conversation's A2A mark before delegating: %s", e.getClass().getSimpleName());
+            return true;
+        }
     }
 }

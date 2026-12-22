@@ -27,6 +27,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import org.junit.jupiter.api.function.Executable;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -103,6 +104,22 @@ class DocumentLibraryServiceTest {
 
         assertTrue(refusal.getMessage().contains("A2A peer"), refusal.getMessage());
         verify(store, never()).promote(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a mark stored after the turn started refuses listing, opening and removing too")
+    void storedPeerMarkRefusesTheReads() {
+        var conversations = mock(IConversationMemoryStore.class);
+        when(conversations.isA2aPeer(CONV)).thenReturn(true);
+        service.useConversationStore(conversations);
+
+        for (Executable read : List.<Executable>of(() -> service.list(caller(AGENT, CONV), null, null, 10),
+                () -> service.open(caller(AGENT, CONV), "mine/annual-report", Set.of()),
+                () -> service.remove(caller(AGENT, CONV), "mine/annual-report"))) {
+            var refusal = assertThrows(DocumentLibraryService.LibraryRefusal.class, read);
+            assertTrue(refusal.getMessage().contains("A2A peer"), refusal.getMessage());
+        }
+        verify(store, never()).listByOwner(anyString(), any(), anyBoolean(), anyInt(), anyInt());
     }
 
     @Test

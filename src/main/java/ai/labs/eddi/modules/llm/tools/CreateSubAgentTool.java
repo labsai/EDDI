@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
+import java.util.function.BooleanSupplier;
 import java.time.Instant;
 import java.util.UUID;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
@@ -68,6 +70,7 @@ public class CreateSubAgentTool {
     private static final Logger LOGGER = Logger.getLogger(CreateSubAgentTool.class);
     private static final Environment DEFAULT_ENV = Environment.production;
 
+    private volatile BooleanSupplier peerOrigin = () -> false;
     private final AgentSetupService agentSetupService;
     private final IConversationService conversationService;
     private final String parentAgentId;
@@ -75,6 +78,15 @@ public class CreateSubAgentTool {
 
     /** Attributes the sub-agent's writes; {@code null} in hand-built tests. */
     private ConfigChangeContext changeContext;
+
+    /**
+     * How this tool learns whether an A2A peer reached the conversation it acts
+     * for; asked before the sub-agent's conversation is started.
+     */
+    public CreateSubAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
+        this.peerOrigin = peerOrigin;
+        return this;
+    }
 
     /**
      * The change context the sub-agent's configuration writes are attributed
@@ -717,6 +729,10 @@ public class CreateSubAgentTool {
                     // first turn (and its start), as for converse_with_agent.
                     Map<String, Context> ceilingContext = new HashMap<>();
                     DelegationBudget.addCeiling(ceilingContext, remaining);
+                    if (peerOrigin.getAsBoolean()) {
+                        // As converse_with_agent: a peer's sub-agent gets no document library.
+                        ceilingContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
+                    }
                     ConversationResult convResult;
                     try {
                         convResult = conversationService.startConversation(

@@ -29,6 +29,7 @@ import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
+import java.util.function.BooleanSupplier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -160,10 +161,13 @@ public class ConverseWithAgentTool {
      * rides on every delegated start and turn, so a child conversation gets no
      * document library either (the peer's principal is not a verified user).
      */
-    private volatile boolean peerOrigin;
+    private volatile BooleanSupplier peerOrigin = () -> false;
 
-    /** Marks this tool as acting for a conversation an A2A peer reached. */
-    public ConverseWithAgentTool markPeerOrigin(boolean peerOrigin) {
+    /**
+     * How this tool learns whether an A2A peer reached the conversation it acts
+     * for; asked at each delegation, so a mark stored mid-turn counts.
+     */
+    public ConverseWithAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
         this.peerOrigin = peerOrigin;
         return this;
     }
@@ -428,7 +432,7 @@ public class ConverseWithAgentTool {
             // The caller's remaining allowance rides the same way, on both the start and
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
-            if (peerOrigin) {
+            if (peerOrigin.getAsBoolean()) {
                 delegationContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
             }
 

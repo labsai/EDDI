@@ -896,7 +896,7 @@ is kept until its retention runs out or until it is purged after a removal. The 
 recurring system schedule for both, `document-library-reaper` (a heartbeat every hour, marked
 `documentLibraryType: reaper`), and ensures it at startup. Like `document-job-sweeper` it cannot be
 created, changed, disabled or deleted over REST (`400` for a body that claims the name or the marker,
-`409 SYSTEM_SCHEDULE` for the stored row); it can be fired by hand, and a pass that found nothing
+`409 SYSTEM_SCHEDULE` for the stored row); `eddi-admin` can fire it by hand, and a pass that found nothing
 writes no fire log.
 
 Each fire, on whichever node holds the schedule's claim, runs three independent steps:

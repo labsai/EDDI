@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -98,6 +99,18 @@ class ConverseWithAgentToolDepthPropagationTest {
     }
 
     @Test
+    @DisplayName("an A2A mark stored after the tool was assembled still rides on the delegated turn")
+    void peerMarkIsReadAtDelegationTime() throws Exception {
+        boolean[] marked = {false};
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 1).markPeerOrigin(() -> marked[0]);
+        marked[0] = true;
+
+        tool.converseWithAgent("agent-b", "hello", null);
+
+        assertNotNull(capturedInputData().getContext().get(A2AConversations.CONTEXT_PEER));
+    }
+
+    @Test
     @DisplayName("continuing an existing conversation also carries the hop count")
     void depthRidesOnAMultiTurnFollowUp() throws Exception {
         var tool = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 2);
@@ -181,7 +194,7 @@ class ConverseWithAgentToolDepthPropagationTest {
     @Test
     @DisplayName("a delegation from an A2A peer's conversation marks the child as a peer on the start and the turn")
     void peerMarkRidesOnStartAndTurn() throws Exception {
-        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(true)
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(() -> true)
                 .converseWithAgent("agent-b", "hi", null);
 
         @SuppressWarnings("unchecked")

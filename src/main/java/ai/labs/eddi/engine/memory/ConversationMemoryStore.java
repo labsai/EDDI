@@ -1385,7 +1385,10 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return;
         }
-        conversationCollectionDocument.updateOne(new Document(OBJECT_ID, new ObjectId(conversationId)), Updates.set(KEY_A2A_PEER, true));
+        // Matches an unmarked conversation only: a peer's later messages write nothing.
+        conversationCollectionDocument.updateOne(
+                Filters.and(Filters.eq(OBJECT_ID, new ObjectId(conversationId)), Filters.ne(KEY_A2A_PEER, true)),
+                Updates.set(KEY_A2A_PEER, true));
     }
 
     @Override

@@ -1267,7 +1267,9 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return;
         }
         ensureSchema();
-        String sql = "UPDATE conversation_memories SET data = jsonb_set(data, '{a2aPeer}', 'true'::jsonb) WHERE id = ?::uuid";
+        // Matches an unmarked conversation only: a peer's later messages write nothing.
+        String sql = "UPDATE conversation_memories SET data = jsonb_set(data, '{a2aPeer}', 'true'::jsonb) "
+                + "WHERE id = ?::uuid AND data->'a2aPeer' IS DISTINCT FROM 'true'::jsonb";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
             ps.executeUpdate();

@@ -1239,6 +1239,25 @@ class RestScheduleStoreTest {
     }
 
     @Test
+    void fireNow_ofTheLibraryReaperSchedule_requiresAdmin() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("lr2");
+        // Owned by the caller: only the reaper-specific admin check can refuse. A fire
+        // runs a deployment-wide retention pass.
+        stored.setUserId("editor-1");
+        stored.setMetadata(DocumentLibrarySchedules.reaperMetadata());
+        when(scheduleStore.readSchedule("lr2")).thenReturn(stored);
+        var guard = mock(ResourceAccessGuard.class);
+        when(guard.isAdmin()).thenReturn(false);
+        setField(rest, "resourceAccessGuard", guard);
+
+        Response response = rest.fireNow("lr2");
+
+        assertEquals(403, response.getStatus());
+        assertEquals("Firing the document library reaper schedule requires eddi-admin.", response.getEntity());
+    }
+
+    @Test
     void fireNow_lessonConsolidation_withoutGroupEdit_isForbidden_evenForItsCreator() throws Exception {
         asEditor("editor-1");
         var stored = makeCronSchedule("lc3");
