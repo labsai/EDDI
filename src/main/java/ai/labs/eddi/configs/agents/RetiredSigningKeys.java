@@ -51,12 +51,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * </p>
  *
  * <p>
- * <strong>It fails safe.</strong> If the deployment records, a deployed version
- * or the running agents cannot be read, nothing is deleted: a key kept too long
- * can still be removed on the next run, a key deleted too early cannot be
- * brought back. Deployments are read from the shared records, which every node
- * sees, and from this node's own runtime, which also knows a deployment made
- * with {@code autoDeploy=false} (never recorded).
+ * <strong>It fails safe.</strong> If the deployment records, a deployed
+ * version, a cluster record or the running agents cannot be read, nothing is
+ * deleted: a key kept too long can still be removed on the next run, a key
+ * deleted too early cannot be brought back. Deployments are read from the
+ * shared records, which every node sees, and from this node's own runtime,
+ * which also knows a deployment made with {@code autoDeploy=false} (never
+ * recorded).
  * </p>
  *
  * <p>
@@ -204,13 +205,7 @@ public class RetiredSigningKeys {
         }
         Set<Integer> keyVersions = new HashSet<>();
         for (int agentVersion : deployedVersions) {
-            AgentConfiguration deployed;
-            try {
-                deployed = agentStore.read(agentId, agentVersion);
-            } catch (ResourceNotFoundException e) {
-                // A record of a version that no longer exists: it signs nothing.
-                continue;
-            }
+            AgentConfiguration deployed = readRunningVersion(agentId, agentVersion);
             var security = deployed.getSecurity();
             AgentIdentity identity = deployed.getIdentity();
             if (security != null && security.isSignInterAgentMessages() && identity != null) {
@@ -218,5 +213,28 @@ public class RetiredSigningKeys {
             }
         }
         return keyVersions;
+    }
+
+    /**
+     * A version that is deployed, or may be. A soft delete removes the current row
+     * before the runtime is undeployed, so it is read including deleted ones. One
+     * that cannot be read at all may still be serving: that is thrown, and no key
+     * is deleted.
+     */
+    private AgentConfiguration readRunningVersion(String agentId, int agentVersion) throws Exception {
+        try {
+            return agentStore.read(agentId, agentVersion);
+        } catch (ResourceNotFoundException notCurrent) {
+            AgentConfiguration deleted;
+            try {
+                deleted = agentStore.readIncludingDeleted(agentId, agentVersion);
+            } catch (ResourceNotFoundException gone) {
+                deleted = null;
+            }
+            if (deleted == null) {
+                throw new IllegalStateException("version " + agentVersion + " is or may be running and cannot be read");
+            }
+            return deleted;
+        }
     }
 }

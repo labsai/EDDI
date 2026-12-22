@@ -244,8 +244,9 @@ public class TransientDeployments {
      *
      * @throws ClusterUnavailableException
      *             when "none" cannot be told: NATS is unreachable, the listing
-     *             reached its cap, or a write of this node has not reached the
-     *             bucket yet
+     *             reached its cap, a record cannot be decoded (it may be this
+     *             agent's; it is never refreshed, so it expires), or a write of
+     *             this node has not reached the bucket yet
      */
     public List<Entry> listOfAgent(String agentId) {
         if (!enabled()) {
@@ -260,7 +261,11 @@ public class TransientDeployments {
         }
         List<Entry> entries = new ArrayList<>();
         for (ISharedKv.Entry e : all) {
-            decode(e.value()).filter(entry -> agentId.equals(entry.agentId())).ifPresent(entries::add);
+            Entry entry = decode(e.value())
+                    .orElseThrow(() -> new ClusterUnavailableException("a deployment record in the bucket cannot be decoded"));
+            if (agentId.equals(entry.agentId())) {
+                entries.add(entry);
+            }
         }
         return entries;
     }

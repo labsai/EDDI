@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -278,12 +279,38 @@ class RetiredSigningKeysTest {
     }
 
     @Test
-    @DisplayName("a deployment record of a version that no longer exists holds nothing back")
-    void aRecordOfAVersionThatIsGone() throws Exception {
+    @DisplayName("a deployed version that cannot be read may be running: no key is deleted")
+    void anUnreadableRunningVersionKeepsTheKeys() throws Exception {
         newest(agent(true, key(1).supersede(10L), key(2)));
         deployed(3, agent(true, key(1)));
         when(agentStore.read(AGENT_ID, 3)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        when(agentStore.readIncludingDeleted(AGENT_ID, 3)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
 
-        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+    }
+
+    /** A soft delete removes the current row before the runtime is undeployed. */
+    @Test
+    @DisplayName("a soft-deleted version that still runs is read, and keeps the key it signs with")
+    void aSoftDeletedRunningVersionKeepsItsKey() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        deployed(3, agent(true, key(1)));
+        when(agentStore.read(AGENT_ID, 3)).thenThrow(new IResourceStore.ResourceNotFoundException("deleted"));
+        when(agentStore.readIncludingDeleted(AGENT_ID, 3)).thenReturn(agent(true, key(1)));
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+    }
+
+    @Test
+    @DisplayName("in a cluster a deployment record that cannot be decoded makes the census unknown: no key is deleted")
+    void anUndecodableClusterRecordDeletesNothing() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        var kv = new InMemorySharedKv("DEPLOYMENTS", Duration.ofMinutes(10));
+        cluster(kv);
+        kv.put(TransientDeployments.keyOf("production", AGENT_ID, 3), "not a record".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
     }
 }

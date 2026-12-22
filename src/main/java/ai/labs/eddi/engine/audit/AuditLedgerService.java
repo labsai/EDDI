@@ -1635,11 +1635,16 @@ public class AuditLedgerService implements UserErasureParticipant {
         if (!hmacVerified || agentSigner == null) {
             return hmacStatus;
         }
-        // A row an erasure dropped a legacy signature from still goes to the
-        // key-standing check with new signing off: that setting only stops new
-        // signatures.
-        boolean droppedLegacy = entry.agentSignature() == null && signatureDroppedAsLegacy(entry);
-        if (entry.agentSignature() == null && !agentSigningEnabled && !droppedLegacy) {
+        // A signature an erasure dropped is checked like one the row still carries, so
+        // with new signing off too: that setting only stops new signatures.
+        Map<?, ?> marker = entry.agentSignature() == null ? retainedSignatureMarker(entry) : null;
+        if (marker != null) {
+            AuditVerificationStatus retained = retainedSignatureStatus(entry, marker);
+            if (retained != null) {
+                return retained;
+            }
+        }
+        if (entry.agentSignature() == null && !agentSigningEnabled) {
             return hmacStatus;
         }
         // The agent signature covers the HMAC, so it is only worth checking on an entry
@@ -1648,17 +1653,35 @@ public class AuditLedgerService implements UserErasureParticipant {
             case NOT_SIGNED, VALID -> hmacStatus;
             case INVALID -> AuditVerificationStatus.AGENT_SIGNATURE_INVALID;
             case MISSING -> AuditVerificationStatus.AGENT_SIGNATURE_MISSING;
-            // A redacted row whose marker says its signature verified under a legacy key
-            // and was dropped is still that: old evidence, not a missing signature. The
-            // marker alone proves nothing: the HMAC covers it, and whoever holds the HMAC
-            // key is who agent signatures exist to catch. So it is believed only when the
-            // agent itself says the key is legacy, which that holder cannot arrange. For
-            // a current key a genuine redaction would have signed the row afresh.
-            case MISSING_UNDER_LEGACY_KEY ->
-                signatureDroppedAsLegacy(entry) ? AuditVerificationStatus.AGENT_KEY_LEGACY : AuditVerificationStatus.AGENT_SIGNATURE_MISSING;
             case KEY_REVOKED -> AuditVerificationStatus.AGENT_KEY_REVOKED;
             case KEY_UNAVAILABLE -> AuditVerificationStatus.AGENT_KEY_UNAVAILABLE;
             case KEY_LEGACY -> AuditVerificationStatus.AGENT_KEY_LEGACY;
+        };
+    }
+
+    /**
+     * The verdict of a redacted row from the signature its marker retained: the
+     * agent's signature over the HMAC the row had before the erasure, checked by
+     * the same rules as one still on the row. The marker alone proves nothing —
+     * whoever holds the audit HMAC key can write any marker — but that key does not
+     * make this signature.
+     *
+     * @return the verdict, or {@code null} when the retained signature is of a
+     *         current key, which vouches for nothing on the redacted row: an
+     *         erasure signs such a row afresh, so it is judged as the unsigned row
+     *         it is
+     */
+    private AuditVerificationStatus retainedSignatureStatus(AuditEntry entry, Map<?, ?> marker) {
+        if (!(marker.get(MARKER_ORIGINAL_HMAC) instanceof String originalHmac)
+                || !(marker.get(MARKER_ORIGINAL_AGENT_SIGNATURE) instanceof String signature)) {
+            return AuditVerificationStatus.AGENT_SIGNATURE_INVALID;
+        }
+        return switch (agentSigner.verify(entry.withHmac(originalHmac).withAgentSignature(signature))) {
+            case KEY_LEGACY -> AuditVerificationStatus.AGENT_KEY_LEGACY;
+            case INVALID -> AuditVerificationStatus.AGENT_SIGNATURE_INVALID;
+            case KEY_REVOKED -> AuditVerificationStatus.AGENT_KEY_REVOKED;
+            case KEY_UNAVAILABLE -> AuditVerificationStatus.AGENT_KEY_UNAVAILABLE;
+            case VALID, NOT_SIGNED, MISSING -> null;
         };
     }
 
@@ -2040,7 +2063,7 @@ public class AuditLedgerService implements UserErasureParticipant {
             LOGGER.warnf("Could not verify or re-sign a queued audit entry while redacting it for an erasure; it is stored redacted "
                     + "and unsealed: %s", e.getMessage());
             drainCountsFor(key).keptUnverified().incrementAndGet();
-            return rewritten.withPayload(redactionMarker(entry.hmac(), null, null), null, null, null);
+            return rewritten.withPayload(redactionMarker(entry.hmac(), null), null, null, null);
         }
     }
 
@@ -2076,13 +2099,19 @@ public class AuditLedgerService implements UserErasureParticipant {
         if (!redactContentOnErasure || isComplianceRecord(entry)) {
             return rewritten;
         }
+        // Redacted and signed already, and back in the queue after a failed write: a
+        // second marker would name the redacted row's HMAC as the original one and
+        // lose what the first recorded. The id is not part of what the HMAC covers.
+        if (queued && entry.hmac() != null && isRedacted(entry)) {
+            return rewritten;
+        }
         if (!queued) {
             // The submit path: nothing is signed yet, and the entry is signed right after
             // this — so it lands redacted and the sweep never sees its content. Count it
             // for the erasure that caused it.
             DrainCounts counts = drainCountsFor(key);
             (isSigningEnabled() ? counts.resealed() : counts.keptUnverified()).incrementAndGet();
-            return rewritten.withPayload(redactionMarker(null, null, null), null, null, null);
+            return rewritten.withPayload(redactionMarker(null, null), null, null, null);
         }
         // A queued entry was signed by this node, but it is still verified like a
         // stored row before it is re-signed, and the marker records the verdict that
@@ -2092,8 +2121,9 @@ public class AuditLedgerService implements UserErasureParticipant {
         // Before the marker is built: it records what becomes of the agent signature,
         // and it is part of what the new HMAC covers.
         AuditVerificationStatus agentBefore = verified ? agentSignatureStatus(entry) : null;
-        AuditEntry redacted = rewritten.withPayload(redactionMarker(entry.hmac(), before, agentBefore), null, null, null);
-        AuditEntry prepared = verified ? reseal(redacted, agentBefore) : redacted;
+        AuditEntry prepared = verified
+                ? redactAndReseal(entry, rewritten, before, agentBefore)
+                : rewritten.withPayload(redactionMarker(entry.hmac(), before), null, null, null);
         DrainCounts counts = drainCountsFor(key);
         (verified ? counts.resealed() : counts.keptUnverified()).incrementAndGet();
         return prepared;
@@ -2278,9 +2308,7 @@ public class AuditLedgerService implements UserErasureParticipant {
                             // Before the marker is built: it records what becomes of the agent
                             // signature, and it is part of what the new HMAC covers.
                             AuditVerificationStatus agentBefore = agentSignatureStatus(entry);
-                            rewritten = reseal(
-                                    entry.withUserId(target).withPayload(redactionMarker(entry.hmac(), before, agentBefore), null, null, null),
-                                    agentBefore);
+                            rewritten = redactAndReseal(entry, entry.withUserId(target), before, agentBefore);
                         } catch (RuntimeException e) {
                             // Agent verification hit a store failure: leave the row untouched
                             // (count it failed) rather than rewrite it without its signature.
@@ -2291,7 +2319,7 @@ public class AuditLedgerService implements UserErasureParticipant {
                             continue;
                         }
                     } else {
-                        rewritten = entry.withUserId(target).withPayload(redactionMarker(entry.hmac(), before, null), null, null, null);
+                        rewritten = entry.withUserId(target).withPayload(redactionMarker(entry.hmac(), before), null, null, null);
                     }
                     boolean replaced;
                     try {
@@ -2544,10 +2572,34 @@ public class AuditLedgerService implements UserErasureParticipant {
             case AGENT_SIGNATURE_INVALID, AGENT_SIGNATURE_MISSING -> resealed;
             // Nothing could check the old signature, so nothing shows the agent vouched
             // for the row: it is dropped, being over the old HMAC, and not made afresh.
-            // A legacy key's signature did verify, but that key signs nothing new.
-            case AGENT_KEY_UNAVAILABLE, AGENT_KEY_LEGACY -> resealed.withAgentSignature(null);
+            case AGENT_KEY_UNAVAILABLE -> resealed.withAgentSignature(null);
+            // A legacy key's signature did verify. A superseded key signs nothing new;
+            // a key that is only below the minimum algorithm signs on, as it does for
+            // new entries, so no verdict rests on a minimum that can be lowered again.
+            case AGENT_KEY_LEGACY -> agentSigner.involvesSupersededKey(entry)
+                    ? resealed.withAgentSignature(null)
+                    : signAsAgent(resealed.withAgentSignature(null));
             default -> signAsAgent(resealed.withAgentSignature(null));
         };
+    }
+
+    /**
+     * {@code renamed} with its content replaced by the redaction marker and
+     * re-signed. When that leaves it without the agent signature {@code original}
+     * carried, the marker records the signature itself, next to the HMAC it covers,
+     * so that verification can still check it.
+     */
+    private AuditEntry redactAndReseal(AuditEntry original, AuditEntry renamed, AuditVerificationStatus before,
+                                       AuditVerificationStatus agentBefore) {
+        AuditEntry resealed = reseal(renamed.withPayload(redactionMarker(original.hmac(), before), null, null, null), agentBefore);
+        AuditHmac.SigningKey signingKey = keyring != null ? keyring.signingKey() : null;
+        if (original.agentSignature() == null || resealed.agentSignature() != null || signingKey == null) {
+            return resealed;
+        }
+        Map<String, Object> marker = redactionMarker(original.hmac(), before);
+        recordDroppedSignature(marker, original.agentSignature(), agentBefore);
+        AuditEntry recorded = renamed.withPayload(marker, null, null, null).withAgentSignature(null);
+        return recorded.withHmac(AuditHmac.computeHmac(recorded, signingKey));
     }
 
     /**
@@ -2567,37 +2619,20 @@ public class AuditLedgerService implements UserErasureParticipant {
     /**
      * The map that replaces a redacted entry's {@code input}. It names the HMAC the
      * row carried before, so an auditor holding an earlier copy of the row can
-     * match the two, and the verification result at the time of redaction.
-     * <p>
-     * When the reseal drops the row's agent signature without making a new one, the
-     * marker also says what that signature's check found
-     * ({@code agentSignatureBeforeRedaction}) and why it is gone
-     * ({@code agentSignatureDropped}). Otherwise a row that carried a verified
-     * signature under a superseded key would come out of an erasure looking like
-     * one its agent never signed. The marker is inside the payload the new HMAC
-     * covers, so this record cannot be edited either.
-     *
-     * @param agentBefore
-     *            what the agent-signature check found before redaction, or
-     *            {@code null} when it was not run (the row's HMAC did not verify,
-     *            or the row was never signed)
+     * match the two, and the verification result at the time of redaction. The
+     * marker is inside the payload the new HMAC covers. When the reseal drops the
+     * row's agent signature, {@link #recordDroppedSignature} adds it.
      */
-    private static Map<String, Object> redactionMarker(String originalHmac, AuditVerificationStatus before,
-                                                       AuditVerificationStatus agentBefore) {
+    private static Map<String, Object> redactionMarker(String originalHmac, AuditVerificationStatus before) {
         var details = new LinkedHashMap<String, Object>();
         details.put("reason", "GDPR Art. 17 erasure");
         details.put("redactedAt", Instant.now().truncatedTo(AuditHmac.SIGNED_TIMESTAMP_PRECISION).toString());
         details.put("redactedFields", List.of("input", "output", "llmDetail", "toolCalls"));
         if (originalHmac != null) {
-            details.put("originalHmac", originalHmac);
+            details.put(MARKER_ORIGINAL_HMAC, originalHmac);
         }
         if (before != null) {
             details.put("integrityBeforeRedaction", before.name());
-        }
-        String dropped = agentSignatureDropReason(agentBefore);
-        if (dropped != null) {
-            details.put(MARKER_AGENT_SIGNATURE_BEFORE, agentBefore.name());
-            details.put(MARKER_AGENT_SIGNATURE_DROPPED, dropped);
         }
         var marker = new LinkedHashMap<String, Object>();
         marker.put(REDACTION_MARKER_KEY, details);
@@ -2605,46 +2640,52 @@ public class AuditLedgerService implements UserErasureParticipant {
     }
 
     /**
-     * Why {@link #reseal} drops an agent signature of status {@code agentBefore}
-     * without making a new one, or {@code null} when it does not drop it.
+     * Adds to {@code marker} the agent signature the redaction drops, what its
+     * check found and why it is gone. The signature covers the HMAC the marker
+     * names, so it remains checkable; it carries no personal data.
      */
-    static String agentSignatureDropReason(AuditVerificationStatus agentBefore) {
-        if (agentBefore == AuditVerificationStatus.AGENT_KEY_LEGACY) {
-            return "It verified under a legacy key (superseded by the agent, or weaker than the minimum signature algorithm in force). "
-                    + "It covered the HMAC this redaction replaced, and a legacy key signs nothing new.";
-        }
-        if (agentBefore == AuditVerificationStatus.AGENT_KEY_UNAVAILABLE) {
-            return "It could not be checked: the key that made it is no longer available. It covered the HMAC this redaction replaced.";
-        }
-        return null;
+    @SuppressWarnings("unchecked")
+    static void recordDroppedSignature(Map<String, Object> marker, String signature, AuditVerificationStatus agentBefore) {
+        var details = (Map<String, Object>) marker.get(REDACTION_MARKER_KEY);
+        details.put(MARKER_AGENT_SIGNATURE_BEFORE, agentBefore.name());
+        details.put(MARKER_AGENT_SIGNATURE_DROPPED, agentSignatureDropReason(agentBefore));
+        details.put(MARKER_ORIGINAL_AGENT_SIGNATURE, signature);
     }
 
     /**
-     * Whether {@code entry} is a redacted row whose marker records that its agent
-     * signature verified under a legacy key before the redaction dropped it.
-     * Without this, every row of a migrated agent would turn from
-     * {@code AGENT_KEY_LEGACY} into {@code AGENT_SIGNATURE_MISSING} when an erasure
-     * touches it, and an honest ledger would stop being intact because someone
-     * exercised a right.
-     * <p>
-     * The marker is a claim, not proof, and {@link #withAgentSignature} asks it
-     * only about a row whose key the agent's newest version and the minimum
-     * algorithm make legacy. What remains: for such a key, the holder of the HMAC
-     * key can pass off a row as redacted. That is the price of not signing anew
-     * with a legacy key, and it is limited to keys the agent has retired.
+     * Why {@link #reseal} left a redacted row without the agent signature it
+     * carried, which covered the HMAC the redaction replaced.
      */
-    private static boolean signatureDroppedAsLegacy(AuditEntry entry) {
-        if (entry.input() == null || !(entry.input().get(REDACTION_MARKER_KEY) instanceof Map<?, ?> marker)) {
-            return false;
+    static String agentSignatureDropReason(AuditVerificationStatus agentBefore) {
+        if (agentBefore == AuditVerificationStatus.AGENT_KEY_LEGACY) {
+            return "It verified under a legacy key and no new signature was made: a superseded key signs nothing new.";
         }
-        return AuditVerificationStatus.AGENT_KEY_LEGACY.name().equals(marker.get(MARKER_AGENT_SIGNATURE_BEFORE));
+        if (agentBefore == AuditVerificationStatus.AGENT_KEY_UNAVAILABLE) {
+            return "It could not be checked: the key that made it is no longer available.";
+        }
+        return "It covered the HMAC this redaction replaced, and no new signature could be made.";
     }
+
+    /**
+     * The marker of a redacted row that records a dropped agent signature, or
+     * {@code null}.
+     */
+    private static Map<?, ?> retainedSignatureMarker(AuditEntry entry) {
+        return entry.input() != null && entry.input().get(REDACTION_MARKER_KEY) instanceof Map<?, ?> marker
+                && marker.containsKey(MARKER_ORIGINAL_AGENT_SIGNATURE) ? marker : null;
+    }
+
+    /** Marker field: the HMAC the row had before the redaction. */
+    static final String MARKER_ORIGINAL_HMAC = "originalHmac";
 
     /** Marker field: what the agent-signature check found before redaction. */
     static final String MARKER_AGENT_SIGNATURE_BEFORE = "agentSignatureBeforeRedaction";
 
     /** Marker field: why the redaction dropped the agent signature. */
     static final String MARKER_AGENT_SIGNATURE_DROPPED = "agentSignatureDropped";
+
+    /** Marker field: the dropped agent signature, over the original HMAC. */
+    static final String MARKER_ORIGINAL_AGENT_SIGNATURE = "originalAgentSignature";
 
     /** Whether an entry already carries the redaction marker. */
     public static boolean isRedacted(AuditEntry entry) {

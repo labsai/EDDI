@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.AgentIdentity;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.SecurityConfig;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.secrets.ISecretProvider;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -49,12 +50,12 @@ import static org.mockito.Mockito.when;
  *
  * <p>
  * The signature covers the HMAC the redaction replaces, so it cannot be kept;
- * and a legacy key signs nothing new, so it is not made afresh. What must not
- * happen is that the row then looks like one its agent never signed. The
- * redaction marker, which the new HMAC covers, records that the signature
- * verified and why it is gone, and verification goes on reporting the row as
- * old evidence. Real keys over an in-memory vault, a real ledger with an HMAC
- * key.
+ * and a superseded key signs nothing new, so it is not made afresh. What must
+ * not happen is that the row then looks like one its agent never signed. The
+ * redaction marker, which the new HMAC covers, keeps the signature itself next
+ * to the HMAC it covers, and verification checks it. A key that is only below
+ * the minimum algorithm signs the redacted row afresh. Real keys over an
+ * in-memory vault, a real ledger with an HMAC key.
  * </p>
  */
 class AuditLedgerLegacyKeyErasureTest {
@@ -188,6 +189,7 @@ class AuditLedgerLegacyKeyErasureTest {
         assertEquals("AGENT_KEY_LEGACY", marker.get("agentSignatureBeforeRedaction"));
         assertTrue(String.valueOf(marker.get("agentSignatureDropped")).contains("legacy key"), String.valueOf(marker));
         assertEquals(stored.hmac(), marker.get("originalHmac"));
+        assertEquals(stored.agentSignature(), marker.get("originalAgentSignature"), "the evidence, not only the claim");
     }
 
     /**
@@ -280,15 +282,89 @@ class AuditLedgerLegacyKeyErasureTest {
         assertEquals(AuditVerificationStatus.AGENT_SIGNATURE_MISSING, service.verifyEntry(passedOffAsRedactedLegacy(stored)));
     }
 
-    /** The same bytes are believed once the agent itself retires the key. */
+    /**
+     * A claim is not evidence, whatever the agent says about the key: without the
+     * signature itself, whoever holds the HMAC key could explain away a removed
+     * one.
+     */
     @Test
-    @DisplayName("the marker is believed only because the agent says the key is legacy: superseded, or below the minimum")
-    void theMarkerIsBelievedOnlyWhenTheAgentAgrees() throws Exception {
+    @DisplayName("a marker that only claims a legacy signature is a missing signature, for a legacy key too")
+    void aClaimAloneIsNotBelieved() throws Exception {
         AuditEntry claimed = passedOffAsRedactedLegacy(stored);
         assertEquals(AuditVerificationStatus.AGENT_SIGNATURE_MISSING, service.verifyEntry(claimed));
 
         supersedeTheEd25519Key();
-        assertEquals(AuditVerificationStatus.AGENT_KEY_LEGACY, service.verifyEntry(claimed));
+        assertEquals(AuditVerificationStatus.AGENT_SIGNATURE_MISSING, service.verifyEntry(claimed));
+    }
+
+    /**
+     * The claim of {@link #passedOffAsRedactedLegacy} with a signature attached.
+     */
+    private static AuditEntry withRetainedSignature(AuditEntry claimed, Object signature) {
+        var details = new LinkedHashMap<>(marker(claimed));
+        details.put(AuditLedgerService.MARKER_ORIGINAL_AGENT_SIGNATURE, signature);
+        AuditEntry edited = claimed.withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, details), null, null, null);
+        return edited.withHmac(AuditHmac.computeHmac(edited, AuditKeyring.fromMasterKey("master-key").signingKey()));
+    }
+
+    @Test
+    @DisplayName("a retained signature that does not verify is an invalid signature")
+    void aRetainedSignatureThatDoesNotVerifyIsAFinding() throws Exception {
+        supersedeTheEd25519Key();
+        AuditEntry claimed = passedOffAsRedactedLegacy(stored);
+
+        assertEquals(AuditVerificationStatus.AGENT_SIGNATURE_INVALID, service.verifyEntry(withRetainedSignature(claimed, "v1:AAAA")));
+        assertEquals(AuditVerificationStatus.AGENT_SIGNATURE_INVALID, service.verifyEntry(withRetainedSignature(claimed, 7)));
+    }
+
+    /**
+     * A genuine signature of a current key, copied onto a row that lost its own,
+     * still vouches for nothing: an erasure signs a current key's row afresh.
+     */
+    @Test
+    @DisplayName("a retained signature of a current key does not excuse the missing one")
+    void aRetainedSignatureOfACurrentKeyExcusesNothing() {
+        AuditEntry copied = withRetainedSignature(passedOffAsRedactedLegacy(stored), stored.agentSignature());
+
+        assertEquals(AuditVerificationStatus.AGENT_SIGNATURE_MISSING, service.verifyEntry(copied));
+    }
+
+    /**
+     * Without the retained signature, a row of a deleted agent has nothing to be
+     * judged by and reads as never signed.
+     */
+    @Test
+    @DisplayName("after a permanent delete, a redacted legacy row is unprovable, not unsigned")
+    void aDeletedAgentsRedactedRowIsNotReadAsUnsigned() throws Exception {
+        supersedeTheEd25519Key();
+        AuditEntry redacted = erased(stored);
+        when(agentStore.getNewestVersionIncludingDeleted(AGENT)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        when(agentStore.readIncludingDeleted(eq(AGENT), anyInt())).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        var afterDelete = new AuditLedgerService(auditStore, true, 60, Optional.of("master-key"), "deadletter-gone.jsonl", true, TENANT,
+                AuditLedgerService.DEFAULT_MAX_QUEUE_SIZE, true, 500, new SimpleMeterRegistry(), null,
+                new AuditAgentSigner(signingService, new AgentConfigurationCache(agentStore), agentStore), new ObjectMapper());
+        afterDelete.init();
+        try {
+            assertEquals(AuditVerificationStatus.AGENT_KEY_UNAVAILABLE, afterDelete.verifyEntry(redacted));
+        } finally {
+            afterDelete.shutdown();
+        }
+    }
+
+    /** A queued entry comes back after a failed write and is drained again. */
+    @Test
+    @DisplayName("redacting an already redacted queued entry again keeps the retained signature")
+    void aSecondDrainKeepsTheRecord() throws Exception {
+        supersedeTheEd25519Key();
+        when(auditStore.getEntriesByUserId(eq("user1"), eq(0), anyInt())).thenReturn(List.of());
+        service.eraseUser("user1");
+        AuditEntry once = service.pseudonymiseIfErased(stored, true);
+
+        AuditEntry twice = service.pseudonymiseIfErased(once, true);
+
+        assertEquals(once.input(), twice.input());
+        assertEquals(once.hmac(), twice.hmac());
+        assertEquals(AuditVerificationStatus.AGENT_KEY_LEGACY, service.verifyEntry(twice));
     }
 
     @Test
@@ -311,22 +387,25 @@ class AuditLedgerLegacyKeyErasureTest {
     }
 
     /**
-     * The key is not superseded and its private half is in the vault, so the ledger
-     * could sign afresh. It does not: that would be new evidence made with an
-     * algorithm the agent no longer accepts.
+     * A minimum can be lowered again, so no verdict may rest on it: the row is
+     * signed afresh with the key, as new entries of that version are.
      */
     @Test
-    @DisplayName("an erasure drops the signature of a key below a raised minimum, and the row stays legacy")
-    void erasureDropsTheSignatureOfAKeyBelowTheMinimum() throws Exception {
+    @DisplayName("an erasure re-signs a row whose key is only below the minimum, so lowering the minimum again costs nothing")
+    void erasureResignsARowOfAKeyBelowTheMinimum() throws Exception {
         agentVersion(2, signing("ML-DSA-65", ed));
         newestVersion(2);
         assertEquals(AuditVerificationStatus.AGENT_KEY_LEGACY, service.verifyEntry(stored));
 
         AuditEntry redacted = erased(stored);
 
-        assertNull(redacted.agentSignature());
-        assertEquals("AGENT_KEY_LEGACY", marker(redacted).get("agentSignatureBeforeRedaction"));
+        assertNotNull(redacted.agentSignature());
+        assertNull(marker(redacted).get("agentSignatureBeforeRedaction"));
         assertEquals(AuditVerificationStatus.AGENT_KEY_LEGACY, service.verifyEntry(redacted));
+
+        agentVersion(3, signing(null, ed));
+        newestVersion(3);
+        assertEquals(AuditVerificationStatus.VALID, service.verifyEntry(redacted));
     }
 
     @Test
@@ -363,14 +442,11 @@ class AuditLedgerLegacyKeyErasureTest {
     }
 
     @Test
-    @DisplayName("the drop reasons are stated for a legacy key and an unavailable key, and for nothing else")
+    @DisplayName("every dropped signature gets a stated reason")
     void dropReasons() {
-        assertNotNull(AuditLedgerService.agentSignatureDropReason(AuditVerificationStatus.AGENT_KEY_LEGACY));
-        assertNotNull(AuditLedgerService.agentSignatureDropReason(AuditVerificationStatus.AGENT_KEY_UNAVAILABLE));
-        assertNull(AuditLedgerService.agentSignatureDropReason(AuditVerificationStatus.VALID));
-        assertNull(AuditLedgerService.agentSignatureDropReason(AuditVerificationStatus.AGENT_SIGNATURE_INVALID));
-        assertNull(AuditLedgerService.agentSignatureDropReason(AuditVerificationStatus.AGENT_SIGNATURE_MISSING));
-        assertNull(AuditLedgerService.agentSignatureDropReason(AuditVerificationStatus.AGENT_KEY_REVOKED));
-        assertNull(AuditLedgerService.agentSignatureDropReason(null));
+        for (AuditVerificationStatus status : List.of(AuditVerificationStatus.AGENT_KEY_LEGACY,
+                AuditVerificationStatus.AGENT_KEY_UNAVAILABLE, AuditVerificationStatus.VALID)) {
+            assertNotNull(AuditLedgerService.agentSignatureDropReason(status), status.name());
+        }
     }
 }

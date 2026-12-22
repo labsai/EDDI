@@ -532,14 +532,15 @@ class RestAgentStoreSigningAlgorithmTest {
         }
 
         @Test
-        @DisplayName("a deployment record of a version that no longer exists does not hold the delete back")
-        void aRecordOfAVersionThatIsGoneSignsNothing() throws Exception {
+        @DisplayName("keeps the private half when a deployed version cannot be found: it may still be running")
+        void aDeployedVersionThatIsGoneKeepsTheKey() throws Exception {
             when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed(7)));
             when(agentStore.read(AGENT_ID, 7)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            when(agentStore.readIncludingDeleted(AGENT_ID, 7)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
 
             store.supersedeSigningKey(AGENT_ID, 1, 1);
 
-            assertFalse(inVault(1));
+            assertTrue(inVault(1));
         }
 
         @Test

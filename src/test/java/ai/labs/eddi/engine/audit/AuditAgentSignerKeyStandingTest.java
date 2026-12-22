@@ -249,10 +249,8 @@ class AuditAgentSignerKeyStandingTest {
             signingService.discardKey(TENANT, AGENT, 1);
             AuditEntry unsigned = signer.sign(TENANT, entry(1));
             assertNull(unsigned.agentSignature());
-            // Still a missing signature (the ledger reports it as one). The verdict only
-            // adds that the key is a legacy one, the one state in which a redaction
-            // marker may say a verified signature was dropped.
-            assertEquals(Verdict.MISSING_UNDER_LEGACY_KEY, signer.verify(unsigned));
+            // A legacy key does not soften a missing signature.
+            assertEquals(Verdict.MISSING, signer.verify(unsigned));
         }
 
         @Test

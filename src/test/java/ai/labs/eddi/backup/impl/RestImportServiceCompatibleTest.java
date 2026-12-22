@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.backup.model.ImportPreview;
 import ai.labs.eddi.backup.model.ImportPreview.DiffAction;
@@ -45,9 +46,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.Files;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -220,8 +224,14 @@ class RestImportServiceCompatibleTest {
             when(agentStore.read(TARGET_AGENT_ID, 4)).thenReturn(previous);
             // Asked by the restore only: the archive does not sign.
             when(restAgentStore.signingKeyProblem(TARGET_AGENT_ID)).thenReturn("Signing key v1 is Ed25519, weaker than ML-DSA-65.");
+            when(restAgentStore.updateAgent(eq(TARGET_AGENT_ID), eq(5), any(), eq(true))).thenReturn(Response.ok().build());
+            var recorder = mock(AdminActionRecorder.class);
+            importService.useSigningAudit(recorder);
 
             assertThrows(WebApplicationException.class, () -> merge(true));
+
+            verify(recorder).record("SIGNING_OFF", "/agentstore/agents/" + TARGET_AGENT_ID, Map.of(), "RestImportService#import-rollback",
+                    200, IRestAgentStore.resourceURI + TARGET_AGENT_ID + "?version=6", null);
 
             var restored = ArgumentCaptor.forClass(AgentConfiguration.class);
             verify(restAgentStore).updateAgent(eq(TARGET_AGENT_ID), eq(5), restored.capture(), eq(true));
@@ -312,6 +322,26 @@ class RestImportServiceCompatibleTest {
             var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
             verify(restAgentStore).updateAgent(eq(TARGET_AGENT_ID), eq(4), captor.capture(), any());
             return captor.getValue();
+        }
+
+        @Test
+        @DisplayName("writes the loss of signing into the ledger's administrative actions")
+        void turningSigningOffIsRecorded() throws Exception {
+            var previous = new AgentConfiguration();
+            var security = new AgentConfiguration.SecurityConfig();
+            security.setSignInterAgentMessages(true);
+            previous.setSecurity(security);
+            when(agentStore.read(TARGET_AGENT_ID, 4)).thenReturn(previous);
+            when(restAgentStore.signingKeyProblem(TARGET_AGENT_ID)).thenReturn("Signing key v1 has no private key in the secrets vault.");
+            var recorder = mock(AdminActionRecorder.class);
+            importService.useSigningAudit(recorder);
+
+            try (var ignored = stubCdi()) {
+                importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null, true);
+            }
+
+            verify(recorder).record(eq("SIGNING_OFF"), eq("/agentstore/agents/" + TARGET_AGENT_ID), eq(Map.of()),
+                    eq("RestImportService#import-merge"), eq(200), contains(TARGET_AGENT_ID + "?version="), isNull());
         }
 
         @Test

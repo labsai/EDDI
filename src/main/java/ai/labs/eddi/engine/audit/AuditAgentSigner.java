@@ -169,15 +169,6 @@ public class AuditAgentSigner {
          */
         MISSING,
         /**
-         * {@link #MISSING}, and the key the entry's agent version would have signed
-         * with is a legacy one today: superseded by the agent's newest version, or
-         * weaker than the minimum signature algorithm in force. Still a missing
-         * signature. It is told apart because it is the only state in which a GDPR
-         * redaction drops a verified signature without making a new one, so it is the
-         * only one in which a redaction marker saying so can be true.
-         */
-        MISSING_UNDER_LEGACY_KEY,
-        /**
          * The signature verifies, under a key the agent's newest version has superseded
          * since, or one weaker than the minimum signature algorithm now in force for
          * the agent: old evidence, told apart from new, and not a finding.
@@ -320,13 +311,10 @@ public class AuditAgentSigner {
                 return Verdict.NOT_SIGNED;
             }
             int keyVersion = identity.signingKeyVersion();
-            // The same question a verified signature is asked, about the key that would
-            // have made it. A current key makes the absence a plain finding.
-            return switch (standingOf(entry, config, keyVersion, identity.getKeyForVersion(keyVersion))) {
-                case KEY_REVOKED -> Verdict.KEY_REVOKED;
-                case KEY_LEGACY -> Verdict.MISSING_UNDER_LEGACY_KEY;
-                default -> Verdict.MISSING;
-            };
+            // A legacy key does not soften the absence; a revoked one explains it.
+            return standingOf(entry, config, keyVersion, identity.getKeyForVersion(keyVersion)) == Verdict.KEY_REVOKED
+                    ? Verdict.KEY_REVOKED
+                    : Verdict.MISSING;
         }
         if (legacy) {
             return verifyLegacy(entry, config, stored);
@@ -356,6 +344,44 @@ public class AuditAgentSigner {
             return Verdict.INVALID;
         }
         return standingOf(entry, config, keyVersion, publicKey);
+    }
+
+    /**
+     * Whether a key that signed {@code entry}, or that its agent version would sign
+     * it with now, is one the agent's newest version has superseded. A GDPR
+     * redaction signs such a row with neither.
+     *
+     * @throws IllegalStateException
+     *             if the agent store could not be read
+     */
+    boolean involvesSupersededKey(AuditEntry entry) {
+        if (entry.agentId() == null || entry.agentVersion() == null) {
+            return false;
+        }
+        AgentConfiguration config;
+        try {
+            config = agentVersionOf(entry);
+        } catch (ResourceNotFoundException e) {
+            return false;
+        } catch (ResourceStoreException e) {
+            throw unreadable(entry, entry.agentVersion(), e);
+        }
+        AgentConfiguration newer = newerVersionOf(entry);
+        AgentConfiguration newest = newer != null ? newer : config;
+        AgentIdentity current = newest != null ? newest.getIdentity() : null;
+        if (current == null) {
+            return false;
+        }
+        String stored = entry.agentSignature();
+        Matcher matcher = stored == null ? null : STORED_FORM.matcher(stored);
+        if (matcher != null && matcher.matches() && current.supersededAtMs(Integer.parseInt(matcher.group(1))) != null) {
+            return true;
+        }
+        if (stored != null && LEGACY_FORM.matcher(stored).matches() && current.supersededAtMs(0) != null) {
+            return true;
+        }
+        AgentIdentity signing = signingIdentity(config, entry.timestamp());
+        return signing != null && current.supersededAtMs(signing.signingKeyVersion()) != null;
     }
 
     /**

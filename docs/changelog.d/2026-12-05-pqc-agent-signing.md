@@ -80,3 +80,14 @@ Nothing overflows a column or an index: `agent_signature` is `TEXT`, the resourc
 - [`RetiredSigningKeys`](../../src/main/java/ai/labs/eddi/configs/agents/RetiredSigningKeys.java): in a cluster, a version with a shared transient-deployment record (the tombstone of an undeploy included, which lives for `eddi.cluster.deployments.transient-ttl`) keeps its key, because other nodes may still serve it. Deployment records are read from the primary.
 - [`RestImportService`](../../src/main/java/ai/labs/eddi/backup/impl/RestImportService.java): a failed merge's rollback restores the agent with `signInterAgentMessages` off when the floor the merge committed refuses the previous key, instead of failing and leaving the imported content.
 - [`AuditLedgerService`](../../src/main/java/ai/labs/eddi/engine/audit/AuditLedgerService.java): `verifyEntry(null)` answers `INVALID` again.
+
+## Review round: evidence for erased signatures, unreadable state keeps keys, lost signing is recorded (2026-12-22)
+
+- [`AuditLedgerService`](../../src/main/java/ai/labs/eddi/engine/audit/AuditLedgerService.java): a GDPR redaction that leaves a row without its agent signature keeps that signature in the marker (`originalAgentSignature`), and verification checks it against `originalHmac`. A marker claim alone is no longer believed. A key that is only below the minimum algorithm now signs the redacted row, so lowering the minimum again does not turn an erased row into a missing signature. Redacting an already redacted queued entry again no longer overwrites the marker. A row whose signature cannot be checked (its agent deleted permanently, say) stays `AGENT_KEY_UNAVAILABLE` after an erasure instead of turning into `VALID` or `AGENT_SIGNATURE_MISSING`.
+- [`RetiredSigningKeys`](../../src/main/java/ai/labs/eddi/configs/agents/RetiredSigningKeys.java) and [`TransientDeployments`](../../src/main/java/ai/labs/eddi/engine/cluster/TransientDeployments.java): a deployed version or cluster record that cannot be read or decoded keeps every superseded key.
+- [`RestImportService`](../../src/main/java/ai/labs/eddi/backup/impl/RestImportService.java) and [`UpgradeExecutor`](../../src/main/java/ai/labs/eddi/backup/impl/UpgradeExecutor.java): turning an existing agent's signing off (sync, merge import, import rollback) writes a `SIGNING_OFF` record into the audit ledger's administrative actions. The save is not blocked, because letting it keep signing on would mean letting a weak key past the save check.
+
+```decision-log
+| 2026-12-22 | A GDPR redaction keeps a dropped agent signature as evidence; only a superseded or unavailable key leaves a row unsigned | A marker is a claim the audit HMAC key holder can write, and a verdict must not rest on a minimum that can be lowered again | Trusting the marker's claim; dropping signatures of below-minimum keys |
+```
+
