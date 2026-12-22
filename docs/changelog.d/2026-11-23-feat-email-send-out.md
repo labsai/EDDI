@@ -107,7 +107,8 @@ resume of an approved send through `ToolLoopResumer` end to end (the executor's 
   of two sends racing for the last slot.
 - Call ids are normalised whenever the email gate or an approval-bound tool is active (this also covers the C4 gate,
   whose empty `requireApproval` skipped it), and a send-out pause is recognised by tool name and source as well as by
-  gate reason, so its expiry always rejects.
+  gate reason, so its expiry always rejects. The source decides, not the name: an agent's own
+  tool called `sendMail` keeps the agent's approval timeout.
 - An approver's amendment never changes the recipient, whatever the send's own approval need; the `SENDOUT` row's
   source is `sendout:<agentId>` (no conversation id); GDPR erasure of an address resets its cap count and "known"
   status, documented as the stricter side. The Manager validates `maxPerDay`.

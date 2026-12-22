@@ -127,14 +127,19 @@ public final class SendOutGrant {
     /** The source tag of the send-out tool. */
     public static final String TOOL_SOURCE = "email";
 
+    /** What a paused call records when its tool's source was not known. */
+    private static final String UNKNOWN_SOURCE = "unknown";
+
     /**
      * Whether a paused call is a send-out: by its gate reason, or — should another
-     * gate have recorded its own reason — by its tool name or source, so the
-     * send-out expiry always applies.
+     * gate have recorded its own reason — by its source, so the send-out expiry
+     * always applies. The name alone does not count: an agent's own tool may be
+     * called {@code sendMail} too. Only a call with no known source is taken for a
+     * send-out by its name.
      */
     public static boolean isSendOutCall(PendingToolCallBatch.PendingToolCall call) {
-        return call != null && (GATE_REASON.equals(call.getGateReason()) || TOOL_NAME.equals(call.getToolName())
-                || TOOL_SOURCE.equals(call.getSource()));
+        return call != null && (GATE_REASON.equals(call.getGateReason()) || TOOL_SOURCE.equals(call.getSource())
+                || ((call.getSource() == null || UNKNOWN_SOURCE.equals(call.getSource())) && TOOL_NAME.equals(call.getToolName())));
     }
 
     /** Whether {@code userId} is a send-out recipient's identity. */
