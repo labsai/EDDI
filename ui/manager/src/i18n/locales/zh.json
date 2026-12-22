@@ -2097,18 +2097,16 @@
     "loadError": "无法加载密钥",
     "allAgents": "所有智能体",
     "allowedAgents": "允许的智能体",
-    "allowedAgentsHint": "留空表示所有智能体。添加智能体 ID 有助于跟踪哪些智能体使用此 Secret。",
+    "allowedAgentsHint": "留空表示允许所有智能体。填写智能体 ID 后，只有这些智能体可以使用此 Secret；在默认的强制模式下，其他智能体都会被拒绝。",
     "allowedAgentsLabel": "允许的智能体（可选）",
     "allowedAgentsPlaceholder": "输入智能体 ID 并按 Enter（留空 = 所有智能体）",
     "deleteKey": "删除 {{key}}",
-    "hideValue": "隐藏值",
     "newValuePlaceholder": "新的 Secret 值…",
     "rotate": "轮换",
     "rotateDesc": "输入新值。现有引用将继续解析为更新后的值。",
     "rotateKey": "轮换 {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" 已轮换",
     "rotateTitle": "轮换 \"{{key}}\"",
-    "showValue": "显示值",
     "title": "密钥库",
     "description": "管理 Vault 中的加密 Secrets。值不会被泄露。",
     "tenantId": "租户 ID",
@@ -2134,7 +2132,7 @@
     "copyRef": "复制金钥引用",
     "refCopied": "已复制: {{ref}}",
     "lastRotated": "最后轮换",
-    "scopeExplanation": "密钥在租户级别内有效，所有智能体均可访问。配置中通过 ${vault:keyName} 引用。访问权限由编写配置的人控制。",
+    "scopeExplanation": "Secrets 按租户划分。在配置中使用 ${vault:keyName} 引用。每个 Secret 都列出可以使用它的智能体（允许的智能体）以及可以发送到的主机；在默认的强制模式下，不在列表中的智能体会被拒绝。",
     "creatingFor": "存储在租户“{{tenant}}”中 — 对所有智能体可见",
     "vaultNotConfigured": "密钥保险库尚未配置",
     "viewDocs": "查看文档",
@@ -3970,7 +3968,13 @@
       "incident_other": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}",
       "loadMore": "加载更多",
       "incident_one": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}",
-      "emptyStatus": "此部署尚未计算智能体状态，因此状态筛选不会匹配任何智能体。"
+      "emptyStatus": "此部署尚未计算智能体状态，因此状态筛选不会匹配任何智能体。",
+      "subtitle": "哪些代理运行良好，哪些需要你优先处理。",
+      "loadError": "无法加载代理的健康状况。",
+      "noAgents": "暂无可显示的代理",
+      "noAgentsHint": "一旦你有权查看某个代理，它就会出现在这里；随着用户与它对话，其健康数据会逐步填充。",
+      "emptyFiltered": "选择其他状态，或清除筛选以查看所有代理。",
+      "statusesUncalculated": "此部署尚未计算状态。"
     },
     "measures": {
       "agentFailureRate": "智能体导致的故障",
@@ -3995,7 +3999,8 @@
       "distinctUsers": "独立用户",
       "returningUserShare": "回访用户",
       "turnsPerSession": "每会话回合数",
-      "apdexWithT": "响应时间（Apdex，T = {{t}}）"
+      "apdexWithT": "响应时间（Apdex，T = {{t}}）",
+      "apdexNoT": "响应时间（Apdex）"
     },
     "sections": {
       "reliability": "可靠性",
@@ -4072,7 +4077,9 @@
     },
     "markers": {
       "title": "此时间段内的变更"
-    }
+    },
+    "loadError": "无法加载该代理的健康状况。",
+    "noTrendSection": "本部分至少有两天的数据后才会显示趋势。"
   },
   "hitl": {
     "loadingApprovalDetails": "正在加载审批详情…",
@@ -4225,6 +4232,20 @@
       "EXECUTION_INTERRUPTED": "已中断",
       "ERROR": "错误",
       "AWAITING_HUMAN": "等待人工"
+    },
+    "health": {
+      "title": "代理健康",
+      "window": "最近 7 天",
+      "all": "所有代理",
+      "error": "无法加载代理健康状况。",
+      "empty": "暂无可评估的代理。用户与代理对话后，健康数据会逐步填充。",
+      "unrated": "此部署尚未计算状态。",
+      "allClear": "目前没有需要关注的代理。",
+      "needsLook": "需要查看",
+      "allClearPartial": "目前已评估的代理都无需关注。还有更多代理未被评估。",
+      "alertsIncomplete": "部分未处理的健康告警无法加载，因此显示的数量可能偏低。",
+      "openAlerts_one": "{{count}} 条未处理的健康告警",
+      "openAlerts_other": "{{count}} 条未处理的健康告警"
     }
   },
   "gdpr": {
@@ -6656,7 +6677,15 @@
       "lt": "小于",
       "lte": "至多为",
       "contains": "包含"
-    }
+    },
+    "sourceHealthShort": "代理健康",
+    "sourceHealth": "代理的健康状况变差",
+    "healthTrigger": {
+      "STATUS_CHANGE": "状态变差",
+      "BURN_RATE": "失败正在消耗错误预算",
+      "CRITICAL_TREND": "关键指标显著变差"
+    },
+    "healthStatusesHint": "报告状态变为（未选择时：两者）"
   },
   "groupLearning": {
     "betToggle": "作为押注创建",

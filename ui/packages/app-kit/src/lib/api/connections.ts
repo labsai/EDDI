@@ -1,5 +1,5 @@
 import { api, isApiError } from "../api-client";
-import { bindingFor } from "../connection-validation";
+import { bindingFor, TIMEOUT_MS_MAX, TIMEOUT_MS_MIN } from "../connection-validation";
 import { parseResourceUri, type AgentDescriptor } from "./agents";
 import { seg, nameSeg } from "./path-segment";
 
@@ -601,6 +601,14 @@ export async function getEnrichedConnectionDescriptors(
   );
 }
 
+function isLegalTimeout(timeout: number | null | undefined): boolean {
+  return (
+    timeout === null ||
+    timeout === undefined ||
+    (Number.isInteger(timeout) && timeout >= TIMEOUT_MS_MIN && timeout <= TIMEOUT_MS_MAX)
+  );
+}
+
 /**
  * The document to store, built from the auth type rather than from the draft.
  *
@@ -641,6 +649,13 @@ export function toStoredConnection(
     staticAuth: null,
     oauth: null,
     smimeSigning: null,
+    // Read only by the OAuth token client; another type has no field for it, so
+    // a stored value is kept only while it is a legal one (an illegal one could
+    // not be seen, let alone fixed).
+    timeoutMs:
+      draft.authType.startsWith("OAUTH2_") || isLegalTimeout(draft.timeoutMs)
+        ? draft.timeoutMs
+        : null,
   };
 
   if (draft.authType === "SMIME_SIGNING") {

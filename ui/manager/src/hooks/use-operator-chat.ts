@@ -584,7 +584,7 @@ async function findLatestOperatorConversation(agentId: string): Promise<string |
       undefined,
       undefined,
       undefined,
-      { mine: true },
+      { mine: true, excludeGroupMembers: true },
     );
     candidates.push(
       ...descriptors.filter(

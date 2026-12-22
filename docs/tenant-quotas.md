@@ -241,6 +241,13 @@ or disabling it is filed for an administrator's approval in the Manager — see
 `-1` means unlimited for any of the four numeric limits. A `PUT` rejects a negative value other
 than `-1` with a `400`.
 
+A `PUT` replaces the whole quota, so all four limits and `enabled` are required; `tenantId` is
+optional (the path names the tenant). A body that leaves one out is refused with a `400` naming
+the missing fields — an omitted limit used to be stored as `0`, so a `PUT` that named only
+`maxMonthlyCostUsd` set `maxAgentsPerTenant` to 0 and every deployment in the tenant was refused
+with a `429`. To change one limit without restating the others, use the MCP tool
+`update_tenant_quota`, which keeps every limit it is not given.
+
 ### Raising one tenant's ceiling
 
 ```bash

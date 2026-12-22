@@ -221,4 +221,28 @@ class DataLayoutGuardTest {
         assertEquals(false, OrgMarkerState.SWITCHING.canMoveTo(OrgMarkerState.ABSENT));
         assertThrows(IllegalArgumentException.class, () -> new OrgMarker(OrgMarkerState.ABSENT, -1, null));
     }
+
+    @Test
+    void anUnknownDatastoreTypeFailsAtOnceWithItsOwnMessageAndNoRead() {
+        FakeStore store = new FakeStore(OrgMarker.NONE, Integer.MAX_VALUE);
+        DataLayoutGuard guard = guard(store, Duration.ofSeconds(60));
+        guard.datastoreType = "postgress";
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> guard.onStart(null));
+
+        assertTrue(refused.getMessage().contains("Unknown eddi.datastore.type 'postgress'"), refused.getMessage());
+        assertEquals(0, store.reads);
+        assertEquals(List.of(), sleeps);
+    }
+
+    @Test
+    void aKnownDatastoreTypeGoesOnToReadTheRecord() {
+        FakeStore store = new FakeStore(OrgMarker.NONE, 0);
+        DataLayoutGuard guard = guard(store, Duration.ofSeconds(60));
+        guard.datastoreType = "mongodb";
+
+        guard.onStart(null);
+
+        assertEquals(1, store.reads);
+    }
 }

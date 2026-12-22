@@ -520,8 +520,8 @@ public class EmailOwnerNotifier {
         String link = approvalsUrl();
         String subject = "[EDDI] Mail held for review: " + name;
         String text = "The email integration '" + name + "' (" + integrationId + ") held mail for review instead of dropping it: "
-                + (waiting >= MAX_HELD_COUNTED ? MAX_HELD_COUNTED + " or more" : String.valueOf(waiting))
-                + " are waiting for a decision.\n\nDecide them (discard, run once, or run and allow the sender) in the EDDI Manager"
+                + (waiting >= MAX_HELD_COUNTED ? MAX_HELD_COUNTED + " or more are" : waiting + (waiting == 1 ? " is" : " are"))
+                + " waiting for a decision.\n\nDecide them (discard, run once, or run and allow the sender) in the EDDI Manager"
                 + (link == null ? ", on the Approvals page." : ": " + link) + "\n" + dropNotice(settings, earliestDeadline)
                 + " No content of any mail is included here.\n";
         // Normalized, deduplicated and policy-checked: Ops@x and ops@x are one owner.

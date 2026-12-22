@@ -266,7 +266,7 @@ public class VaultGrantService {
 
     private static SecretMetadata withGrant(SecretMetadata metadata, List<String> grant) {
         return new SecretMetadata(metadata.tenantId(), metadata.keyName(), metadata.createdAt(), metadata.lastAccessedAt(),
-                metadata.lastRotatedAt(), metadata.checksum(), metadata.description(), List.copyOf(grant));
+                metadata.lastRotatedAt(), metadata.checksum(), metadata.description(), List.copyOf(grant), metadata.allowedHosts());
     }
 
     private void audit(String taskId, SecretReference secret, String agentId, String actor, String origin, List<String> previous,

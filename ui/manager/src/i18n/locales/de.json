@@ -2097,18 +2097,16 @@
     "loadError": "Secrets konnten nicht geladen werden",
     "allAgents": "Alle Agenten",
     "allowedAgents": "Zugelassene Agenten",
-    "allowedAgentsHint": "Leer lassen für alle Agenten. Das Hinzufügen von Agenten-IDs hilft nachzuvollziehen, welche Agenten dieses Secret verwenden.",
+    "allowedAgentsHint": "Leer lassen, um es allen Agenten zu erlauben. Mit Agenten-IDs dürfen nur diese Agenten das Secret verwenden; im Standard-Durchsetzungsmodus wird es allen anderen verweigert.",
     "allowedAgentsLabel": "Zugelassene Agenten (optional)",
     "allowedAgentsPlaceholder": "Agenten-ID eingeben und Enter drücken (leer = alle Agenten)",
     "deleteKey": "{{key}} löschen",
-    "hideValue": "Wert ausblenden",
     "newValuePlaceholder": "Neuer Secret-Wert…",
     "rotate": "Rotieren",
     "rotateDesc": "Geben Sie den neuen Wert ein. Die vorhandenen Referenzen werden weiterhin zum aktualisierten Wert aufgelöst.",
     "rotateKey": "{{key}} rotieren",
     "rotateSuccess": "Secret \"{{key}}\" rotiert",
     "rotateTitle": "\"{{key}}\" rotieren",
-    "showValue": "Wert anzeigen",
     "title": "Geheimnistresor",
     "description": "Verschlüsselte Secrets im Vault verwalten. Werte werden nie offengelegt.",
     "tenantId": "Mandanten-ID",
@@ -2134,7 +2132,7 @@
     "copyRef": "Tresor-Referenz kopieren",
     "refCopied": "Kopiert: {{ref}}",
     "lastRotated": "Zuletzt rotiert",
-    "scopeExplanation": "Geheimnisse gelten pro Mandant und werden von allen Agenten geteilt. Referenzieren Sie sie in Konfigurationen mit ${vault:keyName}. Der Zugriff wird durch die Konfigurationsautorenschaft gesteuert.",
+    "scopeExplanation": "Secrets gelten pro Mandant. Referenzieren Sie sie in Konfigurationen mit ${vault:keyName}. Jedes Secret nennt die Agenten, die es verwenden dürfen (Erlaubte Agenten), und die Hosts, an die es gesendet werden darf; im Standard-Durchsetzungsmodus wird es einem Agenten außerhalb dieser Liste verweigert.",
     "creatingFor": "Speicherung im Mandanten \"{{tenant}}\" — für alle Agenten verfügbar",
     "vaultNotConfigured": "Geheimnistresor ist nicht konfiguriert",
     "viewDocs": "Dokumentation anzeigen",
@@ -3970,7 +3968,13 @@
       "incident_one": "{{failureClass}}: {{count}} Agent, {{from}} bis {{to}}",
       "incident_other": "{{failureClass}}: {{count}} Agents, {{from}} bis {{to}}",
       "loadMore": "Mehr laden",
-      "emptyStatus": "Agent-Status werden in dieser Installation noch nicht berechnet, daher passt kein Agent zu einem Statusfilter."
+      "emptyStatus": "Agent-Status werden in dieser Installation noch nicht berechnet, daher passt kein Agent zu einem Statusfilter.",
+      "subtitle": "Welche Agenten ihre Arbeit tun und welche Sie zuerst brauchen.",
+      "loadError": "Die Gesundheit der Agenten konnte nicht geladen werden.",
+      "noAgents": "Noch keine Agenten zum Anzeigen",
+      "noAgentsHint": "Ein Agent erscheint hier, sobald Sie ihn sehen dürfen; seine Gesundheit füllt sich, wenn Menschen mit ihm sprechen.",
+      "emptyFiltered": "Wählen Sie einen anderen Status oder heben Sie den Filter auf, um alle Agenten zu sehen.",
+      "statusesUncalculated": "Status werden auf dieser Installation noch nicht berechnet."
     },
     "measures": {
       "agentFailureRate": "Vom Agent verursachte Fehler",
@@ -3995,7 +3999,8 @@
       "distinctUsers": "Verschiedene Nutzer",
       "returningUserShare": "Wiederkehrende Nutzer",
       "turnsPerSession": "Turns pro Sitzung",
-      "apdexWithT": "Antwortzeit (Apdex, T = {{t}})"
+      "apdexWithT": "Antwortzeit (Apdex, T = {{t}})",
+      "apdexNoT": "Antwortzeit (Apdex)"
     },
     "sections": {
       "reliability": "Zuverlässigkeit",
@@ -4072,7 +4077,9 @@
     },
     "markers": {
       "title": "Änderungen in diesem Zeitraum"
-    }
+    },
+    "loadError": "Die Gesundheit des Agenten konnte nicht geladen werden.",
+    "noTrendSection": "Trends erscheinen, sobald dieser Bereich an mindestens zwei Tagen Daten hat."
   },
   "hitl": {
     "loadingApprovalDetails": "Freigabedetails werden geladen …",
@@ -4225,6 +4232,20 @@
       "EXECUTION_INTERRUPTED": "Unterbrochen",
       "ERROR": "Fehler",
       "AWAITING_HUMAN": "Wartet auf Mensch"
+    },
+    "health": {
+      "title": "Agent-Gesundheit",
+      "window": "letzte 7 Tage",
+      "all": "Alle Agenten",
+      "error": "Die Agent-Gesundheit konnte nicht geladen werden.",
+      "empty": "Noch keine Agenten zu bewerten. Die Gesundheit füllt sich, sobald Menschen mit Ihren Agenten sprechen.",
+      "unrated": "Status werden auf dieser Installation noch nicht berechnet.",
+      "allClear": "Gerade braucht kein Agent Aufmerksamkeit.",
+      "needsLook": "Bitte ansehen",
+      "allClearPartial": "Keiner der bisher bewerteten Agenten braucht Aufmerksamkeit. Weitere Agenten wurden nicht bewertet.",
+      "alertsIncomplete": "Einige offene Gesundheitsalarme konnten nicht geladen werden, die Anzahl kann daher zu niedrig sein.",
+      "openAlerts_one": "{{count}} offener Gesundheitsalarm",
+      "openAlerts_other": "{{count}} offene Gesundheitsalarme"
     }
   },
   "gdpr": {
@@ -6656,7 +6677,15 @@
       "lt": "ist kleiner als",
       "lte": "ist höchstens",
       "contains": "enthält"
-    }
+    },
+    "sourceHealthShort": "Agent-Gesundheit",
+    "sourceHealth": "Die Gesundheit eines Agenten verschlechtert sich",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Sein Status verschlechtert sich",
+      "BURN_RATE": "Fehler verbrauchen das Fehlerbudget",
+      "CRITICAL_TREND": "Eine kritische Kennzahl verschlechtert sich deutlich"
+    },
+    "healthStatusesHint": "Statuswechsel melden nach (keiner gewählt: beide)"
   },
   "groupLearning": {
     "betToggle": "Als Wette anlegen",
