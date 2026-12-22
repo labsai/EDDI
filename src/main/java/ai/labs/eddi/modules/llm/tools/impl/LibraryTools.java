@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * The library tools of one turn: {@code listLibraryDocuments},
@@ -97,7 +98,7 @@ public class LibraryTools {
     private final int maxOpensPerTurn;
     private final boolean memoryCard;
     private final String origin;
-    private final TeamLibraryTurn teams;
+    private final Supplier<TeamLibraryTurn> teams;
 
     /**
      * @param memory
@@ -144,7 +145,23 @@ public class LibraryTools {
      */
     public LibraryTools(IConversationMemory memory, DocumentLibraryService library, Caller caller, TurnCounter changes,
             int maxChangesPerTurn, TurnCounter opens, int maxOpensPerTurn, boolean memoryCard, String origin, TeamLibraryTurn teams) {
-        this.teams = teams != null ? teams : TeamLibraryTurn.none();
+        this(memory, library, caller, changes, maxChangesPerTurn, opens, maxOpensPerTurn, memoryCard, origin, fixed(teams));
+    }
+
+    private static Supplier<TeamLibraryTurn> fixed(TeamLibraryTurn teams) {
+        TeamLibraryTurn turn = teams != null ? teams : TeamLibraryTurn.none();
+        return () -> turn;
+    }
+
+    /**
+     * @param teams
+     *            asked on every listing and opening, so a group turn follows a
+     *            roster that changes while it runs
+     */
+    public LibraryTools(IConversationMemory memory, DocumentLibraryService library, Caller caller, TurnCounter changes,
+            int maxChangesPerTurn, TurnCounter opens, int maxOpensPerTurn, boolean memoryCard, String origin,
+            Supplier<TeamLibraryTurn> teams) {
+        this.teams = Objects.requireNonNull(teams, "teams");
         this.memoryCard = memoryCard;
         this.origin = origin == null || origin.isBlank() ? null : origin;
         this.memory = Objects.requireNonNull(memory, "memory");
@@ -176,13 +193,14 @@ public class LibraryTools {
                 scopeFilter = parsed.get();
             }
         }
+        List<TeamLibraryTurn.Team> readable = teams.get().readable();
         DocumentLibraryService.Listing personal;
         List<TeamListing> teamListings = new ArrayList<>();
         try {
             personal = teamOnly ? new DocumentLibraryService.Listing(List.of(), 0, false) : library.list(caller, query, scopeFilter, MAX_LISTED);
             if (scopeFilter == null) {
                 int room = MAX_LISTED - personal.entries().size();
-                for (TeamLibraryTurn.Team team : teams.readable()) {
+                for (TeamLibraryTurn.Team team : readable) {
                     DocumentLibraryService.Listing listed = library.listTeam(caller, team.space(), query, Math.max(0, room), Surface.TOOL);
                     room -= listed.entries().size();
                     teamListings.add(new TeamListing(team.space(), listed));
@@ -191,7 +209,7 @@ public class LibraryTools {
         } catch (LibraryRefusal e) {
             return e.getMessage();
         }
-        if (teamOnly && teams.readable().isEmpty()) {
+        if (teamOnly && readable.isEmpty()) {
             return "No team library is open to this conversation.";
         }
         List<String> lines = new ArrayList<>();
@@ -255,15 +273,14 @@ public class LibraryTools {
             Optional<QualifiedName> qualified = QualifiedName.parse(name);
             if (qualified.isPresent() && qualified.get().kind() == QualifiedName.Kind.TEAM) {
                 // Only a team this turn admitted; any other team is "not found".
-                Optional<TeamLibraryTurn.Team> admitted = teams.find(qualified.get().team()).filter(TeamLibraryTurn.Team::readable);
+                Optional<TeamLibraryTurn.Team> admitted = teams.get().find(qualified.get().team()).filter(TeamLibraryTurn.Team::readable);
                 if (admitted.isEmpty()) {
                     library.countRefusal(Reason.NOT_FOUND);
                     return "No document of that name is in a library open to this conversation. Call listLibraryDocuments to see "
                             + "what is there.";
                 }
                 team = admitted.get().space();
-                entry = library.openTeam(caller, team, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory),
-                        memoryCard, origin);
+                entry = library.openTeam(caller, team, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory));
             } else {
                 entry = library.open(caller, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), memoryCard,
                         origin);

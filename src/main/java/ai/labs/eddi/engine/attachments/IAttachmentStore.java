@@ -210,6 +210,22 @@ public interface IAttachmentStore {
     void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException;
 
     /**
+     * {@link #grantAccess}, only while the root is still owned by
+     * {@code expectedOwnerKey} — for a caller that was admitted to a document
+     * because of who owns it (a library open). Checking and granting are one step
+     * against {@link #moveOwner}, so a document that left that library between the
+     * caller's lookup and the grant is not granted under its new owner. <b>Trusted
+     * callers only</b>, like {@code grantAccess}.
+     * <p>
+     * A grant already written is not taken back by a later move or a lost
+     * membership.
+     *
+     * @throws AttachmentNotFoundException
+     *             if there is no such blob or its root has another owner
+     */
+    void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException;
+
+    /**
      * Delete a single attachment. Restricted to the owning conversation — a grantee
      * cannot delete another conversation's blob. Deleting a root deletes its whole
      * lineage and its grants, then fires one {@link AttachmentRootDeleted};

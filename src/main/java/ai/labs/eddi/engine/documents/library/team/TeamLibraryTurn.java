@@ -62,8 +62,22 @@ public final class TeamLibraryTurn {
      *            the HUMAN members' user ids; {@code null} counts as none
      * @param cadenceRun
      *            whether the discussion is a standing team's cadence run
+     * @param rosterUnreadable
+     *            whether the roster could not be read in full; the discussion then
+     *            counts as having a member outside the team, whatever the ids
      */
-    public record GroupFacts(String starterUserId, String groupSpaceId, List<String> humanMemberIds, boolean cadenceRun) {
+    public record GroupFacts(String starterUserId, String groupSpaceId, List<String> humanMemberIds, boolean cadenceRun,
+            boolean rosterUnreadable) {
+
+        /** A discussion whose roster was read in full. */
+        public GroupFacts(String starterUserId, String groupSpaceId, List<String> humanMemberIds, boolean cadenceRun) {
+            this(starterUserId, groupSpaceId, humanMemberIds, cadenceRun, false);
+        }
+
+        /** A discussion that could not be read at all. */
+        public static GroupFacts unreadable() {
+            return new GroupFacts(null, null, List.of(), false, true);
+        }
     }
 
     /**
@@ -176,8 +190,8 @@ public final class TeamLibraryTurn {
                 && TeamSpace.parse(group.groupSpaceId()).map(s -> s.ownerKey().equals(team.ownerKey())).orElse(false);
         // A HUMAN member other than the starter cannot be verified (we hold no token of
         // theirs): outside the team, fail closed.
-        boolean outside = group.humanMemberIds() != null
-                && group.humanMemberIds().stream().anyMatch(id -> id == null || !id.equals(group.starterUserId()));
+        boolean outside = group.rosterUnreadable() || (group.humanMemberIds() != null
+                && group.humanMemberIds().stream().anyMatch(id -> id == null || !id.equals(group.starterUserId())));
         if (group.cadenceRun()) {
             // A cadence run is started by a schedule, not by a token: only a standing
             // team filed in the space, and membership is never consulted.

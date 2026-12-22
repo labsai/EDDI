@@ -1543,6 +1543,30 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     }
 
     @Override
+    public void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException {
+        Objects.requireNonNull(expectedOwnerKey, "expectedOwnerKey");
+        GridFSFile found = primaryReadBucket.find(refFilter(storageRef)).first();
+        if (found == null) {
+            throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+        }
+        String rootRef = meta(found, META_ROOT_REF) != null ? meta(found, META_ROOT_REF) : canonicalRef(found);
+        // The root's source lock, which moveOwner holds while it rewrites the owner:
+        // the owner read under it is the owner the grant is written under.
+        List<String[]> held = new ArrayList<>();
+        try {
+            lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, rootRef)), held);
+            GridFSFile root = primaryReadBucket.find(Filters.and(refFilter(rootRef), ROOTS_ONLY)).first();
+            if (root == null || !expectedOwnerKey.equals(meta(root, META_OWNER_KEY))) {
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
+            requireHolding(held);
+            grantAccess(rootRef, conversationId);
+        } finally {
+            releaseAll(held);
+        }
+    }
+
+    @Override
     public void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException {
         // From the PRIMARY: a grant follows the upload it shares by milliseconds, and
         // a lagging secondary would answer "not found".

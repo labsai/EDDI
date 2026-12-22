@@ -88,7 +88,7 @@ class TeamLibraryEnvironmentTest {
     @Test
     void anUnreadableConfiguration_countsAsAnOutsideMember() throws Exception {
         when(groups.read(any(), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
-        assertEquals(List.of(TeamLibraryEnvironment.UNVERIFIABLE_MEMBER), env.group(GC).orElseThrow().humanMemberIds());
+        assertTrue(env.group(GC).orElseThrow().rosterUnreadable());
     }
 
     @Test

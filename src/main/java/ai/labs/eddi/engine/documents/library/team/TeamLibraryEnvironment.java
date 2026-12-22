@@ -48,12 +48,6 @@ public class TeamLibraryEnvironment {
     private final Instance<IAgentGroupStore> groups;
     private final Instance<CallerIdentityContext> identities;
 
-    /**
-     * A HUMAN member id that stands for "could not be read": never the starter, so
-     * the discussion counts as having an outside member.
-     */
-    static final String UNVERIFIABLE_MEMBER = "unverifiable";
-
     @Inject
     public TeamLibraryEnvironment(Instance<TeamLibrarySettingsService> settings, Instance<IDocumentDescriptorStore> descriptors,
             Instance<IGroupConversationStore> groupConversations, Instance<IAgentGroupStore> groups,
@@ -108,23 +102,28 @@ public class TeamLibraryEnvironment {
             if (discussion == null) {
                 return Optional.empty();
             }
-            return Optional.of(new GroupFacts(discussion.getUserId(), spaceOf(discussion.getGroupId()).orElse(null), humanMembers(discussion),
-                    discussion.isRequiresGroupLease()));
+            Roster roster = roster(discussion);
+            return Optional.of(new GroupFacts(discussion.getUserId(), spaceOf(discussion.getGroupId()).orElse(null), roster.humans(),
+                    discussion.isRequiresGroupLease(), roster.unreadable()));
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group discussion for the team library check: %s", e.getClass().getSimpleName());
             return Optional.empty();
         }
     }
 
+    private record Roster(List<String> humans, boolean unreadable) {
+    }
+
     /**
      * Every HUMAN member of the discussion: those its group configuration declares
      * (the principal ids in {@code agentId}), those recruited into it at runtime,
      * and those recorded as having been asked for a turn. A configuration that
-     * cannot be read adds {@value #UNVERIFIABLE_MEMBER}: the discussion is then
-     * treated as having a member outside the team.
+     * cannot be read marks the roster unreadable: the discussion is then treated as
+     * having a member outside the team.
      */
-    private List<String> humanMembers(GroupConversation discussion) {
+    private Roster roster(GroupConversation discussion) {
         Set<String> humans = new LinkedHashSet<>();
+        boolean unreadable = false;
         try {
             AgentGroupConfiguration config = null;
             if (groups != null && groups.isResolvable() && discussion.getGroupId() != null) {
@@ -133,19 +132,19 @@ public class TeamLibraryEnvironment {
                 config = current == null ? null : store.read(current.getId(), current.getVersion());
             }
             if (config == null) {
-                humans.add(UNVERIFIABLE_MEMBER);
+                unreadable = true;
             } else {
                 addHumans(humans, config.getMembers());
             }
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group configuration for the team library check: %s", e.getClass().getSimpleName());
-            humans.add(UNVERIFIABLE_MEMBER);
+            unreadable = true;
         }
         addHumans(humans, discussion.getDynamicMembers());
         if (discussion.getHumanMemberIds() != null) {
             humans.addAll(discussion.getHumanMemberIds());
         }
-        return new ArrayList<>(humans);
+        return new Roster(new ArrayList<>(humans), unreadable);
     }
 
     private static void addHumans(Set<String> humans, List<GroupMember> members) {

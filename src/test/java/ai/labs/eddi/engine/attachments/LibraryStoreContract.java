@@ -651,6 +651,26 @@ public interface LibraryStoreContract {
     }
 
     @Test
+    default void aGrantConditionalOnTheOwnerIsRefusedOnceTheDocumentLeftThatLibrary() throws Exception {
+        String root = upload(ORIGIN, "team secret").storageRef();
+        String view = textView(root, "u1", "its view", ORIGIN).storageRef();
+        promote(root, "handbook");
+        store().moveOwner(root, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+
+        store().grantAccessIfOwnedBy(root, LIB_GRANTEE, LIB_TEAM_KEY);
+        assertArrayEquals(text("team secret"), store().load(root, LIB_GRANTEE));
+        assertArrayEquals(text("its view"), store().load(view, LIB_GRANTEE), "the lineage is granted with the root");
+
+        store().moveOwner(root, LIB_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null));
+
+        assertThrows(AttachmentNotFoundException.class, () -> store().grantAccessIfOwnedBy(root, LIB_STRANGER, LIB_TEAM_KEY));
+        assertThrows(AttachmentNotFoundException.class, () -> store().grantAccessIfOwnedBy(view, LIB_STRANGER, LIB_TEAM_KEY));
+        assertThrows(AttachmentStoreException.class, () -> store().load(root, LIB_STRANGER), "no grant was written");
+        store().grantAccessIfOwnedBy(view, LIB_STRANGER, LIB_OTHER_TEAM_KEY);
+        assertArrayEquals(text("team secret"), store().load(root, LIB_STRANGER), "by a view, the grant is on the root");
+    }
+
+    @Test
     default void aTeamAddPromotesIntoTheTeamWithItsContributorAndApproval() throws Exception {
         String root = upload(ORIGIN, "for the team").storageRef();
         String view = textView(root, "u1", "its view", ORIGIN).storageRef();

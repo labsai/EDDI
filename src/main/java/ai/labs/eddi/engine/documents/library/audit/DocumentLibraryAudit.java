@@ -8,6 +8,9 @@ import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.utils.LogSanitizer;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -32,6 +35,12 @@ import java.util.UUID;
  * Modelled on {@code AdminActionRecorder} and {@code TeamBudgetAudit}: a record
  * needs no conversation (it takes no chain position), is HMAC-signed like every
  * other entry, and never fails the operation it describes.
+ * <p>
+ * <b>Best effort.</b> The operation has committed by the time its record is
+ * handed to the ledger, and nothing re-creates a record the ledger did not take
+ * (its queue is full, or the hand-off threw). Each such record is logged at
+ * WARN and counted in {@value #METER_LOST}. A record the ledger did take goes
+ * through its retry and dead-letter path like any other.
  * <p>
  * <b>What a record holds, and what it never does.</b>
  * <ul>
@@ -60,6 +69,8 @@ public class DocumentLibraryAudit {
     public static final String TASK_ID = "ai.labs.documents.library";
     /** Task type of a team library record. */
     public static final String TASK_TYPE = "documentlibrary";
+    /** Records the ledger did not take; no tag. */
+    static final String METER_LOST = "eddi.document.library.audit.lost";
 
     /** The events of D§12.7, as the record's single action. */
     public enum Event {
@@ -83,16 +94,25 @@ public class DocumentLibraryAudit {
     private final Instance<AuditLedgerService> ledgerInstance;
     private final AuditLedgerService directLedger;
 
+    private final Counter lost;
+
     @Inject
-    public DocumentLibraryAudit(Instance<AuditLedgerService> ledger) {
+    public DocumentLibraryAudit(Instance<AuditLedgerService> ledger, MeterRegistry meterRegistry) {
         this.ledgerInstance = ledger;
         this.directLedger = null;
+        this.lost = meterRegistry.counter(METER_LOST);
     }
 
     /** For tests: a ledger, or {@code null} for none. */
     public DocumentLibraryAudit(AuditLedgerService ledger) {
+        this(ledger, new SimpleMeterRegistry());
+    }
+
+    /** For tests: with the registry the lost records are counted in. */
+    public DocumentLibraryAudit(AuditLedgerService ledger, MeterRegistry meterRegistry) {
         this.ledgerInstance = null;
         this.directLedger = ledger;
+        this.lost = meterRegistry.counter(METER_LOST);
     }
 
     /** A team document was added. */
@@ -213,10 +233,16 @@ public class DocumentLibraryAudit {
                 return;
             }
             String who = actor == null || actor.isBlank() ? "anonymous" : actor;
-            ledger.submit(new AuditEntry(UUID.randomUUID().toString(), null, null, null, who, null, 0, TASK_ID, TASK_TYPE, 0, 0,
-                    Map.of("action", event.action()), output, null, null, List.of(event.action()), 0.0, Instant.now(), null, null));
+            boolean taken = ledger.submit(new AuditEntry(UUID.randomUUID().toString(), null, null, null, who, null, 0, TASK_ID, TASK_TYPE,
+                    0, 0, Map.of("action", event.action()), output, null, null, List.of(event.action()), 0.0, Instant.now(), null, null));
+            if (!taken) {
+                lost.increment();
+                LOGGER.warnf("The audit ledger did not take the %s record of %s; the operation itself was done and no record of it "
+                        + "exists", event.action(), LogSanitizer.sanitize(String.valueOf(output.get("team"))));
+            }
         } catch (Exception e) {
             // Recording must never change the outcome of what it records.
+            lost.increment();
             LOGGER.warnf("Could not write the %s audit entry: %s", event.action(), LogSanitizer.sanitize(e.getClass().getSimpleName()));
         }
     }

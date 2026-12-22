@@ -134,21 +134,12 @@ public class DocumentCardWriter {
      * fits). {@code null} when even an empty title does not fit.
      */
     public static Map<String, Object> cardValue(LibraryEntry entry) {
-        return cardValue(entry, DocumentLibraryService.nameOf(entry));
-    }
-
-    /**
-     * {@link #cardValue(LibraryEntry)} under the qualified name {@code name} — a
-     * team document's ({@code team:<path>/<slug>}), which its entry alone cannot
-     * spell.
-     */
-    public static Map<String, Object> cardValue(LibraryEntry entry, QualifiedName name) {
         String title = entry.title() != null ? entry.title() : "";
-        Map<String, Object> whole = valueWithTitle(entry, name, title);
+        Map<String, Object> whole = valueWithTitle(entry, title);
         if (jsonLength(whole) <= MAX_VALUE_CHARS) {
             return whole;
         }
-        if (jsonLength(valueWithTitle(entry, name, "")) > MAX_VALUE_CHARS) {
+        if (jsonLength(valueWithTitle(entry, "")) > MAX_VALUE_CHARS) {
             return null;
         }
         // The longest prefix of the title that fits (JSON escapes make the length of
@@ -157,13 +148,13 @@ public class DocumentCardWriter {
         int tooLong = title.length();
         while (tooLong - fits > 1) {
             int mid = (fits + tooLong) >>> 1;
-            if (jsonLength(valueWithTitle(entry, name, prefix(title, mid))) <= MAX_VALUE_CHARS) {
+            if (jsonLength(valueWithTitle(entry, prefix(title, mid))) <= MAX_VALUE_CHARS) {
                 fits = mid;
             } else {
                 tooLong = mid;
             }
         }
-        return valueWithTitle(entry, name, prefix(title, fits).strip());
+        return valueWithTitle(entry, prefix(title, fits).strip());
     }
 
     private static String prefix(String title, int end) {
@@ -174,9 +165,9 @@ public class DocumentCardWriter {
         return title.substring(0, cut);
     }
 
-    private static Map<String, Object> valueWithTitle(LibraryEntry entry, QualifiedName name, String title) {
+    private static Map<String, Object> valueWithTitle(LibraryEntry entry, String title) {
         Map<String, Object> value = new LinkedHashMap<>();
-        value.put("name", name.format());
+        value.put("name", DocumentLibraryService.nameOf(entry).format());
         value.put("title", title);
         if (entry.pageCount() != null) {
             value.put("pages", entry.pageCount());
@@ -200,15 +191,7 @@ public class DocumentCardWriter {
      * stays null.
      */
     public static UserMemoryEntry card(String userId, LibraryEntry entry, String writerAgentId) {
-        return card(userId, entry, writerAgentId, DocumentLibraryService.nameOf(entry));
-    }
-
-    /**
-     * {@link #card(String, LibraryEntry, String)} under the qualified name
-     * {@code name}.
-     */
-    public static UserMemoryEntry card(String userId, LibraryEntry entry, String writerAgentId, QualifiedName name) {
-        Map<String, Object> value = cardValue(entry, name);
+        Map<String, Object> value = cardValue(entry);
         if (value == null) {
             return null;
         }
@@ -260,20 +243,12 @@ public class DocumentCardWriter {
      * as the card's last writer.
      */
     public boolean write(String userId, LibraryEntry entry, String origin, String writerAgentId) {
-        return write(userId, entry, origin, writerAgentId, entry == null ? null : DocumentLibraryService.nameOf(entry));
-    }
-
-    /**
-     * {@link #write(String, LibraryEntry, String, String)} under the qualified name
-     * {@code name}: a team document's card names it {@code team:<path>/<slug>}.
-     */
-    public boolean write(String userId, LibraryEntry entry, String origin, String writerAgentId, QualifiedName name) {
         IUserMemoryStore store = store();
         if (store == null || userId == null || userId.isBlank() || entry == null || entry.storageRef() == null || entry.ownerKey() == null) {
             return false;
         }
         try {
-            UserMemoryEntry card = name == null ? null : card(userId, entry, writerAgentId, name);
+            UserMemoryEntry card = card(userId, entry, writerAgentId);
             String violation = card == null
                     ? "the card does not fit " + MAX_VALUE_CHARS + " characters"
                     : UserMemoryWriteRules.validateServerWrite(card);

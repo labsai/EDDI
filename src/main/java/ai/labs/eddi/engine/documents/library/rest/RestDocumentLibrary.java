@@ -488,9 +488,6 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         if (entry.removed()) {
             throw notFound();
         }
-        if (downloadTeam != null) {
-            library.audit().downloaded(actor(), Surface.REST, downloadTeam.spaceId(), entry.storageRef());
-        }
         long size = Math.max(0, entry.sizeBytes());
         String disposition = contentDisposition(entry.filename());
         // The entry's own owner key: it was found under the caller's key or a team
@@ -515,6 +512,11 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.warnf("Opening a library document failed: %s", e.getClass().getSimpleName());
             throw unavailable("The document could not be read right now.");
+        }
+        // Recorded once there is something to send: an unsatisfiable range and a
+        // failed read deliver nothing.
+        if (downloadTeam != null) {
+            library.audit().downloaded(actor(), Surface.REST, downloadTeam.spaceId(), entry.storageRef());
         }
         StreamingOutput body = out -> {
             try (InputStream in = opened) {

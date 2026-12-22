@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Event;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution.ActingAs;
 import org.junit.jupiter.api.BeforeEach;
@@ -144,6 +145,21 @@ class DocumentLibraryAuditTest {
         when(ledger.submit(any())).thenThrow(new IllegalStateException("down"));
         assertDoesNotThrow(() -> audit.opened("alice", Surface.TOOL, TEAM, REF));
         assertDoesNotThrow(() -> new DocumentLibraryAudit((AuditLedgerService) null).opened("alice", Surface.TOOL, TEAM, REF));
+    }
+
+    @Test
+    void aRecordTheLedgerDoesNotTake_isCounted() {
+        var registry = new SimpleMeterRegistry();
+        var counted = new DocumentLibraryAudit(ledger, registry);
+        when(ledger.submit(any())).thenReturn(true);
+        counted.opened("alice", Surface.TOOL, TEAM, REF);
+        assertEquals(0.0, registry.counter("eddi.document.library.audit.lost").count());
+
+        when(ledger.submit(any())).thenReturn(false);
+        counted.opened("alice", Surface.TOOL, TEAM, REF);
+        when(ledger.submit(any())).thenThrow(new IllegalStateException("down"));
+        counted.opened("alice", Surface.TOOL, TEAM, REF);
+        assertEquals(2.0, registry.counter("eddi.document.library.audit.lost").count());
     }
 
     @Test

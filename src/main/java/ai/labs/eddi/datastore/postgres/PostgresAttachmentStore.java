@@ -1305,6 +1305,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Override
     public void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException {
+        grant(storageRef, conversationId, null);
+    }
+
+    @Override
+    public void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException {
+        grant(storageRef, conversationId, Objects.requireNonNull(expectedOwnerKey, "expectedOwnerKey"));
+    }
+
+    private void grant(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException {
         ensureSchema();
         // One transaction, both shapes, always on the root (a derived ref grants its
         // root). The legacy UPDATE goes first: it locks the root's row, so a
@@ -1316,6 +1325,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 + "CASE WHEN ? = ANY(COALESCE(grants, '{}')) THEN grants "
                 + "ELSE array_append(COALESCE(grants, '{}'), ?) END "
                 + "WHERE storage_ref = COALESCE((SELECT root_ref FROM attachments WHERE storage_ref = ?), ?) AND root_ref IS NULL "
+                // In the locking statement itself: an UPDATE that waited for a move
+                // evaluates this against the row the move committed.
+                + (expectedOwnerKey == null ? "" : "AND owner_key = ? ")
                 + "RETURNING storage_ref, owner_scope";
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             inTransaction(conn, () -> {
@@ -1326,6 +1338,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     ps.setString(2, conversationId);
                     ps.setString(3, storageRef);
                     ps.setString(4, storageRef);
+                    if (expectedOwnerKey != null) {
+                        ps.setString(5, expectedOwnerKey);
+                    }
                     try (ResultSet rs = ps.executeQuery()) {
                         if (rs.next()) {
                             rootRef = rs.getString(1);

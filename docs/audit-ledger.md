@@ -238,6 +238,8 @@ List them with [`GET /auditstore/admin-actions`](#list-administrative-actions). 
 
 Every operation on a [team document library](workspaces.md#team-document-libraries) writes one record, whichever surface it came through — the library tools, REST or, later, MCP. Like administrative actions, the records have no conversation and take no chain position, are HMAC-signed, and never fail the operation they describe.
 
+**They are best effort.** A record is handed to the ledger after the operation has committed. If the ledger does not take it (its queue is full, or the hand-off fails), the operation stands and no record of it exists; nothing re-creates it later. Every such case is logged at WARN and counted in `eddi_document_library_audit_lost_total`: alert on that counter if the trail has to be complete. A disabled ledger records nothing and counts nothing.
+
 | Field | Value |
 | ----- | ----- |
 | `userId` | the acting user (for an add confirmed by an administrator on the user's behalf, the user who added it) — pseudonymised by a GDPR erasure like every other record |

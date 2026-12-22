@@ -160,6 +160,16 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public synchronized void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey)
+            throws AttachmentStoreException {
+        var held = blobs.containsKey(storageRef) ? library.get(root(storageRef)) : null;
+        if (held == null || !expectedOwnerKey.equals(held.ownerKey())) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        grantAccess(storageRef, conversationId);
+    }
+
+    @Override
     public synchronized boolean delete(String storageRef, String requestingConversationId) {
         throw new UnsupportedOperationException();
     }

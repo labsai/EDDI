@@ -554,8 +554,9 @@ public class DocumentLibraryService {
         }
         IAttachmentStore store = requireStore();
         try {
-            // Only a reference just resolved under the caller's own owner key is granted.
-            store.grantAccess(entry.storageRef(), caller.conversationId());
+            // Only a reference just resolved under the caller's own owner key is granted,
+            // and only while that key still owns it: it may have moved since.
+            store.grantAccessIfOwnedBy(entry.storageRef(), caller.conversationId(), caller.user().ownerKey());
         } catch (AttachmentNotFoundException e) {
             throw notFound();
         } catch (AttachmentStoreException | RuntimeException e) {
@@ -748,14 +749,13 @@ public class DocumentLibraryService {
     }
 
     /**
-     * Opens a team document in the acting conversation: a grant on the root, the
-     * access recorded, an {@code OPENED} audit record, and — for the opener only —
-     * the document's memory card (a team document gets a card when a user first
-     * opens it, never for every member on upload).
+     * Opens a team document in the acting conversation: a grant on the root — only
+     * while {@code team} still owns it — the access recorded and an {@code OPENED}
+     * audit record. <b>No memory card</b>: a card is recalled into every later
+     * conversation of the user without any team check, so a team document's title
+     * would follow a member out of the team. The team listing is how it is found.
      */
-    public LibraryEntry openTeam(Caller caller, TeamSpace team, String name, Set<String> withheldRootRefs, boolean memoryCard,
-                                 String origin)
-            throws LibraryRefusal {
+    public LibraryEntry openTeam(Caller caller, TeamSpace team, String name, Set<String> withheldRootRefs) throws LibraryRefusal {
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
         }
@@ -766,8 +766,9 @@ public class DocumentLibraryService {
         }
         IAttachmentStore store = requireStore();
         try {
-            // Only a reference just resolved under the team's own owner key is granted.
-            store.grantAccess(entry.storageRef(), caller.conversationId());
+            // Only a reference just resolved under the team's own owner key is granted,
+            // and the store refuses one that has left the team since.
+            store.grantAccessIfOwnedBy(entry.storageRef(), caller.conversationId(), team.ownerKey());
         } catch (AttachmentNotFoundException e) {
             throw teamNotFound();
         } catch (AttachmentStoreException | RuntimeException e) {
@@ -781,12 +782,6 @@ public class DocumentLibraryService {
             LOGGER.debugf("Could not record the opening of a team library document: %s", e.getClass().getSimpleName());
         }
         audit().opened(caller.user().userId(), Surface.TOOL, team.spaceId(), entry.storageRef());
-        if (memoryCard) {
-            DocumentCardWriter cards = cards();
-            if (cards != null) {
-                cards.write(caller.user().userId(), entry, origin, caller.agentId(), nameOf(entry, team));
-            }
-        }
         return entry;
     }
 

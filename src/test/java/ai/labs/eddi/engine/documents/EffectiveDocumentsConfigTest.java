@@ -176,7 +176,7 @@ class EffectiveDocumentsConfigTest {
             // since WP-5a.3, tables.format and tables.maxInlineRows since WP-8.3,
             // library.scopes=team since WP-5b.2; an empty bridge block sets nothing
             // since WP-8.2.
-            assertEquals(5, e.clampWarnings().size(), e.clampWarnings().toString());
+            assertEquals(4, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
         @Test

@@ -133,7 +133,7 @@ team is the space — EDDI keeps no membership list of its own.
 | List, read, download | A verified member of the team; an administrator. Active documents only: a removed document is listed and read by its contributor and administrators alone, also with `includeRemoved=true` |
 | Remove (soft), restore, move to another team | The member who contributed the document; an administrator |
 | Read or change the team's settings | An administrator |
-| Add | A verified member, **with their own confirmation**: in a conversation, a [mandatory approval](hitl.md#mandatory-approvals) only the conversation's user (or an administrator on their behalf, with a reason) can give, through an agent whose `library.teams` names the team; in the Manager or over REST, the member's own request — never one an agent's tool call made with the member's token (an httpcall to this deployment, or one carrying a released caller token): that answers `403 AGENT_ORIGINATED`, as do its removals, restores and moves of team documents. An administrator who is not a member does not add |
+| Add | A verified member, **with their own confirmation**: in a conversation, a [mandatory approval](hitl.md#mandatory-approvals) the conversation's user gives signed in themselves, through an agent whose `library.teams` names the team — their membership is checked again when the approved call runs; in the Manager or over REST, the member's own request — never one an agent's tool call made with the member's token (an httpcall to this deployment, or one carrying a released caller token): that answers `403 AGENT_ORIGINATED`, as do its removals, restores and moves of team documents. An administrator who is not a member does not add |
 
 - **Membership** is the current token's groups claim — the same rule as
   everywhere in workspaces. A contributor who leaves the team loses the document
@@ -146,6 +146,12 @@ team is the space — EDDI keeps no membership list of its own.
   document then counts against the new team's quota.
 - **Contributed by** is shown to members as a display name from the user
   directory, never as a user id, and not at all when the directory has no name.
+- **A file already opened stays readable.** Opening a team document gives the
+  conversation its own read grant on the file, and that grant is **not withdrawn**
+  when the member leaves the team or the document is moved or removed from the
+  library: the conversation keeps reading it until the document is deleted for
+  good. A new open always checks the current membership and owner. Withdrawing
+  grants is planned, not built.
 - **Per-team settings** (`maxDocuments`, `maxTotalBytes`, `retentionDays`,
   `allowExternalShare`, `maxConcurrentJobs`) only ever tighten the
   operator's values. A lowered `retentionDays` is not enforced yet: it moves the
@@ -163,12 +169,14 @@ team is the space — EDDI keeps no membership list of its own.
   `library.teams` names the team or it is filed in the team space; it adds only
   when `library.teams` names it. See [Document Handover → Team libraries in a
   conversation](document-handover.md#team-libraries-in-a-conversation).
-- **Discovery** is the team listing. Adding a document notifies nobody and writes
-  no memory card; a member's card for it is written when they first open it.
+- **Discovery** is the team listing. Adding a document notifies nobody, and no
+  team document gets a memory card, on upload or on open: cards are recalled into
+  every later conversation of a user without a team check.
 - **Audit.** Adds, opens, searches (never the query), downloads, removals,
   restores, moves and settings changes are written to the [audit
   ledger](audit-ledger.md#team-library-records), each with the acting user and
-  the team, never a title or the document's reference.
+  the team, never a title or the document's reference. The record is best effort:
+  see the ledger page.
 
 > **What the approvals do not cover (I12).** `allowExternalShare` and the
 > approvals on files that leave the deployment cover **file arguments**: a

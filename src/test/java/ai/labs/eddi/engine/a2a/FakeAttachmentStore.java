@@ -106,6 +106,11 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
     public synchronized void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException {
         Blob blob = blobs.get(storageRef);
         if (blob == null) {

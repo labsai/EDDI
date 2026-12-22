@@ -127,6 +127,16 @@ class RestDocumentLibraryTeamTest {
         }
 
         @Test
+        @DisplayName("an unsatisfiable range delivers nothing and records no download")
+        void unsatisfiableRangeIsNotADownload() {
+            f.as("dave", "engineering");
+            assertEquals(416, f.rest.downloadDocument(ENG_DOC, "bytes=999999999-", "engineering").getStatus());
+            verify(f.ledger, never()).submit(any());
+            assertEquals(206, f.rest.downloadDocument(ENG_DOC, "bytes=0-1", "engineering").getStatus());
+            verify(f.ledger).submit(any());
+        }
+
+        @Test
         @DisplayName("a document is found only under its own library: a team ref without team, a personal ref with one, another team's ref")
         void oneOwnerPerRequest() {
             f.as("alice", "engineering");

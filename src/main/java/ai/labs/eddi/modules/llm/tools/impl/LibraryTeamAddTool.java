@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefus
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -42,13 +43,19 @@ import java.util.Set;
  * <b>The tool holds the consent rule itself, too.</b> It adds only while an
  * approved call executes ({@link ApprovedCallScope#isActiveFor}, a person's
  * decision for this conversation) whose attribution says the conversation's
- * user confirmed it, or an administrator on their behalf. Any other way of
- * reaching the executor — a missing rule, a timeout's automatic approval, an
- * {@code ANY_PERMITTED_APPROVER} decision — is refused here, so the gate and
- * the tool cannot disagree into an unconfirmed add.
+ * user confirmed it, or an administrator on their behalf (which the membership
+ * rule below then stops). Any other way of reaching the executor — a missing
+ * rule, a timeout's automatic approval, an {@code ANY_PERMITTED_APPROVER}
+ * decision — is refused here, so the gate and the tool cannot disagree into an
+ * unconfirmed add.
  * <p>
- * Membership was established on the user's own turn (the snapshot in
- * {@link TeamLibraryTurn#KEY_MEMBERSHIP}): an approver's teams never count.
+ * <b>Two more things must hold when the call runs.</b> The contributor's
+ * <em>current</em> membership: the snapshot of
+ * {@link TeamLibraryTurn#KEY_MEMBERSHIP} only keeps the tool offered across the
+ * pause, and an approver's teams never count, so an approval by an
+ * administrator, or one that arrives without the user's own token, cannot add.
+ * And the file: the one added must be the root the approval was bound to
+ * ({@link AddAuthority#approvedRoot}).
  *
  * @since 6.8.0
  */
@@ -67,6 +74,20 @@ public class LibraryTeamAddTool {
     private final TeamLibraryTurn teams;
     private final TurnCounter changes;
     private final int maxChangesPerTurn;
+    private final AddAuthority authority;
+
+    /** What the assembling provider knows about the call executing now. */
+    public interface AddAuthority {
+
+        /**
+         * The root the approval of this add was bound to; empty when it was bound to
+         * none.
+         */
+        Optional<String> approvedRoot(TeamSpace team, String file);
+
+        /** Whether the conversation's user is a member of {@code team} now. */
+        boolean contributorIsMember(TeamSpace team);
+    }
 
     /**
      * @param teams
@@ -75,9 +96,12 @@ public class LibraryTeamAddTool {
      * @param changes
      *            the turn's library change count, shared with {@code saveToLibrary}
      *            and {@code removeFromLibrary}
+     * @param authority
+     *            what the approval was bound to, and the user's membership now
      */
     public LibraryTeamAddTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
-            TeamLibraryTurn teams, TurnCounter changes, int maxChangesPerTurn) {
+            TeamLibraryTurn teams, TurnCounter changes, int maxChangesPerTurn, AddAuthority authority) {
+        this.authority = Objects.requireNonNull(authority, "authority");
         this.memory = Objects.requireNonNull(memory, "memory");
         this.store = Objects.requireNonNull(store, "store");
         this.library = Objects.requireNonNull(library, "library");
@@ -102,6 +126,11 @@ public class LibraryTeamAddTool {
             return library.refuse(Reason.NOT_CONFIRMED, "Not added: adding to a team library needs the user's own confirmation, which "
                     + "this call does not carry. The user can add the file in the Manager.").getMessage();
         }
+        if (!authority.contributorIsMember(target.get().space())) {
+            return library.refuse(Reason.NOT_ADMITTED, "Not added: the user's current membership of " + target.get().space().path()
+                    + " could not be established. It is read from their own sign-in when they confirm, so an approval by somebody else, "
+                    + "or one without their sign-in, cannot add. The user can add the file in the Manager.").getMessage();
+        }
         if (changes.get() >= maxChangesPerTurn) {
             return library.refuse(Reason.TURN_LIMIT, "Not added: at most " + maxChangesPerTurn
                     + " library changes (saves, adds and removals) can be made per turn.").getMessage();
@@ -116,6 +145,10 @@ public class LibraryTeamAddTool {
             return lookup.refusal();
         }
         ConversationListing.Entry root = lookup.root();
+        if (!authority.approvedRoot(target.get().space(), file).map(root.rootRef()::equals).orElse(false)) {
+            return library.refuse(Reason.NOT_CONFIRMED, "Not added: '" + LibraryTools.echo(file) + "' is not, or could not be shown to "
+                    + "be, the file the approval named. Call addToTeamLibrary again so the user can confirm the file.").getMessage();
+        }
         LibraryEntry added;
         try {
             added = library.saveToTeam(caller, target.get().space(), root.rootRef(), withheld, title, root.displayName(),

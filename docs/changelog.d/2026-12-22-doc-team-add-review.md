@@ -1,0 +1,19 @@
+## 🔒 fix(documents): team library review findings: approval bound to the file, current membership, grants and cards (2026-12-22)
+
+**Repo:** EDDI (`feat/doc-team-add`) — review round on WP-5b.2. Supersedes the matching points of the 2026-12-20 entry.
+
+### What changed and why
+
+- **The approval is bound to the file it named.** The approved call looked its `file` argument up again, so a position or name could mean another file after the pause. `LibraryToolsProvider` now contributes a `ToolRequestResolver` for `addToTeamLibrary` whose fingerprint covers the conversation, the team and the file's root: the resume refuses a changed call, and the tool adds only the root that check resolved.
+- **The add needs the contributor's current membership.** After a pause, membership came from the step snapshot taken before it. The tool now requires the identity bound to the executing call to be the conversation user's own, with the team in its subjects. An administrator's approval on the user's behalf, and an approval without the user's token, therefore no longer add; the user adds in the Manager.
+- **An unreadable roster is its own state** (`GroupFacts.rosterUnreadable`), not a member named `unverifiable` that a user id could equal.
+- **A group turn asks again on every list and open**, so a HUMAN member who joins mid-turn closes the team libraries.
+- **Grants are conditional on the owner.** `IAttachmentStore.grantAccessIfOwnedBy` (both stores) checks the root's owner and writes the grant in one step, so a document moved between the lookup and the grant is not granted. Used by the personal and the team open. Grants already given are not withdrawn; documented in [Workspaces](../workspaces.md#team-document-libraries).
+- **No memory card for a team document.** Cards are recalled without a team check and would follow a member out of the team.
+- **A download is recorded only once there is something to send** (not for an unsatisfiable range or a failed read).
+- **A lost audit record is visible:** `eddi_document_library_audit_lost_total` and a WARN; the trail is documented as best effort.
+
+### Design decisions
+
+- The binding uses the existing request-pinning mechanism (`ToolRequestResolver` fingerprint), not a new one.
+- Refusing the administrator-on-behalf add is deliberate: no current membership of the user can be read in that turn, and the approver's memberships must never stand in for it.
