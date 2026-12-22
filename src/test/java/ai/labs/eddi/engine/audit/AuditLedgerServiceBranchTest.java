@@ -474,7 +474,9 @@ class AuditLedgerServiceBranchTest {
             var redacted = ArgumentCaptor.forClass(AuditEntry.class);
             verify(auditStore).redactEntry(redacted.capture(), eq(stored.hmac()));
             assertNull(redacted.getValue().agentSignature(), "the deleted agent cannot sign the redacted row");
-            assertEquals(AuditVerificationStatus.VALID, afterDeletion.verifyEntry(redacted.getValue()));
+            // As before the erasure: the agent's key vouched for it and nothing can check
+            // that any more. It must not come out reading as never signed.
+            assertEquals(AuditVerificationStatus.AGENT_KEY_UNAVAILABLE, afterDeletion.verifyEntry(redacted.getValue()));
             afterDeletion.shutdown();
         }
 
@@ -607,7 +609,7 @@ class AuditLedgerServiceBranchTest {
             AuditEntry erased = erasedRow(uncheckable);
 
             assertNull(erased.agentSignature());
-            assertEquals(AuditVerificationStatus.AGENT_SIGNATURE_MISSING, service.verifyEntry(erased));
+            assertEquals(AuditVerificationStatus.AGENT_KEY_UNAVAILABLE, service.verifyEntry(erased), "still unproven, as before");
             service.shutdown();
         }
 

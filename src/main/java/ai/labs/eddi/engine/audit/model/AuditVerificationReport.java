@@ -79,6 +79,15 @@ import java.util.List;
  *            ({@code AGENT_KEY_UNAVAILABLE}). Not proven, not disproven: they
  *            defeat {@link #intact()} and do not by themselves raise
  *            {@link #tamperingSuspected()}
+ * @param agentSignatureLegacy
+ *            entries whose HMAC and agent signature both verified, the
+ *            signature under a legacy key: one the agent has superseded since,
+ *            or one weaker than the minimum signature algorithm now in force
+ *            ({@code AGENT_KEY_LEGACY}). Proven, and old: listed in
+ *            {@code problems} so an auditor can tell which entries they are,
+ *            but they neither defeat {@link #intact()} nor raise
+ *            {@link #tamperingSuspected()} — retiring a key or raising the
+ *            minimum must not turn an honest ledger red
  * @param chainStatus
  *            outcome of the sequence-continuity check
  * @param missingSequences
@@ -101,8 +110,17 @@ import java.util.List;
  * @since 6.2.0
  */
 public record AuditVerificationReport(String scope, String scopeId, boolean signingEnabled, int entriesChecked, int valid, int recovered,
-        int recoverySkipped, int invalid, int unsigned, int agentSignatureUnproven, ChainStatus chainStatus, List<Long> missingSequences,
-        List<Long> undeliveredSequences, List<Long> duplicateSequences, List<EntryProblem> problems, Instant verifiedAt) {
+        int recoverySkipped, int invalid, int unsigned, int agentSignatureUnproven, int agentSignatureLegacy, ChainStatus chainStatus,
+        List<Long> missingSequences, List<Long> undeliveredSequences, List<Long> duplicateSequences, List<EntryProblem> problems,
+        Instant verifiedAt) {
+
+    /** A report with no agent signature under a legacy key. */
+    public AuditVerificationReport(String scope, String scopeId, boolean signingEnabled, int entriesChecked, int valid, int recovered,
+            int recoverySkipped, int invalid, int unsigned, int agentSignatureUnproven, ChainStatus chainStatus, List<Long> missingSequences,
+            List<Long> undeliveredSequences, List<Long> duplicateSequences, List<EntryProblem> problems, Instant verifiedAt) {
+        this(scope, scopeId, signingEnabled, entriesChecked, valid, recovered, recoverySkipped, invalid, unsigned, agentSignatureUnproven, 0,
+                chainStatus, missingSequences, undeliveredSequences, duplicateSequences, problems, verifiedAt);
+    }
 
     /**
      * Whether the sweep found nothing wrong. False whenever an entry failed
