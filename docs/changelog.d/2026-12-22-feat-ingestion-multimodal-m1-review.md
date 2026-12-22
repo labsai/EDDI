@@ -21,3 +21,19 @@
 
 - The withdrawal is not moved behind the fetch: a fetch that fails to answer would leave the DELETE
   queued, and the drain would remove a file discovery had just reported as present.
+
+## fix(ingestion): current-version media permission, lowered limits and media accounting (2026-12-22)
+
+**Repo:** EDDI (`feat/ingestion-multimodal-m1`)
+
+### What changed
+
+- **Media permission is taken from the current version** of the knowledge base, at upload admission and
+  before each image is decoded or sent to a provider, on top of the version the request or schedule
+  names. The smaller `maxMediaBytes` applies. An unreadable current version admits and sends nothing.
+- **A lowered `maxMediaBytes` withdraws unchanged uploads**, judged by their stored size. The limit is
+  not part of the media change key, which would have embedded and captioned every image again.
+- **An image is counted as stored once its vectors are**, also when removing the superseded ones fails.
+- **`BOTH` debits the calls that ran.** A caption still owed to a throttled or failing companion model
+  is not charged.
+- **Upgrade advice:** images are enabled only once every node runs the new version.

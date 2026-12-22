@@ -1874,7 +1874,8 @@ ceiling, a throttle or a provider cooldown has stopped the run's embedding. They
 only when the vector store or a credential refuses, the run is interrupted or loses its source, its
 time budget is over, or a deletion that failed is in backoff.
 
-**Upgrading.** Upgrade every node before any SharePoint or Google Drive run executes the new
+**Upgrading.** Enable images only once every node runs the new version: an older node's upload run
+reads a stored image as unreadable and removes its entries. Upgrade every node before any SharePoint or Google Drive run executes the new
 version's work — SharePoint runs queue deletions too, whether or not a Drive source exists. A
 node of an earlier build decodes a queued deletion (`{"a":"delete"}`) as an upsert, and its complete
 listings withdraw queued deletions.
@@ -2414,7 +2415,11 @@ after `maxMediaBytes`; the pixels are decoded by the run. Indexing stores nothin
 and metadata — never the image. An upload source does keep the uploaded file itself, as it was
 received (EXIF and GPS included), until the file is deleted or its source is removed; turning media
 off does not delete it. When an upload is replaced by an image over `maxMediaBytes`, the new one is
-skipped and the entries of the earlier picture are removed. The decoding uses only `ImageIO` and `BufferedImage`, which need no
+skipped and the entries of the earlier picture are removed; the same happens to an uploaded image
+that is unchanged but now over a lowered limit. Storing an image, or sending one to a provider, takes
+the permission of the knowledge base's **current** version as well as of the version an upload or a run
+names, under the smaller `maxMediaBytes` of the two; when the current version cannot be read, no image
+is admitted or sent. The decoding uses only `ImageIO` and `BufferedImage`, which need no
 display: the container image runs the JDK's headless runtime and sets no `DISPLAY`, under which Java
 is headless by default (`-Djava.awt.headless=true` makes it explicit; neither the Dockerfile nor
 `application.properties` sets it, and it is not needed).

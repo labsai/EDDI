@@ -78,6 +78,12 @@ public record WorkItem(String documentId, String versionToken, Action action, St
      */
     public static final String HINT_MEDIA = "eddi.media";
 
+    /**
+     * The hint with a media file's stored size in bytes, where the listing knows
+     * it.
+     */
+    public static final String HINT_MEDIA_BYTES = "eddi.media.bytes";
+
     public enum Action {
         /** New or possibly changed: ingest it unless its version says otherwise. */
         UPSERT,

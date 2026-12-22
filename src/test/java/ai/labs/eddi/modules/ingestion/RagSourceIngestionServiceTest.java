@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
@@ -923,6 +924,50 @@ class RagSourceIngestionServiceTest {
             multimodal.setEnabled(true);
             config.setMultimodal(multimodal);
             return config;
+        }
+
+        private IngestionPipeline.MediaPolicy wiredPolicy() {
+            ArgumentCaptor<IngestionPipeline.MediaPolicy> policy = ArgumentCaptor.forClass(IngestionPipeline.MediaPolicy.class);
+            verify(pipeline).useMediaPolicy(policy.capture());
+            return policy.getValue();
+        }
+
+        @Test
+        @DisplayName("the policy a run asks answers from the current version, not the one it was given")
+        void mediaPolicyReadsTheCurrentVersion() throws Exception {
+            var policy = wiredPolicy();
+
+            newestVersionIs(mediaKnowledgeBase(true));
+            assertEquals(Set.of(MediaModality.IMAGE), policy.current(KB_ID, SOURCE_ID).modalities());
+
+            newestVersionIs(mediaKnowledgeBase(false));
+            assertEquals(Set.of(), policy.current(KB_ID, SOURCE_ID).modalities());
+
+            newestVersionIs(new RagConfiguration());
+            assertEquals(IngestionPipeline.MediaPermit.NONE, policy.current(KB_ID, SOURCE_ID));
+
+            when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IllegalStateException("database down"));
+            assertThrows(IllegalStateException.class, () -> policy.current(KB_ID, SOURCE_ID));
+        }
+
+        @Test
+        @DisplayName("an upload against an older version admits only what the current one allows too")
+        void admissibleMediaFollowsTheCurrentVersion() throws Exception {
+            RagConfiguration selected = mediaKnowledgeBase(true);
+            IngestionSource source = selected.findSource(SOURCE_ID);
+
+            RagConfiguration stricter = mediaKnowledgeBase(true);
+            stricter.findSource(SOURCE_ID).settings().getMedia().setMaxMediaBytes(1000L);
+            newestVersionIs(stricter);
+            var allowed = service.admissibleMedia(KB_ID, selected, source);
+            assertEquals(Set.of(MediaModality.IMAGE), allowed.modalities());
+            assertEquals(1000L, allowed.maxMediaBytes());
+
+            newestVersionIs(mediaKnowledgeBase(false));
+            assertEquals(Set.of(), service.admissibleMedia(KB_ID, selected, source).modalities());
+
+            when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IllegalStateException("database down"));
+            assertEquals(Set.of(), service.admissibleMedia(KB_ID, selected, source).modalities());
         }
 
         @Test

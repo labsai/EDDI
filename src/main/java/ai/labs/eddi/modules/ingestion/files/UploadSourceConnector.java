@@ -176,6 +176,7 @@ public class UploadSourceConnector implements SourceConnector {
             MediaModality modality = MediaTypes.modalityOf(file.mimeType());
             if (modality != null) {
                 hints.put(WorkItem.HINT_MEDIA, modality.id());
+                hints.put(WorkItem.HINT_MEDIA_BYTES, String.valueOf(file.sizeBytes()));
             }
         }
         return hints;

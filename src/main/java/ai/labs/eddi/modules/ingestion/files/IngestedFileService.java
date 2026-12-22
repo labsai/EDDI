@@ -141,6 +141,16 @@ public class IngestedFileService {
      */
     public UploadOutcome upload(String ragConfigId, IngestionSource source, List<IncomingFile> incoming,
                                 Set<MediaModality> media) {
+        return upload(ragConfigId, source, incoming, media,
+                source.settings().mediaOrDefault().maxMediaBytesOrDefault());
+    }
+
+    /**
+     * As above, under {@code maxMediaBytes} for media, which may be smaller than
+     * the source's own limit.
+     */
+    public UploadOutcome upload(String ragConfigId, IngestionSource source, List<IncomingFile> incoming,
+                                Set<MediaModality> media, long maxMediaBytes) {
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         IngestionSource.UploadSource limits = source.upload();
 
@@ -201,12 +211,12 @@ public class IngestedFileService {
                     // unreadable file definitively, which retires its chunks.
                     rejected.add(new RejectedFile(fileName, "This is an image (" + mediaType + "). Images are "
                             + "indexed only on a source with media enabled: set settings.media on this source and "
-                            + "multimodal on its knowledge base."));
+                            + "multimodal on its knowledge base, in the current version of the knowledge base."));
                     continue;
                 }
-                if (content.length > source.settings().mediaOrDefault().maxMediaBytesOrDefault()) {
+                if (content.length > maxMediaBytes) {
                     rejected.add(new RejectedFile(fileName, "This image is larger than settings.media.maxMediaBytes ("
-                            + source.settings().mediaOrDefault().maxMediaBytesOrDefault() + " bytes)."));
+                            + maxMediaBytes + " bytes)."));
                     continue;
                 }
                 try {

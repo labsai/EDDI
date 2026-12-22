@@ -941,6 +941,37 @@ public class IngestionPipeline {
     private volatile RemovalGate removalGate;
 
     /**
+     * What the current version of a knowledge base lets a source read as media.
+     *
+     * <p>
+     * A run, and an upload, work from the version they were given, which an editor
+     * may choose among the stored ones. Permission to store an image or to send it
+     * to a provider is not taken from an old version: the current one has to give
+     * it too.
+     */
+    public record MediaPermit(Set<MediaModality> modalities, long maxMediaBytes) {
+        /** Nothing: the source is gone, or the current version cannot be read. */
+        public static final MediaPermit NONE = new MediaPermit(Set.of(), 0);
+    }
+
+    /** See {@link MediaPermit}. */
+    @FunctionalInterface
+    public interface MediaPolicy {
+        /**
+         * @throws RuntimeException
+         *             when the current version cannot be read
+         */
+        MediaPermit current(String ragConfigId, String sourceId);
+    }
+
+    private volatile MediaPolicy mediaPolicy;
+
+    /** Set once, by the service that owns the runs, as the removal gate is. */
+    public void useMediaPolicy(MediaPolicy policy) {
+        this.mediaPolicy = policy;
+    }
+
+    /**
      * Installs the gate every run asks before it writes; see {@link RemovalGate}.
      * Set once, by the service that owns the removals.
      */
@@ -4817,7 +4848,6 @@ public class IngestionPipeline {
                 return;
             }
             segments += stored;
-            body.onStored();
             workOutcome = WorkOutcome.DONE_OUTCOME;
             meterRegistry.counter("eddi.ingestion.segments.stored", metricTags).increment(stored);
 
@@ -5165,7 +5195,7 @@ public class IngestionPipeline {
             // not
             // priced by the cost ceilings (its native and caption calls report no tokens).
             long priced = body.estimatedTokens();
-            double usd = body.paidMediaCalls() * source.settings().mediaCostPerItemUsdOrDefault();
+            double usd = embedded.paidMediaCalls() * source.settings().mediaCostPerItemUsdOrDefault();
             if (priced > 0) {
                 Integer reported = embedded.reportedTokens();
                 usd += priceOf(reported != null && reported > 0 ? reported : priced);
@@ -5238,6 +5268,9 @@ public class IngestionPipeline {
                 }
                 embeddingStore.addAll(embeddings, textSegments);
                 published = true;
+                // Here, not by the caller: a failure to remove the superseded vectors
+                // below throws, and the new ones are stored all the same.
+                body.onStored();
 
                 try {
                     // And again before the delete: a large addAll takes time too.
@@ -5342,7 +5375,12 @@ public class IngestionPipeline {
         }
 
         /** Store entries and their vectors, aligned. */
-        private record Embedded(List<Embedding> embeddings, List<TextSegment> segments, Integer reportedTokens) {
+        private record Embedded(List<Embedding> embeddings, List<TextSegment> segments, Integer reportedTokens,
+                int paidMediaCalls) {
+
+            Embedded(List<Embedding> embeddings, List<TextSegment> segments, Integer reportedTokens) {
+                this(embeddings, segments, reportedTokens, 0);
+            }
 
             Embedded(List<Embedding> embeddings, List<TextSegment> segments) {
                 this(embeddings, segments, null);
@@ -5439,7 +5477,10 @@ public class IngestionPipeline {
                         companion(), countingMediaModel(), model());
                 companionFailures = entries.companionFailures();
                 captionsPending = entries.captionsPending();
-                return new Embedded(entries.embeddings(), entries.segments());
+                // The calls that ran: one per entry, and one for each caption the model was
+                // asked for and could not write. A caption still owed was not embedded.
+                return new Embedded(entries.embeddings(), entries.segments(), null,
+                        entries.segments().size() + companionFailures);
             }
 
             @Override
@@ -5565,6 +5606,26 @@ public class IngestionPipeline {
                 return;
             }
             long maxBytes = source.settings().mediaOrDefault().maxMediaBytesOrDefault();
+            // Asked for each image, before anything is decoded or sent to a provider: the
+            // version this run was given may be older than a withdrawn permission.
+            MediaPolicy policy = mediaPolicy;
+            if (policy != null && mode == Mode.INGEST) {
+                MediaPermit permit;
+                try {
+                    permit = policy.current(ragConfigId, source.effectiveId());
+                } catch (RuntimeException e) {
+                    LOGGER.warnf(e, "Could not read the current media settings of source '%s'; no image is sent",
+                            LogSanitizer.sanitize(source.getName()));
+                    onFailure(document.documentId(), new SourceError.Transient("The knowledge base's current "
+                            + "configuration could not be read, so no image was sent; it is tried again"));
+                    return;
+                }
+                if (!permit.modalities().contains(modality)) {
+                    onMediaOff(document, modality);
+                    return;
+                }
+                maxBytes = Math.min(maxBytes, permit.maxMediaBytes());
+            }
             if (file.bytes().length > maxBytes) {
                 workOutcome = WorkOutcome.DONE_OUTCOME;
                 skipped++;
@@ -5732,6 +5793,14 @@ public class IngestionPipeline {
             // no media row was recorded under: the file is fetched once more, and
             // onMediaOff removes what it had indexed.
             if (!mediaModalities().contains(modality)) {
+                return version;
+            }
+            // So does a file stored before the limit was lowered below its size: it is
+            // fetched, found too large, and its earlier vectors removed. Keyed on the
+            // stored size rather than putting the limit into the media key, which would
+            // embed and caption every image again.
+            String bytes = item.hints().get(WorkItem.HINT_MEDIA_BYTES);
+            if (bytes != null && Long.parseLong(bytes) > source.settings().mediaOrDefault().maxMediaBytesOrDefault()) {
                 return version;
             }
             return item.citation() == null

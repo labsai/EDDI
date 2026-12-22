@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.IngestionSource.DriveFolder;
 import ai.labs.eddi.configs.rag.model.IngestionSource.GoogleDriveSource;
@@ -202,6 +203,16 @@ class MultimodalIngestionPipelineTest {
         drive.folder(FOLDER, "Photos", DRIVE)
                 .file("img1", "bike.png", "image/png", FOLDER, png)
                 .file("txt1", "notes.txt", "text/plain", FOLDER, "Bikes are stored in the yard.");
+    }
+
+    private String useUpload() {
+        var upload = new IngestionSource();
+        upload.setId("src-files");
+        upload.setName("files");
+        upload.setType(IngestionSource.TYPE_UPLOAD);
+        upload.setSettings(source.settings());
+        source = upload;
+        return IngestionPipeline.stateKey(KB_RESOURCE_ID, upload);
     }
 
     private RagConfiguration knowledgeBase() {
@@ -649,5 +660,96 @@ class MultimodalIngestionPipelineTest {
         assertEquals(0, companion.described.size());
         assertEquals(0, drive.countRequests("files/img1?alt=media"));
         assertEquals(IIngestionStateStore.MediaCounts.NONE, report.media());
+    }
+
+    private void currentPolicy(Set<MediaModality> modalities, long maxBytes) {
+        pipeline.useMediaPolicy((kb, src) -> new IngestionPipeline.MediaPermit(modalities, maxBytes));
+    }
+
+    @Test
+    @DisplayName("media withdrawn in the current version: a run of an older one sends no image to a provider")
+    void currentVersionWithdrewMedia() {
+        currentPolicy(Set.of(), 0);
+
+        IngestionReport report = run();
+
+        assertEquals(0, report.documentsFailed(), String.valueOf(report));
+        assertTrue(imageEntries().isEmpty());
+        assertEquals(0, model.mediaRequests.size());
+        assertEquals(0, companion.described.size());
+    }
+
+    @Test
+    @DisplayName("current media settings unreadable: no image is sent, and it is tried again")
+    void currentVersionUnreadable() {
+        pipeline.useMediaPolicy((kb, src) -> {
+            throw new IllegalStateException("database down");
+        });
+
+        IngestionReport report = run();
+
+        assertEquals(1, report.documentsFailed(), String.valueOf(report));
+        assertEquals(0, model.mediaRequests.size());
+        assertEquals(0, companion.described.size());
+        assertTrue(!embeddingStore.segmentsOf("txt1").isEmpty(), "text is not held back");
+    }
+
+    @Test
+    @DisplayName("a smaller size limit in the current version applies to a run of an older one")
+    void currentVersionLoweredTheLimit() {
+        currentPolicy(Set.of(MediaModality.IMAGE), 10);
+
+        run();
+
+        assertTrue(imageEntries().isEmpty());
+        assertEquals(0, model.mediaRequests.size());
+        assertEquals(0, companion.described.size());
+    }
+
+    @Test
+    @DisplayName("a lowered maxMediaBytes withdraws an unchanged upload, and raising it embeds it again")
+    void unchangedUploadOverALoweredLimit() throws Exception {
+        String sourceKey = useUpload();
+        byte[] png = ImageSegmenterTest.image(64, 64, "png");
+        fileStore.store(sourceKey, "bike.png", "image/png", png);
+        run();
+        assertEquals(2, embeddingStore.segments().size());
+
+        source.settings().getMedia().setMaxMediaBytes((long) png.length - 1);
+        run();
+        assertTrue(embeddingStore.segments().isEmpty(), "the image no longer answers");
+
+        source.settings().getMedia().setMaxMediaBytes((long) png.length);
+        run();
+        assertEquals(2, embeddingStore.segments().size());
+    }
+
+    @Test
+    @DisplayName("an image stored although removing what it replaced failed is counted")
+    void countedWhenTheRemovalFails() {
+        embeddingStore.withFailingRemoval();
+
+        IngestionReport report = run();
+
+        assertEquals(1, report.media().segments(), String.valueOf(report));
+        assertTrue(report.documentsFailed() > 0, String.valueOf(report));
+    }
+
+    @Test
+    @DisplayName("BOTH debits the calls that ran: a caption still owed is not charged")
+    void owedCaptionIsNotCharged() throws Exception {
+        source.settings().setMediaCostPerItemUsd(0.01);
+        companion.failure = new ProviderThrottledException("gemini", Duration.ofMinutes(5), false, null, null);
+        run();
+        assertEquals(0.01, monthlySpend(), 1e-9);
+
+        build(true);
+        source.settings().setMediaCostPerItemUsd(0.01);
+        run();
+        assertEquals(0.02, monthlySpend(), 1e-9);
+    }
+
+    private double monthlySpend() {
+        return stateStore.monthlySpend(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), YearMonth.now(ZoneOffset.UTC));
     }
 }
