@@ -36,6 +36,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -214,6 +215,44 @@ class ConfigurationOwnershipErasureParityTest extends MongoTestBase {
         raw.removeAllPermanently(id);
         assertFalse(raw.replaceHistoryIfUnchanged(replacement, beforeRemoval));
         assertNull(raw.readHistory(id, 1), "a removed row is not created again");
+    }
+
+    /**
+     * The documented limit (docs/gdpr-compliance.md, #1736): a versioned save and a
+     * delete that read a row before the pass and write after it are accepted,
+     * because they check the version only and the pass keeps it. Running the
+     * erasure again removes what they brought back.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    void aWriteReadBeforeThePassBringsTheNameBackUntilTheNextRun(Backend backend) throws Exception {
+        String collection = "ownership" + SEQ.incrementAndGet();
+        var builder = new DocumentBuilder(SERIALIZATION);
+        var store = new DescriptorStore<>(backend.factory(), builder, DocumentDescriptor.class, collection);
+        IResourceStorage<DocumentDescriptor> raw = backend.factory().create(collection, builder, DocumentDescriptor.class);
+        UnaryOperator<DocumentDescriptor> erase = d -> ConfigurationOwnershipGdprParticipant.pseudonymize(d, PRINCIPAL, PSEUDONYM);
+        String edited = backend.newId().get();
+        store.createDescriptor(edited, 1, descriptor(edited, 1, PRINCIPAL, Subjects.teamSpace("ops"), List.of()));
+        String removed = backend.newId().get();
+        store.createDescriptor(removed, 1, descriptor(removed, 1, PRINCIPAL, Subjects.teamSpace("ops"), List.of()));
+
+        var readForSave = raw.read(edited, 1);
+        var archive = raw.newHistoryResourceFor(readForSave, false);
+        var successor = raw.newResource(edited, 2, readForSave.getData());
+        var tombstone = raw.newHistoryResourceFor(raw.read(removed, 1), true);
+        assertEquals(2, store.rewriteMatching(matches(PRINCIPAL), erase));
+
+        raw.storeHistoryAndUpdate(archive, successor, 1);
+        raw.storeHistoryAndRemove(tombstone, removed, 1);
+
+        assertEquals(PRINCIPAL, store.readDescriptor(edited, 2).getOwnerId(), "the new version carries the name");
+        assertEquals(PRINCIPAL, raw.readHistory(edited, 1).getData().getOwnerId(), "so does the archive");
+        assertEquals(PRINCIPAL, raw.readHistory(removed, 1).getData().getOwnerId(), "and the tombstone");
+
+        assertEquals(3, store.rewriteMatching(matches(PRINCIPAL), erase));
+        for (String row : backend.rawRows().apply(collection)) {
+            assertFalse(row.contains(PRINCIPAL), backend + ": a row still names the person: " + row);
+        }
     }
 
     private static Map<String, List<String>> matches(String principal) {

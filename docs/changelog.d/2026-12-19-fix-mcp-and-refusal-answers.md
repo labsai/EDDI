@@ -27,8 +27,8 @@ Fixes from the pre-release live test (rt681), each replayed before and after on 
   logs it at INFO, streams its text as `group_error`, and rethrows it — only for its own refusal: a nested child's refusal reaching a parent is wrapped as before, so the parent never names the child; REST answers 409 text with `Location`,
   MCP `discuss_with_group` `errorCode: CONFLICT` with `details.groupConversationId`. Only the cost refusal is
   typed: the other "Document split refused" texts name members and stay as they were. Scope: the start of a
-  discussion (`POST /groups/{id}/conversations`, its stream, `discuss_with_group`); a refusal on a later leg
-  (continue, approve) still maps as an execution failure. The Slack and Discord group listeners do not post
+  discussion (`POST /groups/{id}/conversations`, its stream, `discuss_with_group`); a refusal on `approve`
+  still maps as an execution failure (`continue` is typed too, see the review follow-ups below). The Slack and Discord group listeners do not post
   the error text.
   `docs/group-conversations.md`.
 - **A channel integration save signals the router** (channels L2; best effort, see the review follow-up below). `ChannelIntegrationStore` fires
@@ -81,8 +81,11 @@ once (one mutant per fix, 11 together) each of these tests fails. The streaming 
   MongoDB, `jsonb` equality on PostgreSQL). A version or `lastModifiedOn` check did not do: two erasures of
   different people named on one descriptor change neither, so the second write restored the first person's
   identifiers. A row that changed is re-read and rewritten in the next round. A share revoked between read and
-  write is covered the same way. The sharing and PATCH writers, which can still overwrite an erasure that
-  finished first, are tracked in #1736.
+  write is covered the same way. The pass does not lock out writers: a
+  versioned save, delete, rename or share that read a row before the rewrite and lands after the pass's last
+  look-up still carries the name (versioned writes check the version only, and the content comes from the
+  caller's earlier read, so a compare at the archive step would not close it). `docs/gdpr-compliance.md` says
+  so; #1736 tracks the writers.
 - The router signal after a channel integration save is documented as best effort: a lookup between the
   resource write and the descriptor write can still serve the previous settings until the next refresh
   (60 s). `docs/slack-integration.md` says so.
