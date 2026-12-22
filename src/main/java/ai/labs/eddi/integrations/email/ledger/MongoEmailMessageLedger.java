@@ -625,16 +625,23 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public long deleteByRecipient(String recipient) {
+        Bson named = Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient));
+        Bson inFlight = Filters.and(Filters.eq(F_KIND, Kind.SENDOUT.name()), Filters.eq(F_STATE, State.PENDING.name()));
+        // Stripped first, then deleted around them: a plain delete would also take a
+        // reservation made between the two statements.
+        long stripped = rows.updateMany(Filters.and(named, inFlight),
+                Updates.combine(Updates.set(F_RECIPIENT, null), Updates.set(F_REQUESTER, null), Updates.set(F_CLAIM, ERASED_CLAIM)))
+                .getModifiedCount();
+        Bson removable = Filters.and(named, Filters.nor(inFlight));
         List<String> rowIds = new ArrayList<>();
-        for (Document document : rows.find(Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient)))
-                .projection(new Document(F_ID, 1))) {
+        for (Document document : rows.find(removable).projection(new Document(F_ID, 1))) {
             rowIds.add(document.getString(F_ID));
         }
         if (!rowIds.isEmpty()) {
             recipients.deleteMany(Filters.in(R_ROW, rowIds));
         }
         recipients.deleteMany(Filters.eq(R_ADDRESS, recipient));
-        return rows.deleteMany(Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient))).getDeletedCount();
+        return stripped + rows.deleteMany(removable).getDeletedCount();
     }
 
     @Override

@@ -119,3 +119,12 @@ resume of an approved send through `ToolLoopResumer` end to end (the executor's 
 is deferred (`sendout_pending`) for the row's five-minute send lease instead of being refused for good. A target's
 `allowedSenders` deliberately do not apply to the answer (the recipient is a third party); the guide now says so.
 The Manager's send-out editor is read-only while Apply is pending.
+
+**Review follow-up (erasure against a send in flight).** A GDPR erasure that deleted a `PENDING` send-out row after the
+final cap check freed its slot while the mail was still being submitted, and the outcome was lost. Such a row is now
+stripped instead of deleted, on MongoDB and PostgreSQL: recipient and requester are cleared, the claim becomes
+`IEmailMessageLedger.ERASED_CLAIM`, and the row keeps counting until retention. The sender records the outcome under
+that claim with no server reply and no error text, and logs a reservation that is gone instead of rewriting it. A
+repeated call that finds a `PENDING` row now answers `UNKNOWN` ("may have been sent") instead of `NOT_SENT`. Rows that
+reached an outcome are still deleted, so the day's count drops by them as before. Tests:
+`EmailSendOutErasureContract` on both stores and the in-memory fake.

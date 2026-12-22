@@ -312,7 +312,8 @@ each of their conversations, and every node drains its asynchronous writers — 
     [email-integration.md](email-integration.md#personal-data)). While one cannot
     be deleted, the email ledger step keeps the rows that point at it. The reply
     copies themselves (`email_reply_recipients`) go with the ledger rows. All of it is
-    **permanently deleted**. Each reports under its own step name
+    **permanently deleted**, except the row of an [email send-out](email-integration.md#personal-data) still in
+    flight, which is kept with both addresses cleared so that the daily send cap holds. Each reports under its own step name
     (`userDirectory`, `workspaceNotifications`, `a2aTasks`, `emailLedger`, `emailSuppressions`, `emailIdentities`).
     The exception is the `groupOutcomes` participant: team outcome events describe a team's work, so
     they are **kept** and the principal that posted one is replaced by the ledger's pseudonym.

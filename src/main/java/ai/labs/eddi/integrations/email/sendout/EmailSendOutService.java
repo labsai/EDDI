@@ -267,9 +267,13 @@ public class EmailSendOutService {
         String key = "sendout:" + digest(conversationId + "\n" + callId + "\n" + decision.hash());
         Optional<LedgerEntry> earlier = ledger.findByIdempotencyKey(key);
         if (earlier.isPresent()) {
-            return earlier.get().state() == State.SENT
-                    ? result("SENT", "This mail was already sent.")
-                    : result("NOT_SENT", "This mail was already attempted and not sent (" + earlier.get().state() + ").");
+            return switch (earlier.get().state()) {
+                case SENT -> result("SENT", "This mail was already sent.");
+                // In flight, or its worker died: the mail server may have it.
+                case PENDING -> result("UNKNOWN", "This mail was already attempted and its outcome is not recorded: it may have been sent. "
+                        + "It is not sent again.");
+                default -> result("NOT_SENT", "This mail was already attempted and not sent (" + earlier.get().state() + ").");
+            };
         }
         Instant now = clock.instant();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
@@ -292,18 +296,18 @@ public class EmailSendOutService {
         // other pending or sent row of the day, so of two sends racing for the last
         // slot at most one goes out (both may be refused; never both sent).
         if (ledger.countByThreadSince(grant.integrationId(), THREAD_KEY, Kind.SENDOUT, startOfUtcDay(now)) > sendOut.maxPerDay()) {
-            ledger.complete(row.id(), row.claimToken(), State.SUPPRESSED, null, DAILY_CAP, clock.instant());
+            complete(grant.integrationId(), row, State.SUPPRESSED, null, DAILY_CAP);
             return result("REFUSED", "This integration's send-out limit for today (" + sendOut.maxPerDay() + ") is reached; nothing was sent.");
         }
         String provider;
         try {
             provider = transport.send(grant.integrationId(), settings, mail.mime(), decision.recipient());
         } catch (MailSendException e) {
-            ledger.complete(row.id(), row.claimToken(), State.FAILED, null, e.getCategory() + ": " + clip(e.getMessage()), clock.instant());
+            complete(grant.integrationId(), row, State.FAILED, null, e.getCategory() + ": " + clip(e.getMessage()));
             LOGGER.warnf("Email integration %s: send-out %s failed: %s", sanitize(grant.integrationId()), row.id(), e.getCategory());
             return result("FAILED", "The mail server did not accept the mail (" + e.getCategory() + "); it was not sent.");
         } catch (RuntimeException e) {
-            ledger.complete(row.id(), row.claimToken(), State.FAILED, null, "OTHER: " + e.getClass().getSimpleName(), clock.instant());
+            complete(grant.integrationId(), row, State.FAILED, null, "OTHER: " + e.getClass().getSimpleName());
             LOGGER.warnf("Email integration %s: send-out %s failed unexpectedly: %s", sanitize(grant.integrationId()), row.id(),
                     e.getClass().getSimpleName());
             return result("FAILED", "The mail could not be sent.");
@@ -331,19 +335,36 @@ public class EmailSendOutService {
     /**
      * Writes the SENT state once the mail server accepted the mail. The mail is
      * out, so a ledger failure here is retried once and never reported as a failed
-     * send: the caller is told it was sent, and the row is left for the expiry
-     * sweep.
+     * send: the caller is told it was sent, and the row stays {@code PENDING}
+     * (counted for its day) until retention removes it.
      */
     private void recordSent(String integrationId, LedgerEntry row, String provider) {
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                ledger.complete(row.id(), row.claimToken(), State.SENT, provider, null, clock.instant());
+                complete(integrationId, row, State.SENT, provider, null);
                 return;
             } catch (RuntimeException e) {
                 LOGGER.warnf("Email integration %s: send-out %s was sent but its ledger row could not be completed (attempt %d): %s",
                         sanitize(integrationId), row.id(), attempt, e.getClass().getSimpleName());
             }
         }
+    }
+
+    /**
+     * Records the outcome on the send's reservation. An erasure may have stripped
+     * the row while the send was in flight: the outcome is then recorded without
+     * the server's reply or the error text, which can quote an address. A
+     * reservation that is gone is logged and left gone — nothing is rewritten, and
+     * the mail is never sent again.
+     */
+    private void complete(String integrationId, LedgerEntry row, State state, String provider, String lastError) {
+        if (ledger.complete(row.id(), row.claimToken(), state, provider, lastError, clock.instant())
+                || ledger.complete(row.id(), IEmailMessageLedger.ERASED_CLAIM, state, null, IEmailMessageLedger.reasonCategory(lastError),
+                        clock.instant())) {
+            return;
+        }
+        LOGGER.warnf("Email integration %s: the reservation of send-out %s is no longer pending; its outcome %s was not recorded",
+                sanitize(integrationId), row.id(), state);
     }
 
     /**

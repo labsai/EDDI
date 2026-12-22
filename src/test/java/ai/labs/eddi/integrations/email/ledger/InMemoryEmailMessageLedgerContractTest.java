@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import ai.labs.eddi.integrations.email.sendout.EmailSendOutErasureContract;
 import java.util.Set;
 
 /**
@@ -13,7 +14,7 @@ import java.util.Set;
  * are held to it through a real database by {@link MongoEmailMessageLedgerIT}
  * and {@link PostgresEmailMessageLedgerIT}.
  */
-class InMemoryEmailMessageLedgerContractTest implements EmailMessageLedgerContract {
+class InMemoryEmailMessageLedgerContractTest implements EmailMessageLedgerContract, EmailSendOutErasureContract {
 
     private InMemoryEmailMessageLedger ledger = new InMemoryEmailMessageLedger();
 

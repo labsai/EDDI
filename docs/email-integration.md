@@ -1286,6 +1286,14 @@ first and counting it with the day's others: of two sends racing for the last sl
   export by address reach those rows as recipient and as requester. Erasing an address removes its rows, so that day's
   send count drops by them and the address counts as new again for `approveInternal: new` — the stricter side: its next
   internal send needs an approval again.
+- **Erasure while a send is in flight.** A row that is still `PENDING` is the reservation of a mail that may be on its
+  way to the server, so erasure does not remove it: it clears the recipient and the requester and keeps the anonymous
+  row until retention. It goes on counting towards that day's cap, its outcome is still recorded (without the server's
+  reply or the error text), and the erasure does not wait for the send. Erasure does not recall the mail: a send
+  already being submitted still goes out, the requester's copy included. It does not cancel an approval that another
+  person's conversation is waiting on either: an erasure of the recipient's address leaves that pause, and approving it
+  still mails the address. A send that reserves its row after the ledger step of an erasure ran keeps the addresses
+  until retention.
 - **A recipient's answer** is stored as its own conversation of the sending agent, under an
   `email-sendout:<integrationId>:<hash>` identity that names no address. Export and erasure by the recipient's address
   reach it through the ledger row of the answer mail, and only where that conversation runs as this integration's

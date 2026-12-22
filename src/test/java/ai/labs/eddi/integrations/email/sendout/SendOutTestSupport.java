@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailSuppressionStore;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
@@ -57,6 +58,11 @@ public class SendOutTestSupport {
     }
 
     SendOutTestSupport(Clock clock) {
+        this(clock, null);
+    }
+
+    /** With {@code store} as the service's ledger (null: {@link #ledger}). */
+    SendOutTestSupport(Clock clock, IEmailMessageLedger store) {
         Map<String, String> pc = new HashMap<>();
         pc.put("mode", "conversation");
         pc.put("transport", "imap");
@@ -84,7 +90,7 @@ public class SendOutTestSupport {
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
-        service = new EmailSendOutService(directory, ledger, suppressions, transport, Duration.ofDays(30), clock);
+        service = new EmailSendOutService(directory, store == null ? ledger : store, suppressions, transport, Duration.ofDays(30), clock);
     }
 
     void sendOut(EmailControl.SendOut sendOut, List<String> internalDomains) {

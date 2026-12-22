@@ -802,9 +802,25 @@ public interface IEmailMessageLedger {
     List<LedgerEntry> findByRecipient(String recipient);
 
     /**
+     * The claim token {@link #deleteByRecipient} leaves on a send-out row it
+     * stripped while its send was in flight: the sender records the outcome under
+     * it, with no provider reply and no error text.
+     */
+    String ERASED_CLAIM = "erased";
+
+    /**
      * Removes rows addressed to {@code recipient} (normalised), with their reply
      * recipients, and every reply recipient entry of that address on other rows —
      * and rows naming it as the requester of a send-out — for GDPR erasure.
+     * <p>
+     * One exception keeps the daily send-out cap: a {@link State#PENDING}
+     * {@link Kind#SENDOUT} row is a reservation whose mail may be on its way, so it
+     * is not removed but stripped — recipient and requester set to null, the claim
+     * replaced by {@link #ERASED_CLAIM}. It goes on counting, its worker can still
+     * record the outcome, and retention removes it. The erasure does not wait for
+     * the send.
+     *
+     * @return rows removed plus rows stripped
      */
     long deleteByRecipient(String recipient);
 

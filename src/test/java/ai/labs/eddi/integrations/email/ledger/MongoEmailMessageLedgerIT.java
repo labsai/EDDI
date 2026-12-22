@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import ai.labs.eddi.integrations.email.sendout.EmailSendOutErasureContract;
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import org.bson.Document;
 import org.junit.jupiter.api.BeforeAll;
@@ -16,7 +17,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@link EmailMessageLedgerContract} against MongoDB (Testcontainers). */
-class MongoEmailMessageLedgerIT extends MongoTestBase implements EmailMessageLedgerContract, EmailLedgerLogContract {
+class MongoEmailMessageLedgerIT extends MongoTestBase implements EmailMessageLedgerContract, EmailSendOutErasureContract, EmailLedgerLogContract {
 
     private static MongoEmailMessageLedger store;
 
