@@ -37,3 +37,9 @@
 - **`BOTH` debits the calls that ran.** A caption still owed to a throttled or failing companion model
   is not charged.
 - **Upgrade advice:** images are enabled only once every node runs the new version.
+
+## 🔒 fix(docs-site): parse5 8.1.1 so the merge queue's Trivy scan passes (2026-12-22)
+
+**Repo:** EDDI (`docs-site/`) — unrelated to image ingestion, carried on this branch.
+
+`docs-site/package-lock.json` moves `parse5` 7.3.0 → 8.1.1 for GHSA-wp8c-jm64-5g84 (CVE-2026-133245), with `hast-util-from-html` 2.1.0 and `entities` 9.0.0. The advisory reached Trivy's database after this branch's own checks had passed, and the scan then failed in the merge queue. The lockfile is the one of #1756.
