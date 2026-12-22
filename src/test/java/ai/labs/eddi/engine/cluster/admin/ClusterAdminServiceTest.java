@@ -47,6 +47,7 @@ import ai.labs.eddi.engine.model.ClusterAdminModels.StreamView;
 import ai.labs.eddi.engine.model.DeadLetterEntry;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.runtime.IAgentDeploymentManagement;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.internal.ClusterConversationCoordinator;
@@ -645,6 +646,25 @@ class ClusterAdminServiceTest {
             ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
             verify(conversationService).say(eq("conv-m"), any(), any(), any(), input.capture(), eq(false), any());
             assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromContext(input.getValue().getContext()));
+        }
+
+        @Test
+        @DisplayName("a dead letter of an A2A peer's turn is replayed as a peer turn, so it still gets no library; others are not")
+        void replayKeepsTheA2aPeerMark() throws Exception {
+            Map<String, Object> peerTurn = turn("a1", "hi");
+            peerTurn.put(A2AConversations.CONTEXT_PEER, true);
+            when(coordinator.getDeadLetter("p")).thenReturn(Optional.of(entry("p", "failed", "n1", peerTurn)));
+            when(coordinator.getDeadLetter("o")).thenReturn(Optional.of(entry("o", "failed", "n1", turn("a1", "hi"))));
+            replayedTurnsCommit();
+
+            service.replay(List.of("p", "o"), "admin-1");
+
+            ArgumentCaptor<InputData> peer = ArgumentCaptor.forClass(InputData.class);
+            verify(conversationService).say(eq("conv-p"), any(), any(), any(), peer.capture(), eq(false), any());
+            assertTrue(A2AConversations.isPeerContext(peer.getValue().getContext()));
+            ArgumentCaptor<InputData> other = ArgumentCaptor.forClass(InputData.class);
+            verify(conversationService).say(eq("conv-o"), any(), any(), any(), other.capture(), eq(false), any());
+            assertFalse(A2AConversations.isPeerContext(other.getValue().getContext()));
         }
 
         @Test

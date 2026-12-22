@@ -16,6 +16,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -71,7 +72,7 @@ class RestDocumentLibraryTeamTest {
             assertEquals("team", handbook.scope());
             assertEquals("team:engineering", handbook.team());
             assertNull(handbook.agentId());
-            assertNotNull(handbook.expiresAt(), "the team's retention applies");
+            assertNull(handbook.expiresAt(), "no schedule expires a team document");
         }
 
         @Test
@@ -177,6 +178,16 @@ class RestDocumentLibraryTeamTest {
             assertEquals(404, status(() -> f.rest.downloadDocument(ENG_DOC, null, "engineering")), "a removed document is not served");
             assertEquals(List.of(ENG_DOC_DAVE), refs(f.rest.listDocuments(null, null, null, null, null, "engineering")));
             assertNull(f.rest.restoreDocument(ENG_DOC, "engineering").removedAt());
+        }
+
+        @Test
+        @DisplayName("a removed team document shows its purge date, not its retention date")
+        void removedShowsThePurgeDate() {
+            f.as("carol", "engineering");
+            var removed = f.rest.removeDocument(ENG_DOC, "engineering");
+            assertEquals(removed.removedAt().plus(Duration.ofDays(30)), removed.expiresAt());
+            var restored = f.rest.restoreDocument(ENG_DOC, "engineering");
+            assertNull(restored.expiresAt());
         }
 
         @Test

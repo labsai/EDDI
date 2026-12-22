@@ -734,6 +734,43 @@ class RestScheduleStoreExpandedTest {
         }
 
         @Test
+        @DisplayName("the document library reaper is server-minted: its marker and name are refused, and the stored one is protected")
+        @SuppressWarnings("unchecked")
+        void documentLibraryReaperIsServerMinted() throws Exception {
+            var marked = new ScheduleConfiguration();
+            marked.setAgentId("agent-1");
+            marked.setCronExpression("0 9 * * *");
+            marked.setMessage("hello");
+            marked.setMetadata(Map.of("documentLibraryType", "reaper"));
+            var named = new ScheduleConfiguration();
+            named.setAgentId("agent-1");
+            named.setCronExpression("0 9 * * *");
+            named.setMessage("hello");
+            named.setName(" Document-Library-Reaper ");
+            for (var body : List.of(marked, named)) {
+                Response created = sut.createSchedule(body);
+                assertEquals(400, created.getStatus());
+                assertTrue(String.valueOf(created.getEntity()).contains("document-library-reaper"), String.valueOf(created.getEntity()));
+                assertEquals(400, sut.updateSchedule("s1", body).getStatus());
+            }
+            verify(scheduleStore, never()).createSchedule(any());
+
+            var stored = makeHeartbeatSchedule("reaper");
+            stored.setName("document-library-reaper");
+            stored.setAgentId(null);
+            stored.setMetadata(Map.of("documentLibraryType", "reaper"));
+            when(scheduleStore.readSchedule("reaper")).thenReturn(stored);
+            for (Response response : List.of(sut.updateSchedule("reaper", makeHeartbeatSchedule("reaper")), sut.deleteSchedule("reaper"),
+                    sut.disableSchedule("reaper"))) {
+                assertEquals(409, response.getStatus());
+                Map<String, String> body = (Map<String, String>) response.getEntity();
+                assertEquals("SYSTEM_SCHEDULE", body.get("error"));
+                assertTrue(body.toString().contains("personal library"), body.toString());
+            }
+            verify(scheduleStore, never()).deleteSchedule("reaper");
+        }
+
+        @Test
         @DisplayName("the system schedule can still be recovered — retry, enable and dismiss are not refused as SYSTEM_SCHEDULE")
         void systemScheduleRecoveryStaysOpen() throws Exception {
             var stored = makeHeartbeatSchedule("sys");

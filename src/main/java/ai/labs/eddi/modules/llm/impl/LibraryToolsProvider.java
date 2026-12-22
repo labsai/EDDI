@@ -133,7 +133,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
             Set<Scope> offered = DocumentLibraryService.offeredScopes(config, effectiveSettings.libraryAllowedScopes());
             if (!offered.isEmpty()) {
                 tools.add(new LibrarySaveTool(memory, attachmentStore, library, caller, offered, changes, maxChanges, config.memoryCard(),
-                        origin));
+                        origin, effectiveSettings.libraryRetentionFor(config.retentionDays())));
             }
         }
     }

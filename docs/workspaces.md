@@ -148,10 +148,9 @@ team is the space — EDDI keeps no membership list of its own.
   directory, never as a user id, and not at all when the directory has no name.
 - **Per-team settings** (`maxDocuments`, `maxTotalBytes`, `retentionDays`,
   `allowExternalShare`, `maxConcurrentJobs`) only ever tighten the
-  operator's values. A lowered `retentionDays` is not enforced yet: it moves the
-  `expiresAt` a document shows, but the expiry reaper still reads the
-  operator's value, so nothing is deleted earlier — see the [configuration
-  reference](configuration-reference.md). A team's files leave the deployment
+  operator's values. Team documents are not expired by schedule yet, whatever
+  the team's or the operator's `retentionDays`: an active team document
+  shows no `expiresAt`, and a removed one shows its purge date — see the [configuration reference](configuration-reference.md). A team's files leave the deployment
   only when the operator allows it and the team does.
 
 REST: `GET /documentlibrary/documents?team=team:<path>` lists a team library;
