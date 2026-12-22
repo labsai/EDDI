@@ -142,6 +142,22 @@ final class DriveScope {
     }
 
     /**
+     * This scope as one predicate over folder chains — the same one retrieval
+     * applies ({@link DriveRetrievalScope#admits}), built from the ids this run
+     * resolved. The change feed decides with it whether a changed file is in scope,
+     * so the feed and retrieval can never disagree about a document.
+     */
+    DriveRetrievalScope retrievalScope() {
+        Set<String> rootIds = new LinkedHashSet<>(roots.stream().map(Root::id).toList());
+        boolean wholeDrive = rootIds.contains(drive.getSharedDriveId());
+        // A file's own folder must be a root when subfolders are not read; the
+        // drive's root stands for a top-level file.
+        Set<String> parents = drive.isIncludeSubfolders() ? null : Set.copyOf(rootIds);
+        return new DriveRetrievalScope(drive.getSharedDriveId(), wholeDrive ? null : Set.copyOf(rootIds),
+                Set.copyOf(excluded), parents);
+    }
+
+    /**
      * What the run should report: renamed folders, dropped roots, gone exclusions.
      */
     List<String> warnings() {
@@ -281,6 +297,12 @@ final class DriveScope {
             chain.append(node.path("id").asText()).append('/');
         }
         return chain.toString();
+    }
+
+    /** A folder's name as Drive shows it now; its id when it has none. */
+    String nameOf(String folderId) throws SourceException {
+        JsonNode node = meta(folderId);
+        return node.path("name").asText(folderId);
     }
 
     /** What an earlier run recorded, for retrieval to read the same way. */
@@ -544,6 +566,15 @@ final class DriveScope {
     boolean sawUntrashed(String folderId) {
         JsonNode node = metadata.get(folderId);
         return node != null && !node.path("trashed").asBoolean(false);
+    }
+
+    /**
+     * Forgets what this run read of a folder, so that the next read asks Drive: a
+     * change page reports the folder as it is now, which a read made earlier in the
+     * run may no longer describe (a move).
+     */
+    void refresh(String folderId) {
+        metadata.remove(folderId);
     }
 
     /** {@code files.get}, once per folder per run. */

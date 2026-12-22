@@ -233,6 +233,13 @@ function RunDetails({ run, testId }: { run: IngestionRun; testId: string }) {
             testId={`${testId}-stop-reason`}
           />
         )}
+        {run.changeFeed && (
+          <Detail
+            label={t("ragEditor.runs.changeFeed", "Change feed")}
+            value={changeFeedText(t, run.changeFeed, run.changesSeen ?? 0)}
+            testId={`${testId}-change-feed`}
+          />
+        )}
       </dl>
       {run.error && (
         <p
@@ -491,6 +498,47 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
       );
     default:
       return reason;
+  }
+}
+
+/** What a run did with its source's change feed, said as what it means. */
+function changeFeedText(t: TFunction, feed: string, changes: number): string {
+  switch (feed) {
+    case "STARTED":
+      return t(
+        "ragEditor.runs.feedStarted",
+        "Listed the whole source, and started reading its changes from before the listing",
+      );
+    case "NOT_STARTED":
+      return t(
+        "ragEditor.runs.feedNotStarted",
+        "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
+      );
+    case "APPLIED":
+      return t(
+        "ragEditor.runs.feedApplied",
+        "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",
+        { changes },
+      );
+    case "APPLIED_THEN_LISTED":
+      return t(
+        "ragEditor.runs.feedAppliedThenListed",
+        "Read the changes ({{changes}} in the feed), then listed the whole source: a listing was still owed, or the periodic one was due",
+        { changes },
+      );
+    case "RESET":
+      return t(
+        "ragEditor.runs.feedReset",
+        "The change cursor had expired or no longer matched the scope, so the whole source was listed from a new starting point",
+      );
+    case "STOPPED":
+      return t(
+        "ragEditor.runs.feedStopped",
+        "Stopped reading changes after {{changes}} entries; the next run reads on from there, and nothing was treated as deleted",
+        { changes },
+      );
+    default:
+      return feed;
   }
 }
 

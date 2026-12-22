@@ -1499,6 +1499,8 @@ base, kept current without anyone exporting anything.
 | `maxFiles` | 2,000 (at most 50,000) | Files one run reads; a larger scope is read in part and nothing is concluded deleted |
 | `maxFileBytes` | 25 MB (at most 50 MB) | Per file. A stored file over it is skipped without being downloaded; an export over it is skipped when it arrives |
 | `captureAcl` | — | **Refused when `true`.** Per-document access control (`DOCUMENT_ACL`) is not built yet, and an operator who asks for it would believe retrieval honours each file's sharing |
+| `changeFeed` | `true` | Read Drive's change feed between full listings, so a run reads only what changed (see [The change feed](#the-change-feed)). `false` lists the whole scope on every run |
+| `fullRelistEveryDays` | 30 (1–365) | Days after which a run lists the whole scope again although the feed is healthy — the safety net for anything the feed did not report |
 
 Ids are checked against `[A-Za-z0-9_-]` when the knowledge base is saved, since they are spliced into
 Drive's listing query; the connection name is held to the connections framework's own rule.
@@ -1563,8 +1565,9 @@ at Google's end.
   last completed reconciliation applied, the documents the complete listing did not see are removed at
   once rather than after `tombstoneAfterMissedRuns` runs: taking a folder out of the scope is a
   configuration change, not an outage. A folder put into the scope is simply read. A run whose listing
-  stops early — Drive's own rate limit, out of time, at `maxFiles` — removes nothing and leaves the
-  change pending, and so does a removal the vector store refuses. The embedding provider's throttle
+  stops early — Drive's own rate limit, out of time, at `maxFiles` — removes no document merely for
+  not having seen it and leaves the change pending, and so does a removal the vector store refuses.
+  Deletions already queued, those the scope change queued itself included, are still applied. The embedding provider's throttle
   does not stop a Drive listing, only the embedding after it (see [the work table](#the-work-table)),
   so it does not hold the removal back. A rename is not a change; resolving a path to a different
   folder is. A source whose state predates the signature records one on its first run without
@@ -1699,14 +1702,14 @@ for its **Browse the drive** dialog.
 
 #### How a run reads the drive
 
-- **A full listing every run.** The framework does not store cursors yet, so Drive's change feed
-  (`changes.list`) is not used: every run lists the scope with `files.list` (`corpora=drive`,
-  `driveId`, `includeItemsFromAllDrives`, `supportsAllDrives`), breadth-first from the folders or the
-  drive's root, and lets the version comparison skip what has not changed. An unchanged drive costs its
-  listing requests and nothing else. Because the listing is complete, a file that is deleted, trashed
-  or moved out of scope is reconciled like a vanished web page: after `tombstoneAfterMissedRuns`
-  complete runs — or at the next complete run when the configured scope itself changed (see
-  [Scoping by folder](#scoping-by-folder)).
+- **A full listing, then the change feed.** The first run lists the scope with `files.list`
+  (`corpora=drive`, `driveId`, `includeItemsFromAllDrives`, `supportsAllDrives`), breadth-first from
+  the folders or the drive's root, and lets the version comparison skip what has not changed. Later
+  runs read only what changed ([The change feed](#the-change-feed)). Whenever the scope is listed in
+  full and the listing completes, a file that is deleted, trashed or moved out of scope and that the
+  feed did not already remove is reconciled like a vanished web page: after
+  `tombstoneAfterMissedRuns` complete listings — or at the next complete one when the configured scope
+  itself changed (see [Scoping by folder](#scoping-by-folder)).
 - **Listed, then drained.** The listing queues each new or changed file in the source's
   [work table](#the-work-table); the downloads and exports happen in the drain, under a claim, so a
   throttle or a crash part-way leaves the rest queued rather than lost.
@@ -1765,11 +1768,126 @@ for its **Browse the drive** dialog.
   and a shortcut to a file are counted in the run's **skipped** column. A drive full of images is not a
   drive full of errors.
 
+#### The change feed
+
+A drive with a hundred thousand files should not be listed every night to find the ten that changed.
+So a Drive source reads Drive's change feed between full listings:
+
+1. **The start token comes first.** The first run calls `changes.getStartPageToken` (`driveId`,
+   `supportsAllDrives=true`) *before* it lists anything, then lists the scope in full. A file changed
+   while the listing runs is therefore in the feed, and the next run applies it; a file the feed and
+   the listing both report is queued once — the work table is idempotent.
+2. **Later runs read only the changes.** `changes.list` from the stored token, with `driveId`,
+   `includeItemsFromAllDrives=true`, `supportsAllDrives=true`, `includeRemoved=true` and
+   `pageSize=1000`, until Drive answers with a `newStartPageToken`. Each call is charged
+   [100 units](#how-a-run-reads-the-drive) like a listing page — an assumption: Google does not
+   publish a unit cost for `changes.list`. Nothing is listed, so such a run's
+   coverage is *incremental*: absence from the feed means nothing, and no miss counter moves.
+3. **Each entry becomes work-table rows.** A file in scope and readable is queued as an upsert,
+   exactly as the listing would queue it (same hints, version token and folder chain, so neither
+   re-embeds what the other queued). A file that was trashed or deleted, lost to the service account,
+   moved to another drive, moved out of the folders, into an excluded subtree, or renamed into an
+   excluded pattern is queued as a **deletion** — only if the source holds anything for it; a file it
+   never had is ignored. The drain removes a deletion's vectors, then tombstones it; a deletion whose
+   removal fails is retried like any failed document, never dropped, and a later complete listing does
+   not withdraw it. A row already gone, with nothing queued, gets no second deletion. The drain takes
+   queued deletions before anything else, and applies them even when a cost ceiling, the segment budget
+   or a throttle has stopped the run's embedding.
+4. **In scope or not is decided as retrieval decides it.** A changed file's folder chain is judged by
+   the same predicate the [retrieval-time scope filter](#scoping-by-folder) applies to chunks, so an
+   excluded subtree is excluded at any depth. The chain is the one the file was last listed under while
+   it stays in the same folder, and its real ancestry once it moves. A file the feed queues carries the
+   same path and chain a listing would give it.
+5. **Folders.** Drive reports a moved, trashed or removed folder, not the files below it — it is not
+   safe to assume it does. Every document row records the folder chain it was listed under (as an
+   indexed id array: a GIN index on PostgreSQL, a multikey index on MongoDB), so the documents below a
+   changed folder are looked up by it: those whose new place is outside the scope (or whose folder is
+   gone) are deleted, and a folder that entered the scope, moved within it, or came back while
+   deletions of its documents were still queued has its subtree listed, so what it holds is queued
+   with its chain and the deletions are replaced. A folder renamed in place lists nothing. A
+   configured folder, or one above it, that is trashed or removed fails the run instead, as a listing
+   would — one feed entry never empties a knowledge base.
+6. **A file that comes back is not deleted.** A document whose deletion is still queued is never
+   judged unchanged: a file trashed and restored before the drain reached the deletion gets ingest
+   work that replaces it.
+7. **Shortcuts are left to the listing.** A folder the listing reached through a shortcut lies in the
+   scope only by the path the listing took. The listing records every shortcut target it met, also one it
+   had already reached directly, as do the feed's own folder listings (up to 100 in the cursor; beyond
+   that every run lists in full), and any change whose chain passes through
+   one, to a target itself or to a folder above one, is not decided by the feed: it owes a full
+   listing. So does a change to a shortcut to a folder.
+8. **The cursor moves only past queued work.** After every page, the queue is written first and the
+   cursor second, as the fenced per-partition cursor (the same store every connector's `checkpoint`,
+   `rag_ingestion_cursors` on PostgreSQL and the source's row on MongoDB, writes). A crash in between
+   reads the page again, which the idempotent queue absorbs; a run that was reaped cannot move the cursor
+   of the run that replaced it.
+
+**Nothing is deleted on a doubt.** Each entry is decided in full — its place in the drive looked up —
+before its work is handed over. A lookup that fails for a passing reason (a `5xx`, a throttle, the
+time budget) abandons the page: the cursor stays before it, the run ends with the feed `STOPPED`, and
+the next run reads the page again; what was already handed over reflects the drive as it is. A Drive
+throttle ends the run `THROTTLED` with Drive's `resumeAfter`, like the embedding provider's. A lookup
+that would fail the same way on every run (a refusal, a folder nested too deep, one the account may
+not read), and a change without a usable parent, set that entry aside and owe a full listing; nothing
+is concluded from it, and the feed reads on. A folder that entered the scope but cannot be listed in
+full — over `maxFiles`, out of time, partly unreadable — also owes a full listing, so the feed never
+walks the same subtree run after run. A revoked credential on `changes.list` itself fails the run,
+as it does for a listing.
+
+**When a full listing comes back.** The source is listed in full again when the last full listing
+did not complete, when the feed set an entry aside, when every document must be embedded again (the
+vector store was rebuilt), and every `fullRelistEveryDays`. Also when the scope or the file filters
+changed: the formats, `excludeNamePatterns` or `maxFileBytes` (the cursor records a hash of them),
+since the feed reports nothing for an unchanged file a new filter now refuses or admits. On a scope
+change the stored token is still good: it is read on under the new scope first — after the change's
+own deletions are queued, the documents under a folder taken out of the roots or newly excluded whose
+chain the new scope does not admit — and then the new scope is listed. Only when Drive refuses the
+stored token (a `400`, `404` or `410` on `changes.list` is taken to mean that; which status Drive sends
+for an expired token is not documented) is the source listed from a new start token taken first; the
+changes between the old cursor and the new token are then not read, and only a completed listing
+reconciles them. A listing is an ordinary one: only when it completes does it count misses or
+reconcile. A partial one removes nothing for being unseen and withdraws no queued work; deletions
+already queued are still applied, as long as the run has time left and still owns its source.
+
+A listing counts as done only once its reconciliation has run to the end. Until then — the run was
+interrupted, a removal failed, or a document has been missed fewer than `tombstoneAfterMissedRuns`
+times — the next run lists in full again.
+
+**What each run says.** The run history records what a run did with the feed (`changeFeed`) and how
+many entries it read (`changesSeen`): `STARTED` (listed in full and took the token), `APPLIED` (changes
+only), `NOT_STARTED` (listed in full, but the new token the run needed could not be taken; the next run
+tries again), `APPLIED_THEN_LISTED`, `RESET` (the token was unusable, or the store was rebuilt; listed in full
+from a new one) or `STOPPED` (read on next run). The Manager shows it in the run's details.
+
+`changeFeed: false` lists in full on every run, as before the feed. A preview never reads the feed:
+it lists, and records nothing.
+
+**Limits.** The feed does not apply `maxFiles` to the changes it reads; a subtree it lists is capped by
+it. A full listing is not resumable: one that does not fit in a run's time budget starts over at the
+next, from the same roots in the same order, so the part of the scope it never reaches is never
+ingested and nothing is ever reconciled — while the feed keeps applying every change in between, and
+every run lists again. A source too large to list within `timeBudgetMinutes` needs a larger budget, or
+narrower folders, until the listing frontier (§5.1 of the large-scale ingestion plan) exists. Queued
+deletions are claimed before any other work, and are still applied after the segment budget, the cost
+ceiling, a throttle or a provider cooldown has stopped the run's embedding. They wait for a later run
+only when the vector store or a credential refuses, the run is interrupted or loses its source, its
+time budget is over, or a deletion that failed is in backoff.
+
+**Upgrading.** Upgrade every node before any SharePoint or Google Drive run executes the new
+version's work — SharePoint runs queue deletions too, whether or not a Drive source exists. A
+node of an earlier build decodes a queued deletion (`{"a":"delete"}`) as an upsert, and its complete
+listings withdraw queued deletions.
+
+On PostgreSQL the first start adds columns, without rewriting a table on PostgreSQL 11 or newer, and
+builds two indexes on `rag_ingestion_documents`. A plain index build blocks writes to that table
+while it scans it; on a large installation, start the first upgraded node while no ingestion is
+running.
+
 #### When it fails
 
 | What happened | What the run does |
 | --- | --- |
-| `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial (outcome `THROTTLED`); nothing is concluded deleted, and the drain does not start: what the listing queued waits for the continuation, armed for when Drive takes calls again |
+| `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial (outcome `THROTTLED`); nothing is concluded deleted, and the drain ingests nothing: queued deletions are applied, the rest waits for the continuation, armed for when Drive takes calls again |
 | A listing or an access check (`drives.get`, `files.get`) answers `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
 | A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
 | A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |
@@ -1991,8 +2109,9 @@ Each run row carries, besides its counters, **why it stopped** (`stopReason`: `C
 it hit — `PAGE_LIMIT`, `FETCH_LIMIT`, `BYTE_LIMIT`, `TIME_LIMIT` — or `CANCELLED`, which also covers a
 run that was superseded or reached its chunk budget, or `THROTTLED`, below), **what started it** (`trigger`: `MANUAL`,
 `SCHEDULED`, or `CONTINUATION` for a run that drained what an earlier listing queued; absent on rows
-written before it was recorded) and how many documents were **skipped** for
-having no text worth embedding. A running run writes its counters every couple of seconds
+written before it was recorded), how many documents were **skipped** for
+having no text worth embedding, and — for a Google Drive source — what it did with the
+[change feed](#the-change-feed) (`changeFeed`, `changesSeen`). A running run writes its counters every couple of seconds
 (`IIngestionStateStore.reportProgress`), fenced on the row still being `RUNNING`, so a late write can
 neither reopen nor overwrite a finished run. A run cancelled at shutdown keeps the counters it had got to.
 
@@ -2368,6 +2487,7 @@ refuses two beans for one type at startup.
 | `SourceError` | `TRANSIENT`, `THROTTLED` (each with an optional retry-after), `AUTH`, `NOT_FOUND`, `PERMANENT`, `REJECTED`, `CURSOR_INVALID`. Only `NOT_FOUND` and `PERMANENT` count as evidence about a document. Use `PERMANENT` only when the answer concerns the document itself, such as a format that cannot be exported. A request the provider refuses as you made it (malformed, an unknown field) is `REJECTED`: it is a fault in the connector, and counting it would delete every document it touched. The others mean "could not look", and the document is kept. A failure reported without a document id is never evidence. Per-document failures go to `context.reportFailure` or are thrown from `fetch` as `SourceException`. A whole-source failure thrown from `discover` fails the run |
 | `SourceContext.credentials()` | A `SourceCredentials`: the header for one request to an authenticated provider, resolved for that request's exact URL through `ConnectionResolver` with no principal. Only `SERVICE`-bound connections are accepted — `PER_USER` and `CALLER_SUPPLIED` are refused before anything is resolved — and the connection's `baseUrlAllowlist` is checked on every request. The context never holds a token |
 | `reportSkipped` / `DiscoveryResult.summary` | A document discovery chose not to hand over (unreadable type, filtered out, too large) is counted as skipped rather than failed. A connector may describe its listing in one line; a preview returns it as its `message`, a run logs it |
+| Cursor | Opaque to the framework: one string per partition, JSON by convention, versioned and read by the connector, stored per source and partition in the ingestion state. `keepsCursor()` says whether this run keeps one (a real run whose documents are queued durably — never a preview); `commitCursor(next)` writes everything accepted so far to the work table, then stores the partition's cursor, fenced on this run's claim, and answers false when it could not (a document of this run was left unsettled, or this run lost the source). Commit after a page's last document, never before. `cursor()` is empty when every document must be embedded again. `isKnown`, `folderChainOf` and `documentsUnderFolder` let a change feed decide removals |
 | Cursor | Opaque to the framework: one string per partition (at most 8 KB), JSON by convention, versioned and read by the connector. Stored per source and partition (`rag_ingestion_cursors` on PostgreSQL, the source's `rag_ingestion_sources` row on MongoDB) and handed back as `DiscoveryContext.cursor()`. Details below the table |
 | `checkpoint(String)` | Called by a connector after each listing or change-feed page, once every document of the page went through `accept`; `DiscoveryResult.nextCursor` is the final one. Makes a backfill longer than one run resumable. The documents the page queued for download are written to the work table first, so once a cursor passes a document, the drain owns it and retries it on its own |
 
@@ -2409,7 +2529,7 @@ connector reports.
     in the next run is reconciled as usual.
 
   `eddi.ingestion.cursor.resets{reason}` counts each: `invalid`, `resync`, `partition_removed`,
-  `operator`.
+  `drain-failure` (a queued document could not be settled after the feed moved past it), `operator`.
 - **A resumed listing is `INCREMENTAL`, not `FULL_LISTING`**, whatever the connector reports: the
   framework downgrades it. A backfill that spans runs saw only part of the partition in any one of
   them, so it reconciles deletions through explicit `DELETE` items only. Absence is reconciled only

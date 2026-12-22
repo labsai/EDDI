@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
@@ -83,6 +84,21 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
      */
     public RecordingEmbeddingStore failAfterNextMetadataUpdate() {
         this.failAfterNextMetadataUpdate = true;
+        return this;
+    }
+
+    private Runnable afterNextAdd;
+    private boolean removalRefused;
+
+    /** Runs {@code action} once the next document's chunks are in the store. */
+    public RecordingEmbeddingStore afterNextAdd(Runnable action) {
+        this.afterNextAdd = action;
+        return this;
+    }
+
+    /** Simulates a vault grant narrowed between a run's start and its delete. */
+    public RecordingEmbeddingStore withRefusedRemoval() {
+        this.removalRefused = true;
         return this;
     }
 
@@ -189,6 +205,11 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
     @Override
     public List<String> addAll(List<Embedding> embeddings, List<TextSegment> textSegments) {
         segments.addAll(textSegments);
+        if (afterNextAdd != null) {
+            Runnable action = afterNextAdd;
+            afterNextAdd = null;
+            action.run();
+        }
         return textSegments.stream().map(segment -> UUID.randomUUID().toString()).toList();
     }
 
@@ -196,6 +217,9 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
     public void removeAll(Filter filter) {
         if (!removalSupported) {
             throw new UnsupportedFeatureException("Not supported yet.");
+        }
+        if (removalRefused) {
+            throw new SecretResolver.SecretNotGrantedException("not granted");
         }
         if (removalFails) {
             throw new IllegalStateException("vector store is unwell");
