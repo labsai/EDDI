@@ -267,7 +267,7 @@ class TeamLibraryToolsTest {
                 var result = new ToolApprovalGate().classify(List.of(addCall("handbook.pdf", TEAM)), contribution.toolSources(), Map.of(),
                         cfg, ClearedToolCalls.none(), provider.mandatoryApprovals(ctx));
                 assertEquals(List.of(LibraryTeamAddTool.TOOL_NAME), result.gated().stream().map(ToolExecutionRequest::name).toList(),
-                        String.valueOf(cfg));
+                        cfg == null ? "no approvals" : "requireApproval=" + cfg.getRequireApproval());
                 assertEquals(ApproverRule.CONVERSATION_USER, result.mandatoryOf(result.gated().get(0)).approver());
             }
         }
