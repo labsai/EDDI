@@ -90,7 +90,7 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 
 **Review round 6: CodeRabbit's review of `41e9ddd`**
 
-- **Queued work of a deleted document is not indexed while it cannot be withdrawn.** The withdrawal is tried once more before the drain. If it still fails, the drain leaves that document alone and no continuation is armed, because a continuation lists nothing and would index it. The source's other queued work then waits for its next scheduled or manual run, whose listing replays the deletion. A version of the document listed after the deletion is indexed as usual.
+- **Queued work of a deleted document is not indexed while it cannot be withdrawn.** The withdrawal is tried again before the drain and after it. Until it succeeds, the drain leaves that document alone, and any continuation is withdrawn, because a continuation lists nothing and would index it. If it never succeeds in that run, the source's other queued work waits for its next scheduled or manual run, whose listing replays the deletion. A version of the document listed after the deletion is indexed as usual.
 - **A deletion checks run ownership again right before it removes the chunks**, as the reconciliation already does, so a run reaped during the withdrawal or the hash clear does not remove what its successor published. The window of the single removal call itself remains (#1745).
 - **The cursors are reset after a failed removal even when the tombstones cannot be written.** The exception left before the reset, and later incremental runs would not have retried the removal.
 

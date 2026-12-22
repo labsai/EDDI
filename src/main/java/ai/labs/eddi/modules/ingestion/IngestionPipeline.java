@@ -617,6 +617,7 @@ public class IngestionPipeline {
                 collector.retryWithdrawals();
                 drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
                 sourceRun = afterDrain(sourceRun, collector);
+                collector.retryWithdrawals();
                 armContinuation(ragConfigId, source, sourceKey, collector);
             }
 
@@ -2299,7 +2300,7 @@ public class IngestionPipeline {
                     // reported throttled for another source's quota.
                     break;
                 }
-                if (!armed && continuations != null) {
+                if (!armed && continuations != null && collector.notWithdrawn.isEmpty()) {
                     // Before the first claim is worked on: should this node die now, the
                     // reaper returns the claims and this wakes the drain again, even for a
                     // source with no cron.
@@ -3704,7 +3705,7 @@ public class IngestionPipeline {
         }
 
         private void armSafetyNet() {
-            if (!safetyNetArmed && continuations != null) {
+            if (!safetyNetArmed && continuations != null && notWithdrawn.isEmpty()) {
                 safetyNetArmed = true;
                 continuations.arm(ragConfigId, source.effectiveId(),
                         clock.get().plus(staleRunThreshold(source)).plus(CONTINUATION_DELAY));
@@ -4068,9 +4069,24 @@ public class IngestionPipeline {
         }
 
         /**
-         * Tries once more to withdraw the queued work of the documents the listing
-         * reported deleted, before the drain could index them again. The cursor stays
-         * held either way, so the deletions are replayed.
+         * Keeps the drain away from a deleted document whose queued work could not be
+         * withdrawn. A continuation lists nothing, so it would index the document: the
+         * one armed is withdrawn at once, not at the end of a run that may fail first,
+         * and none is armed while a document is held.
+         */
+        private void holdBack(String documentId) {
+            notWithdrawn.add(documentId);
+            if (continuations != null) {
+                continuations.disarm(ragConfigId, source.effectiveId());
+                safetyNetArmed = false;
+            }
+        }
+
+        /**
+         * Tries again to withdraw the queued work of the documents the listing reported
+         * deleted: before the drain could index them, and after it, so that one stuck
+         * withdrawal does not cost the rest of the queue its continuation. The cursor
+         * stays held either way, so the deletions are replayed.
          */
         void retryWithdrawals() {
             notWithdrawn.removeIf(documentId -> {
@@ -4105,11 +4121,9 @@ public class IngestionPipeline {
             // queued, must not run after it: the drain would fetch and index the
             // document again once the cursor has passed its deletion. Withdrawn before
             // the vectors go. A failure holds the cursor, so the next listing replays the
-            // page, deletion included, and withdraws the work then; until it is withdrawn
-            // the drain
-            // leaves the document alone. The chunks still go now
-            // rather than staying retrievable until that listing, unless the row cannot be
-            // cleared either (below).
+            // page, deletion included, and withdraws the work then; until then the
+            // drain leaves the document alone. The chunks still go now rather than staying
+            // retrievable until that listing, unless the row cannot be cleared (below).
             pendingWork.removeIf(request -> request.documentId().equals(documentId));
             boolean withdrawn = true;
             try {
@@ -4117,7 +4131,7 @@ public class IngestionPipeline {
             } catch (RuntimeException e) {
                 withdrawn = false;
                 if (!draining) {
-                    notWithdrawn.add(documentId);
+                    holdBack(documentId);
                 }
                 failed++;
                 inconclusive++;

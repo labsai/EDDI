@@ -978,7 +978,23 @@ class IngestionPipelineCursorTest {
         assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding(), "the replay withdrew it");
     }
 
-    /** Leaves x queued and due, as a crashed run does. */
+    private IngestionPipeline recordingWakes(Feed feed, List<String> wakes) {
+        var pipeline = pipeline(feed);
+        pipeline.continuations = new RagIngestionContinuations(mock(IScheduleStore.class)) {
+            @Override
+            public void arm(String ragConfigId, String sourceId, Instant at) {
+                wakes.add("arm");
+            }
+
+            @Override
+            public void disarm(String ragConfigId, String sourceId) {
+                wakes.add("disarm");
+            }
+        };
+        return pipeline;
+    }
+
+    /** Leaves a document queued and due, as a crashed run does. */
     private void leaveQueued(Feed feed, String id) {
         feed.crashes.put(id, new NodeDied());
         stateStore.releaseFails = true;
@@ -997,24 +1013,47 @@ class IngestionPipelineCursorTest {
         feed.page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
         stateStore.failCancelWork = true;
         List<String> wakes = new ArrayList<>();
-        var pipeline = pipeline(feed);
-        pipeline.continuations = new RagIngestionContinuations(mock(IScheduleStore.class)) {
-            @Override
-            public void arm(String ragConfigId, String sourceId, Instant at) {
-                wakes.add("arm");
-            }
-
-            @Override
-            public void disarm(String ragConfigId, String sourceId) {
-                wakes.add("disarm");
-            }
-        };
+        var pipeline = recordingWakes(feed, wakes);
 
         pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
 
         assertEquals(List.of("z"), feed.fetched, "x was deleted; the rest of the queue is drained");
         assertTrue(embeddingStore.segmentsOf("x").isEmpty());
-        assertEquals("disarm", wakes.get(wakes.size() - 1), "a continuation lists nothing and would index x");
+        assertEquals(Set.of("disarm"), Set.copyOf(wakes), "a continuation lists nothing and would index x");
+    }
+
+    @Test
+    @DisplayName("a run that fails while a deleted document is held back leaves no continuation behind")
+    void failedRunLeavesNoContinuationForAHeldDocument() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        leaveQueued(feed, "x");
+        feed.page("default", Entry.upsert("y")).page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
+        feed.crashes.put("z", new NodeDied());
+        feed.crashes.put("y", new NodeDied());
+        stateStore.failCancelWork = true;
+        List<String> wakes = new ArrayList<>();
+        var pipeline = recordingWakes(feed, wakes);
+
+        assertThrows(NodeDied.class, () -> pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST));
+
+        assertEquals("disarm", wakes.get(wakes.size() - 1), "what was armed before the failed withdrawal is withdrawn");
+    }
+
+    @Test
+    @DisplayName("a withdrawal that succeeds after the drain leaves the rest of the queue its continuation")
+    void lateWithdrawalKeepsTheContinuation() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        leaveQueued(feed, "x");
+        feed.page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
+        feed.transientIds.add("z");
+        stateStore.cancelWorkFailures = 2;
+        List<String> wakes = new ArrayList<>();
+
+        recordingWakes(feed, wakes).run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+
+        assertEquals(List.of("z"), feed.fetched);
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "z waits for its retry, x is withdrawn");
+        assertEquals("arm", wakes.get(wakes.size() - 1));
     }
 
     @Test
