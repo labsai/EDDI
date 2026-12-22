@@ -1113,7 +1113,7 @@ counter is for deciding, not enforcing.
 **Email channel** ([email-integration.md](email-integration.md#metrics)):
 
 ```text
-eddi_email_inbound_total                    # Inbound mail by outcome; tags: integration, transport (imap), mode (trigger|conversation), outcome (processed|duplicate|unauthenticated|blocked|loop|bounce|throttled|budget|too_large|parse_error|deferred|unroutable|not_addressed|failed)
+eddi_email_inbound_total                    # Inbound mail by outcome; tags: integration, transport (imap), mode (trigger|conversation), outcome (processed|duplicate|unauthenticated|unauthenticated_preamble|blocked|loop|bounce|throttled|budget|too_large|parse_error|deferred|unroutable|not_addressed|failed)
 eddi_email_poll_duration_seconds            # One mailbox poll (timer); tags: integration, transport, mode, outcome (ok|error)
 eddi_email_poll_cursor_resets_total         # UIDVALIDITY changes that restarted a folder scan; tags: integration, transport, mode
 eddi_email_poll_marked_total                # Processed mail marked in the mailbox; tags: integration, transport, mode, result (flagged|moved|flagged_not_moved|nothing)
@@ -1129,8 +1129,12 @@ eddi_email_smime_certificate_days_left      # Days until an email integration's 
 `deferred` mail stays in the mailbox and is retried by a later poll (a temporary authentication result, an agent that
 is not deployed, a busy conversation); `throttled` and `budget` mail waits for the next UTC day or the next poll, and
 the integration's owners hear about it once a day (`eddi_email_outbound_total{kind="notice"}` when a system mailer is
-configured). Every refusal (`unauthenticated`, `blocked`, `loop`, `too_large`, `parse_error`, `unroutable`) is recorded
-in the email ledger and never answered. A `poll_duration` with `outcome=error` is a failed poll (connection, login,
+configured). Every refusal (`unauthenticated`, `unauthenticated_preamble`, `blocked`, `loop`, `too_large`, `parse_error`, `unroutable`) is recorded
+in the email ledger and never answered. `unauthenticated_preamble` is usually genuine mail that fails only because the
+sender's client wrote a MIME preamble and their provider does not sign `Content-Type` (see
+[Email Integration](email-integration.md)); a signed mail whose `Content-Type` was swapped looks the same, which is why
+it is refused. A steady count from the same senders usually names senders who cannot reach the mailbox. A
+`poll_duration` with `outcome=error` is a failed poll (connection, login,
 folder); the integration backs off on its own. `poll_marked{result="nothing"}` means the server takes no custom
 keywords (Exchange Online, some hosters) and no move is configured: polling continues on the cursor and the ledger, and
 `processedAction: move:<folder>` is the fix. `stranded_recovered{outcome="requeued"}` is a claim whose node died before

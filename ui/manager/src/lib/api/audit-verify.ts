@@ -31,7 +31,14 @@ export type AuditEntryStatus =
    */
   | "AGENT_SIGNATURE_MISSING"
   | "AGENT_KEY_REVOKED"
-  | "AGENT_KEY_UNAVAILABLE";
+  | "AGENT_KEY_UNAVAILABLE"
+  /**
+   * The HMAC matches and the agent signature verifies, but its key is a legacy
+   * one: the agent superseded it since, or its algorithm is below the minimum
+   * now in force. Old evidence, told apart from new: counted in
+   * `agentSignatureLegacy`, neither as tampering nor as unproven.
+   */
+  | "AGENT_KEY_LEGACY";
 
 /** Continuity of the per-conversation sequence chain. */
 export type AuditChainStatus = "INTACT" | "BROKEN" | "INCOMPLETE" | "UNAVAILABLE" | "NOT_APPLICABLE";
@@ -60,6 +67,11 @@ export interface AuditVerificationReport {
   unsigned: number;
   /** Content proven by the HMAC, agent signature unable to vouch — "not proven", not "disproven". */
   agentSignatureUnproven: number;
+  /**
+   * Entries whose agent signature verifies under a legacy key (`AGENT_KEY_LEGACY`).
+   * Does not stop a report from being clean. Absent from backends older than the field.
+   */
+  agentSignatureLegacy?: number;
   chainStatus: AuditChainStatus;
   missingSequences: number[];
   undeliveredSequences: number[];

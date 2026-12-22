@@ -110,6 +110,7 @@ class EmailInboundProcessorTest {
     List<String> sayConversations;
     AtomicInteger conversationCounter;
     MailAuthentication verdict;
+    SimpleMeterRegistry meters;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -146,9 +147,10 @@ class EmailInboundProcessorTest {
         ownerNotifier = mock(EmailOwnerNotifier.class);
         audits = mock(Instance.class);
         pseudonymizer = mock(GdprPseudonymizer.class);
+        meters = new SimpleMeterRegistry();
         processor = new EmailInboundProcessor(ledger, stateStore, new MimeMessageParser(new HtmlToMarkdownConverter()), authenticator, conversations,
                 groups, userConversations, new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build()), attachments,
-                ownerNotifier, mock(EmailReplySender.class), audits, pseudonymizer, new SimpleMeterRegistry(), Duration.ofMinutes(30),
+                ownerNotifier, mock(EmailReplySender.class), audits, pseudonymizer, meters, Duration.ofMinutes(30),
                 Duration.ofDays(30));
     }
 
@@ -389,6 +391,29 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("a mail unauthenticated only for its MIME preamble is refused under its own reason and outcome")
+        void multipartPreambleHasItsOwnReasonAndOutcome() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null, SenderAuthenticator.REFUSAL_MULTIPART_PREAMBLE, false,
+                    List.of());
+            EmailTestMail mail = EmailTestMail.mail();
+
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+
+            assertEquals(State.REFUSED, row(mail).state());
+            assertEquals("unauthenticated:multipart_preamble", row(mail).lastError());
+            assertEquals(1.0, meters.get(EmailMetrics.INBOUND).tag("outcome", EmailMetrics.UNAUTHENTICATED_PREAMBLE).counter().count());
+            assertTrue(meters.find(EmailMetrics.INBOUND).tag("outcome", EmailMetrics.UNAUTHENTICATED).counters().isEmpty(),
+                    "not counted with the other authentication failures");
+            verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
+
+            // Any other failure keeps the verdict as its reason.
+            verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null, "bad signature", false, List.of());
+            EmailTestMail other = EmailTestMail.mail().messageId("<other-fail@supplier.com>");
+            processor.process(context(Map.of()), other.polled(2), Instant.now());
+            assertEquals("unauthenticated:fail", row(other).lastError());
+        }
+
+        @Test
         @DisplayName("without requireAuthentication an unauthenticated sender runs under a one-off email-anon id, never correlated")
         void unauthenticatedAnonymous() throws Exception {
             verdict = new MailAuthentication(MailAuthentication.Verdict.PASS_UNALIGNED, "bulkmailer.example");
@@ -518,6 +543,23 @@ class EmailInboundProcessorTest {
             verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
             assertEquals("duplicate:replayed_signature", row(replay).lastError());
             assertTrue(ledger.findByMessage(INTEGRATION, Direction.IN, EmailInboundProcessor.signatureKey("k1")).isPresent());
+        }
+
+        @Test
+        @DisplayName("a mail whose own Message-ID imitates a signature marker cannot make the signed mail a replay")
+        void plantedMarkerIdDoesNotPreemptTheSignedMail() throws Exception {
+            for (String planted : List.of("<dkim.d7@eddi.invalid>", "<dkim:d7>")) {
+                verdict = passCovering("other-" + planted.length(), "from", "subject", "date", "message-id");
+                processor.process(context(Map.of()), EmailTestMail.mail().messageId(planted).polled(planted.length()), Instant.now());
+            }
+            verdict = passCovering("d7", "from", "subject", "date");
+            EmailTestMail genuine = EmailTestMail.mail().messageId("<genuine-7@supplier.com>");
+
+            processor.process(context(Map.of()), genuine.polled(99), Instant.now());
+
+            assertNotEquals("duplicate:replayed_signature", row(genuine).lastError());
+            verify(conversations, times(3)).startConversation(any(), anyString(), anyString(), any());
+            assertTrue(ledger.findByMessage(INTEGRATION, Direction.IN, EmailInboundProcessor.signatureKey("d7")).isPresent());
         }
 
         @Test
@@ -961,6 +1003,37 @@ class EmailInboundProcessorTest {
             verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
         }
 
+        /**
+         * What a signer covers that leaves To and Cc out of h= (an Outlook-shaped
+         * list).
+         */
+        private static final String[] NO_TO_SIGNED = {"from", "date", "subject", "message-id", "content-type", "mime-version"};
+
+        @Test
+        @DisplayName("a signer that does not cover To: a plus-tag or target address in To routes nothing, the default target runs")
+        void signerOmittingToRoutesToTheDefault() throws Exception {
+            var ctx = context(Map.of(), target("intake", AGENT), finance, legal);
+            verdict = signed(List.of(), List.of(), NO_TO_SIGNED);
+
+            processor.process(ctx, EmailTestMail.mail().to("invoices+finance@contoso.com").polled(1), Instant.now());
+
+            verify(conversations).startConversation(any(), eq(AGENT), anyString(), any());
+            assertEquals("default", ((Map<?, ?>) mailContext(0).get("route")).get("source"));
+            assertEquals(List.of(), mailContext(0).get("to"), "the agent sees no To the signature does not cover");
+        }
+
+        @Test
+        @DisplayName("a signer that does not cover To: with actWhen addressed its first mail To the mailbox is not addressed")
+        void signerOmittingToIsNotAddressedByTo() throws Exception {
+            verdict = signed(List.of(), List.of(), NO_TO_SIGNED);
+            EmailTestMail first = EmailTestMail.mail().to("invoices@contoso.com");
+
+            processor.process(addressedContext(Map.of()), first.polled(1), Instant.now());
+
+            assertEquals("not_addressed", row(first).lastError());
+            verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
+        }
+
         @Test
         @DisplayName("signed view: the same To, signed, does address it (the test above fails for the right reason)")
         void signedToAddresses() throws Exception {
@@ -1197,14 +1270,54 @@ class EmailInboundProcessorTest {
             }
 
             @Test
-            @DisplayName("an owner that cannot be read defers the mail instead of skipping the check")
+            @DisplayName("an owner that cannot be read defers the mail instead of skipping the check, for a bounded time")
             void unreadableOwnerDefers() throws Exception {
                 existingConversation();
                 when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+                var restricted = target("intake", AGENT);
+                restricted.setAllowedSenders(List.of("*@supplier.com"));
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID);
+                Instant now = Instant.parse("2026-11-11T10:00:00Z");
+
+                assertEquals(Disposition.DEFERRED, processor.process(conversationContext(restricted), mail.polled(1), now));
+                assertEquals("store_unavailable", row(mail).lastError());
+
+                // Not forever: past the bound the mail is refused, not re-read every five
+                // minutes for the rest of its life.
+                assertEquals(Disposition.SETTLED, processor.process(conversationContext(restricted), mail.polled(1),
+                        now.plus(EmailInboundProcessor.MAX_TEMPORARY_DEFERRAL).plusSeconds(1)));
+                assertEquals("blocked:owner_unreadable", row(mail).lastError());
+                assertEquals(List.of(), sayConversations);
+            }
+
+            @Test
+            @DisplayName("an owner that cannot be read defers the mail even when no target restricts its senders: its cost so far is unknown")
+            void unreadableOwnerWithoutRestrictionsDefers() throws Exception {
+                existingConversation();
+                when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID);
+                Instant now = Instant.parse("2026-11-11T10:00:00Z");
+
+                assertEquals(Disposition.DEFERRED, processor.process(conversationContext(target("intake", AGENT)), mail.polled(1), now));
+                assertEquals("store_unavailable", row(mail).lastError());
+                assertEquals(List.of(), sayConversations, "no turn runs whose spend could not be measured");
+
+                assertEquals(Disposition.SETTLED, processor.process(conversationContext(target("intake", AGENT)), mail.polled(1),
+                        now.plus(EmailInboundProcessor.MAX_TEMPORARY_DEFERRAL).plusSeconds(1)));
+                assertEquals("blocked:owner_unreadable", row(mail).lastError());
+                assertEquals(List.of(), sayConversations);
+            }
+
+            @Test
+            @DisplayName("a conversation read without an agent id holds nothing up when no target restricts its senders")
+            void ownerWithoutAgentWithoutRestrictionsGoesOn() throws Exception {
+                existingConversation();
+                when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenReturn(new SimpleConversationMemorySnapshot());
                 EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID);
 
-                assertEquals(Disposition.DEFERRED, processor.process(conversationContext(target("intake", AGENT)), mail.polled(1), Instant.now()));
-                assertEquals("store_unavailable", row(mail).lastError());
+                assertNotEquals(Disposition.DEFERRED,
+                        processor.process(conversationContext(target("intake", AGENT)), mail.polled(1), Instant.now()));
+                assertEquals(List.of("conv-A"), sayConversations);
             }
 
             @Test

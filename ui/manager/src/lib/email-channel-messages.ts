@@ -27,6 +27,11 @@ export function emailControlProblemMessage(problem: EmailControlProblem, t: TFun
         "emailChannel.problem.smimeConnectionInvalid",
         "A connection name has letters, digits, '.', '_' and '-' only.",
       );
+    case "smimeNeedsSmtpHost":
+      return t(
+        "emailChannel.problem.smimeNeedsSmtpHost",
+        "Signing applies to mail sent through the SMTP relay: set an SMTP host, or switch signing off.",
+      );
   }
 }
 
@@ -259,6 +264,16 @@ export function channelWarningMessage(code: string, t: TFunction): string {
       return t(
         "emailChannel.warning.allowlistBroad",
         "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
+      );
+    case "email.addressed-needs-signed-to":
+      return t(
+        "emailChannel.warning.addressedNeedsSignedTo",
+        "Saved, but \"Only mail that addresses {{productName}}\" reads only the To a sender's mail provider signs. A first mail to the mailbox from a sender whose provider does not sign To is recorded as not addressed and gets no answer.",
+      );
+    case "email.guarded-path-foreign-host":
+      return t(
+        "emailChannel.warning.guardedPathForeignHost",
+        "Saved, but an agent this integration targets has an HTTP call that writes to a path the email escalation guard protects, on another system's host. A turn started by a mail is refused that call when it runs.",
       );
     case "email.approval-policy-none":
       return t(

@@ -5,6 +5,7 @@
 package ai.labs.eddi.backup.impl;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
 import ai.labs.eddi.engine.runtime.service.WorkflowStoreService;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
@@ -203,6 +204,14 @@ public class UpgradeExecutor {
     @Inject
     void useOversightGuard(AgentCallOversightGuard guard) {
         this.oversightGuard = guard;
+    }
+
+    /** Field-injected; null in tests that build this executor by hand. */
+    private AdminActionRecorder signingAudit;
+
+    @Inject
+    void useSigningAudit(AdminActionRecorder recorder) {
+        this.signingAudit = recorder;
     }
 
     @Inject
@@ -2252,6 +2261,7 @@ public class UpgradeExecutor {
             AgentConfiguration adopted = adoptedSettings != null
                     ? jsonSerialization.deserialize(adoptedSettings, AgentConfiguration.class)
                     : null;
+            boolean signedBefore = current.getSecurity() != null && current.getSecurity().isSignInterAgentMessages();
             boolean settingsChanged = false;
             if (adopted != null) {
                 // Bound to this instance whatever the source says — see
@@ -2285,6 +2295,13 @@ public class UpgradeExecutor {
                 recordWritten(outcome, agentConfig, agentId);
                 bumpDescriptorOrFail(agentId, currentVersion, "agent", agentId, null, outcome);
                 URI updatedUri = URI.create(IRestAgentStore.resourceURI + agentId + "?version=" + (currentVersion + 1));
+                if (signedBefore && signingAudit != null
+                        && (agentConfig.getSecurity() == null || !agentConfig.getSecurity().isSignInterAgentMessages())) {
+                    // In the ledger too, not only in this run's result: a later reader could
+                    // not tell unsigned audit entries from those of an agent that never signed.
+                    signingAudit.record("SIGNING_OFF", "/agentstore/agents/" + agentId, Map.of(), "UpgradeExecutor#sync", 200,
+                            updatedUri.toString(), null);
+                }
                 outcome.compatible = compatible;
                 outcome.compatibilityGeneration = generationOfWritten(agentId, currentVersion + 1);
                 LOGGER.infof("Agent '%s' upgraded successfully (v%d→v%d)", LogSanitizer.sanitize(agentId), currentVersion,

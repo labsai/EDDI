@@ -31,6 +31,7 @@ const EMAIL_KEYS = [
   "pollSeconds", "requireAuthentication", "senderAllowlist", "senderBlocklist", "identityMode",
   "correlateThreads", "attachments", "attachmentMimeTypes", "maxMessageBytes", "stripQuotedHistory",
   "inputTemplate", "maxTurnsPerSenderPerDay", "dailyCostBudgetUsd", "ownerNotifyAddresses", "ownerDigest",
+  "smtpHost", "smtpPort", "fromName",
   ...EMAIL_CONVERSATION_KEYS,
 ];
 
@@ -104,25 +105,39 @@ export function adoptStoredVersion<
   // either the user's pair is kept whole, or the stored pair is.
   const ROUTING = ["targets", "defaultTargetName"];
   const routingEdited = ROUTING.some((key) => !same((draft as Record<string, unknown>)[key], (base as Record<string, unknown>)[key]));
-  for (const key of Object.keys(draft)) {
+  // Over the union of both key sets: a field the user removed on this page (the
+  // S/MIME controls set back to their defaults drop emailControl) is in the base
+  // but not in the draft, and must not come back from the store.
+  const take = (key: string) => {
+    const mine = (draft as Record<string, unknown>)[key];
+    if (mine === undefined) delete next[key];
+    else next[key] = mine;
+  };
+  for (const key of new Set([...Object.keys(draft), ...Object.keys(base)])) {
     if (key === "platformConfig") continue;
     const k = key as keyof T;
     if (ROUTING.includes(key)) {
-      if (routingEdited) next[key] = draft[k];
+      if (routingEdited) take(key);
       continue;
     }
-    if (!same(draft[k], base[k])) next[key] = draft[k];
+    if (!same(draft[k], base[k])) take(key);
   }
   // The sender roles are applied on their own and never edited in the draft: whatever
   // else the user changed in emailControl (the S/MIME connection), the roles are the
   // stored ones, or the next ordinary save would write the old policy back.
   const storedControl = (stored as Record<string, unknown>).emailControl as Record<string, unknown> | undefined;
   const mergedControl = next.emailControl as Record<string, unknown> | undefined;
-  // A null merged control is the S/MIME reset while Apply was pending (withSmime -> null):
-  // it is treated as empty, so the stored roles are still restored and the next save does
-  // not drop them (ROLES_DROPPED).
+  // A null or absent merged control is the S/MIME reset (withSmime -> null, which the
+  // page stores by dropping the key): it is treated as empty, so the stored roles are
+  // still restored and the next save does not drop them (ROLES_DROPPED).
   const storedHasRoles = !!storedControl && ["senderRoles", "rolePolicies"].some((key) => key in storedControl);
-  if ((mergedControl && mergedControl !== storedControl) || (!mergedControl && storedHasRoles)) {
+  // Another channel type carries no emailControl (the backend refuses it): the stored one
+  // is not restored into a draft the user switched away from email.
+  const mergedType = (next as Record<string, unknown>).channelType;
+  const emailMerged = mergedType == null || String(mergedType).toLowerCase() === "email";
+  if (!emailMerged) {
+    delete next.emailControl;
+  } else if ((mergedControl && mergedControl !== storedControl) || (!mergedControl && storedHasRoles)) {
     const merged: Record<string, unknown> = { ...(mergedControl ?? {}) };
     for (const key of ["senderRoles", "rolePolicies"]) {
       if (storedControl && key in storedControl) merged[key] = storedControl[key];
