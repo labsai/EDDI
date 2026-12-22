@@ -18,6 +18,7 @@ import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
@@ -306,25 +307,53 @@ class DynamicAgentToolsProviderEmailConsultTest {
         @SuppressWarnings("unchecked")
         var requested = (List<Map<String, Object>>) ((Map<String, Object>) ((Context) memory.getCurrentStep().getData("context:mail").getResult())
                 .getValue()).get("consultRequested");
-        requested.get(0).put("approvalPolicy", "everyTurn");
+        requested.get(0).put("approvalPolicy", "firstContact");
         requested.get(0).put("readOnlyTools", List.of("lookup"));
 
         tool(memory).converseWithAgent(LEGAL, "Is clause 4 fine?", null);
 
         var start = startContext();
         verify(conversations).startConversation(any(), eq(LEGAL), anyString(), start.capture());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> gate = (Map<String, Object>) start.getValue().get("emailApproval").getValue();
-        assertEquals("everyTurn", gate.get("policy"));
+        Map<String, Object> gate = gateOf(start.getValue());
+        assertEquals("firstContact", gate.get("policy"));
         assertEquals(List.of("lookup"), gate.get("readOnlyTools"));
+        assertEquals(gate, gateOf(saidContext()), "the message turn carries the gate too");
 
         clearInvocations(conversations);
         tool(turn(SENDER, LEGAL)).converseWithAgent(LEGAL, "again", null);
         var unrecorded = startContext();
         verify(conversations).startConversation(any(), eq(LEGAL), anyString(), unrecorded.capture());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> strictest = (Map<String, Object>) unrecorded.getValue().get("emailApproval").getValue();
-        assertEquals("actions", strictest.get("policy"), "no recorded policy: fail closed, not open");
+        for (Map<String, Object> strictest : List.of(gateOf(unrecorded.getValue()), gateOf(saidContext()))) {
+            assertEquals("actions", strictest.get("policy"), "no recorded policy: fail closed, not open");
+            assertEquals(List.of(), strictest.get("readOnlyTools"), "and nothing is read-only");
+        }
+    }
+
+    @Test
+    @DisplayName("a consultation is marked as one, so it books no check-back into the conversation that is about to end")
+    void consultationCarriesTheMarker() throws Exception {
+        tool(turn(SENDER, LEGAL)).converseWithAgent(LEGAL, "Is clause 4 fine?", null);
+
+        var start = startContext();
+        verify(conversations).startConversation(any(), eq(LEGAL), anyString(), start.capture());
+        assertTrue(start.getValue().containsKey(ConverseWithAgentTool.CONTEXT_CONSULTATION));
+        Map<String, Context> said = saidContext();
+        var child = turn("email-consult:int1:0123abcd");
+        assertFalse(AgentOpsToolsProvider.isConsultation(child));
+        said.forEach((key, value) -> child.getCurrentStep().storeData(new Data<>("context:" + key, value)));
+        assertTrue(AgentOpsToolsProvider.isConsultation(child));
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> gateOf(Map<String, Context> context) {
+        return (Map<String, Object>) context.get("emailApproval").getValue();
+    }
+
+    /** The context of the one message turn sent so far. */
+    Map<String, Context> saidContext() throws Exception {
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversations).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        return input.getValue().getContext();
     }
 
     @Test
@@ -336,8 +365,14 @@ class DynamicAgentToolsProviderEmailConsultTest {
         member.getCurrentStep().storeData(new Data<>(DynamicAgentToolsProvider.CONTEXT_DYNAMIC_AGENT_CONFIG,
                 new Context(Context.ContextType.object, groupPolicy)));
 
-        tool(member).converseWithAgent(HR, "hi", null);
+        String result = tool(member).converseWithAgent(HR, "hi", null);
 
+        assertTrue(result.startsWith("✅"), result);
+        var start = startContext();
+        verify(conversations).startConversation(any(), eq(HR), anyString(), start.capture());
+        assertFalse(start.getValue().containsKey(ConverseWithAgentTool.CONTEXT_CONSULTATION), "a delegate that stays open");
+        assertFalse(saidContext().containsKey(ConverseWithAgentTool.CONTEXT_CONSULTATION));
+        verify(conversations).say(any(), eq(HR), eq("conv-legal"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
         verify(conversations, never()).endConversation(anyString(), anyString(), anyString());
     }
 

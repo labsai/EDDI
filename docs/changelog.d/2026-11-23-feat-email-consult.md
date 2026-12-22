@@ -43,3 +43,8 @@
 - **A consulted target runs under its own email approval gate.** The processor records each consulted target's `approvalPolicy` and `readOnlyTools` in `mail.consultRequested`; the delegation starts the child with that gate (`CallerScope.startContextByAgent`), and one without a recorded policy gets the strictest (`actions`, nothing read-only). Before, only the caller's gates applied.
 - **Closing a consultation no longer detaches a check-back.** A consulted agent (`email-consult:` identity) cannot book a check-back into its own conversation (`target: conversation` is refused; `target: agent` starts a fresh one), because that conversation is ended once it has answered.
 - **A group member's delegation is not ended after its answer**, so an agent that armed a next phase of work keeps its conversation; only a consultation the mail asked for is ended.
+
+### Review follow-up (2026-12-22)
+
+- **A consultation never skips the wait before the agent runs.** A consultation cannot wait, so a target whose direct mail would be held (`everyTurn`, or `firstContact` for a sender who is not yet its contact) is left out of `mail.consultRequested`. Before, the consulting agent's turn ran it without any hold.
+- **A group member's delegate can book a check-back into its own conversation again.** The refusal now follows a marker the consultation carries (`delegationDepthConsultation`, inside the reserved `delegationDepth*` namespace), not the `email-consult:` identity, which a delegate that stays open shares.

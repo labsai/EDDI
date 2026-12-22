@@ -93,6 +93,14 @@ public class ConverseWithAgentTool {
     public static final String CONTEXT_DELEGATION_DEPTH_MAX = "delegationDepthMax";
 
     /**
+     * Context key marking a consultation a mail asked for: its conversation is
+     * ended once it has answered. A group member's delegation does not carry it.
+     * Inside the reserved {@code delegationDepth*} namespace
+     * ({@code ClientContextGuard}), so a client cannot set it.
+     */
+    public static final String CONTEXT_CONSULTATION = CONTEXT_DELEGATION_DEPTH + "Consultation";
+
+    /**
      * Context key carrying how many hops the files shared on this turn have
      * travelled ({@code documents.sharing.maxDepth}). Reserved
      * ({@code ClientContextGuard}), so a client cannot set it.
@@ -491,6 +499,9 @@ public class ConverseWithAgentTool {
             // The caller's remaining allowance rides the same way, on both the start and
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
+            if (scope != null && scope.isConsultation()) {
+                delegationContext.put(CONTEXT_CONSULTATION, new Context(Context.ContextType.string, "true"));
+            }
             // A consulted target runs under its own email approval gate, as direct mail to
             // it
             // would: the caller's policy authorizes the delegation call, not what the child

@@ -40,7 +40,10 @@ import java.util.function.Predicate;
  * it in {@code consultable};</li>
  * <li>the named target admits the sender itself ({@code allowedSenders}, v2
  * §7.6: "by any path" — a consultation is a path);</li>
- * <li>it is an addressable {@code AGENT} target of a different agent.</li>
+ * <li>it is an addressable {@code AGENT} target of a different agent;</li>
+ * <li>direct mail of this sender to it would not wait for approval before the
+ * agent runs (the processor's {@code permitted} test): a consultation cannot
+ * wait.</li>
  * </ul>
  */
 public final class EmailConsults {
@@ -160,9 +163,9 @@ public final class EmailConsults {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("target", target.getName());
             entry.put("agentId", target.getTargetId());
-            // The consulted target's own approval policy: the child starts under it, as a
-            // direct
-            // mail to that target would (see DynamicAgentToolsProvider#emailScope).
+            // The consulted target's own approval policy gates the child's tool calls (see
+            // DynamicAgentToolsProvider#emailScope). A target that would hold the mail
+            // before the agent runs never gets here.
             entry.put("approvalPolicy", target.effectiveApprovalPolicy().json());
             entry.put("readOnlyTools", target.getReadOnlyTools() == null ? List.of() : new ArrayList<>(target.getReadOnlyTools()));
             maps.add(entry);

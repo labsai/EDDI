@@ -55,6 +55,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
@@ -1273,6 +1275,44 @@ class EmailInboundProcessorTest {
                 assertEquals(List.of(Map.of("target", "legal", "agentId", LEGAL, "approvalPolicy", "none", "readOnlyTools", List.of())),
                         mailContext(0).get("consultRequested"));
                 assertFalse(((Map<?, ?>) mailContext(0).get("route")).containsKey("redirectRefused"));
+            }
+
+            @ParameterizedTest
+            @EnumSource(value = ChannelTarget.ApprovalPolicy.class, names = {"EVERY_TURN", "FIRST_CONTACT"})
+            @DisplayName("consult: a target whose direct mail would wait before the agent runs is not requested")
+            void targetThatWouldHoldIsNotRequested(ChannelTarget.ApprovalPolicy policy) throws Exception {
+                existingConversation();
+                var intake = target("intake", AGENT);
+                intake.setConsultable(List.of("legal"));
+                legal.setApprovalPolicy(policy);
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID).body("@legal can you check clause 4?");
+
+                processor.process(conversationContext(intake, finance, legal), mail.polled(1), Instant.now());
+
+                assertEquals(List.of("conv-A"), sayConversations);
+                assertFalse(mailContext(0).containsKey("consultRequested"));
+                assertEquals("legal", ((Map<?, ?>) mailContext(0).get("route")).get("redirectRefused"));
+            }
+
+            @Test
+            @DisplayName("consult: a firstContact target the sender already mailed directly would not hold, so it is requested")
+            void firstContactTargetAlreadyContactedIsRequested() throws Exception {
+                var intake = target("intake", AGENT);
+                intake.setConsultable(List.of("legal"));
+                // An earlier mail of the sender that legal answered.
+                processor.process(context(Map.of(), intake, finance, legal), EmailTestMail.mail().body("@legal hello").polled(1), Instant.now());
+                handlers.get(0).onComplete(snapshot(ConversationState.READY, 0));
+                var earlier = new SimpleConversationMemorySnapshot();
+                earlier.setAgentId(LEGAL);
+                when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(earlier);
+                legal.setApprovalPolicy(ChannelTarget.ApprovalPolicy.FIRST_CONTACT);
+                inputs.clear();
+                existingConversation();
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID).body("@legal can you check clause 4?");
+
+                processor.process(conversationContext(intake, finance, legal), mail.polled(2), Instant.now());
+
+                assertTrue(mailContext(0).containsKey("consultRequested"), String.valueOf(mailContext(0)));
             }
 
             @Test

@@ -417,14 +417,20 @@ refused on every other channel type. Absent or empty, nothing changes: a named t
 - the named target's own `allowedSenders` admit the sender too: a consultation is one more path to that agent
   ([Per-target senders](#per-target-senders)).
 - the sender's role sets no `tools` list and admits the named target. A role with a `tools` ceiling requests no target
-  at all, and a target the role does not admit is never requested ([Sender roles](#sender-roles)).
+  at all, and a target the role does not admit is never requested ([Sender roles](#sender-roles));
+- direct mail to the named target would not wait before the agent runs. A target with `approvalPolicy: everyTurn` is
+  never requested; one with `firstContact` is requested only for a sender who already is a contact of it, having mailed
+  it directly before ([Waiting before the agent runs](#waiting-before-the-agent-runs)). A consultation runs inside
+  another agent's turn, where there is no mail to hold, so EDDI leaves it out instead of running it without the
+  approval. An approval of the consulting agent's mail or tool call does not change this.
 
 Anything else stays as before: on a continued conversation, `mail.route.redirectRefused` (a role with a `tools` ceiling
   therefore gets the refusal even when both targets admit the sender).
 
-**The consulted agent keeps its own gate.** The consultation starts under the approval policy and `readOnlyTools` of the
-named target, as direct mail to that target would (a target without a recorded policy gets the strictest gate, `actions`
-with nothing read-only). A consultation that pauses for an approval is ended and refused: approving it belongs on the
+**The consulted agent keeps its own gate on tool calls.** The consultation starts under the approval policy and
+`readOnlyTools` of the named target (a target without a recorded policy gets the strictest gate, `actions` with nothing
+read-only). The wait before the agent runs does not apply inside a consultation: a target that would wait is not
+requested in the first place (above). A consultation that pauses for an approval is ended and refused: approving it belongs on the
 caller's own `converse_with_agent`. A consulted agent cannot book a check-back into its own conversation, which ends
 once it has answered; it can book one that starts a fresh conversation.
 
@@ -435,7 +441,8 @@ agent in its prompt to call `converseWithAgent` with the `agentId` from `mail.co
 **What the consulted agent gets, and what it can do.** These rules hold for every `converse_with_agent` call a mail's
 turn makes, not only requested ones. A mail's turn gets no `create_sub_agent`, `find_agents_by_capability` or
 `recruit_agent` at all: they would act as the sender, with no such bound. Other ways an agent reaches another one —
-[`handoff_to_team`](team-handoff.md) and A2A tools — stay as the agent designer configured them; review them on an
+[`handoff_to_team`](team-handoff.md), A2A tools and, on a group member's turn, `delegate_to_group` — stay as the agent
+designer configured them; review them on an
 agent that answers mail.
 
 | Rule | |
@@ -446,8 +453,8 @@ agent that answers mail.
 | Only what it is told | It gets the message the consulting agent writes, nothing of the mail: no `mail` context, no attachments, no integration |
 | No channel mail | Its conversation has no mail of its own, so the email channel sends nothing from it — not a reply, not a pause notice. Tools the consulted agent is configured with (an HTTP call to a mail service, say) can still send mail |
 | Depth 1 | It cannot consult anyone in turn, the agent that asked included |
-| One question | A consultation always starts a new conversation, which is ended as soon as the answer is back; continuing one by `conversationId` is refused |
-| No approvals inside | A consulted agent whose turn pauses for an approval cannot answer: its conversation is ended undecided and the consulting agent is told to answer without it. Put the approval on the consulting agent instead (below) |
+| One question | A consultation always starts a new conversation, which is ended as soon as the answer is back; continuing one by `conversationId` is refused. A group member's delegate is not ended after its answer and may book a check-back into its own conversation |
+| No approvals inside | A consulted agent (or a group member's delegate) whose turn pauses for an approval cannot answer: its conversation is ended undecided and the consulting agent is told to answer without it. Put the approval on the consulting agent instead (below) |
 | Workspace rights | With workspaces enforced, the integration's **owner** must be allowed to use the consulted agent — by owning it, a direct grant or publication; an administrator role and team shares do not count, since a mail's turn carries neither. The save warns `email.consult-owner-cannot-use` otherwise. An owner that is no person (erased, synthetic) lends nothing |
 | Personal data | Every consultation of one sender runs under the same identity, so an erasure or export request for the sender's address reaches those conversations too |
 

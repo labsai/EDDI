@@ -682,9 +682,12 @@ public class EmailInboundProcessor {
         // consults only targets it may reach, and never under a ceiling. The role is
         // judged per candidate, before the one-per-agent selection, so a target it may
         // not reach cannot take the slot of another target of the same agent.
+        boolean senderAuthenticated = authenticated;
+        LedgerEntry currentRow = row;
         List<ChannelTarget> consults = role.toolCeiling() != null
                 ? new ArrayList<>()
-                : EmailConsults.requested(ctx.integration(), runAgentId, route, sender, authenticated, role::allowsTarget);
+                : EmailConsults.requested(ctx.integration(), runAgentId, route, sender, authenticated,
+                        candidate -> role.allowsTarget(candidate) && !holdsBeforeRun(id, sender, senderAuthenticated, candidate, currentRow));
         if (owner != null && owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())
                 && consults.stream().noneMatch(consult -> consult.getName().equalsIgnoreCase(target.getName()))) {
             routeData.put("redirectRefused", target.getName());
@@ -1252,6 +1255,25 @@ public class EmailInboundProcessor {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether direct mail of {@code sender} to {@code candidate} would wait for
+     * approval before the agent runs. A consultation has nobody to wait with: it
+     * runs inside another agent's turn. So such a target is not requested at all,
+     * rather than run without the hold.
+     */
+    private boolean holdsBeforeRun(String integrationId, String sender, boolean authenticated, ChannelTarget candidate,
+                                   LedgerEntry current) {
+        ChannelTarget.ApprovalPolicy policy = candidate.effectiveApprovalPolicy();
+        boolean holds = policy == ChannelTarget.ApprovalPolicy.EVERY_TURN
+                || policy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT
+                        && isFirstContact(integrationId, sender, authenticated, candidate, current);
+        if (holds) {
+            LOGGER.infof("Email integration %s: mail %s cannot consult target %s: its approvalPolicy %s would hold this mail for approval, "
+                    + "and a consultation cannot wait", sanitize(integrationId), current.id(), sanitize(candidate.getName()), policy.json());
+        }
+        return holds;
     }
 
     /**

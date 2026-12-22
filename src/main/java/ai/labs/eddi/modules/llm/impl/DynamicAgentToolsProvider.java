@@ -717,7 +717,9 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
 
     /**
      * The start context of each consulted agent: the approval gate of the target
-     * the mail named, as direct mail to that target would run under it.
+     * the mail named, for its tool calls. The wait before the agent runs
+     * ({@code preRun}) is always off: a target whose direct mail would wait is not
+     * in {@code mail.consultRequested} at all ({@code EmailInboundProcessor}).
      * {@code policy} comes from the processor's record of the consultation; an
      * entry whose policy cannot be read gets the strictest gate (actions, nothing
      * read-only) rather than none.
