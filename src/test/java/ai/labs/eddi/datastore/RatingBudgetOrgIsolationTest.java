@@ -110,6 +110,7 @@ class RatingBudgetOrgIsolationTest extends MongoTestBase {
 
             OrgContext.callAs(BETA, () -> {
                 assertTrue(store.readByConversation(conversation).isEmpty(), "read by conversation");
+                assertTrue(store.readByConversationCommitted(conversation).isEmpty(), "committed read by conversation");
                 assertTrue(store.query(ofAgent, RatingSort.NEWEST, 0, 10).isEmpty(), "query");
                 assertEquals(0, store.count(ofAgent), "count");
                 assertEquals(0, store.count(RatingFilter.all()), "count all: the other org has no ratings of its own");

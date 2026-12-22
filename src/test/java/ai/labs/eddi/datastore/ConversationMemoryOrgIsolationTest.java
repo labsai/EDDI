@@ -23,6 +23,8 @@ import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
 import ai.labs.eddi.engine.memory.model.MemoryCheckpoint;
+import ai.labs.eddi.engine.memory.model.PendingContinuation;
+import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.org.OrgId;
@@ -50,6 +52,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 
@@ -269,6 +272,86 @@ class ConversationMemoryOrgIsolationTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("in multi mode another org neither ends, swaps nor fences the conversation, nor sees that it exists")
+    void anotherOrgCannotMoveTheConversationsState(String backend) throws Exception {
+        var store = store(backend);
+        String agentId = newAgentId();
+        OrgTestLayout.inMultiMode(() -> {
+            String id = OrgContext.callAs(ACME, () -> store.storeConversationMemorySnapshot(conversation(agentId, "u-" + agentId, 1)));
+            OrgContext.callAs(ACME, () -> {
+                store.raiseFence(id, 5);
+                assertEquals(Set.of(id), store.existingConversationIds(List.of(id)), "the owner sees that it exists");
+                assertNotNull(store.getStateAndPauseFromPrimary(id), "the owner reads its state");
+                return null;
+            });
+
+            OrgContext.callAs(BETA, () -> {
+                assertTrue(store.existingConversationIds(List.of(id)).isEmpty(), "existing ids");
+                assertNull(store.getStateAndPauseFromPrimary(id), "state and pause");
+                assertNull(store.swapConversationState(id, ConversationState.ENDED), "state swap");
+                assertFalse(store.endIfStateAndNotPaused(id, ConversationState.READY), "end if not paused");
+                assertFalse(store.liftFence(id, 5, 6), "lift the fence");
+                assertFalse(store.findConversationIdsByState(ConversationState.READY, 100_000).contains(id), "bounded ids by state");
+                return null;
+            });
+
+            OrgContext.callAs(ACME, () -> {
+                assertEquals(ConversationState.READY, store.getConversationState(id), "another org moved nothing");
+                assertEquals(5L, store.loadConversationMemorySnapshot(id).getFence(), "nor lifted the fence");
+                assertTrue(store.findConversationIdsByState(ConversationState.READY, 100_000).contains(id));
+                assertTrue(store.liftFence(id, 5, 6), "its own org lifts it");
+                assertEquals(ConversationState.READY, store.swapConversationState(id, ConversationState.IN_PROGRESS), "and swaps the state");
+                assertTrue(store.endIfStateAndNotPaused(id, ConversationState.IN_PROGRESS), "and ends it");
+                return null;
+            });
+            return null;
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("in multi mode another org finds, defers, handles and clears none of the pending continuations")
+    void anotherOrgCannotTouchAPendingContinuation(String backend) throws Exception {
+        var store = store(backend);
+        String agentId = newAgentId();
+        OrgTestLayout.inMultiMode(() -> {
+            long decidedAt = System.currentTimeMillis() - 60_000;
+            String id = OrgContext.callAs(ACME, () -> {
+                var conversation = conversation(agentId, "u-" + agentId, 1);
+                var pending = new PendingContinuation(1, 5, "carry on", "production", decidedAt, "decision-1");
+                pending.setSweepAt(decidedAt);
+                conversation.setPendingContinuation(pending);
+                return store.storeConversationMemorySnapshot(conversation);
+            });
+            assertTrue(OrgContext.callAs(ACME, () -> awaitPendingContinuation(store, id)), "the owner's sweep finds it");
+
+            OrgContext.callAs(BETA, () -> {
+                assertTrue(pendingIds(store).stream().noneMatch(id::equals), "sweep");
+                assertNull(store.readPendingContinuation(id), "read");
+                assertFalse(store.deferPendingContinuation(id, 1, "decision-1", decidedAt, decidedAt + 1, 1), "defer");
+                assertFalse(store.markPendingContinuationHandled(id, 1, "decision-1"), "mark as handled");
+                assertFalse(store.clearPendingContinuation(id, 1, "decision-1"), "clear");
+                assertFalse(store.clearPendingContinuation(id, null, null), "clear whatever is there");
+                return null;
+            });
+
+            OrgContext.callAs(ACME, () -> {
+                var kept = store.readPendingContinuation(id).pending();
+                assertEquals(decidedAt, kept.getSweepAt(), "another org deferred nothing");
+                assertEquals(decidedAt, kept.getDecidedAt(), "nor marked it as handled");
+                assertTrue(store.deferPendingContinuation(id, 1, "decision-1", decidedAt, decidedAt + 1, 1), "its own org defers it");
+                assertTrue(store.markPendingContinuationHandled(id, 1, "decision-1"), "marks it as handled");
+                assertTrue(store.loadConversationMemorySnapshot(id).getPendingContinuation() != null, "which keeps the record");
+                store.clearPendingContinuation(id, 1, "decision-1");
+                assertNull(store.loadConversationMemorySnapshot(id).getPendingContinuation(), "and clears it");
+                return null;
+            });
+            return null;
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
     @DisplayName("checkpoints are stamped, and in multi mode another org finds and deletes none of them")
     void checkpointsStayWithTheirOrg(String backend) throws Exception {
         IConversationCheckpointStore checkpoints = backend.equals("mongo") ? mongoCheckpoints : postgresCheckpoints;
@@ -345,6 +428,26 @@ class ConversationMemoryOrgIsolationTest extends MongoTestBase {
         var output = new ConversationOutput();
         output.put("input", "message " + turn);
         snapshot.getConversationOutputs().add(output);
+    }
+
+    private static List<String> pendingIds(IConversationMemoryStore store) throws Exception {
+        return store.findPendingContinuations(System.currentTimeMillis() + 1, 100_000).stream()
+                .map(PendingContinuationCandidate::conversationId).toList();
+    }
+
+    /**
+     * Waits for the index the store's first sweep read starts building: until it is
+     * there a sweep finds nothing, for every org.
+     */
+    private static boolean awaitPendingContinuation(IConversationMemoryStore store, String id) throws Exception {
+        long deadline = System.nanoTime() + 30_000_000_000L;
+        while (System.nanoTime() < deadline) {
+            if (pendingIds(store).contains(id)) {
+                return true;
+            }
+            Thread.sleep(200);
+        }
+        return false;
     }
 
     private static List<String> ids(List<PendingApprovalSummary> summaries) {

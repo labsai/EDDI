@@ -135,7 +135,9 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
         String conversationId = UUID.randomUUID().toString();
         OrgTestLayout.inMultiMode(() -> {
             OrgContext.callAs(ACME, () -> {
-                store.createUserConversation(new UserConversation(intent, userId, Deployment.Environment.production, "agent", conversationId));
+                var created = new UserConversation(intent, userId, Deployment.Environment.production, "agent", conversationId);
+                created.setSilentObserver(true);
+                store.createUserConversation(created);
                 assertNotNull(store.readUserConversation(intent, userId), "the owner reads it");
                 assertNotNull(store.readUserConversationByConversationId(conversationId), "the owner finds it by conversation");
                 assertEquals(1, store.getAllForUser(userId).size(), "the owner lists it");
@@ -148,6 +150,7 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
                 assertNull(store.readUserConversationByConversationId(conversationId), "read by conversation");
                 assertTrue(store.getAllForUser(userId).isEmpty(), "list for the user");
                 assertFalse(store.deleteUserConversationIfMatches(intent, userId, conversationId), "conditional delete");
+                assertFalse(store.confirmThreadParticipation(intent, userId), "confirm thread participation");
                 store.deleteUserConversation(intent, userId);
                 assertEquals(0, store.deleteAllForUser(userId), "delete all for the user");
                 return null;
@@ -155,6 +158,7 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
 
             OrgContext.callAs(ACME, () -> {
                 assertNotNull(store.readUserConversation(intent, userId), "still there for its own org");
+                assertTrue(store.confirmThreadParticipation(intent, userId), "still a silent observer, which its own org can clear");
                 assertEquals(1, store.deleteAllForUser(userId), "and its own org can delete it");
                 return null;
             });

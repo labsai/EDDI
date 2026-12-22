@@ -6,6 +6,8 @@ package ai.labs.eddi.datastore;
 
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
+import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.Reliance;
+import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.Withdrawal;
 import ai.labs.eddi.configs.connections.names.MongoConnectionNameClaimStore;
 import ai.labs.eddi.configs.connections.names.PostgresConnectionNameClaimStore;
 import ai.labs.eddi.connections.grants.ConnectionGrant;
@@ -124,6 +126,9 @@ class ConnectionOrgIsolationTest extends MongoTestBase {
                 var stolen = grant(tenant, principal, "beta-token", "beta-iv");
                 assertFalse(store.completeRefresh(stolen, version, "acme-iv", "acme-claimant"), "complete a refresh");
                 assertFalse(store.updateSealedTokens(stolen, version), "re-seal");
+                assertFalse(store.renewRefreshClaim(tenant, "crm", principal, "acme-claimant", version, Duration.ofMinutes(1)), "renew the claim");
+                assertFalse(store.storeRefreshedHoldingClaim(stolen, version, "acme-claimant", Duration.ofMinutes(1)), "store refreshed tokens");
+                assertFalse(store.deleteIfClaimed(tenant, "crm", principal, "acme-claimant", version, "acme-iv"), "delete if claimed");
                 assertThrows(RuntimeException.class, () -> store.upsert(stolen), "an upsert on the same key is refused");
                 assertFalse(store.deleteIfSealedWith(tenant, "crm", principal, "acme-iv"), "delete if sealed with");
                 assertFalse(store.delete(tenant, "crm", principal), "delete");
@@ -136,7 +141,13 @@ class ConnectionOrgIsolationTest extends MongoTestBase {
                 var kept = store.find(tenant, "crm", principal).orElseThrow();
                 assertEquals("acme-token", kept.getEncryptedAccessToken(), "another org overwrote nothing");
                 assertEquals("acme-claimant", kept.getRefreshInProgress(), "another org released nothing");
-                assertEquals(1, store.deleteAllByPrincipal(principal), "and its own org can delete it");
+                assertTrue(store.renewRefreshClaim(tenant, "crm", principal, "acme-claimant", version, Duration.ofMinutes(1)),
+                        "its own org renews the claim");
+                var refreshed = grant(tenant, principal, "acme-token-2", "acme-iv-2");
+                assertTrue(store.storeRefreshedHoldingClaim(refreshed, version, "acme-claimant", Duration.ofMinutes(1)),
+                        "its own org stores the refreshed tokens");
+                long next = store.find(tenant, "crm", principal).orElseThrow().getVersion();
+                assertTrue(store.deleteIfClaimed(tenant, "crm", principal, "acme-claimant", next, "acme-iv-2"), "and its own org can delete it");
                 return null;
             });
             return null;
@@ -178,6 +189,37 @@ class ConnectionOrgIsolationTest extends MongoTestBase {
                 assertFalse(store.takeOver(new NameClaim(tenant, name, "acme-token", "acme-connection"), "beta-token", Duration.ZERO),
                         "take over a recorded claim");
                 assertFalse(store.releaseConnection(tenant, name, "acme-connection"), "release by connection");
+                assertEquals(Reliance.NO_CLAIM, store.markReliedOn(tenant, name, "acme-connection", "beta-import"), "mark as relied on");
+                assertFalse(store.confirmReliance(tenant, name, "acme-connection", "beta-import"), "confirm a reliance");
+                assertEquals(Withdrawal.REFUSED, store.withdraw(tenant, name, "acme-connection"), "withdraw");
+                return null;
+            });
+            OrgContext.callAs(ACME, () -> {
+                assertEquals(Reliance.MARKED, store.markReliedOn(tenant, name, "acme-connection", "acme-import"), "its own org relies on it");
+                return null;
+            });
+            OrgContext.callAs(BETA, () -> {
+                // the owner's own reliance token would match if the filter were not scoped
+                store.releaseReliance(tenant, name, "acme-connection", "acme-import");
+                assertFalse(store.confirmReliance(tenant, name, "acme-connection", "acme-import"), "confirm the owner's reliance");
+                return null;
+            });
+            OrgContext.callAs(ACME, () -> {
+                var relied = store.find(tenant, name).orElseThrow();
+                assertTrue(relied.reliedOn(), "another org took no reliance back");
+                assertFalse(relied.permanentlyReliedOn(), "and confirmed none");
+                store.releaseReliance(tenant, name, "acme-connection", "acme-import");
+                assertFalse(store.find(tenant, name).orElseThrow().reliedOn(), "its own org takes it back");
+                assertEquals(Withdrawal.WITHDRAWN, store.withdraw(tenant, name, "acme-connection"), "its own org withdraws it");
+                return null;
+            });
+            OrgContext.callAs(BETA, () -> {
+                assertFalse(store.cancelWithdrawal(tenant, name, "acme-connection"), "cancel the withdrawal");
+                return null;
+            });
+            OrgContext.callAs(ACME, () -> {
+                assertTrue(store.find(tenant, name).orElseThrow().withdrawing(), "another org cancelled nothing");
+                assertTrue(store.cancelWithdrawal(tenant, name, "acme-connection"), "its own org cancels it");
                 return null;
             });
 

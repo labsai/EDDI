@@ -143,6 +143,51 @@ class PostgresResourceStorageOrgStampTest extends PostgresTestBase {
     }
 
     @Test
+    @DisplayName("from the marker on, reference lookups, primary reads and the leftover-history clean-up stay in the bound org")
+    void fromTheMarkerOnTheNewerReadsAreIsolated() throws Exception {
+        OrgTestLayout.inMultiMode(() -> OrgTestLayout.withMarker(OrgMarkerState.ENABLED, () -> {
+            String id = OrgContext.callAs(ACME, () -> {
+                var resource = storage.newResource(new Config("acme's"));
+                storage.store(resource);
+                storage.store(storage.newHistoryResourceFor(resource, false));
+                return resource.getId();
+            });
+            var names = List.of("acme's", "other");
+            OrgContext.callAs(ACME, () -> {
+                assertNotNull(storage.readFromPrimary(id, 1), "the owner reads it from the primary");
+                assertEquals(1, storage.findResourceIdsContainingAny("name", names).size(), "the owner finds the current version");
+                assertEquals(1, storage.findHistoryResourceIdsContainingAny("name", names).size(), "the owner finds the history version");
+                return null;
+            });
+
+            OrgContext.callAs(BETA, () -> {
+                assertNull(storage.readFromPrimary(id, 1), "read from the primary");
+                assertNull(storage.primaryReads().read(id, 1), "read through the primary view");
+                assertTrue(storage.findResourceIdsContainingAny("name", names).isEmpty(), "current versions containing a value");
+                assertTrue(storage.findHistoryResourceIdsContainingAny("name", names).isEmpty(), "history versions containing a value");
+                return null;
+            });
+
+            // acme's history with no current version left: beta's clean-up must not take it
+            OrgContext.callAs(ACME, () -> {
+                storage.remove(id);
+                return null;
+            });
+            OrgContext.callAs(BETA, () -> {
+                storage.removeHistoryIfNoCurrentVersion(id);
+                return null;
+            });
+            OrgContext.callAs(ACME, () -> {
+                assertEquals(1, storage.findHistoryResourceIdsContainingAny("name", names).size(), "another org removed no history");
+                assertTrue(storage.removeHistoryIfNoCurrentVersion(id), "its own org can");
+                assertTrue(storage.findHistoryResourceIdsContainingAny("name", names).isEmpty());
+                return null;
+            });
+            return null;
+        }));
+    }
+
+    @Test
     @DisplayName("a bound write is no fallback")
     void aBoundWriteIsNoFallback() {
         List<String> fallbacks = OrgTestRequests.fallbacksDuring(() -> OrgContext.runAs(OrgId.DEFAULT, () -> {
