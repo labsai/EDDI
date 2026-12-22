@@ -351,7 +351,7 @@ A turn that paused for a human tool approval continues on the same recovery poli
 | --- | --- |
 | Parsing, shape validation (`responseSchema`, `nonBlankFields`) | Applies (the same code as a live turn) |
 | `responseValidation` actions (`fallback`, `error`, `warn`) | Applies to the final answer |
-| `onError: fallback` | Applies to the resumed model phase, after the approved tool calls were dealt with, so only the final answer is replaced. A failure of the execution journal is not absorbed: the pause is restored and the decision can be given again (see [the execution journal](hitl.md#the-execution-journal-at-most-once)) |
+| `onError: fallback` | Applies to the resumed model phase, after the approved tool calls were dealt with, so only the final answer is replaced. A failure of the execution journal is not absorbed: the pause is restored and the decision can be given again; calls that already ran are not repeated (see [the execution journal](hitl.md#the-execution-journal-at-most-once)) |
 | Same-model re-ask (`retry`) of empty, invalid JSON or schema-mismatch replies | Applies to the **final answer** only, over the resumed transcript. Not available when the resume recorded no transcript (the answer then goes to `fallbackAction`) |
 | Truncation and context-too-long re-asks | Not available: no finish reason is reported by the loop, and shrinking the prompt after tools ran would mean replaying them |
 | Circuit breaker | Not consulted and not settled: the resume pins the model whose tool loop paused and counts neither a success nor a failure |

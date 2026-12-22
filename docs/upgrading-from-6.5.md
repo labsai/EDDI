@@ -614,10 +614,12 @@ Two situations need a step **before the first replica of this release starts**:
 - **A long transaction holds the tables at that moment, `pg_dump` for example.** Adding the column takes a brief
   exclusive lock. While EDDI waits for it, other queries on the table queue behind it. EDDI therefore waits at most
   1 second at a time, pauses in between so that the queue drains, and gives up after 4 attempts (about 7 seconds
-  per table). Up to five replicas can start together while a table is locked; a further one may give up waiting for
+  per table, whether one column is missing or several). Up to five replicas can start together while a table is locked; a further one may give up waiting for
   the others first. The store then reports the failure and tries again on a later call; a store that creates its schema
   during start-up fails the start. Do not run a long dump during the first start, or add the columns beforehand
-  with the statements above: when a column is there, EDDI takes no lock for it.
+  with the statements above: when a table has all its columns, EDDI does not alter it. The `CREATE INDEX IF NOT EXISTS`
+  statements still run at every start, as in earlier releases. A dump does not block them, but a transaction that has
+  written to the table does, and they wait for it for up to 60 seconds.
 
 ### The image runs G1 with G1's own heap sizing: set the heap-free ratios as a pair
 

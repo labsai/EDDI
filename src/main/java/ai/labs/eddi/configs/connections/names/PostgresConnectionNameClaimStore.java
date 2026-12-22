@@ -199,11 +199,7 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
             PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionNameClaimStore", "connection_name_claims",
                     (conn, statement) -> {
                         statement.execute(CREATE_TABLE);
-                        statement.execute(ADD_RELIED_ON);
-                        statement.execute(ADD_WITHDRAWING);
-                        statement.execute(ADD_RELIANTS);
-                        statement.execute(ADD_ABANDONED);
-                        OrgSql.ensureOrgColumn(conn, "connection_name_claims");
+                        OrgSql.ensureOrgColumn(conn, "connection_name_claims", ADD_RELIED_ON, ADD_WITHDRAWING, ADD_RELIANTS, ADD_ABANDONED);
                     }, ADD_RELIED_ON, ADD_WITHDRAWING, ADD_RELIANTS, ADD_ABANDONED, OrgSql.addColumnStatement("connection_name_claims"));
             schemaInitialized = true;
         } catch (SQLException e) {

@@ -138,22 +138,39 @@ class PostgresConnectionNameClaimStoreUnitTest {
     @DisplayName("the table carries a unique constraint on (tenant_id, connection_name) and a TIMESTAMPTZ claim time")
     void createsTheTableWithTheUniqueConstraint() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
+        PreparedStatement noColumn = mock(PreparedStatement.class);
+        ResultSet nothing = mock(ResultSet.class);
+        when(noColumn.executeQuery()).thenReturn(nothing);
+        when(connection.prepareStatement(contains("pg_attribute"))).thenReturn(noColumn);
 
         store.claim(TENANT, NAME, "token-1");
 
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
-        verify(statement, times(5)).execute(ddl.capture());
+        verify(statement, times(3)).execute(ddl.capture());
         String create = ddl.getAllValues().get(0);
         assertTrue(create.contains("CREATE TABLE IF NOT EXISTS connection_name_claims"), create);
         assertTrue(create.contains("UNIQUE (tenant_id, connection_name)"), "the constraint is the whole guarantee: " + create);
         assertTrue(create.contains("claimed_at TIMESTAMPTZ"), "compared with CURRENT_TIMESTAMP, so it must be the same kind of timestamp: " + create);
-        // The marks arrive on a table of the first release too: idempotent, in the same
-        // step.
-        assertEquals(List.of(PostgresConnectionNameClaimStore.ADD_RELIED_ON, PostgresConnectionNameClaimStore.ADD_WITHDRAWING,
-                PostgresConnectionNameClaimStore.ADD_RELIANTS, PostgresConnectionNameClaimStore.ADD_ABANDONED), ddl.getAllValues().subList(1, 5));
-        assertTrue(ddl.getAllValues().subList(1, 5).stream().allMatch(sql -> sql.contains("ADD COLUMN IF NOT EXISTS")),
-                ddl.getAllValues().toString());
+        // The marks arrive on a table of the first release too: in the same step, under
+        // one short lock.
+        assertTrue(ddl.getAllValues().get(1).startsWith("SET LOCAL lock_timeout"), ddl.getAllValues().toString());
+        assertEquals("ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS relied_on_connection_id VARCHAR(64), "
+                + "ADD COLUMN IF NOT EXISTS withdrawing_connection_id VARCHAR(64), ADD COLUMN IF NOT EXISTS reliants TEXT[], "
+                + "ADD COLUMN IF NOT EXISTS abandoned_connection_id VARCHAR(64), "
+                + "ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default'", ddl.getAllValues().get(2));
         assertEveryConnectionAndStatementClosed();
+    }
+
+    @Test
+    @DisplayName("a table that has every column is not altered: ALTER TABLE would lock it even with nothing to add")
+    void leavesACompleteTableAlone() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        store.claim(TENANT, NAME, "token-1");
+
+        ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
+        verify(statement, times(1)).execute(ddl.capture());
+        assertTrue(ddl.getValue().contains("CREATE TABLE IF NOT EXISTS"), ddl.getValue());
     }
 
     @Test

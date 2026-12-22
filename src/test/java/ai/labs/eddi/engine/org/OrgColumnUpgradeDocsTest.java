@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class OrgColumnUpgradeDocsTest {
 
-    private static final Pattern ENSURED = Pattern.compile("OrgSql\\.ensureOrgColumn\\(\\w+, (?:\"(\\w+)\"|(\\w+))\\)");
+    private static final Pattern ENSURED = Pattern.compile("OrgSql\\.ensureOrgColumn\\(\\w+, (?:\"(\\w+)\"|(\\w+))(?:,[\\sA-Z_,]+)?\\)");
     private static final Pattern DOCUMENTED = Pattern.compile("ALTER TABLE (\\w+) ADD COLUMN IF NOT EXISTS [^;\\n]*");
     /** The same statement as a string constant of a store. */
     private static final Pattern IN_THE_CODE = Pattern.compile("\"(ALTER TABLE \\w+ ADD COLUMN IF NOT EXISTS [^\"]*)\"");

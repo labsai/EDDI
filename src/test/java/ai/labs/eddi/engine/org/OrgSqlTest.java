@@ -17,6 +17,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.LongConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -28,7 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -325,6 +328,73 @@ class OrgSqlTest {
 
         assertSame(cause, thrown);
         assertArrayEquals(new Throwable[]{rollbackFailed, restoreFailed}, thrown.getSuppressed());
+    }
+
+    private static final String ADD_A = "ALTER TABLE claims ADD COLUMN IF NOT EXISTS a VARCHAR(64)";
+    private static final String ADD_B = "ALTER TABLE claims ADD COLUMN IF NOT EXISTS b TEXT[]";
+
+    @Test
+    void severalMissingColumnsAreAddedUnderOneLock() throws Exception {
+        Connection connection = connectionWithColumns(Set.of("a"));
+        Statement statement = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(statement);
+
+        OrgSql.ensureOrgColumn(connection, "claims", ADD_A, ADD_B);
+
+        verify(statement).execute("SET LOCAL lock_timeout = '1s'");
+        verify(statement).execute(
+                "ALTER TABLE claims ADD COLUMN IF NOT EXISTS b TEXT[], ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default'");
+        verify(statement, times(2)).execute(anyString());
+        verify(connection).commit();
+    }
+
+    @Test
+    void noLockIsTakenWhenEveryColumnIsThere() throws Exception {
+        Connection connection = connectionWithColumns(Set.of("a", "b", "org_id"));
+
+        OrgSql.ensureOrgColumn(connection, "claims", ADD_A, ADD_B);
+
+        verify(connection, never()).createStatement();
+    }
+
+    @Test
+    void aRoleThatMayNotAlterTheTableIsGivenEveryColumnsOwnStatement() throws Exception {
+        Connection connection = connectionWithColumns(Set.of("a"));
+        Statement statement = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.execute(startsWith("ALTER"))).thenThrow(new SQLException("must be owner of table claims", "42501"));
+
+        SQLException e = assertThrows(SQLException.class, () -> OrgSql.ensureOrgColumn(connection, "claims", ADD_A, ADD_B));
+
+        assertTrue(e.getMessage().contains("run: " + ADD_B + "; " + OrgSql.addColumnStatement("claims")), e.getMessage());
+        assertFalse(e.getMessage().contains(ADD_A), e.getMessage());
+    }
+
+    @Test
+    void onlyAPlainAddColumnOfThatTableIsAccepted() {
+        Connection connection = mock(Connection.class);
+
+        for (String statement : List.of("ALTER TABLE other ADD COLUMN IF NOT EXISTS a TEXT", "ALTER TABLE claims DROP COLUMN a",
+                ADD_A + "; DROP TABLE claims", ADD_A + ", DROP COLUMN b")) {
+            assertThrows(IllegalArgumentException.class, () -> OrgSql.ensureOrgColumn(connection, "claims", statement), statement);
+        }
+        verifyNoInteractions(connection);
+    }
+
+    /** Answers the probe for each column by its name. */
+    private static Connection connectionWithColumns(Set<String> present) throws SQLException {
+        Connection connection = mock(Connection.class);
+        when(connection.prepareStatement(anyString())).thenAnswer(prepare -> {
+            PreparedStatement probe = mock(PreparedStatement.class);
+            ResultSet result = mock(ResultSet.class);
+            when(probe.executeQuery()).thenReturn(result);
+            doAnswer(set -> {
+                when(result.next()).thenReturn(present.contains(set.<String>getArgument(1)));
+                return null;
+            }).when(probe).setString(eq(2), anyString());
+            return probe;
+        });
+        return connection;
     }
 
     @Test

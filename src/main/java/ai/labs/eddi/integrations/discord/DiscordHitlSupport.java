@@ -95,7 +95,7 @@ public class DiscordHitlSupport {
     static final String PLAN_CHANGED = "⚠️ The pending action changed since this card was posted. The conversation's owner can run "
             + "`/%s` in this thread for a card for the current request, or decide in the Manager.";
     static final String DECIDED_ELSEWHERE = "✔️ This approval was already decided — the outcome is posted in the thread.";
-    static final String NOT_APPLIED = "⚠️ The decision could not be applied. The conversation's owner can run `/%s` in this thread "
+    static final String NOT_APPLIED = "⚠️ The decision could not be applied, or only in part. The conversation's owner can run `/%s` in this thread "
             + "for a new card, or decide in the Manager.";
     static final String BEING_DECIDED = "Another decision on this card is being applied.";
     static final String NO_DECISION = "Choose approve or reject.";

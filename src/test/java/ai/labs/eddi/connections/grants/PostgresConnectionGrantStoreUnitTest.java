@@ -47,8 +47,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
@@ -267,12 +269,28 @@ class PostgresConnectionGrantStoreUnitTest {
         store.delete(TENANT, CONNECTION, PRINCIPAL);
 
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
-        verify(statement, times(4)).execute(ddl.capture());
+        // no ALTER TABLE: the columns are there, and it would lock the table all the
+        // same
+        verify(statement, times(3)).execute(ddl.capture());
         assertTrue(ddl.getAllValues().get(0).contains("CREATE TABLE IF NOT EXISTS connection_grants"));
-        assertTrue(ddl.getAllValues().get(1).contains("ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding"),
-                "a table created by an earlier release must gain the credential binding column");
-        assertTrue(ddl.getAllValues().get(2).contains("CREATE INDEX IF NOT EXISTS idx_cg_tenant_principal"));
-        assertTrue(ddl.getAllValues().get(3).contains("CREATE INDEX IF NOT EXISTS idx_cg_principal ON connection_grants (principal)"));
+        assertTrue(ddl.getAllValues().get(1).contains("CREATE INDEX IF NOT EXISTS idx_cg_tenant_principal"));
+        assertTrue(ddl.getAllValues().get(2).contains("CREATE INDEX IF NOT EXISTS idx_cg_principal ON connection_grants (principal)"));
+    }
+
+    @Test
+    @DisplayName("a table created by an earlier release gains the credential binding and the org under one short lock")
+    void addsTheMissingColumns() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        PreparedStatement noColumn = mock(PreparedStatement.class);
+        ResultSet nothing = mock(ResultSet.class);
+        when(noColumn.executeQuery()).thenReturn(nothing);
+        when(connection.prepareStatement(contains("pg_attribute"))).thenReturn(noColumn);
+
+        store.delete(TENANT, CONNECTION, PRINCIPAL);
+
+        verify(statement).execute(startsWith("SET LOCAL lock_timeout"));
+        verify(statement).execute("ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128), "
+                + "ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default'");
     }
 
     @Test

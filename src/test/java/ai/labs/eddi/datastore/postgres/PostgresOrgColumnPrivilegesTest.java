@@ -38,6 +38,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -55,6 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -179,7 +181,30 @@ class PostgresOrgColumnPrivilegesTest extends PostgresTestBase {
                         expires_at_ms BIGINT NOT NULL,
                         PRIMARY KEY (group_id, month)
                     )
-                    """, "CREATE INDEX idx_team_budget_expires ON team_budget_months (expires_at_ms)"};
+                    """, "CREATE INDEX idx_team_budget_expires ON team_budget_months (expires_at_ms)", """
+                    CREATE TABLE resources (
+                        id UUID NOT NULL,
+                        collection_name TEXT NOT NULL,
+                        version INTEGER NOT NULL DEFAULT 1,
+                        data JSONB NOT NULL,
+                        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+                        PRIMARY KEY (collection_name, id)
+                    )
+                    """, """
+                    CREATE TABLE resources_history (
+                        id UUID NOT NULL,
+                        collection_name TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        data JSONB NOT NULL,
+                        deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+                        PRIMARY KEY (id, collection_name, version)
+                    )
+                    """, "CREATE INDEX idx_resources_history_id_collection ON resources_history (id, collection_name)",
+            "CREATE INDEX idx_resources_collection_name ON resources (collection_name)",
+            "CREATE INDEX idx_resources_history_collection_name ON resources_history (collection_name)",
+            "CREATE INDEX idx_resources_data_gin ON resources USING gin (data jsonb_path_ops)",
+            "CREATE INDEX idx_resources_history_data_gin ON resources_history USING gin (data jsonb_path_ops)"};
 
     private static final IJsonSerialization JSON = new JsonSerialization(new ObjectMapper().registerModule(new JavaTimeModule()));
     private static final Pattern DOCUMENTED = Pattern.compile("ALTER TABLE (\\w+) ADD COLUMN IF NOT EXISTS (\\w+) [^;\\n]*");
@@ -290,6 +315,43 @@ class PostgresOrgColumnPrivilegesTest extends PostgresTestBase {
         PostgresSchemaTestSupport.reset();
 
         assertDoesNotThrow(() -> inDefaultCall(call));
+    }
+
+    @Test
+    @DisplayName("the two resource tables: such a role is told about each, and stores and reads once both documented columns are there")
+    void theResourceTablesNeedTheirColumnToo() throws Exception {
+        asOwner(createDataSource(), "GRANT CREATE ON SCHEMA " + schema + " TO " + role);
+        StoreCall call = ds -> {
+            var storage = new PostgresResourceStorage<>(ds, "fixtures", JSON, Map.class);
+            var resource = storage.newResource(Map.of("name", "one"));
+            storage.store(resource);
+            assertEquals(Map.of("name", "one"), storage.read(resource.getId(), resource.getVersion()).getData());
+        };
+        assertNamesTheFix("resources", 1, () -> inDefaultCall(call));
+        asOwner(owner, documented("resources"));
+        PostgresSchemaTestSupport.reset();
+        assertNamesTheFix("resources_history", 1, () -> inDefaultCall(call));
+        asOwner(owner, documented("resources_history"));
+        PostgresSchemaTestSupport.reset();
+
+        assertDoesNotThrow(() -> inDefaultCall(call));
+    }
+
+    @Test
+    @DisplayName("tables that have their columns are not locked: a store starts while a dump holds them")
+    void aDumpDoesNotDelayAStartOnCompleteTables() throws Exception {
+        asOwner(owner, documented("connection_grants"));
+        asOwner(owner, documented("connection_name_claims"));
+        try (Connection dump = owner.getConnection(); Statement statement = dump.createStatement()) {
+            dump.setAutoCommit(false);
+            statement.execute("LOCK TABLE connection_grants, connection_name_claims IN ACCESS SHARE MODE");
+
+            assertTimeoutPreemptively(Duration.ofSeconds(20), () -> inDefault(() -> {
+                assertTrue(grants(owner).find("tenant", "crm", "user").isEmpty());
+                assertTrue(claims(owner).claim("tenant", "other", "token"));
+            }));
+            dump.rollback();
+        }
     }
 
     @Test

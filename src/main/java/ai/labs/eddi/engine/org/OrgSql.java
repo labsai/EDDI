@@ -11,9 +11,12 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongConsumer;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -62,10 +65,10 @@ public final class OrgSql {
      * drain, and the jitter keeps nodes that start together from retrying in
      * lockstep.
      * <p>
-     * The worst case for one table is about 7 seconds, and a schema step adds the
-     * column to at most two tables, so a node that gives up holds the step's
-     * advisory lock for about 13 seconds. The nodes that start with it take the
-     * lock one after another, and each waits for it at most
+     * The worst case for one table is about 7 seconds, however many columns it is
+     * missing, and a schema step adds columns to at most two tables, so a node that
+     * gives up holds the step's advisory lock for about 13 seconds. The nodes that
+     * start with it take the lock one after another, and each waits for it at most
      * {@code PostgresSchema.LOCK_TIMEOUT_SECONDS} (60). While a table stays locked,
      * four nodes can give up in turn before a fifth stops waiting: up to five
      * replicas that start together each get to try. A sixth may fail on the
@@ -81,6 +84,8 @@ public final class OrgSql {
     static LongConsumer pause = OrgSql::sleep;
 
     private static final Pattern TABLE_NAME = Pattern.compile("[a-z_][a-z0-9_]*");
+    private static final Pattern ADD_COLUMN = Pattern
+            .compile("ALTER TABLE ([a-z_][a-z0-9_]*) ADD COLUMN IF NOT EXISTS (([a-z_][a-z0-9_]*) [^,;]+)");
 
     private static final Predicate NONE = new Predicate(null);
 
@@ -207,13 +212,48 @@ public final class OrgSql {
      *             when the column could not be added
      */
     public static void ensureOrgColumn(Connection connection, String table) throws SQLException {
+        ensureOrgColumn(connection, table, new String[0]);
+    }
+
+    /**
+     * {@link #ensureOrgColumn(Connection, String)} for a table that got other
+     * columns since its first release as well: whatever is missing is added in one
+     * {@code ALTER TABLE}, so the table is locked once, and not at all when nothing
+     * is missing.
+     *
+     * @param addColumnStatements
+     *            the other columns, each as
+     *            {@code ALTER TABLE <table> ADD COLUMN IF NOT EXISTS <name> <type>}
+     */
+    public static void ensureOrgColumn(Connection connection, String table, String... addColumnStatements) throws SQLException {
         Objects.requireNonNull(connection, "connection");
         if (table == null || !TABLE_NAME.matcher(table).matches()) {
             throw new IllegalArgumentException("not a plain table name: " + table);
         }
-        if (hasOrgColumn(connection, table)) {
+        List<String> missing = new ArrayList<>();
+        List<String> definitions = new ArrayList<>();
+        List<String> statements = new ArrayList<>();
+        for (String statement : addColumnStatements) {
+            Matcher column = ADD_COLUMN.matcher(statement);
+            if (!column.matches() || !table.equals(column.group(1))) {
+                throw new IllegalArgumentException("not a plain ADD COLUMN IF NOT EXISTS for " + table + ": " + statement);
+            }
+            if (!hasColumn(connection, table, column.group(3))) {
+                missing.add(column.group(3));
+                definitions.add(column.group(2));
+                statements.add(statement);
+            }
+        }
+        if (!hasColumn(connection, table, ORG_ID_COLUMN)) {
+            missing.add(ORG_ID_COLUMN);
+            definitions.add(COLUMN_DEFINITION);
+            statements.add(addColumnStatement(table));
+        }
+        if (missing.isEmpty()) {
             return;
         }
+        String columns = String.join(", ", missing);
+        String addColumns = "ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS " + String.join(", ADD COLUMN IF NOT EXISTS ", definitions);
         boolean autoCommit = connection.getAutoCommit();
         SQLException failure = null;
         try {
@@ -221,14 +261,14 @@ public final class OrgSql {
             for (int attempt = 1;; attempt++) {
                 try (Statement statement = connection.createStatement()) {
                     statement.execute("SET LOCAL lock_timeout = '" + LOCK_TIMEOUT + "'");
-                    statement.execute(addColumnStatement(table));
+                    statement.execute(addColumns);
                     connection.commit();
-                    LOGGER.infof("Added the %s column to %s", ORG_ID_COLUMN, table);
+                    LOGGER.infof("Added to %s: %s", table, columns);
                     return;
                 } catch (SQLException e) {
                     rollbackKeeping(connection, e);
                     if (INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
-                        failure = notPermitted(table, e);
+                        failure = notPermitted(table, missing, statements, e);
                         throw failure;
                     }
                     if (!LOCK_NOT_AVAILABLE.equals(e.getSQLState()) || attempt >= MAX_ADD_COLUMN_ATTEMPTS) {
@@ -236,8 +276,8 @@ public final class OrgSql {
                         throw e;
                     }
                     long pauseMillis = retryPauseMillis(attempt);
-                    LOGGER.warnf("Adding the %s column to %s timed out waiting for its lock (attempt %d of %d), retrying in %d ms",
-                            ORG_ID_COLUMN, table, attempt, MAX_ADD_COLUMN_ATTEMPTS, pauseMillis);
+                    LOGGER.warnf("Adding %s to %s timed out waiting for its lock (attempt %d of %d), retrying in %d ms",
+                            columns, table, attempt, MAX_ADD_COLUMN_ATTEMPTS, pauseMillis);
                     pause.accept(pauseMillis);
                     if (Thread.currentThread().isInterrupted()) {
                         // the thread is asked to stop, and the pauses would no longer pause
@@ -273,14 +313,16 @@ public final class OrgSql {
     }
 
     /**
-     * The role may read and write the table but not alter it: the column cannot be
+     * The role may read and write the table but not alter it: a column cannot be
      * added from here. Says what to run, as the owner, instead of passing on the
      * driver's bare refusal. Keeps the SQLSTATE and the refusal as the cause.
      */
-    static SQLException notPermitted(String table, SQLException refusal) {
-        return new SQLException("The " + ORG_ID_COLUMN + " column is missing from table " + table
-                + " and this database role may not add it (" + refusal.getMessage() + "). As the table's owner, run: " + addColumnStatement(table),
-                refusal.getSQLState(), refusal);
+    static SQLException notPermitted(String table, List<String> columns, List<String> statements, SQLException refusal) {
+        String what = columns.size() == 1
+                ? "The " + columns.getFirst() + " column is missing from table " + table + " and this database role may not add it ("
+                : "The columns " + String.join(", ", columns) + " are missing from table " + table + " and this database role may not add them (";
+        return new SQLException(what + refusal.getMessage() + "). As the table's owner, run: " + String.join("; ", statements), refusal.getSQLState(),
+                refusal);
     }
 
     /**
@@ -315,11 +357,11 @@ public final class OrgSql {
      * {@code search_path} schema, and every startup would then queue for the
      * {@code ACCESS EXCLUSIVE} lock it exists to avoid.
      */
-    private static boolean hasOrgColumn(Connection connection, String table) throws SQLException {
+    private static boolean hasColumn(Connection connection, String table, String column) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(?) AND attname = ? AND NOT attisdropped")) {
             statement.setString(1, table);
-            statement.setString(2, ORG_ID_COLUMN);
+            statement.setString(2, column);
             try (ResultSet result = statement.executeQuery()) {
                 return result.next();
             }

@@ -145,10 +145,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionGrantStore", "connection_grants",
                     (conn, statement) -> {
                         statement.execute(CREATE_TABLE);
-                        statement.execute(ADD_CREDENTIAL_BINDING_COLUMN);
                         statement.execute(CREATE_INDEX);
                         statement.execute(CREATE_PRINCIPAL_INDEX);
-                        OrgSql.ensureOrgColumn(conn, "connection_grants");
+                        OrgSql.ensureOrgColumn(conn, "connection_grants", ADD_CREDENTIAL_BINDING_COLUMN);
                     }, ADD_CREDENTIAL_BINDING_COLUMN, OrgSql.addColumnStatement("connection_grants"));
             schemaInitialized = true;
         } catch (SQLException e) {
