@@ -768,7 +768,9 @@ Per-member stats are reliability **recording only** — nothing routes or
 weights on them in v1. A *permanent* group deletion cascades to the workspace;
 a soft (versioned) delete keeps it, because the group can come back. Another
 team or a standalone agent can file tasks into a workspace: see
-[Cross-Team Handoff](team-handoff.md). A backlog task can be a **bet** (hypothesis, metric, review date) and a team
+[Cross-Team Handoff](team-handoff.md). A team's `handoffConfig.onDecision` rule can file a VOTE's winner, or with `topN`
+its top-ranked options as one task each, into another team's backlog when a discussion completes (see
+[Ranked handoff](team-handoff.md#ranked-handoff-topn)). A backlog task can be a **bet** (hypothesis, metric, review date) and a team
 can record the real-world **outcomes** of its work: see [Team Learning Loop](team-learning-loop.md). Not in v1: reputation weighting.
 
 ## Shared artifacts (blackboard-lite)
@@ -1352,7 +1354,11 @@ task source beside `tasks`, at the top level of the group:
     "assign": "ROUND_ROBIN",
     "maxUnitsPerMember": 6,
     "maxParallelUnits": 4,
-    "waitForStructure": true
+    "waitForStructure": true,
+    "merge": {"strategy": "MODERATOR_SYNTHESIS"},
+    "maxCostPerUnit": 0.40,
+    "onUnitFailure": "NOTE_GAP",
+    "retryOnOtherMember": true
   },
   "protocol": {"maxCostPerDiscussion": 5.00}
 }
@@ -1372,10 +1378,14 @@ of its configured `tasks` are resolved under; otherwise they keep the deployment
 | `maxUnitsPerMember` | 6 | Most chapter tasks one member takes (1–50) |
 | `maxParallelUnits` | 4 | Most members working on chapters at the same time (1–100): an EXECUTE wave runs at most this many members, the others' tasks wait for the next wave |
 | `waitForStructure` | `true` | Wait for a document structure that is still being computed. Today the structure is always computed on the spot, so there is nothing to wait for |
+| `merge.strategy` | `MODERATOR_SYNTHESIS` | How the chapter results become the answer: `MODERATOR_SYNTHESIS` — the moderator's SYNTHESIS turn reads them in document order; `CONCATENATE` — the results in document order, each under its heading, *are* the answer, with no model call. See [merging the chapters](#merging-the-chapters-and-when-one-fails) |
+| `maxCostPerUnit` | 0.40 | Most one chapter may cost, in USD, over all its attempts (above 0). A chapter that reaches it gets no further attempt — no retry on another member, no rework |
+| `onUnitFailure` | `NOTE_GAP` | What a chapter that fails for good does: `NOTE_GAP` — the merge names it in place and the run goes on; `FAIL` — the discussion fails |
+| `retryOnOtherMember` | `true` | Retry a failed chapter once on the next member `assign` hands chapters to |
 
-Not available yet, and refused at save: `assign: "BID"`, `merge.*` (`strategy`, `maxInputTokens`),
-`maxCostPerUnit`, `onUnitFailure` and `retryOnOtherMember`. The model accepts the keys, so a client may send
-the full shape; they become available with the ordered merge and the unit failure policy.
+Not available yet, and refused at save: `assign: "BID"`, `merge.strategy: "HIERARCHICAL"` and
+`merge.maxInputTokens` (reducing along the document's outline when the results are too long for one turn).
+The model accepts the keys, so a client may send the full shape.
 
 **How it runs.** At the PLAN phase (or an EXECUTE phase with no PLAN before it), after the configured `tasks`:
 
@@ -1413,8 +1423,78 @@ membership can be verified. A document the discussion itself owns (uploaded to i
 values, never part of the template's source, so a title such as `{#eval …}` reaches the member as that text.
 A title is stripped of control characters and cut at 200 characters.
 
-The chapter results go to the synthesis like any task's; merging them in document order with named gaps
-comes with the ordered merge.
+##### Merging the chapters, and when one fails
+
+**In document order.** Members finish in any order; the merge does not. The SYNTHESIS phase after a split
+reads the chapters of the latest split in the order of the document, each headed by its label, title and
+pages, with a chapter that has no result named in place:
+
+```text
+[u3 'Market', p.12–19]
+…the member's summary…
+
+[u7 'Risks', p.80–91: not summarized — Agent not deployed]
+```
+
+- **`MODERATOR_SYNTHESIS`** (default): the moderator is given the question and the chapters in that order,
+  each result between quote fences, and asked to write one answer that follows the document and says where a
+  chapter is missing rather than guessing it. This prompt replaces the default synthesis prompt, which would
+  quote the same results a second time in the order they finished. A SYNTHESIS phase with its own
+  `inputTemplate` keeps it, and the chapters follow it in order. The chapter results share the synthesis
+  prompt's quoting bound: when they are longer together, each is cut to an equal share and none is dropped.
+  A member that requires peer verification is shown a result it cannot verify as a gap.
+- **`CONCATENATE`**: the chapters in that order, under their headings, are the discussion's answer, recorded
+  as a `SYNTHESIS` entry of the engine. No model is called — neither a synthesizer nor a dissent round.
+
+The reason of a gap is always the engine's own words (`Agent not deployed`, `the member's turn failed`,
+`its result was not accepted in verification`, `it did not run before the turn or cost budget ran out`, …),
+never provider or exception text.
+
+**When a chapter fails.** A chapter fails when its member's turn produces nothing (the member is not
+deployed, times out, errors) or throws. Then:
+
+1. With `retryOnOtherMember` (the default) it is handed **once** to the next member `assign` hands chapters
+   to — never a HUMAN member — and runs in the next wave; a `PLAN` note says so. A retry is not a rework:
+   `maxReworks` still counts only what VERIFY sends back, and a VERIFY rejection is never retried on
+   another member.
+2. Failing again (or with no other member to take it), it is a **gap** (`NOTE_GAP`) that the merge names,
+   and the run goes on — even under `protocol.onAgentFailure: ABORT`, which does not apply to chapter tasks.
+   Under `onUnitFailure: FAIL` the discussion fails, naming the chapter and its pages.
+
+**`maxCostPerUnit`** bounds a runaway chapter with the cost the group already tracks per member: after each
+of the chapter's turns, what the member's ledger grew by is added to the chapter. A chapter whose total
+reaches the bound gets no further attempt — no retry, no rework — and a `PLAN` note says so; a result its
+last turn produced is kept, since it is paid for. The check runs after a turn, so one turn can overshoot the
+bound: like `protocol.maxCostPerDiscussion`, it stops further spending rather than cutting a turn short. A
+member whose model has no price costs $0 and is never stopped.
+
+##### The `SUMMARY` cache: a repeat run is free
+
+A completed chapter result is stored on the document as a `SUMMARY` derived file under the key
+
+```text
+sum:<splitHash>:<pages>:<instrHash>:member:<agentId>@<agentVersion>:<model>
+```
+
+— the split, the chapter's pages, the first 16 hex characters of the SHA-256 of the rendered instruction and the member's task input (so\nthe discussion question is part of it),
+the member agent and version that produced it, and its model (`<type>/<model>` of its first LLM task; a
+`:` in any part is percent-encoded). Before a chapter task runs, the engine looks the key up on the
+document; a hit completes the task with the stored result as that member's entry, a `PLAN` note says
+"result reused from the document's summary cache", and **no member turn runs**. So a second identical run
+costs nothing for the chapters it finds.
+
+- **Owner-scoped.** The entry lives on the document's root and belongs to its owner, like every derived file;
+  the lookup is on the root the discussion holds. Two users who uploaded the same bytes have two roots and
+  share nothing. On a team-library document the team shares the cache by construction.
+- **Any change is a miss**: another split, other pages, another instruction, another member agent or version,
+  another model.
+- **Only a first attempt** looks up the cache: a rework (or a task a reviewer sent back) would otherwise get
+  the very result that was not accepted. The result of a rework replaces the stored one.
+- **Not cached:** a GROUP or HUMAN member, a member whose version or model is not known, a result waiting for
+  a person's approval (HITL `TASK`), and identical text already stored under another key (the store keeps
+  one copy per document).
+- A lookup that fails is a miss; a store that fails (a derived-file cap, a quota) is logged and never fails
+  the chapter.
 
 #### Task Dependencies
 
@@ -2084,10 +2164,10 @@ the state it ended in (`CANCELLED`, `COMPLETED`, `FAILED`, …).
 |---|---|---|
 | `POST` | `/groupstore/groups` | Create group config |
 | `GET` | `/groupstore/groups/descriptors` | List group configs (`filter`, `index`, `limit`) |
-| `GET` | `/groupstore/groups/{id}` | Read group config |
-| `PUT` | `/groupstore/groups/{id}` | Update group config |
+| `GET` | `/groupstore/groups/{id}?version=` | Read group config (`version` is required) |
+| `PUT` | `/groupstore/groups/{id}?version=` | Update group config (`version` is required) |
 | `POST` | `/groupstore/groups/{id}?version=` | Duplicate a group config (new id) |
-| `DELETE` | `/groupstore/groups/{id}` | Delete group config (`?permanent=true` also deletes the standing-team workspace) |
+| `DELETE` | `/groupstore/groups/{id}?version=` | Delete group config (`version` is required; `&permanent=true` also deletes the standing-team workspace) |
 | `GET` | `/groupstore/groups/styles` | List discussion styles |
 | `POST` | `/groups/{groupId}/conversations` | Start discussion |
 | `GET` | `/groups/{groupId}/conversations/{id}` | Read transcript |
@@ -2488,3 +2568,92 @@ secret, or — under the default `eddi.vault.grant-enforcement=enforce` — it w
 not deploy. See
 [secrets-vault.md → Agent Grants](secrets-vault.md#agent-grants-allowedagents).
 
+
+## Delegating to a group (`delegate_to_group`)
+
+A member agent can start **another group's** discussion on a question and receive
+its synthesized answer, with the LLM tool `delegateToGroup(groupId, instruction)`
+(whitelist slug `delegate_to_group`). It is the group counterpart of
+`converseWithAgent`: where that tool consults one agent, this one runs a whole
+discussion — for example a chapter fan-out of a document
+([`documentSplit`](#chapter-tasks-from-one-document-documentsplit)) started by an agent rather than by a
+client.
+
+It is opt-in by absence. The tool is assembled only when **all** of these hold:
+
+- the agent's LLM task has `enableBuiltInTools: true` and its whitelist names
+  `delegate_to_group` (or omits the whitelist — honoured only under a group policy,
+  like the other dynamic-agent tools);
+- a group policy governs the turn, its `dynamicAgents.enabled` and `allowDelegation` are `true`, and its
+  **`dynamicAgents.allowedGroupTargets`** names at least one group. `null` or an
+  empty list means **no** group — unlike `allowedDelegationTargets`, absence never
+  means "any";
+- the discussion the turn belongs to is less deep than `eddi.groups.max-depth`, so
+  one more nesting level can still run.
+
+A standalone conversation (no group policy) never gets the tool: it has no
+`dynamicAgents` block on which an operator could have allowed it.
+
+```json
+{
+  "dynamicAgents": {
+    "enabled": true,
+    "allowedGroupTargets": ["<group id of the chapter team>"],
+    "delegationTimeoutSeconds": 300,
+    "maxDelegationsPerTask": 2
+  }
+}
+```
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `allowedGroupTargets` | `null` (none: the tool is absent) | Group ids this group's members may start a discussion with. At most 50 entries and no blank ids, checked at save. A group stored before the field existed keeps working unchanged: no tool |
+
+When the model calls it, the tool checks, in this order: dynamic agents and delegation enabled;
+the group is on `allowedGroupTargets`; it is not the group of the discussion the
+turn belongs to; the conversation's user may **use** the group (the same USE check
+`converseWithAgent` applies to the agent it consults: the user's own groups, groups shared with them
+directly and published groups count, a share with one of their teams does not); the new discussion, one level deeper than
+the current one, fits `eddi.groups.max-depth`; and `maxDelegationsPerTask`, which
+`delegateToGroup` and `converseWithAgent` count together. A refusal is returned to
+the model as text and starts nothing.
+
+The discussion runs as the conversation's user, under the **group's own** cost
+ceiling (`protocol.maxCostPerDiscussion`). Nothing of the calling discussion is handed
+down: not its remaining budget, not its turn limit, not its cancel (a GROUP member's
+nested discussion inherits all three), and the new discussion's spend is not charged
+back to it. A target group with a `teamBudget` is held to it like a root discussion:
+refused when the team's month is spent (the refusal comes back as text), cut at the
+team ceiling, and its spend charged to that team. The tool
+waits for the answer for up to `delegationTimeoutSeconds`, cut to end five seconds
+(at most half) before the task's tool execution timeout (`toolTimeoutsMs` /
+`defaultToolTimeoutMs`, two minutes by default) so it can still answer. When the
+discussion takes longer, the tool answers with its `groupConversationId` and status
+`IN_PROGRESS`, and the discussion keeps running; its answer is read later through the
+REST API or the MCP tools, as for any discussion — the agent has no tool to fetch it.
+A discussion that paused for a person, failed, was rejected or cancelled is reported
+with its status, never as an answer. The wait also runs inside the calling member's
+own turn, which the calling group bounds with `protocol.agentTimeoutSeconds` (180 s by
+default): keep `delegationTimeoutSeconds` below it, or the member's turn ends before
+the tool can answer.
+
+A delegated discussion runs one level deep, so it is a nested discussion for user events: a pause for approval or human input emits no event to the user and cannot be continued or followed up as a nested child; the tool's PAUSED answer is the only signal, and a person must act on it through the group conversation itself.
+
+**Files.** When the agent's [`documents.sharing.delegation`](langchain.md#handing-files-to-a-delegated-agent)
+is on and the conversation holds a stored file, the tool takes a third argument,
+`attachments`: names of files of the conversation, as `listAttachments` shows them
+(or a part such as `report.pdf#u3`). The model never passes a reference or a
+conversation: names are resolved against the conversation's own listing, and the
+rules of a delegation share apply — withheld files are not offered,
+`sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` and the
+part resolution hold. `sharing.maxDepth` holds across the group hop: the
+discussion's members (and the members of its sub-groups) are given the hops the files
+have already travelled and the ceiling they arrived with, so a member that may share
+files onward applies the stricter of that and its own `maxDepth`. The discussion receives the files as stored references taken
+from the calling conversation, which it accepts only when that conversation can
+read them (as for a nested group), and every member is granted them. The result
+names what was handed on, what was refused and why, and anything the discussion did
+not take. Each delivered file is audited and counted under
+`eddi_attachment_shared_total{path="group_delegation"}`. When the wait ends first,
+the files handed over are audited as delivered once the discussion has reported its
+id, without confirming each; if it has not reported one yet, they are not audited.

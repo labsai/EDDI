@@ -732,6 +732,74 @@ public class DocumentSettings {
                 positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_DEADLINE_SECONDS, Integer.class), DEFAULT_RENDER_DEADLINE_SECONDS));
     }
 
+    // --- WP-8.3: structural tables and exportTable ---
+
+    /**
+     * Whether tables are detected at all: {@code false} turns detection and the
+     * {@code exportTable} tool off for every agent (table text then flows as text,
+     * as before phase 8).
+     */
+    public static final String TABLES_ENABLED = "eddi.documents.tables.enabled";
+
+    /**
+     * The confidence, 0 to 1, a detected table needs to become a table; below it
+     * its text stays text (and its region image goes beside it when
+     * {@code tables.image} asks).
+     */
+    public static final String TABLES_MIN_CONFIDENCE = "eddi.documents.tables.min-confidence";
+
+    /** Default of {@link #TABLES_MIN_CONFIDENCE}. */
+    public static final double DEFAULT_TABLES_MIN_CONFIDENCE = 0.7;
+
+    /** Most {@code exportTable} calls one LLM task may make in one turn. */
+    public static final String TOOLS_MAX_TABLE_EXPORTS_PER_TURN = "eddi.documents.tools.max-table-exports-per-turn";
+
+    /** Default of {@link #TOOLS_MAX_TABLE_EXPORTS_PER_TURN}. */
+    public static final int DEFAULT_TOOLS_MAX_TABLE_EXPORTS_PER_TURN = 3;
+
+    /**
+     * {@link #TABLES_ENABLED}; anything but {@code false} is on. Explicit settings
+     * return on.
+     */
+    public boolean tablesEnabled() {
+        if (explicit) {
+            return true;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TABLES_ENABLED, String.class).map(v -> !"false".equalsIgnoreCase(v.strip()))
+                    .orElse(true);
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /**
+     * {@link #TABLES_MIN_CONFIDENCE}; a value outside 0..1 or not a number falls
+     * back to the default. Explicit settings return the default.
+     */
+    public double tablesMinConfidence() {
+        if (explicit) {
+            return DEFAULT_TABLES_MIN_CONFIDENCE;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TABLES_MIN_CONFIDENCE, Double.class).filter(v -> v >= 0 && v <= 1)
+                    .orElse(DEFAULT_TABLES_MIN_CONFIDENCE);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_TABLES_MIN_CONFIDENCE;
+        }
+    }
+
+    /**
+     * {@link #TOOLS_MAX_TABLE_EXPORTS_PER_TURN}, as
+     * {@link #renderMaxPagesPerWindow()}.
+     */
+    public int toolsMaxTableExportsPerTurn() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(TOOLS_MAX_TABLE_EXPORTS_PER_TURN, Integer.class),
+                DEFAULT_TOOLS_MAX_TABLE_EXPORTS_PER_TURN);
+    }
+
+    // --- end WP-8.3 ---
+
     private int positive(Supplier<Optional<Integer>> configured, int fallback) {
         if (explicit) {
             return fallback;

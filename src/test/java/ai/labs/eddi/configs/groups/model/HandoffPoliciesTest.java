@@ -82,11 +82,14 @@ class HandoffPoliciesTest {
 
     @Test
     void decisionRuleRequiresAWinnerByDefault() {
-        var rule = new DecisionRule("t", null, null, "s", null, null);
+        var rule = new DecisionRule("t", null, null, "s", null, null, null);
         assertTrue(rule.requireWinner());
         assertTrue(rule.decisionTypes().isEmpty());
         assertNull(rule.priority());
-        assertEquals(10, new DecisionRule("t", null, false, "s", null, 77).priority());
+        assertEquals(10, new DecisionRule("t", null, false, "s", null, 77, null).priority());
+        assertNull(rule.topN(), "absent topN files only the winner");
+        assertEquals(42, new DecisionRule("t", null, null, "s", null, null, 42).topN(),
+                "topN is not clamped by the record, so the save-time validator sees and rejects what the author wrote");
     }
 
     @Test

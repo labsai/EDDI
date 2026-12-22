@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.datastore.DatastoreType;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -42,6 +43,10 @@ public class GridFsIndexInitializer {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:GridFsIndexInitializer.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         if (postgres) {
             return;
         }

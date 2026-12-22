@@ -9,6 +9,8 @@ import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.org.OrgJobs;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
@@ -285,6 +287,10 @@ public class SchedulePollerService {
     @Scheduled(every = "${eddi.schedule.poll-interval:15s}", identity = "schedule-poller",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void pollDueSchedules() {
+        OrgJobs.run("job:SchedulePollerService.pollDueSchedules", () -> pollDueSchedulesBound());
+    }
+
+    private void pollDueSchedulesBound() {
         if (!schedulingEnabled || stopping) {
             return;
         }
@@ -378,6 +384,10 @@ public class SchedulePollerService {
     @Scheduled(every = "${eddi.schedule.fire-log-prune-interval:1h}", identity = "schedule-fire-log-prune",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void pruneFireLogs() {
+        OrgJobs.run("job:SchedulePollerService.pruneFireLogs", () -> pruneFireLogsBound());
+    }
+
+    private void pruneFireLogsBound() {
         if (!schedulingEnabled || fireLogRetention == null || fireLogRetention.isZero() || fireLogRetention.isNegative()) {
             return;
         }
@@ -551,7 +561,8 @@ public class SchedulePollerService {
         InFlightFire fire = new InFlightFire();
         FutureTask<Void> task = new FutureTask<>(() -> {
             try {
-                fireClaimedSchedule(schedule);
+                // a background fire: per item once the schedule carries its org (plan §7.4)
+                OrgJobs.run("job:SchedulePollerService.fire", () -> fireClaimedSchedule(schedule));
             } finally {
                 fire.finish();
             }
@@ -1201,13 +1212,14 @@ public class SchedulePollerService {
         AtomicBoolean endedInterrupted = new AtomicBoolean();
         ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
         try {
-            Future<ScheduleFireLog> future = executor.submit(() -> {
+            // a manual fire: the requester's org carries on to the fire thread (plan §6.3)
+            Future<ScheduleFireLog> future = executor.submit(OrgPropagation.wrap(() -> {
                 try {
                     return fire.call();
                 } finally {
                     endedInterrupted.set(Thread.interrupted());
                 }
-            });
+            }));
             try {
                 ScheduleFireLog log = future.get(Math.max(bound.toMillis(), 1L), TimeUnit.MILLISECONDS);
                 restoreInterrupt(endedInterrupted.get());

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.model;
 
+import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import java.time.Instant;
 import java.util.List;
 
@@ -109,8 +110,13 @@ public class PendingApprovalSummary {
     public void setTimeoutPolicy(String timeoutPolicy) {
         this.timeoutPolicy = timeoutPolicy;
     }
+    /**
+     * The approval timeout of a pause whose policy decides it on a timer;
+     * {@code null} under {@code WAIT_INDEFINITELY}, so no listing shows a deadline
+     * that never fires (see {@link HitlTimeoutPolicy#reportedTimeout}).
+     */
     public String getApprovalTimeout() {
-        return approvalTimeout;
+        return HitlTimeoutPolicy.reportedTimeout(timeoutPolicy, approvalTimeout);
     }
     public void setApprovalTimeout(String approvalTimeout) {
         this.approvalTimeout = approvalTimeout;

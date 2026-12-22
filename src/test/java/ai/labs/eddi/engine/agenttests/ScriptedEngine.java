@@ -22,6 +22,8 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapsho
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 
@@ -33,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -148,9 +151,14 @@ final class ScriptedEngine {
     /** The handlers of turns that were never answered, to answer them late. */
     final List<ConversationResponseHandler> unanswered = new CopyOnWriteArrayList<>();
     volatile long startDelayMs;
+    /**
+     * The org binding each conversation was started under, on its case's thread.
+     */
+    final List<Optional<OrgId>> boundAtStart = new CopyOnWriteArrayList<>();
 
     ScriptedEngine(Step onStart, Function<String, Step> script) throws Exception {
         when(service.startConversation(any(), anyString(), anyString(), any())).thenAnswer(inv -> {
+            boundAtStart.add(OrgContext.current());
             startOrigins.add(String.valueOf(TurnOrigin.current()));
             int now = active.incrementAndGet();
             maxActive.accumulateAndGet(now, Math::max);
