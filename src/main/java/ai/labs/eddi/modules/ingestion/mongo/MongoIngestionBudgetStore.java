@@ -79,7 +79,7 @@ public class MongoIngestionBudgetStore implements IIngestionBudgetStore {
         Document after;
         try {
             after = budgets.findOneAndUpdate(fits,
-                    Updates.combine(Updates.inc(FIELD_SPENT, amount), Updates.setOnInsert(FIELD_EXPIRES, Date.from(expiresAt))),
+                    Updates.combine(Updates.inc(FIELD_SPENT, amount), Updates.max(FIELD_EXPIRES, Date.from(expiresAt))),
                     new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
         } catch (MongoException e) {
             if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
@@ -88,7 +88,8 @@ public class MongoIngestionBudgetStore implements IIngestionBudgetStore {
             // The document exists: either the amount does not fit, or another reserver
             // created it between this filter and this insert. Asked again, without the
             // upsert, the filter decides.
-            after = budgets.findOneAndUpdate(fits, Updates.inc(FIELD_SPENT, amount),
+            after = budgets.findOneAndUpdate(fits,
+                    Updates.combine(Updates.inc(FIELD_SPENT, amount), Updates.max(FIELD_EXPIRES, Date.from(expiresAt))),
                     new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
         }
         return after != null;

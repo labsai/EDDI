@@ -2849,7 +2849,7 @@
       "stopBudgetUntil": "En pausa por el presupuesto diario de la fuente: está agotado hasta {{time}}. El resto espera en la cola y nada se cuenta como fallido por ello",      "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "En pausa: se alcanzó un límite de coste mensual; el resto espera a una ejecución posterior y nada se trató como eliminado"
+      "stopBudgetExhausted": "En pausa: se alcanzó un límite de coste (el de la fuente por ejecución o mensual, o el del inquilino); el resto espera a una ejecución posterior y nada se trató como eliminado"
     },
     "schedule": {
       "presetCustom": "Cron personalizado…",

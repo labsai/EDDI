@@ -2821,7 +2821,7 @@
       "stopBudgetUntil": "Am Tagesbudget der Quelle pausiert — es ist bis {{time}} aufgebraucht. Der Rest wartet in der Warteschlange, und nichts gilt deshalb als fehlgeschlagen",      "hoursMinutes": "{{hours}} Std. {{minutes}} Min.",
       "minutesSeconds": "{{minutes}} Min. {{seconds}} Sek.",
       "seconds": "{{seconds}} Sek.",
-      "stopBudgetExhausted": "Pausiert – eine monatliche Kostenobergrenze wurde erreicht; der Rest wartet auf einen späteren Lauf, nichts wurde als gelöscht behandelt"
+      "stopBudgetExhausted": "Pausiert – eine Kostenobergrenze wurde erreicht (die der Quelle pro Lauf oder pro Monat, oder die des Mandanten); der Rest wartet auf einen späteren Lauf, nichts wurde als gelöscht behandelt"
     },
     "schedule": {
       "presetCustom": "Eigener Cron…",

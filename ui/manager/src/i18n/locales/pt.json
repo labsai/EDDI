@@ -2849,7 +2849,7 @@
       "stopBudgetUntil": "Pausado no orçamento diário da fonte — ele está esgotado até {{time}}. O restante aguarda na fila e nada é contado como falha por isso",      "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "Em pausa: um limite mensal de custo foi atingido; o restante aguarda uma execução posterior e nada foi tratado como excluído"
+      "stopBudgetExhausted": "Pausado — um teto de custo foi atingido (o da fonte por execução ou mensal, ou o do locatário); o restante aguarda uma execução posterior e nada foi tratado como excluído"
     },
     "schedule": {
       "presetCustom": "Cron personalizado…",

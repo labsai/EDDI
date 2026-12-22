@@ -608,8 +608,8 @@ public interface IngestionWorkQueueContract {
 
         assertEquals(2, store().deferDueWork(WORK_SOURCE, windowEnd), "the due document and the failed one");
 
-        assertTrue(claimAll(WORK_SOURCE, run, windowEnd.minusSeconds(1)).stream()
-                .allMatch(claim -> claim.documentId().equals("doc-gone")),
+        assertEquals(List.of("doc-gone"),
+                claimAll(WORK_SOURCE, run, windowEnd.minusSeconds(1)).stream().map(WorkClaim::documentId).toList(),
                 "before the window ends only the deletion is due — it costs nothing");
         List<WorkClaim> atEnd = claimAll(WORK_SOURCE, run, windowEnd);
         Set<String> dueAtEnd = new HashSet<>();

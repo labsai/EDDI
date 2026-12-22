@@ -502,7 +502,7 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
       return Number.isFinite(resume)
         ? t(
             "ragEditor.runs.stopBudgetUntil",
-            "Paused at a cost budget — it is spent until {{time}}. The rest waits in the queue and nothing is failed for it",
+            "Paused at the source's daily budget — it is spent until {{time}}. The rest waits in the queue and nothing is failed for it",
             { time: formatUpcomingTime(resume) },
           )
         : t(

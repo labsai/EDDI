@@ -2298,16 +2298,21 @@ monthly cost budget are described with the settings above; three more are off un
   within the ceiling, so two runs on two nodes asking for the last of a budget cannot both get it. The reservation is the estimate, four characters a token: text that costs more per character (CJK) overshoots a ceiling by what the estimate missed, once per node, since a settlement adds what the provider reported even past the ceiling. The
   reservation is settled at the real cost once the provider answers, or handed back when no call was
   paid for. Drive units are reserved the same way and are not handed back, since Drive counts the
-  request either way. A raised ceiling is picked up by the next reservation; a source held until midnight by a spent day starts again then, or at once on **Run now**. The month's counter and
+  request either way. A raised ceiling is picked up by the next reservation: the next scheduled run or **Run now** uses it. The month's counter and
   the tenant's budget are checked before each document and charged after it, but not reserved.
 - **A budget stop is never a failure.** When a document does not fit, it is not sent: the run stops
   with `stopReason: BUDGET_EXHAUSTED`, its `status` stays `COMPLETED` — even when the only other document
   it met was one too costly for any budget — nothing else is counted failed and nothing is removed: a
   listing a budget cut short concludes nothing about what is gone.
   - **Daily budget** (the day's dollars, or Drive's daily units): `resumeAfter` is midnight UTC. Every
-    queued document still due is moved to that time in the [work table](#the-work-table), the
-    continuation wakes the source then, and scheduled runs are held until then exactly as after a
-    throttle.
+    queued document still due is moved to that time in the [work table](#the-work-table), and the
+    continuation wakes the source then.
+  - **A budget never holds back a deletion.** Scheduled runs are not held for any ceiling (only for a
+    provider's [rate limit](#when-the-embedding-provider-throttles)): a run lists the source, removes
+    what is gone and applies queued deletions, which costs no embedding. A source with a `cron`
+    therefore keeps listing while its day is spent, and records a budget-stopped run each time. The one
+    exception is a spent Drive unit ceiling: listing takes units, so until it resets, a deletion or a
+    revoked share in the drive is not discovered.
   - **Per-run budget:** no `resumeAfter`, and no continuation is armed — it would drain on the same
     exhausted ceiling, since continuations count against the run that queued their work. The next
     scheduled run or **Run now** starts a new chain with a new ceiling and takes the rest. A cron is not
@@ -2325,7 +2330,7 @@ monthly cost budget are described with the settings above; three more are off un
   per-call costs (100 units for a listing or metadata read, 200 for a download or export) and its
   325,000 units a minute are taken from the plan's review and are **unverified** against Google's
   documentation.
-- **A preview spends nothing** of any budget: it projects its cost and reserves none of it.
+- **A preview spends nothing** of any budget: it reserves none of it.
 
 `eddi.ingestion.budget.exhausted` counts the runs a ceiling stopped, tagged with `scope`: `sourceMonthly`,
 `tenantMonthly`, `run`, `day` or `driveUnits`.

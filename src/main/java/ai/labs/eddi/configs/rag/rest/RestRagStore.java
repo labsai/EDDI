@@ -628,7 +628,7 @@ public class RestRagStore implements IRestRagStore {
                 tolerateLegacySettings(ragConfiguration);
                 ragConfiguration.validateLenient();
             }
-            requirePricedBudgets(ragConfiguration);
+            requirePricedBudgets(ragConfiguration, interactive);
             requireValidCronExpressions(ragConfiguration);
         } catch (IllegalArgumentException e) {
             throw new BadRequestException(e.getMessage(), e);
@@ -740,9 +740,11 @@ public class RestRagStore implements IRestRagStore {
      * import: an archive cannot be edited first, and a run of such a knowledge base
      * is refused at its start anyway.
      */
-    private static void requirePricedBudgets(RagConfiguration ragConfiguration) {
+    private static void requirePricedBudgets(RagConfiguration ragConfiguration, boolean interactive) {
         IngestionBudgets.requirePricedBudgets(ragConfiguration);
-        String sizing = KnowledgeBaseSizing.findProblem(ragConfiguration);
+        // Not on a lenient write: a merge that failed must be able to put back what
+        // was stored.
+        String sizing = interactive ? KnowledgeBaseSizing.findProblem(ragConfiguration) : null;
         if (sizing != null) {
             throw new IllegalArgumentException(sizing);
         }

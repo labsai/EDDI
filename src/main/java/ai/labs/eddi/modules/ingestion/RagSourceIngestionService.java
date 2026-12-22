@@ -996,9 +996,9 @@ public class RagSourceIngestionService {
         // cron firing every ten minutes would otherwise re-list the whole source and
         // spend the provider's quota on every fire until it came back. Only scheduled
         // fires are held: "Run now" is an operator's explicit choice, and overrides it.
-        var heldBack = pipeline.heldBack(ragConfigId, source);
-        if (heldBack.isPresent()) {
-            return heldBack.get();
+        var heldUntil = pipeline.throttledUntil(ragConfigId, source);
+        if (heldUntil.isPresent()) {
+            return IngestionReport.heldBackByThrottle(source.effectiveId(), heldUntil.get());
         }
         try {
             return runAsync(ragConfigId, knowledgeBase, source, IngestionRun.Trigger.SCHEDULED, onFinished)
@@ -1078,7 +1078,22 @@ public class RagSourceIngestionService {
             return "Source has a different maxFileBytes in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
+        adoptBudgetCeilings(scheduled, now);
         return null;
+    }
+
+    /**
+     * Gives a scheduled source the budget ceilings of the newest version, so a
+     * schedule that survived a failed synchronisation cannot spend past a ceiling
+     * saved since. Applied, not a reason to skip: a skipped fire would also not
+     * find what was deleted at the source.
+     */
+    private static void adoptBudgetCeilings(IngestionSource scheduled, IngestionSource newest) {
+        scheduled.settings().setMaxCostPerRunUsd(newest.settings().getMaxCostPerRunUsd());
+        scheduled.settings().setMaxCostPerDayUsd(newest.settings().getMaxCostPerDayUsd());
+        if (scheduled.getGoogleDrive() != null && newest.getGoogleDrive() != null) {
+            scheduled.getGoogleDrive().setMaxQuotaUnitsPerDay(newest.getGoogleDrive().getMaxQuotaUnitsPerDay());
+        }
     }
 
     /**
@@ -1124,12 +1139,12 @@ public class RagSourceIngestionService {
         if (stateStore.workCounts(sourceKey, Instant.now()).outstanding() == 0) {
             return IngestionReport.skipped(source.effectiveId(), "Nothing is queued for this source");
         }
-        var heldBack = pipeline.heldBack(ragConfigId, source);
-        if (heldBack.isPresent()) {
+        var heldUntil = pipeline.throttledUntil(ragConfigId, source);
+        if (heldUntil.isPresent()) {
             if (continuations != null) {
-                continuations.arm(ragConfigId, sourceIdOf(source), heldBack.get().resumeAfter());
+                continuations.arm(ragConfigId, sourceIdOf(source), heldUntil.get());
             }
-            return heldBack.get();
+            return IngestionReport.heldBackByThrottle(source.effectiveId(), heldUntil.get());
         }
         Optional<String> admitted;
         try {

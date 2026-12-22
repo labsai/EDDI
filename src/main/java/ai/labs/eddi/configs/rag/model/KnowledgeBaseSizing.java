@@ -7,6 +7,7 @@ package ai.labs.eddi.configs.rag.model;
 import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalInt;
+import java.util.Set;
 
 /**
  * Whether a knowledge base's vector store can hold what its sources may ingest:
@@ -159,15 +160,31 @@ public final class KnowledgeBaseSizing {
                     : OptionalInt.of(source.getGoogleDrive().maxFilesOrDefault());
         }
         if (IngestionSource.TYPE_UPLOAD.equals(type)) {
-            return source.getUpload() == null
+            // No block means the default limit, not no limit.
+            var upload = source.getUpload() == null ? new IngestionSource.UploadSource() : source.getUpload();
+            return OptionalInt.of(upload.maxFilesOrDefault());
+        }
+        if (IngestionSource.TYPE_MICROSOFT_365_FILES.equals(type)) {
+            return source.getMicrosoft365Files() == null
                     ? OptionalInt.empty()
-                    : OptionalInt.of(source.getUpload().maxFilesOrDefault());
+                    : OptionalInt.of(source.getMicrosoft365Files().maxFilesOrDefault());
+        }
+        if (IngestionSource.TYPE_SITEMAP.equals(type)) {
+            return source.getSitemap() == null
+                    ? OptionalInt.empty()
+                    : OptionalInt.of(source.getSitemap().maxUrlsOrDefault());
         }
         if (source.getWeb() != null && source.getWeb().getMaxPages() != null) {
             return OptionalInt.of(source.getWeb().getMaxPages());
         }
         return OptionalInt.empty();
     }
+
+    /**
+     * The providers whose model builder applies {@code dimensions} — see
+     * {@code EmbeddingModelFactory}.
+     */
+    private static final Set<String> PROVIDERS_HONORING_DIMENSIONS = Set.of("openai", "azure-openai", "bedrock");
 
     /**
      * The output size of known embedding models when no {@code dimensions} is set,
@@ -202,7 +219,8 @@ public final class KnowledgeBaseSizing {
             return literalInt(params.get("outputDimensionality"), GEMINI_DEFAULT_OUTPUT_DIMENSIONALITY);
         }
         String explicit = params.get("dimensions");
-        if (explicit != null && !explicit.isBlank()) {
+        // A provider that ignores the parameter makes its model's native size.
+        if (explicit != null && !explicit.isBlank() && PROVIDERS_HONORING_DIMENSIONS.contains(provider)) {
             return literalInt(explicit, -1);
         }
         String model = EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel(provider));
@@ -216,6 +234,11 @@ public final class KnowledgeBaseSizing {
     }
 
     private static boolean hnsw(Map<String, String> store) {
+        // The v1 layout has no index at all, whatever vectorIndex says.
+        String layout = store.get("layout");
+        if (layout != null && "v1".equalsIgnoreCase(layout.trim())) {
+            return false;
+        }
         String index = store.get("vectorIndex");
         return index == null || index.isBlank() || !"none".equalsIgnoreCase(index.trim());
     }

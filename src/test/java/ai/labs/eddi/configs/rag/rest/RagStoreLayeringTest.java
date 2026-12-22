@@ -124,7 +124,7 @@ class RagStoreLayeringTest {
 
     @Test
     @DisplayName("a large source on the in-memory store, or an unpriced dollar budget, is refused at save")
-    void createRefusesUnsizedStoresAndUnpricedBudgets() {
+    void createRefusesUnsizedStoresAndUnpricedBudgets() throws Exception {
         var crawl = new IngestionSource();
         var web = new IngestionSource.WebSource();
         web.setStartUrl("https://docs.example.com/");
@@ -135,6 +135,12 @@ class RagStoreLayeringTest {
         large.setSources(new ArrayList<>(List.of(crawl)));
         var thrown = assertThrows(BadRequestException.class, () -> restRagStore.createRag(large));
         assertTrue(thrown.getMessage().contains("in-memory"), thrown.getMessage());
+
+        // The lenient write an import's rollback uses restores what was stored.
+        assertDoesNotThrow(() -> {
+            stubStoredDocument(large);
+            restRagStore.updateRagLenient(RAG_ID, 1, large);
+        });
 
         web.setMaxPages(200);
         var settings = new IngestionSource.IngestionSettings();

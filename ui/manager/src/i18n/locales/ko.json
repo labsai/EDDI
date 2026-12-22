@@ -2821,7 +2821,7 @@
       "stopBudgetUntil": "소스의 일일 예산에서 일시 중지됨 — {{time}}까지 소진되었습니다. 나머지는 대기열에서 기다리며, 이 때문에 실패로 처리되는 것은 없습니다",      "hoursMinutes": "{{hours}}시간 {{minutes}}분",
       "minutesSeconds": "{{minutes}}분 {{seconds}}초",
       "seconds": "{{seconds}}초",
-      "stopBudgetExhausted": "일시 중지됨 — 월 비용 한도에 도달했습니다. 나머지는 이후 실행을 기다리며 삭제된 것으로 처리된 항목은 없습니다"
+      "stopBudgetExhausted": "일시 중지 — 비용 한도에 도달했습니다(소스의 실행당 또는 월간 한도, 혹은 테넌트 한도). 나머지는 이후 실행을 기다리며, 삭제된 것으로 처리된 항목은 없습니다"
     },
     "schedule": {
       "presetCustom": "사용자 지정 cron…",

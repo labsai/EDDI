@@ -65,6 +65,38 @@ class KnowledgeBaseSizingTest {
     }
 
     @Test
+    @DisplayName("every source type counts its effective limit, block or no block")
+    void everyTypeCounts() {
+        var library = new IngestionSource.Microsoft365FilesSource();
+        library.setMaxFiles(100_000);
+        var sharePoint = new IngestionSource();
+        sharePoint.setName("library");
+        sharePoint.setType(IngestionSource.TYPE_MICROSOFT_365_FILES);
+        sharePoint.setMicrosoft365Files(library);
+        assertTrue(refusal(kb("in-memory", null, "openai", null, sharePoint)).contains("100000"));
+
+        var uploads = new ArrayList<IngestionSource>();
+        for (int i = 0; i < 41; i++) {
+            var upload = new IngestionSource();
+            upload.setName("upload-" + i);
+            upload.setType(IngestionSource.TYPE_UPLOAD);
+            uploads.add(upload);
+        }
+        RagConfiguration many = kb("in-memory", null, "openai", null, uploads.get(0));
+        many.setSources(uploads);
+        assertTrue(refusal(many).contains("together"));
+    }
+
+    @Test
+    @DisplayName("dimensions a provider ignores do not count, and a v1 table has no index to outgrow")
+    void onlyWhatTheStoreAndModelDoCounts() {
+        assertNull(KnowledgeBaseSizing.findProblem(kb("pgvector", Map.of("dimension", "1024"), "mistral",
+                Map.of("model", "mistral-embed", "dimensions", "1536"), drive(30_000))));
+        assertNull(KnowledgeBaseSizing.findProblem(kb("pgvector", Map.of("dimension", "3072", "layout", "v1"),
+                "openai", Map.of("model", "text-embedding-3-large"), drive(30_000))));
+    }
+
+    @Test
     @DisplayName("a large source on the in-memory store is refused, and the message says what to do")
     void largeSourceOnInMemoryIsRefused() {
         String message = refusal(kb("in-memory", null, "openai", null, drive(20_001)));

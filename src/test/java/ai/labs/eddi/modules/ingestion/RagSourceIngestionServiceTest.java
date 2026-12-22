@@ -806,8 +806,7 @@ class RagSourceIngestionServiceTest {
             var source = source("*/10 * * * *");
             when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(knowledgeBase(source));
             Instant until = Instant.parse("2026-11-22T08:00:00Z");
-            when(pipeline.heldBack(eq(KB_ID), any(IngestionSource.class)))
-                    .thenReturn(Optional.of(IngestionReport.heldBackByThrottle(SOURCE_ID, until)));
+            when(pipeline.throttledUntil(eq(KB_ID), any(IngestionSource.class))).thenReturn(Optional.of(until));
 
             IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
 
@@ -907,6 +906,23 @@ class RagSourceIngestionServiceTest {
 
             assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
             verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("an old schedule runs with the newest version's budget ceilings, not its own")
+        void newestCeilingsApplyToTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(driveSource("folderA", "0 2 * * *")));
+            IngestionSource capped = driveSource("folderA", "0 2 * * *");
+            capped.settings().setMaxCostPerDayUsd(1.0);
+            capped.getGoogleDrive().setMaxQuotaUnitsPerDay(5000L);
+            newestVersionIs(knowledgeBase(capped));
+            var fired = ArgumentCaptor.forClass(IngestionSource.class);
+
+            service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            verify(pipeline).reserveRun(eq(KB_ID), fired.capture());
+            assertEquals(1.0, fired.getValue().settings().getMaxCostPerDayUsd());
+            assertEquals(5000L, fired.getValue().getGoogleDrive().getMaxQuotaUnitsPerDay());
         }
 
         private IngestionSource sharePointSource(String site, Long maxFileBytes) {
@@ -3117,8 +3133,7 @@ class RagSourceIngestionServiceTest {
             knowledgeBase(true);
             queueWork();
             Instant until = Instant.now().plusSeconds(600);
-            when(pipeline.heldBack(eq(KB_ID), any()))
-                    .thenReturn(Optional.of(IngestionReport.heldBackByThrottle(SOURCE_ID, until)));
+            when(pipeline.throttledUntil(eq(KB_ID), any())).thenReturn(Optional.of(until));
 
             IngestionReport report = service.processContinuationFire(KB_ID, SOURCE_ID, r -> {
             });
@@ -3132,7 +3147,7 @@ class RagSourceIngestionServiceTest {
         void slotHeldByMaintenanceIsArmedAgain() throws Exception {
             knowledgeBase(true);
             queueWork();
-            when(pipeline.heldBack(eq(KB_ID), any())).thenReturn(Optional.empty());
+            when(pipeline.throttledUntil(eq(KB_ID), any())).thenReturn(Optional.empty());
             // A maintenance claim (a file delete) holds the run slot; it never re-arms.
             stateStore.startRun(IngestionPipeline.stateKey(KB_ID, source(null))).orElseThrow();
             Instant before = Instant.now();
@@ -3169,7 +3184,7 @@ class RagSourceIngestionServiceTest {
         void startsAContinuationRun() throws Exception {
             RagConfiguration kb = knowledgeBase(true);
             queueWork();
-            when(pipeline.heldBack(eq(KB_ID), any())).thenReturn(Optional.empty());
+            when(pipeline.throttledUntil(eq(KB_ID), any())).thenReturn(Optional.empty());
 
             IngestionReport report = service.processContinuationFire(KB_ID, SOURCE_ID, r -> {
             });

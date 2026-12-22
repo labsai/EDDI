@@ -2821,7 +2821,7 @@
       "stopBudgetUntil": "已在来源的每日预算处暂停 — 预算在 {{time}} 之前已用完。其余内容在队列中等待，不会因此被计为失败",      "hoursMinutes": "{{hours}} 小时 {{minutes}} 分钟",
       "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
       "seconds": "{{seconds}} 秒",
-      "stopBudgetExhausted": "已暂停——已达到每月费用上限；其余内容等待之后的运行，没有任何内容被视为已删除"
+      "stopBudgetExhausted": "已暂停 — 已达到费用上限（来源的单次运行或每月上限，或租户上限）；其余部分等待之后的运行，没有任何内容被视为已删除"
     },
     "schedule": {
       "presetCustom": "自定义 cron…",

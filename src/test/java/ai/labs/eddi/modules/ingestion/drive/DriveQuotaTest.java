@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.modules.ingestion.InMemoryIngestionBudgetStore;
 import ai.labs.eddi.modules.ingestion.IngestionBudgets;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
+import ai.labs.eddi.modules.ingestion.connector.SourceError;
+import ai.labs.eddi.modules.ingestion.connector.SourceException;
 import ai.labs.eddi.modules.llm.impl.IProviderCooldownStore;
 import ai.labs.eddi.modules.llm.impl.ProviderCooldowns;
 import org.junit.jupiter.api.DisplayName;
@@ -20,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Drive's quota counted in units per connection, and its shared cooldown. */
@@ -71,6 +74,32 @@ class DriveQuotaTest {
                 "a new day");
         assertTrue(nodeA.chargeDaily(context(500L, true), 100_000, start).isEmpty(), "a preview charges nothing");
         assertTrue(nodeA.chargeDaily(context(null, false), 100_000, start).isEmpty(), "no ceiling, no charge");
+    }
+
+    @Test
+    @DisplayName("a request that is never sent takes no daily units")
+    void anUnsentRequestIsNotCharged() {
+        var ledger = new InMemoryIngestionBudgetStore();
+        DriveQuota quota = DriveQuota.local(0);
+        quota.budgets = IngestionBudgets.local(ledger);
+        var drive = new IngestionSource.GoogleDriveSource();
+        drive.setConnection("drive-sa");
+        drive.setMaxQuotaUnitsPerDay(500L);
+        var source = new IngestionSource();
+        source.setName("drive");
+        source.setType(IngestionSource.TYPE_GOOGLE_DRIVE);
+        source.setGoogleDrive(drive);
+        var context = new SourceContext(source, "kb:drive", "run-1", false, (connection, url) -> {
+            throw new SourceException(new SourceError.Auth("the grant was revoked"));
+        });
+        var api = new DriveApi((uri, credential, maxBytes) -> {
+            throw new AssertionError("nothing may be sent");
+        }, context, start.plusSeconds(600), wait -> {
+        }, () -> start, quota);
+
+        assertThrows(SourceException.class, () -> api.download("file", 10));
+
+        assertTrue(ledger.counters().isEmpty(), "no request, no units");
     }
 
     @Test

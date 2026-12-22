@@ -2821,7 +2821,7 @@
       "stopBudgetUntil": "ソースの1日の予算で一時停止しました — {{time}} まで使い切られています。残りはキューで待機し、そのために失敗扱いになるものはありません",      "hoursMinutes": "{{hours}} 時間 {{minutes}} 分",
       "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
       "seconds": "{{seconds}} 秒",
-      "stopBudgetExhausted": "一時停止 — 月間コスト上限に達しました。残りは後の実行を待ち、削除扱いになったものはありません"
+      "stopBudgetExhausted": "一時停止 — コスト上限に達しました（ソースの実行ごとまたは月間の上限、もしくはテナントの上限）。残りは後の実行を待ちます。削除扱いになったものはありません"
     },
     "schedule": {
       "presetCustom": "カスタム cron…",

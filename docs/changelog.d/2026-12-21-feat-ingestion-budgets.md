@@ -29,7 +29,9 @@ windows that were still missing, as part of the same mechanism rather than besid
 - **A budget stop is never a failure.** The run ends `COMPLETED` with `BUDGET_EXHAUSTED`, nothing failed
   or removed, `documentsThrottled` counting what waits. The day's dollars and Drive's units carry a
   `resumeAfter` (midnight UTC): every queued document still due moves to it in the work table, the
-  continuation wakes the source then, and scheduled runs are held until then as after a throttle. The
+  continuation wakes the source then. No scheduled run is held: only a listing finds what was deleted
+  or had its access revoked, and applying that costs nothing, so a source with a `cron` keeps listing
+  while its window is spent; a queued deletion the run had no time for wakes the drain early. The
   per-run, monthly and tenant ceilings name no time. A document that alone costs more than a whole
   ceiling is counted failed with its price, so it cannot stop every run at itself. Drive's units are
   charged in `DriveApi.pace` through `DriveQuota.chargeDaily`; a refusal is the new
@@ -45,6 +47,18 @@ windows that were still missing, as part of the same mechanism rather than besid
   stops a run, and the run and day ceilings read the same way in the run history.
 - **Docs.** `docs/rag.md` (Budgets; Sizing for large sources), `docs/configuration-reference.md`,
   `docs/model-pricing.md`.
+
+### Fixed in review
+
+- Queued deletions were not claimed when the run's or the day's dollars were already spent.
+- A run chain's counter expired 30 days after its first reservation; every reservation now extends it,
+  and the run that started a chain is found however many continuations followed. A failing ledger or
+  run history ends the run instead of counting against a document or opening a fresh ceiling.
+- A Drive request that is never sent takes no daily units.
+- A scheduled fire of a stale schedule runs with the newest version's ceilings.
+- Sizing counts every source type at its effective limit, `dimensions` only for the providers that
+  apply it, and no index for the pgvector `v1` layout; a lenient write (import rollback) is not refused.
+- `folders: [null]` with a unit ceiling is a 400, not a 500.
 
 ### Differences from the first version of this phase
 

@@ -1019,15 +1019,6 @@ public class IngestionSource {
                         + MAX_QUOTA_UNITS_PER_DAY + " (Drive's whole quota for a day), got: " + maxQuotaUnitsPerDay
                         + ". Leave it unset for no ceiling");
             }
-            if (maxQuotaUnitsPerDay != null && connection != null && sharedDriveId != null
-                    && maxQuotaUnitsPerDay < estimatedListingUnits()) {
-                // A listing starts over on every run, so one that never fits in a day
-                // never completes, and the source never makes progress.
-                throw new IllegalArgumentException(prefix + ".maxQuotaUnitsPerDay of ingestion source '" + sourceName
-                        + "' (" + maxQuotaUnitsPerDay + ") is below what one full listing needs, at least "
-                        + estimatedListingUnits() + " units for " + maxFilesOrDefault() + " files and "
-                        + rootFolderIds().size() + " folder(s) — before a single download. Raise it, or lower maxFiles");
-            }
             if (connection == null || connection.isBlank()) {
                 throw new IllegalArgumentException(prefix + ".connection of ingestion source '" + sourceName
                         + "' is required: name a SERVICE-bound connection (OAUTH2_JWT_BEARER with a Google service "
@@ -1053,6 +1044,16 @@ public class IngestionSource {
             }
             for (DriveFolder folder : folders) {
                 validateFolder(folder, prefix + ".folders", sourceName);
+            }
+            // After the folders are validated: the estimate reads them.
+            if (maxQuotaUnitsPerDay != null && connection != null && sharedDriveId != null
+                    && maxQuotaUnitsPerDay < estimatedListingUnits()) {
+                // A listing starts over on every run, so one that never fits in a day
+                // never completes, and the source never makes progress.
+                throw new IllegalArgumentException(prefix + ".maxQuotaUnitsPerDay of ingestion source '" + sourceName
+                        + "' (" + maxQuotaUnitsPerDay + ") is below what one full listing needs, at least "
+                        + estimatedListingUnits() + " units for " + maxFilesOrDefault() + " files and "
+                        + rootFolderIds().size() + " folder(s) — before a single download. Raise it, or lower maxFiles");
             }
             if (excludeFolders.size() > MAX_EXCLUDE_FOLDERS) {
                 throw new IllegalArgumentException(prefix + ".excludeFolders of ingestion source '" + sourceName

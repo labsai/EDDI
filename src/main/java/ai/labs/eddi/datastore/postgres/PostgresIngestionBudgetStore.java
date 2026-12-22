@@ -67,7 +67,8 @@ public class PostgresIngestionBudgetStore implements IIngestionBudgetStore {
     private static final String RESERVE = """
             INSERT INTO rag_ingestion_budgets (budget_key, spent, expires_at)
             VALUES (?, ?, ?)
-            ON CONFLICT (budget_key) DO UPDATE SET spent = rag_ingestion_budgets.spent + EXCLUDED.spent
+            ON CONFLICT (budget_key) DO UPDATE SET spent = rag_ingestion_budgets.spent + EXCLUDED.spent,
+                expires_at = GREATEST(rag_ingestion_budgets.expires_at, EXCLUDED.expires_at)
             WHERE rag_ingestion_budgets.spent + EXCLUDED.spent <= ?
             RETURNING spent
             """;

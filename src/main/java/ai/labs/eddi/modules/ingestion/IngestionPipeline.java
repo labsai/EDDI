@@ -444,24 +444,6 @@ public class IngestionPipeline {
      *         empty when a run may start now
      */
     public Optional<Instant> throttledUntil(String ragConfigId, IngestionSource source) {
-        return hold(ragConfigId, source).map(Hold::until);
-    }
-
-    /**
-     * The report of a scheduled fire the gate holds back ({@link #throttledUntil}),
-     * saying which kind of pause it is; empty when a run may start now.
-     */
-    public Optional<IngestionReport> heldBack(String ragConfigId, IngestionSource source) {
-        return hold(ragConfigId, source).map(hold -> hold.budget()
-                ? IngestionReport.heldBackByBudget(source.effectiveId(), hold.until())
-                : IngestionReport.heldBackByThrottle(source.effectiveId(), hold.until()));
-    }
-
-    /** Why and until when the gate holds a source back. */
-    private record Hold(Instant until, boolean budget) {
-    }
-
-    private Optional<Hold> hold(String ragConfigId, IngestionSource source) {
         List<IngestionRun> latest;
         try {
             latest = stateStore.listRuns(stateKey(ragConfigId, source), 1);
@@ -474,26 +456,15 @@ public class IngestionPipeline {
             return Optional.empty();
         }
         IngestionRun last = latest.get(0);
-        if (last.status() == IngestionRun.Status.RUNNING) {
-            return Optional.empty();
-        }
-        if (WebCrawler.StopReason.BUDGET_EXHAUSTED.name().equals(last.stopReason())) {
-            // A budget with a window (the day's dollars, Drive's daily units) holds
-            // scheduled
-            // runs until it is over, for the same reason: a listing every ten minutes would
-            // spend Drive's units on a run that cannot embed anything. A run's own or a
-            // monthly ceiling names no time and holds nothing.
-            Instant until = last.resumeAfter();
-            return until != null && until.isAfter(clock.get()) ? Optional.of(new Hold(until, true)) : Optional.empty();
-        }
-        if (!WebCrawler.StopReason.THROTTLED.name().equals(last.stopReason())) {
+        if (last.status() == IngestionRun.Status.RUNNING
+                || !WebCrawler.StopReason.THROTTLED.name().equals(last.stopReason())) {
             return Optional.empty();
         }
         Instant until = last.resumeAfter();
         if (until == null && last.finishedAt() != null) {
             until = last.finishedAt().plus(throttleCooldown);
         }
-        return until != null && until.isAfter(clock.get()) ? Optional.of(new Hold(until, false)) : Optional.empty();
+        return until != null && until.isAfter(clock.get()) ? Optional.of(until) : Optional.empty();
     }
 
     /**
@@ -2396,12 +2367,12 @@ public class IngestionPipeline {
         boolean armed = false;
         collector.draining = true;
         try {
-            if (collector.hasSpendBudget() && stateStore.workCounts(sourceKey, clock.get()).outstanding() > 0
-                    && collector.budgetSpent()) {
-                // Work is queued — due or waiting for a budget window — and the budget it
-                // waits for is still spent: the run says so, rather than "completed",
-                // which would also open the gate for scheduled runs.
-                return;
+            if (collector.hasSpendBudget() && stateStore.workCounts(sourceKey, clock.get()).outstanding() > 0) {
+                // Work is queued — due or waiting for a budget window. When the budget it
+                // waits for is still spent, the run says so rather than "completed", and
+                // claims nothing to embed: the loop below is skipped. The queued deletions
+                // cost nothing and are applied all the same.
+                collector.budgetSpent();
             }
             while (!collector.isCancelled() && clock.get().isBefore(collector.deadline)) {
                 List<WorkClaim> batch = stateStore.claimWork(sourceKey, runId, Math.max(1, claimBatch), clock.get(),
@@ -2642,9 +2613,11 @@ public class IngestionPipeline {
                 continuations.disarm(ragConfigId, source.effectiveId());
                 return;
             }
-            if (collector.costCeiling != null && collector.budgetResumeAfter != null) {
+            if (collector.costCeiling != null && collector.budgetResumeAfter != null && counts.queued() == 0) {
                 // Nothing fits before the window is over: waking earlier only meets the
-                // same spent budget.
+                // same spent budget. Work still due is a deletion the run did not get to
+                // (every other row was just deferred), and that costs nothing: it falls
+                // through to an early wake-up.
                 continuations.arm(ragConfigId, source.effectiveId(), collector.budgetResumeAfter);
                 return;
             }
@@ -3673,27 +3646,30 @@ public class IngestionPipeline {
                 return perRun != null && tokenSpend + estimate > perRun ? BUDGET_RUN : null;
             }
             Instant now = clock.get();
-            if (perRun != null) {
-                var reserved = budgets.reserveRunUsd(sourceKey, chainId(), estimate, perRun, now);
-                if (reserved.isEmpty()) {
-                    return BUDGET_RUN;
+            try {
+                if (perRun != null) {
+                    var reserved = budgets.reserveRunUsd(sourceKey, chainId(), estimate, perRun, now);
+                    if (reserved.isEmpty()) {
+                        return BUDGET_RUN;
+                    }
+                    reservations.add(reserved.get());
                 }
-                reservations.add(reserved.get());
-            }
-            if (perDay != null) {
-                Optional<IngestionBudgets.Reservation> reserved;
-                try {
-                    reserved = budgets.reserveDailyUsd(sourceKey, estimate, perDay, now);
-                } catch (RuntimeException e) {
-                    // A ledger that fails must not leave the run's reservation behind.
-                    releaseReservations();
-                    throw e;
+                if (perDay != null) {
+                    var reserved = budgets.reserveDailyUsd(sourceKey, estimate, perDay, now);
+                    if (reserved.isEmpty()) {
+                        releaseReservations();
+                        return BUDGET_DAY;
+                    }
+                    reservations.add(reserved.get());
                 }
-                if (reserved.isEmpty()) {
-                    releaseReservations();
-                    return BUDGET_DAY;
-                }
-                reservations.add(reserved.get());
+            } catch (IngestionStateStoreException e) {
+                releaseReservations();
+                throw e;
+            } catch (RuntimeException e) {
+                // A ledger that fails leaves no reservation behind, and fails the run like
+                // any state store failure: no attempt is counted against the document.
+                releaseReservations();
+                throw new IngestionStateStoreException("Failed to reserve the ingestion budget", e);
             }
             return null;
         }
@@ -3763,20 +3739,23 @@ public class IngestionPipeline {
             if (chainId != null) {
                 return chainId;
             }
-            chainId = runId;
+            String origin = runId;
             if (trigger == IngestionRun.Trigger.CONTINUATION) {
-                try {
-                    for (IngestionRun earlier : stateStore.listRuns(sourceKey, 200)) {
-                        if (!runId.equals(earlier.runId()) && earlier.trigger() != IngestionRun.Trigger.CONTINUATION) {
-                            chainId = earlier.runId();
-                            break;
-                        }
+                // A read that fails is the state store's failure and ends the run: falling
+                // back to this run's own id would hand the continuation a fresh ceiling.
+                for (int limit : new int[]{200, Integer.MAX_VALUE}) {
+                    List<IngestionRun> history = stateStore.listRuns(sourceKey, limit);
+                    Optional<IngestionRun> starter = history.stream()
+                            .filter(run -> !runId.equals(run.runId())
+                                    && run.trigger() != IngestionRun.Trigger.CONTINUATION)
+                            .findFirst();
+                    if (starter.isPresent() || history.size() < limit) {
+                        origin = starter.map(IngestionRun::runId).orElse(runId);
+                        break;
                     }
-                } catch (RuntimeException e) {
-                    LOGGER.debugf(e, "Could not find the run that started the chain of run %s",
-                            LogSanitizer.sanitize(runId));
                 }
             }
+            chainId = origin;
             return chainId;
         }
 
@@ -5643,18 +5622,6 @@ public class IngestionPipeline {
                     false, false, WebCrawler.StopReason.THROTTLED, Duration.ZERO,
                     "Not run: the last run was paused by the embedding provider's rate limit, and the provider "
                             + "takes calls again from " + until,
-                    0, until);
-        }
-
-        /**
-         * A scheduled fire held back because the last run stopped at the source's daily
-         * budget, whose window is not over yet. Outcome {@code THROTTLED} with no run
-         * id, like a fire held by the throttle gate: nothing ran and nothing failed.
-         */
-        public static IngestionReport heldBackByBudget(String sourceId, Instant until) {
-            return new IngestionReport(null, sourceId, Outcome.THROTTLED, 0, 0, 0, 0, 0, 0, 0, 0.0,
-                    false, false, WebCrawler.StopReason.BUDGET_EXHAUSTED, Duration.ZERO,
-                    "Not run: the last run stopped at the source's daily budget, which is spent until " + until,
                     0, until);
         }
 

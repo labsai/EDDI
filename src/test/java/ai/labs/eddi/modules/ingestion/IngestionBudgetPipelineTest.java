@@ -152,6 +152,11 @@ class IngestionBudgetPipelineTest {
         boolean budgetSpentWhileListing;
         /** The access check before any listing is refused for a spent Drive budget. */
         boolean budgetSpentOnAccessCheck;
+        /** Ids the listing reports as deleted, as a change feed does. */
+        List<String> deleted = List.of();
+        /** Run once the listing has reported everything. */
+        Runnable afterListing = () -> {
+        };
         /** Listing the partitions itself is refused for a spent Drive budget. */
         boolean budgetSpentOnPartitions;
         /**
@@ -198,6 +203,11 @@ class IngestionBudgetPipelineTest {
                 first = false;
                 context.accept(WorkItem.upsert(entry.getKey(), entry.getValue(), context.partition(), Map.of(),
                         new WorkItem.Citation("T", "doc:" + entry.getKey(), null)));
+            }
+            deleted.forEach(id -> context.accept(WorkItem.delete(id, context.partition())));
+            afterListing.run();
+            if (!deleted.isEmpty()) {
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null, null, null);
             }
             return new DiscoveryResult(StopReason.COMPLETED, Coverage.FULL_LISTING, null, null, null);
         }
@@ -369,10 +379,8 @@ class IngestionBudgetPipelineTest {
         assertEquals(0, deferred.queued(), "none is due before it");
         assertEquals(midnight, deferred.nextAttemptAt());
         assertEquals(midnight, armed.get(armed.size() - 1), "the continuation wakes the source at midnight");
-        assertEquals(Optional.of(midnight), pipeline().throttledUntil(KB, source),
-                "scheduled runs are held until then, so a frequent cron does not re-list for nothing");
-        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED,
-                pipeline().heldBack(KB, source).orElseThrow().stopReason(), "and the hold says it is the budget");
+        assertEquals(Optional.empty(), pipeline().throttledUntil(KB, source),
+                "no scheduled run is held: only a listing finds what was deleted or had its access revoked");
 
         // "Run now" the same day: nothing more is spent.
         embedded.clear();
@@ -463,6 +471,102 @@ class IngestionBudgetPipelineTest {
         assertEquals(WorkCounts.NONE, counts(), "nothing was listed");
     }
 
+    // === a budget never holds back a deletion ===
+
+    @Test
+    @DisplayName("with the day's budget spent, a scheduled run still lists and removes what left the source")
+    void aSpentDayStillRemovesWhatLeftTheSource() {
+        list("a", "b", "c", "d", "e");
+        IngestionSource source = source(null, 0.003);
+        run(source);
+        assertEquals(List.of("a", "b", "c"), embedded);
+        embedded.clear();
+        list("a", "c", "d", "e");
+
+        assertEquals(Optional.empty(), pipeline().throttledUntil(KB, source));
+        IngestionReport report = pipeline().run(KB, knowledgeBase(), source, Mode.INGEST, null,
+                IngestionRun.Trigger.SCHEDULED);
+
+        assertTrue(embedded.isEmpty(), "the day is spent");
+        assertEquals(1, report.documentsTombstoned(), "b is gone from the source, and from the knowledge base");
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+    }
+
+    @Test
+    @DisplayName("a queued deletion is applied although the day's budget is spent")
+    void aQueuedDeletionIsAppliedPastASpentDay() {
+        list("a", "b", "c", "d", "e");
+        IngestionSource source = source(null, 0.003);
+        run(source);
+        embedded.clear();
+        list("d", "e");
+        listing.deleted = List.of("a");
+
+        IngestionReport report = run(source);
+
+        assertTrue(embedded.isEmpty());
+        assertEquals(1, report.documentsTombstoned());
+        assertEquals(2, counts().waiting(), "only what has to be embedded waits for the next day");
+        assertEquals(0, counts().queued());
+    }
+
+    @Test
+    @DisplayName("a deletion the run had no time for is not deferred to the window's end: the drain wakes soon")
+    void aDeletionLeftOverWakesTheSourceBeforeTheWindowEnds() {
+        list("a", "b", "c", "d", "e");
+        IngestionSource source = source(null, 0.003);
+        source.settings().setTimeBudgetMinutes(10);
+        run(source);
+        embedded.clear();
+        list("d", "e");
+        listing.deleted = List.of("a");
+        // The listing takes longer than the run may, so the drain applies nothing.
+        listing.afterListing = () -> clock = clock.plus(Duration.ofMinutes(30));
+
+        run(source);
+
+        assertEquals(1, counts().queued(), "the deletion is still due, not moved to midnight");
+        assertEquals(clock.plus(IngestionPipeline.CONTINUATION_DELAY), armed.get(armed.size() - 1));
+    }
+
+    @Test
+    @DisplayName("the run ceiling still holds after more than 200 continuations")
+    void aLongChainKeepsItsCeiling() {
+        list("a", "b", "c", "d", "e");
+        IngestionSource source = source(0.0025, null);
+        run(source);
+        for (int i = 0; i < 201; i++) {
+            String id = stateStore.startRun(sourceKey()).orElseThrow();
+            stateStore.finishRun(new IngestionRun(id, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(),
+                    0, 0, 0, 0, 0, 0, 0.0, null, 0, null, IngestionRun.Trigger.CONTINUATION, 0, null));
+        }
+        embedded.clear();
+
+        pipeline().run(KB, knowledgeBase(), source, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(embedded.isEmpty(), "the chain's ceiling is spent, however long the chain");
+    }
+
+    @Test
+    @DisplayName("a ledger that fails ends the run and counts no attempt against the document")
+    void aFailingLedgerIsNotTheDocumentsFailure() {
+        list("a", "b");
+        budgets = IngestionBudgets.local(new InMemoryIngestionBudgetStore() {
+            @Override
+            public boolean reserve(String budgetKey, long amount, long limit, Instant expiresAt) {
+                throw new IllegalStateException("ledger down");
+            }
+        });
+
+        IngestionReport report = run(source(null, 1.0));
+
+        assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+        assertTrue(embedded.isEmpty());
+        assertTrue(stateStore.claimWork(sourceKey(), stateStore.startRun(sourceKey()).orElseThrow(), 10, clock,
+                clock.plusSeconds(60)).stream().allMatch(claim -> claim.attempts() == 0));
+        assertEquals(0, counts().failed());
+    }
+
     // === Google Drive's daily units ===
 
     @Test
@@ -495,8 +599,8 @@ class IngestionBudgetPipelineTest {
         assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
         assertEquals(0, report.documentsFailed());
         assertEquals(clock.plus(Duration.ofHours(15)), report.resumeAfter());
-        assertEquals(Optional.of(clock.plus(Duration.ofHours(15))), pipeline().throttledUntil(KB, source),
-                "the gate holds scheduled runs, rather than every fire failing until the day is over");
+        assertEquals(Optional.empty(), pipeline().throttledUntil(KB, source),
+                "no scheduled run is held: each one stops cleanly while the units are spent");
     }
 
     @Test
