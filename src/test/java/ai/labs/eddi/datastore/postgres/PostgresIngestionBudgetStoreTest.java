@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import ai.labs.eddi.modules.ingestion.IIngestionBudgetStore;
 import ai.labs.eddi.modules.ingestion.IngestionBudgetStoreContract;
 import org.junit.jupiter.api.BeforeAll;
@@ -72,6 +74,23 @@ class PostgresIngestionBudgetStoreTest extends PostgresTestBase implements Inges
                 statement.execute("DROP TABLE IF EXISTS rag_ingestion_budgets");
             }
             new PostgresIngestionBudgetStore(createDataSourceInstance()).ensureSchema();
+        }
+    }
+
+    @Test
+    @DisplayName("every reservation extends a counter's life, so a long run chain keeps what it spent")
+    void reservationsExtendTheExpiry() throws Exception {
+        Instant sooner = Instant.now().plusSeconds(3_600).truncatedTo(ChronoUnit.SECONDS);
+        Instant later = sooner.plusSeconds(86_400);
+        budgetStore().reserve("chain", 1, 10, sooner);
+        budgetStore().reserve("chain", 1, 10, later);
+        budgetStore().reserve("chain", 1, 10, sooner);
+
+        try (var connection = dataSource.getConnection();
+                var statement = connection.createStatement();
+                var rows = statement.executeQuery("SELECT expires_at FROM rag_ingestion_budgets")) {
+            assertTrue(rows.next());
+            assertEquals(later, rows.getObject(1, OffsetDateTime.class).toInstant());
         }
     }
 }

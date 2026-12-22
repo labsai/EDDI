@@ -622,6 +622,23 @@ public interface IngestionWorkQueueContract {
                 start).size(), "another source's work is its own");
     }
 
+    @Test
+    @DisplayName("a priced-out document is queued again only once a ceiling covers its cost")
+    default void aPricedOutDocumentReturnsWhenACeilingCoversIt() {
+        String run = openRun(WORK_SOURCE);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-big", "v1"), now());
+        long claimed = version(claimAll(WORK_SOURCE, run, now()), "doc-big");
+        assertTrue(store().completeWorkPricedOut(WORK_SOURCE, "doc-big", run, claimed, 5_000));
+        assertEquals(EnqueueOutcome.ALREADY_QUEUED,
+                store().enqueueWork(WORK_SOURCE, run, request("doc-big", "v1"), now()), "nothing changed");
+
+        assertEquals(0, store().forgetPricedOut(WORK_SOURCE, run, 4_999), "still too costly");
+        assertEquals(0, store().forgetPricedOut(WORK_SOURCE, "not-the-owner", Long.MAX_VALUE), "fenced");
+        assertEquals(1, store().forgetPricedOut(WORK_SOURCE, run, 5_000), "exactly the ceiling fits");
+
+        assertEquals(EnqueueOutcome.QUEUED, store().enqueueWork(WORK_SOURCE, run, request("doc-big", "v1"), now()));
+    }
+
     private static long version(List<WorkClaim> claims, String documentId) {
         return claims.stream().filter(claim -> claim.documentId().equals(documentId)).findFirst().orElseThrow()
                 .workVersion();

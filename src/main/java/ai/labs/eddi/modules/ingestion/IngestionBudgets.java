@@ -280,12 +280,12 @@ public class IngestionBudgets {
      * @param detail
      *            {@code rag:<knowledge base id>:<source id>}
      */
-    public void reportSpend(String detail, double usd, long inputTokens) {
-        if (!(usd > 0) || !Double.isFinite(usd) || spendSinks == null || tenantQuotaService == null) {
+    public void reportSpend(String tenantId, String detail, double usd, long inputTokens) {
+        if (!(usd > 0) || !Double.isFinite(usd) || spendSinks == null) {
             return;
         }
         try {
-            spendSinks.fire(new SpendEvent(tenantQuotaService.getDefaultTenantId(), null, null, null, null, null, null,
+            spendSinks.fire(new SpendEvent(tenantId, null, null, null, null, null, null,
                     SpendEvent.Kind.INGESTION, detail, usd, 0, inputTokens, 0, Instant.now()));
         } catch (RuntimeException e) {
             LOGGER.debugf(e, "Could not report the ingestion spend of %s", LogSanitizer.sanitize(detail));

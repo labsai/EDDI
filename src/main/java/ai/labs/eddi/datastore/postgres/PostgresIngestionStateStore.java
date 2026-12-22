@@ -1821,6 +1821,47 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean completeWorkPricedOut(String sourceId, String documentId, String claimer, long workVersion,
+                                         long costMicros) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET work_state = 'DONE', claimed_by = NULL, claim_until = NULL, not_before = NULL,
+                       attempts = 0, last_error = ?, work_payload = NULL
+                 WHERE %s
+                """.formatted(HELD);
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, IngestionWorkQueue.pricedOutNote(costMicros));
+            statement.setString(2, sourceId);
+            statement.setString(3, documentId);
+            statement.setString(4, claimer);
+            statement.setLong(5, workVersion);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to complete a priced-out document", e);
+        }
+    }
+
+    @Override
+    public int forgetPricedOut(String sourceId, String runId, long affordableMicros) {
+        // COLLATE "C": the fixed-width cost is compared byte by byte.
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET work_token = '', last_error = NULL
+                 WHERE source_id = ? AND fencing_run_id = ? AND work_state = 'DONE'
+                   AND last_error COLLATE "C" >= ? AND last_error COLLATE "C" <= ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, runId);
+            statement.setString(3, IngestionWorkQueue.PRICED_OUT_PREFIX);
+            statement.setString(4, IngestionWorkQueue.pricedOutNote(affordableMicros));
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to re-open priced-out documents", e);
+        }
+    }
+
+    @Override
     public boolean deferWork(String sourceId, String documentId, String claimer, long workVersion,
                              Instant notBefore) {
         String sql = """

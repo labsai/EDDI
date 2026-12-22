@@ -1083,20 +1083,26 @@ public class RagSourceIngestionService {
     }
 
     /**
-     * Gives a scheduled source the budget ceilings of the newest version, so a
-     * schedule that survived a failed synchronisation cannot spend past a ceiling
-     * saved since. Applied, not a reason to skip: a skipped fire would also not
-     * find what was deleted at the source.
+     * Makes a fire of a stale schedule spend under the newest version's ceilings.
+     * Skipping the fire instead would delay the deletions only its listing finds.
+     * The price goes with them, and with a Drive unit ceiling the file limit it was
+     * validated against.
      */
     private static void adoptBudgetCeilings(IngestionSource scheduled, IngestionSource newest) {
         if (scheduled.getSettings() == null) {
             // settings() hands out a throwaway default when the block is absent.
             scheduled.setSettings(new IngestionSource.IngestionSettings());
         }
-        scheduled.getSettings().setMaxCostPerRunUsd(newest.settings().getMaxCostPerRunUsd());
-        scheduled.getSettings().setMaxCostPerDayUsd(newest.settings().getMaxCostPerDayUsd());
-        if (scheduled.getGoogleDrive() != null && newest.getGoogleDrive() != null) {
-            scheduled.getGoogleDrive().setMaxQuotaUnitsPerDay(newest.getGoogleDrive().getMaxQuotaUnitsPerDay());
+        var settings = scheduled.getSettings();
+        settings.setMaxCostPerRunUsd(newest.settings().getMaxCostPerRunUsd());
+        settings.setMaxCostPerDayUsd(newest.settings().getMaxCostPerDayUsd());
+        settings.setCostPerMillionTokens(newest.settings().getCostPerMillionTokens());
+        var drive = scheduled.getGoogleDrive();
+        if (drive != null && newest.getGoogleDrive() != null) {
+            drive.setMaxQuotaUnitsPerDay(newest.getGoogleDrive().getMaxQuotaUnitsPerDay());
+            if (drive.getMaxQuotaUnitsPerDay() != null) {
+                drive.setMaxFiles(newest.getGoogleDrive().getMaxFiles());
+            }
         }
     }
 

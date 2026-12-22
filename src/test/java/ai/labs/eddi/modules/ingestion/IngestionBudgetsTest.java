@@ -174,8 +174,8 @@ class IngestionBudgetsTest {
         budgets.tenantQuotaService = tenants;
         budgets.spendSinks = new SpendSinks(List.of(sink));
 
-        budgets.reportSpend("rag:kb-1:src-1", 0.0, 10);
-        budgets.reportSpend("rag:kb-1:src-1", 0.25, 1_000);
+        budgets.reportSpend("default", "rag:kb-1:src-1", 0.0, 10);
+        budgets.reportSpend("default", "rag:kb-1:src-1", 0.25, 1_000);
 
         assertEquals(1, events.size());
         assertEquals(SpendEvent.Kind.INGESTION, events.get(0).kind());

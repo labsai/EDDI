@@ -833,6 +833,31 @@ class RagSourceIngestionServiceTest {
                     any(IngestionSource.class), eq(Mode.INGEST), eq(report.runId()), eq(IIngestionStateStore.IngestionRun.Trigger.SCHEDULED));
         }
 
+        @Test
+        @DisplayName("an old schedule left behind by a failed sync runs under the newest version's ceilings")
+        void newestCeilingsApplyToTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
+            var capped = source("0 2 * * *");
+            var settings = new IngestionSource.IngestionSettings();
+            settings.setMaxCostPerRunUsd(2.0);
+            settings.setMaxCostPerDayUsd(1.0);
+            settings.setCostPerMillionTokens(0.5);
+            capped.setSettings(settings);
+            newestVersionIs(knowledgeBase(capped));
+            var ran = ArgumentCaptor.forClass(IngestionSource.class);
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+
+            service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            verify(pipeline, timeout(5_000)).run(eq(KB_ID), any(RagConfiguration.class), ran.capture(), eq(Mode.INGEST),
+                    anyString(), any());
+            var effective = ran.getValue().settings();
+            assertEquals(2.0, effective.getMaxCostPerRunUsd());
+            assertEquals(1.0, effective.getMaxCostPerDayUsd());
+            assertEquals(0.5, effective.getCostPerMillionTokens(), "a ceiling needs the price that goes with it");
+        }
+
         private void newestVersionIs(RagConfiguration newest) throws Exception {
             var currentVersion = mock(IResourceStore.IResourceId.class);
             when(currentVersion.getVersion()).thenReturn(2);
@@ -906,25 +931,6 @@ class RagSourceIngestionServiceTest {
 
             assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
             verify(pipeline, never()).reserveRun(anyString(), any());
-        }
-
-        @Test
-        @DisplayName("an old schedule runs with the newest version's budget ceilings, not its own")
-        void newestCeilingsApplyToTheFire() throws Exception {
-            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(driveSource("folderA", "0 2 * * *")));
-            IngestionSource capped = driveSource("folderA", "0 2 * * *");
-            var settings = new IngestionSource.IngestionSettings();
-            settings.setMaxCostPerDayUsd(1.0);
-            capped.setSettings(settings);
-            capped.getGoogleDrive().setMaxQuotaUnitsPerDay(5000L);
-            newestVersionIs(knowledgeBase(capped));
-            var fired = ArgumentCaptor.forClass(IngestionSource.class);
-
-            service.processScheduledFire(KB_ID, 1, SOURCE_ID);
-
-            verify(pipeline).reserveRun(eq(KB_ID), fired.capture());
-            assertEquals(1.0, fired.getValue().settings().getMaxCostPerDayUsd());
-            assertEquals(5000L, fired.getValue().getGoogleDrive().getMaxQuotaUnitsPerDay());
         }
 
         private IngestionSource sharePointSource(String site, Long maxFileBytes) {

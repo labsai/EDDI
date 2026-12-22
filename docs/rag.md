@@ -1931,7 +1931,9 @@ explanation.
   for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
   disabled the source, cleared its `cron`, removed it or changed what a Google Drive source lists
   (connection, drive, folders, formats, excluded names), the fire is skipped and the server log says
-  why. The newest version can only stop a fire, never widen it; if it cannot be read, the scheduled
+  why. A fire that does run spends under the newest version's `maxCostPerRunUsd`, `maxCostPerDayUsd`,
+  `costPerMillionTokens` and Drive `maxQuotaUnitsPerDay` (with its `maxFiles`, which that ceiling was
+  checked against). Nothing else of the newest version is applied; if it cannot be read, the scheduled
   version runs as before.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
   changes nothing only while the chunks carry a different one. If the newer run left the citation as it
@@ -2300,6 +2302,10 @@ monthly cost budget are described with the settings above; three more are off un
   paid for. Drive units are reserved the same way and are not handed back, since Drive counts the
   request either way. A raised ceiling is picked up by the next reservation: the next scheduled run or **Run now** uses it. The month's counter and
   the tenant's budget are checked before each document and charged after it, but not reserved.
+- **A document that alone costs more than a whole run or day ceiling** is counted failed, with its
+  price in the log, and is not fetched again while the ceilings stay as they are. Once a ceiling covers
+  that price, the next run that lists the source takes it, listing in full if the source keeps a change
+  cursor. A continuation lists nothing, so it does not.
 - **A budget stop is never a failure.** When a document does not fit, it is not sent: the run stops
   with `stopReason: BUDGET_EXHAUSTED`, its `status` stays `COMPLETED` — even when the only other document
   it met was one too costly for any budget — nothing else is counted failed and nothing is removed: a
@@ -2312,7 +2318,9 @@ monthly cost budget are described with the settings above; three more are off un
     what is gone and applies queued deletions, which costs no embedding. A source with a `cron`
     therefore keeps listing while its day is spent, and records a budget-stopped run each time. The one
     exception is a spent Drive unit ceiling: listing takes units, so until it resets, a deletion or a
-    revoked share in the drive is not discovered.
+    revoked share in the drive is not discovered. A web crawl embeds each page as it fetches it, so a
+    budget also cuts its listing short, and pages that are gone are removed by the next run that
+    completes one.
   - **Per-run budget:** no `resumeAfter`, and no continuation is armed — it would drain on the same
     exhausted ceiling, since continuations count against the run that queued their work. The next
     scheduled run or **Run now** starts a new chain with a new ceiling and takes the rest. A cron is not

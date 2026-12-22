@@ -1487,6 +1487,34 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean completeWorkPricedOut(String sourceId, String documentId, String claimer, long workVersion,
+                                         long costMicros) {
+        return translating("complete a priced-out document", () -> documents.updateOne(
+                held(sourceId, documentId, claimer, workVersion),
+                Updates.combine(
+                        Updates.set(FIELD_WORK_STATE, WorkState.DONE.name()),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_LAST_ERROR, IngestionWorkQueue.pricedOutNote(costMicros)),
+                        Updates.unset(FIELD_WORK_PAYLOAD)))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
+    public int forgetPricedOut(String sourceId, String runId, long affordableMicros) {
+        return translating("re-open priced-out documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.DONE.name()),
+                        Filters.gte(FIELD_LAST_ERROR, IngestionWorkQueue.PRICED_OUT_PREFIX),
+                        Filters.lte(FIELD_LAST_ERROR, IngestionWorkQueue.pricedOutNote(affordableMicros))),
+                Updates.combine(Updates.set(FIELD_WORK_TOKEN, ""), Updates.unset(FIELD_LAST_ERROR)))
+                .getModifiedCount());
+    }
+
+    @Override
     public boolean deferWork(String sourceId, String documentId, String claimer, long workVersion,
                              Instant notBefore) {
         return translating("defer a queued document", () -> documents.updateOne(

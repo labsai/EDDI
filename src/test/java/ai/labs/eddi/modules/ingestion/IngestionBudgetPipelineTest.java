@@ -62,6 +62,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -545,6 +546,38 @@ class IngestionBudgetPipelineTest {
         pipeline().run(KB, knowledgeBase(), source, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
 
         assertTrue(embedded.isEmpty(), "the chain's ceiling is spent, however long the chain");
+    }
+
+    @Test
+    @DisplayName("raising a ceiling queues a document that never fitted again; the same ceiling does not")
+    void aRaisedCeilingQueuesAPricedOutDocumentAgain() {
+        list("big");
+        listing.bodies.put("big", longBody());
+        run(source(null, 0.003));
+        assertTrue(embedded.isEmpty());
+
+        assertEquals(0, run(source(null, 0.003)).documentsFailed(), "not downloaded again under the same ceiling");
+
+        run(source(null, 1.0));
+        assertFalse(embedded.isEmpty(), "it fits the raised ceiling");
+    }
+
+    @Test
+    @DisplayName("raising a ceiling past a priced-out document lists in full, past any change cursor")
+    void aRaisedCeilingDropsTheChangeCursors() {
+        list("big");
+        listing.bodies.put("big", longBody());
+        run(source(null, 0.003));
+        String id = stateStore.startRun(sourceKey()).orElseThrow();
+        stateStore.saveCursor(sourceKey(), Partition.IMPLICIT.id(), "token", Instant.now(), id);
+        stateStore.finishRun(new IngestionRun(id, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(), 0, 0, 0, 0, 0,
+                0, 0.0, null, 0, null, IngestionRun.Trigger.MANUAL, 0, null));
+        run(source(null, 0.003));
+        assertEquals(1, stateStore.cursors(sourceKey()).size(), "an unchanged ceiling keeps the cursor");
+
+        run(source(null, 1.0));
+
+        assertTrue(stateStore.cursors(sourceKey()).isEmpty(), "a change feed would never report the unchanged file");
     }
 
     @Test

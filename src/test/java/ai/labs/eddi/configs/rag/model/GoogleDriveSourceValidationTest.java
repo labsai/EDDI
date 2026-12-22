@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -153,6 +154,14 @@ class GoogleDriveSourceValidationTest {
         drive.setExcludeFolders(IntStream.range(0, 51)
                 .mapToObj(i -> IngestionSource.DriveFolder.ofId("1x" + i)).toList());
         assertTrue(refusal().startsWith("googleDrive.excludeFolders"));
+    }
+
+    @Test
+    @DisplayName("a null folder entry with a unit ceiling is a refusal, not a crash")
+    void nullFolderWithUnitCeiling() {
+        drive.setFolders(Collections.singletonList(null));
+        drive.setMaxQuotaUnitsPerDay(1_000_000L);
+        assertTrue(refusal().startsWith("googleDrive.folders"));
     }
 
     @Test

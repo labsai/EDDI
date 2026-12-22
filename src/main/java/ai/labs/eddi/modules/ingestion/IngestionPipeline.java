@@ -2053,8 +2053,8 @@ public class IngestionPipeline {
             }
             // The source's own budget refused a call before the listing could start —
             // verifying access, taking the change feed's start token: a budget stop,
-            // never a failed run, or the gate would reopen and every fire fail until the
-            // budget's day is over.
+            // never a failed run, or every scheduled fire would fail until the budget's
+            // day is over.
             collector.onFailure(null, e.error());
             return new SourceRun(WebCrawler.StopReason.BUDGET_EXHAUSTED, Coverage.PARTIAL, false,
                     "the source's own budget stopped the run: " + e.error().reason(), null, null);
@@ -2232,6 +2232,13 @@ public class IngestionPipeline {
      */
     private Map<String, PartitionCursor> storedCursors(IngestionSource source, String sourceKey,
                                                        List<Partition> partitions, Mode mode, Collector collector) {
+        // A raised dollar ceiling makes documents that never fitted eligible again:
+        // their
+        // version tokens are forgotten, and the source is listed in full, since a
+        // change
+        // feed never names an unchanged document.
+        boolean repriced = mode == Mode.INGEST && stateStore.forgetPricedOut(sourceKey, collector.runId,
+                wholeBudgetMicros(source)) > 0;
         if (collector.reembedAll) {
             return Map.of();
         }
@@ -2255,12 +2262,14 @@ public class IngestionPipeline {
         Instant resyncBefore = Instant.now().minus(Duration.ofDays(source.settings().fullResyncEveryDaysOrDefault()));
         boolean resyncDue = stored.values().stream()
                 .anyMatch(cursor -> cursor.listingStartedAt() == null || cursor.listingStartedAt().isBefore(resyncBefore));
-        if (!resyncDue) {
+        if (!resyncDue && !repriced) {
             return stored;
         }
-        LOGGER.infof("Source '%s' lists in full this run: its change cursors continue a listing older than %d "
-                + "days (fullResyncEveryDays)", LogSanitizer.sanitize(source.getName()),
-                source.settings().fullResyncEveryDaysOrDefault());
+        LOGGER.infof("Source '%s' lists in full this run: %s", LogSanitizer.sanitize(source.getName()),
+                resyncDue
+                        ? "its change cursors continue a listing older than " + source.settings().fullResyncEveryDaysOrDefault()
+                                + " days (fullResyncEveryDays)"
+                        : "a raised cost ceiling covers documents it priced out");
         if (mode == Mode.INGEST) {
             // Cleared, not merely ignored. A partition that cannot be read this run
             // would otherwise keep its old cursor, keep the resync due, and send every
@@ -2273,6 +2282,19 @@ public class IngestionPipeline {
             collector.cursorReset(CURSOR_RESET_RESYNC);
         }
         return Map.of();
+    }
+
+    /**
+     * The most one document may cost: the lower of the run's and the day's ceiling.
+     */
+    private static long wholeBudgetMicros(IngestionSource source) {
+        Double perRun = source.settings().getMaxCostPerRunUsd();
+        Double perDay = source.settings().getMaxCostPerDayUsd();
+        long micros = Long.MAX_VALUE;
+        if (perRun != null) {
+            micros = IngestionBudgets.limitMicros(perRun);
+        }
+        return perDay == null ? micros : Math.min(micros, IngestionBudgets.limitMicros(perDay));
     }
 
     /**
@@ -2524,6 +2546,8 @@ public class IngestionPipeline {
         Instant now = clock.get();
         switch (outcome.kind()) {
             case DONE -> stateStore.completeWork(sourceKey, claim.documentId(), runId, claim.workVersion());
+            case PRICED_OUT -> stateStore.completeWorkPricedOut(sourceKey, claim.documentId(), runId, claim.workVersion(),
+                    Long.parseLong(outcome.error()));
             case DEFER -> stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
                     outcome.notBefore() != null ? outcome.notBefore() : now);
             case RELEASE -> stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(), now);
@@ -2662,6 +2686,8 @@ public class IngestionPipeline {
         enum Kind {
             /** Settled: ingested, unchanged, gone, unreadable, skipped. */
             DONE,
+            /** Costs more than a whole ceiling: done until a ceiling covers it. */
+            PRICED_OUT,
             /** Not attempted for a reason outside the document: due again at a time. */
             DEFER,
             /** A real failure: one attempt, then a backoff. */
@@ -2672,6 +2698,10 @@ public class IngestionPipeline {
 
         static final WorkOutcome DONE_OUTCOME = new WorkOutcome(Kind.DONE, null, null);
         static final WorkOutcome RELEASE = new WorkOutcome(Kind.RELEASE, null, null);
+
+        static WorkOutcome pricedOut(long costMicros) {
+            return new WorkOutcome(Kind.PRICED_OUT, null, Long.toString(costMicros));
+        }
 
         static WorkOutcome deferUntil(Instant notBefore) {
             return new WorkOutcome(Kind.DEFER, notBefore, null);
@@ -3711,7 +3741,7 @@ public class IngestionPipeline {
             if (known && mode == Mode.INGEST) {
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
             }
-            workOutcome = WorkOutcome.DONE_OUTCOME;
+            workOutcome = WorkOutcome.pricedOut(IngestionBudgets.micros(usd));
             failed++;
             neverFits++;
             inconclusive++;
@@ -3839,11 +3869,12 @@ public class IngestionPipeline {
             }
             if (tenantQuota != null) {
                 try {
-                    tenantQuota.recordCost(OrgQuotaKeys.current(tenantQuota.getDefaultTenantId()), usd);
+                    String tenantId = OrgQuotaKeys.current(tenantQuota.getDefaultTenantId());
+                    var recorded = tenantQuota.recordCost(tenantId, usd);
                     // Only what the tenant counter took reaches the spend sinks, as for every
                     // other kind of spend.
-                    if (budgets != null) {
-                        budgets.reportSpend("rag:" + ragConfigId + ":" + source.effectiveId(), usd, inputTokens);
+                    if (budgets != null && (recorded == null || !recorded.accountingUnavailable())) {
+                        budgets.reportSpend(tenantId, "rag:" + ragConfigId + ":" + source.effectiveId(), usd, inputTokens);
                     }
                 } catch (RuntimeException e) {
                     LOGGER.warnf(e, "Could not record the embedding spend of source '%s' against the tenant budget",

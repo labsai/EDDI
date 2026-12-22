@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -270,6 +271,34 @@ public interface IngestionWorkQueue {
 
     /** Marks a claimed row done. Conditional on the claimer and the version. */
     boolean completeWork(String sourceId, String documentId, String claimer, long workVersion);
+
+    /**
+     * Marks a claimed row done, as {@link #completeWork} does, for a document whose
+     * embedding costs more than a whole dollar ceiling, and keeps that cost on the
+     * row for {@link #forgetPricedOut}. Conditional on the claimer and the version.
+     */
+    boolean completeWorkPricedOut(String sourceId, String documentId, String claimer, long workVersion,
+                                  long costMicros);
+
+    /**
+     * Forgets the version token of every priced-out document a whole ceiling of
+     * {@code affordableMicros} now covers, so the next listing that names it queues
+     * it again. A change feed does not name an unchanged document: the caller lists
+     * in full when this returns more than zero. Fenced on {@code runId}.
+     *
+     * @return how many documents were forgotten
+     */
+    int forgetPricedOut(String sourceId, String runId, long affordableMicros);
+
+    /**
+     * What a priced-out row keeps as its last error. Fixed width, so the cost
+     * compares as text on every database.
+     */
+    static String pricedOutNote(long costMicros) {
+        return PRICED_OUT_PREFIX + String.format(Locale.ROOT, "%019d", Math.max(0, costMicros));
+    }
+
+    String PRICED_OUT_PREFIX = "priced-out=";
 
     /**
      * Returns a claimed row to pending, due at {@code notBefore}, with its attempts

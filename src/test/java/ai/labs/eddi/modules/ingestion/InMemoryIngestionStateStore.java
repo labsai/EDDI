@@ -1125,6 +1125,34 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized boolean completeWorkPricedOut(String sourceId, String documentId, String claimer,
+                                                      long workVersion, long costMicros) {
+        Work row = held(sourceId, documentId, claimer, workVersion);
+        if (!completeWork(sourceId, documentId, claimer, workVersion)) {
+            return false;
+        }
+        row.lastError = IngestionWorkQueue.pricedOutNote(costMicros);
+        return true;
+    }
+
+    @Override
+    public synchronized int forgetPricedOut(String sourceId, String runId, long affordableMicros) {
+        String limit = IngestionWorkQueue.pricedOutNote(affordableMicros);
+        int forgotten = 0;
+        for (var entry : work.entrySet()) {
+            Work row = entry.getValue();
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.DONE && owns(entry.getKey(), runId)
+                    && row.lastError != null && row.lastError.startsWith(IngestionWorkQueue.PRICED_OUT_PREFIX)
+                    && row.lastError.compareTo(limit) <= 0) {
+                row.token = "";
+                row.lastError = null;
+                forgotten++;
+            }
+        }
+        return forgotten;
+    }
+
+    @Override
     public synchronized int retryFailedWork(String sourceId, Instant now) {
         int rearmed = 0;
         for (Work row : work.values()) {

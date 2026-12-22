@@ -43,8 +43,8 @@ windows that were still missing, as part of the same mechanism rather than besid
   or queued.
 - **Manager.** The run history shows `BUDGET_EXHAUSTED` as paused, until the window's end when it has one,
   and counts "Waiting (budget)"; a budget-stopped run is not taken as the previous full run. 11 locales.
-  The Platform Operator prompt is at its size budget and is unchanged: it already says a monthly ceiling
-  stops a run, and the run and day ceilings read the same way in the run history.
+  The Platform Operator prompt's `BUDGET_EXHAUSTED` line now speaks of cost and Drive-unit ceilings,
+  reworded to stay within its size budget.
 - **Docs.** `docs/rag.md` (Budgets; Sizing for large sources), `docs/configuration-reference.md`,
   `docs/model-pricing.md`.
 
@@ -55,9 +55,15 @@ windows that were still missing, as part of the same mechanism rather than besid
   and the run that started a chain is found however many continuations followed. A failing ledger or
   run history ends the run instead of counting against a document or opening a fresh ceiling.
 - A Drive request that is never sent takes no daily units.
-- A scheduled fire of a stale schedule runs with the newest version's ceilings.
+- The tenant id the spend sinks see is the one the tenant counter was charged under, and a charge the
+  counter could not take reaches no sink.
 - Sizing counts every source type at its effective limit, `dimensions` only for the providers that
   apply it, and no index for the pgvector `v1` layout; a lenient write (import rollback) is not refused.
+- A document priced above a whole ceiling is taken again once a ceiling covers it: its queued row
+  keeps the price (no new column), and the next listing run forgets its version token and drops the
+  change cursors.
+- A scheduled fire of a stale schedule runs under the newest version's run, day and unit ceilings and
+  their price.
 - `folders: [null]` with a unit ceiling is a 400, not a 500.
 
 ### Differences from the first version of this phase
