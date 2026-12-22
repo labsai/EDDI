@@ -1984,11 +1984,12 @@ your tool schemas do not cover it, not as a routine first step:
   allowedSenders refuse other senders of a new conversation
   (blocked:target_not_allowed), never reroute; a reply in an existing thread
   keeps its agent and passes when ANY target naming that agent admits the
-  sender, so tightening one target does not restrict it. Usual symptoms:
+  sender, so tightening one target does not restrict it. consultable: docs.
+  Symptoms:
   replies land in spam = the mail server does not DKIM-sign for the address's
   domain (the platform does not DKIM-sign; S/MIME signing is separate, below);
   replies stop in a thread =
-  maxRepliesPerThreadPerHour (default 5), usually a mail loop; one address
+  maxRepliesPerThreadPerHour, a mail loop; one address
   never mailed = a permanent bounce put it on the
   suppression list (/channelstore/channels/<id>/email-suppressions; you have
   no tool for it). A Google Workspace mailbox uses an

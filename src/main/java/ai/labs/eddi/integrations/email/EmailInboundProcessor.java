@@ -670,16 +670,42 @@ public class EmailInboundProcessor {
                     || !ownerAdmits(ctx.integration(), owner.agentId(), target, sender, authenticated, role)) {
                 return refuse(ctx, row, "blocked:role_target_not_allowed", EmailMetrics.BLOCKED, now);
             }
-            if (owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())) {
-                routeData.put("redirectRefused", target.getName());
-                LOGGER.infof("Email integration %s: mail %s addressed target %s but continues conversation %s of another agent", sanitize(id),
-                        row.id(), sanitize(target.getName()), sanitize(existingConversation));
-            }
+        }
+        // 12b. Consultations (email v2 plan §10.1): other targets the mail named that
+        // the agent it runs with may consult. A named target it may not consult, on a
+        // continued conversation of another agent, stays mail.route.redirectRefused.
+        String runAgentId = existingConversation != null
+                ? owner.agentId()
+                : target.getType() == ChannelTarget.TargetType.AGENT ? target.getTargetId() : null;
+        // A role only narrows: a consulted agent runs its own tools and may be a target
+        // the role may not reach, so a role with a tool ceiling or a target list
+        // consults only targets it may reach, and never under a ceiling. The role is
+        // judged per candidate, before the one-per-agent selection, so a target it may
+        // not reach cannot take the slot of another target of the same agent.
+        boolean senderAuthenticated = authenticated;
+        LedgerEntry currentRow = row;
+        List<ChannelTarget> consults = role.toolCeiling() != null
+                ? new ArrayList<>()
+                : EmailConsults.requested(ctx.integration(), runAgentId, route, sender, authenticated,
+                        candidate -> role.allowsTarget(candidate) && !holdsBeforeRun(id, sender, senderAuthenticated, candidate, currentRow));
+        if (owner != null && owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())
+                && consults.stream().noneMatch(consult -> consult.getName().equalsIgnoreCase(target.getName()))) {
+            routeData.put("redirectRefused", target.getName());
+            LOGGER.infof("Email integration %s: mail %s addressed target %s but continues conversation %s of another agent", sanitize(id),
+                    row.id(), sanitize(target.getName()), sanitize(existingConversation));
         }
         Map<String, Object> addressed = new LinkedHashMap<>();
         addressed.put(ADDRESSING_KEY, addressing.toMap());
         addressed.put(ROUTE_KEY, routeData);
         addressed.put(SENDER_ROLE_KEY, role.role());
+        if (!consults.isEmpty()) {
+            addressed.put(EmailConsults.CONSULT_REQUESTED_KEY, EmailConsults.toMaps(consults));
+            // Authenticated by construction (consults is empty otherwise): lets an
+            // integration-identity consultation be keyed to this address too.
+            addressed.put(EmailConsults.CONSULT_SENDER_KEY, sender);
+            LOGGER.infof("Email integration %s: mail %s may consult target(s) %s", sanitize(id), row.id(),
+                    sanitize(String.join(", ", consults.stream().map(ChannelTarget::getName).toList())));
+        }
         if (settings.replies() && authenticated) {
             // Who will read the answer, decided before the turn by the function every
             // send attempt applies again (email v2 plan §9.3), so the agent can write
@@ -1229,6 +1255,25 @@ public class EmailInboundProcessor {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether direct mail of {@code sender} to {@code candidate} would wait for
+     * approval before the agent runs. A consultation has nobody to wait with: it
+     * runs inside another agent's turn. So such a target is not requested at all,
+     * rather than run without the hold.
+     */
+    private boolean holdsBeforeRun(String integrationId, String sender, boolean authenticated, ChannelTarget candidate,
+                                   LedgerEntry current) {
+        ChannelTarget.ApprovalPolicy policy = candidate.effectiveApprovalPolicy();
+        boolean holds = policy == ChannelTarget.ApprovalPolicy.EVERY_TURN
+                || policy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT
+                        && isFirstContact(integrationId, sender, authenticated, candidate, current);
+        if (holds) {
+            LOGGER.infof("Email integration %s: mail %s cannot consult target %s: its approvalPolicy %s would hold this mail for approval, "
+                    + "and a consultation cannot wait", sanitize(integrationId), current.id(), sanitize(candidate.getName()), policy.json());
+        }
+        return holds;
     }
 
     /**

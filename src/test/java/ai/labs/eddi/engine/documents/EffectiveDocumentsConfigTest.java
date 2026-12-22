@@ -88,7 +88,7 @@ class EffectiveDocumentsConfigTest {
     private static Set<String> allKeysLive() {
         Set<String> live = new HashSet<>(DocumentsDesignJson.LEAF_KEYS);
         DocumentsDesignJson.NULL_IN_DESIGN.forEach(k -> live.add(k.get(0)));
-        live.add("bridge");
+        live.addAll(DocumentsDesignJson.BRIDGE_KEYS);
         return live;
     }
 
@@ -174,8 +174,9 @@ class EffectiveDocumentsConfigTest {
             assertDesignDefaults(e);
             // structure=AUTO_EXPAND and unitForm are live since WP-2b.3, library.memoryCard
             // since WP-5a.3, tables.format and tables.maxInlineRows since WP-8.3,
-            // library.retentionDays since WP-5a.4.
-            assertEquals(5, e.clampWarnings().size(), e.clampWarnings().toString());
+            // library.retentionDays since WP-5a.4; an empty bridge block sets nothing
+            // since WP-8.2.
+            assertEquals(4, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
         @Test

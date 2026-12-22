@@ -42,6 +42,16 @@ public final class DocumentBounds {
     public static final String MAX_DEPTH_PROPERTY = "eddi.documents.sharing.max-depth";
     // --- end WP-1.2 ---
 
+    // --- WP-3.4: shareWithGroup ---
+    /**
+     * Bound on a group's {@code attachmentConfig.maxSharedPerDiscussion}; built-in
+     * 20. A group key, not one of an agent's {@code documents} block: no agent path
+     * starts with {@code attachmentConfig}.
+     */
+    public static final String MAX_SHARED_PER_DISCUSSION_PROPERTY = "eddi.documents.sharing.max-shared-per-discussion";
+    /** The designer path {@link #MAX_SHARED_PER_DISCUSSION_PROPERTY} bounds. */
+    public static final String MAX_SHARED_PER_DISCUSSION_PATH = "attachmentConfig.maxSharedPerDiscussion";
+    // --- end WP-3.4 ---
     // --- WP-4.4a: card-only forwarding ---
     /**
      * Bound on {@code large.thresholdPages}, and the value an agent that sets none
@@ -62,6 +72,10 @@ public final class DocumentBounds {
     /** Bound on {@code library.maxCardsRecalled}; built-in 5. */
     public static final String MAX_CARDS_RECALLED_PROPERTY = "eddi.documents.library.max-cards-recalled";
     // --- end WP-5a.3 ---
+    // --- WP-8.2: the modality bridge ---
+    /** Bound on {@code bridge.maxCostPerTurn}, in dollars; built-in 1.00. */
+    public static final String BRIDGE_MAX_COST_PER_TURN_PROPERTY = "eddi.documents.bridge.max-cost-per-turn.max";
+    // --- end WP-8.2 ---
 
     // --- WP-5a.4: library retention ---
     /** Bound on {@code library.retentionDays}; built-in 730. */
@@ -78,6 +92,9 @@ public final class DocumentBounds {
             Map.entry("sharing.maxFilesPerShare", MAX_FILES_PER_SHARE_PROPERTY),
             Map.entry("sharing.maxSharesPerTurn", MAX_SHARES_PER_TURN_PROPERTY), Map.entry("sharing.maxDepth", MAX_DEPTH_PROPERTY),
             // --- end WP-1.2 ---
+            // --- WP-3.4: shareWithGroup ---
+            Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, MAX_SHARED_PER_DISCUSSION_PROPERTY),
+            // --- end WP-3.4 ---
             // --- WP-4.4a: card-only forwarding ---
             Map.entry("large.thresholdPages", LARGE_THRESHOLD_PAGES_PROPERTY),
             Map.entry("large.thresholdBytes", LARGE_THRESHOLD_BYTES_PROPERTY),
@@ -89,8 +106,11 @@ public final class DocumentBounds {
             Map.entry("library.maxCardsRecalled", MAX_CARDS_RECALLED_PROPERTY),
             // --- end WP-5a.3 ---
             // --- WP-5a.4: library retention ---
-            Map.entry("library.retentionDays", MAX_RETENTION_DAYS_PROPERTY)
-    // --- end WP-5a.4 ---
+            Map.entry("library.retentionDays", MAX_RETENTION_DAYS_PROPERTY),
+            // --- end WP-5a.4 ---
+            // --- WP-8.2 ---
+            Map.entry("bridge.maxCostPerTurn", BRIDGE_MAX_COST_PER_TURN_PROPERTY)
+    // --- end WP-8.2 ---
     );
 
     /**
@@ -102,6 +122,9 @@ public final class DocumentBounds {
             // --- WP-1.2: converseWithAgent(…, attachments) ---
             Map.entry("sharing.maxFilesPerShare", "5"), Map.entry("sharing.maxSharesPerTurn", "10"), Map.entry("sharing.maxDepth", "3"),
             // --- end WP-1.2 ---
+            // --- WP-3.4: shareWithGroup ---
+            Map.entry(MAX_SHARED_PER_DISCUSSION_PATH, "20"),
+            // --- end WP-3.4 ---
             // --- WP-4.4a: card-only forwarding ---
             Map.entry("large.thresholdPages", "80"), Map.entry("large.thresholdBytes", "10485760"),
             // --- end WP-4.4a ---
@@ -112,8 +135,11 @@ public final class DocumentBounds {
             Map.entry("library.maxCardsRecalled", "5"),
             // --- end WP-5a.3 ---
             // --- WP-5a.4: library retention ---
-            Map.entry("library.retentionDays", "" + LibraryRetention.DEFAULT_MAX_RETENTION_DAYS)
-    // --- end WP-5a.4 ---
+            Map.entry("library.retentionDays", "" + LibraryRetention.DEFAULT_MAX_RETENTION_DAYS),
+            // --- end WP-5a.4 ---
+            // --- WP-8.2 ---
+            Map.entry("bridge.maxCostPerTurn", "1.00")
+    // --- end WP-8.2 ---
     );
 
     private static final Logger LOGGER = Logger.getLogger(DocumentBounds.class);
@@ -199,6 +225,9 @@ public final class DocumentBounds {
             case MAX_SHARES_PER_TURN_PROPERTY -> config.getOptionalValue(MAX_SHARES_PER_TURN_PROPERTY, String.class);
             case MAX_DEPTH_PROPERTY -> config.getOptionalValue(MAX_DEPTH_PROPERTY, String.class);
             // --- end WP-1.2 ---
+            // --- WP-3.4 ---
+            case MAX_SHARED_PER_DISCUSSION_PROPERTY -> config.getOptionalValue(MAX_SHARED_PER_DISCUSSION_PROPERTY, String.class);
+            // --- end WP-3.4 ---
             // --- WP-4.4a ---
             case LARGE_THRESHOLD_PAGES_PROPERTY -> config.getOptionalValue(LARGE_THRESHOLD_PAGES_PROPERTY, String.class);
             case LARGE_THRESHOLD_BYTES_PROPERTY -> config.getOptionalValue(LARGE_THRESHOLD_BYTES_PROPERTY, String.class);
@@ -212,6 +241,9 @@ public final class DocumentBounds {
             // --- WP-5a.4 ---
             case MAX_RETENTION_DAYS_PROPERTY -> config.getOptionalValue(MAX_RETENTION_DAYS_PROPERTY, String.class);
             // --- end WP-5a.4 ---
+            // --- WP-8.2 ---
+            case BRIDGE_MAX_COST_PER_TURN_PROPERTY -> config.getOptionalValue(BRIDGE_MAX_COST_PER_TURN_PROPERTY, String.class);
+            // --- end WP-8.2 ---
             default -> Optional.empty();
         };
     }

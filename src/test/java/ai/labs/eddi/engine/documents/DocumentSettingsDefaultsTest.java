@@ -347,6 +347,34 @@ class DocumentSettingsDefaultsTest {
         }
     }
 
+    // --- WP-4.4b ---
+
+    @Test
+    @DisplayName("searchDocument: 5 searches per turn and 64 MiB scanned per search unless the operator sets positive numbers")
+    void search() {
+        assertEquals("eddi.documents.tools.max-searches-per-turn", DocumentSettings.TOOLS_MAX_SEARCHES_PER_TURN);
+        assertEquals("eddi.documents.search.max-scan-bytes", DocumentSettings.SEARCH_MAX_SCAN_BYTES);
+        var cdi = new DocumentSettings();
+        for (DocumentSettings settings : List.of(DocumentSettings.none(), cdi)) {
+            assertEquals(5, settings.toolsMaxSearchesPerTurn());
+            assertEquals(64L * 1024 * 1024, settings.searchMaxScanBytes());
+        }
+        try {
+            System.setProperty(DocumentSettings.TOOLS_MAX_SEARCHES_PER_TURN, "2");
+            System.setProperty(DocumentSettings.SEARCH_MAX_SCAN_BYTES, "1048576");
+            assertEquals(2, cdi.toolsMaxSearchesPerTurn());
+            assertEquals(1_048_576L, cdi.searchMaxScanBytes());
+            assertEquals(5, DocumentSettings.none().toolsMaxSearchesPerTurn(), "explicit settings keep the defaults");
+            System.setProperty(DocumentSettings.TOOLS_MAX_SEARCHES_PER_TURN, "0");
+            System.setProperty(DocumentSettings.SEARCH_MAX_SCAN_BYTES, "lots");
+            assertEquals(5, cdi.toolsMaxSearchesPerTurn());
+            assertEquals(64L * 1024 * 1024, cdi.searchMaxScanBytes());
+        } finally {
+            System.clearProperty(DocumentSettings.TOOLS_MAX_SEARCHES_PER_TURN);
+            System.clearProperty(DocumentSettings.SEARCH_MAX_SCAN_BYTES);
+        }
+    }
+
     // --- WP-4.3a ---
 
     @Test
@@ -374,5 +402,13 @@ class DocumentSettingsDefaultsTest {
         } finally {
             System.clearProperty(DocumentJobLimits.MAX_CONCURRENT);
         }
+    }
+
+    @Test
+    void searchLimitsOfExplicitSettingsAreTheBuiltInDefaultsEvenWithoutBounds() {
+        var explicit = DocumentSettings.of(Map.of(), null);
+
+        assertEquals(DocumentSettings.DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN, explicit.toolsMaxSearchesPerTurn());
+        assertEquals(DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES, explicit.searchMaxScanBytes());
     }
 }

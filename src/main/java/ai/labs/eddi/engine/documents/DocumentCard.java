@@ -137,7 +137,8 @@ public final class DocumentCard {
             }
         }
         out.append("\nTools: describeDocument(\"").append(fileName).append("\") shows its chapters (units) with their pages; ")
-                .append("readDocumentUnit(\"").append(fileName).append("\", \"u1\") reads one unit, or a page range such as \"p4-9\".");
+                .append("readDocumentUnit(\"").append(fileName).append("\", \"u1\") reads one unit, or a page range such as \"p4-9\"; ")
+                .append("searchDocument(\"").append(fileName).append("\", \"<words>\") finds the pages that mention given words.");
         return out.toString();
     }
 

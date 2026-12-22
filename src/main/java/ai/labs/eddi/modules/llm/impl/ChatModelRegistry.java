@@ -278,6 +278,16 @@ public class ChatModelRegistry {
     }
 
     /**
+     * {@code params} with their {@code ${vars:…}} expanded as a build expands them
+     * ({@link #expandVariables}), vault references left as references: for a caller
+     * that prices or keys on the model before it is built (the modality bridge).
+     * Pass the parameters that name the model and its endpoint, never a credential.
+     */
+    Map<String, String> withVariablesExpanded(Map<String, String> params) {
+        return expandVariables(params);
+    }
+
+    /**
      * Refuses {@code access} a model whose expanded parameters name a vault secret
      * it is not granted. Runs before the cache lookup; see {@link #getOrCreate}.
      */
@@ -486,6 +496,45 @@ public class ChatModelRegistry {
         publishIfCurrent(modelCache, cacheKey, model, generationAtBuildStart);
 
         return model;
+    }
+
+    /**
+     * The parameters of a model this registry does not build itself — the modality
+     * bridge's transcription model — with the same guards {@link #getOrCreate}
+     * applies before a build, in the same order: the grant check for
+     * {@code access}, no connection references, vault references only in the
+     * credential keys of {@code type}'s chat builder, the secrets' host allow-lists
+     * for the endpoint, then resolution. The plaintexts are recorded with
+     * {@link ResolvedCredentials} so a provider error that echoes one is scrubbed.
+     * Never cached: the caller builds and drops its model per use.
+     *
+     * @param type
+     *            a registered chat provider type whose credential keys and default
+     *            endpoint apply (e.g. {@code openai})
+     * @return the builder parameters with every reference resolved
+     * @throws UnsupportedLlmTaskException
+     *             when {@code type} is not a registered provider
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
+     */
+    public Map<String, String> resolveForSideModel(String type, Map<String, String> processedParams, SecretAccess access)
+            throws UnsupportedLlmTaskException {
+        if (!languageModelApiConnectorBuilders.containsKey(type)) {
+            throw new UnsupportedLlmTaskException(String.format("Type \"%s\" is not supported", type));
+        }
+        var expandedParams = expandVariables(filterParams(processedParams));
+        requireGranted(type, expandedParams, access);
+        var resolvedParams = builderParams(expandedParams);
+        ConnectionParameterGuard.rejectConnectionReferences(resolvedParams);
+        var modelBuilder = languageModelApiConnectorBuilders.get(type).get();
+        requireReferencesInCredentialKeys(type, modelBuilder, resolvedParams);
+        requireSecretsAllowedAt(type, modelBuilder, resolvedParams);
+        List<String> captured = new ArrayList<>();
+        List<String> heldOnly = new ArrayList<>();
+        resolvedParams = SecretResolver.requireResolved(resolveCapturing(resolvedParams, captured, heldOnly, access),
+                "LLM provider '" + type + "'");
+        recordCredentials(captured);
+        return resolvedParams;
     }
 
     /**
