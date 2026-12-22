@@ -16,7 +16,12 @@ import org.junit.jupiter.api.DisplayName;
  * pipeline tests rely on cannot quietly behave differently from production.
  */
 @DisplayName("InMemoryIngestionStateStore (test double)")
-class InMemoryIngestionStateStoreTest implements IngestionStateStoreContract, IngestionWorkQueueContract, IngestionCursorStoreContract {
+class InMemoryIngestionStateStoreTest
+        implements
+            IngestionStateStoreContract,
+            IngestionWorkQueueContract,
+            IngestionChangeFeedContract,
+            IngestionCursorStoreContract {
 
     @Override
     public void forceClaimedBy(String sourceId, String documentId, String claimer) {

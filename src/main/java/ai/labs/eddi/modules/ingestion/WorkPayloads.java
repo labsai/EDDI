@@ -33,6 +33,9 @@ final class WorkPayloads {
     private static final String TITLE = "t";
     private static final String URL = "u";
     private static final String FOLDERS = "f";
+    /** Absent for an upsert, which is every row written before deletions queued. */
+    private static final String ACTION = "a";
+    private static final String DELETE = "delete";
 
     private WorkPayloads() {
     }
@@ -44,11 +47,16 @@ final class WorkPayloads {
      * where it was found, as before the work table.
      */
     static String encode(WorkItem item) {
-        if (item.prefetched() != null || item.action() != WorkItem.Action.UPSERT) {
+        if (item.prefetched() != null || item.action() == WorkItem.Action.UNCHANGED) {
             return null;
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put(PARTITION, item.partitionId());
+        if (item.action() == WorkItem.Action.DELETE) {
+            // Nothing to fetch: the partition and the action are all the drain needs.
+            payload.put(ACTION, DELETE);
+            return write(payload);
+        }
         if (!item.hints().isEmpty()) {
             payload.put(HINTS, item.hints());
         }
@@ -57,6 +65,10 @@ final class WorkPayloads {
             putIfPresent(payload, URL, item.citation().url());
             putIfPresent(payload, FOLDERS, item.citation().folderIds());
         }
+        return write(payload);
+    }
+
+    private static String write(Map<String, Object> payload) {
         try {
             String encoded = JSON.writeValueAsString(payload);
             return encoded.length() <= IngestionWorkQueue.MAX_PAYLOAD_LENGTH ? encoded : null;
@@ -82,6 +94,14 @@ final class WorkPayloads {
         }
         Object partition = payload.get(PARTITION);
         if (!(partition instanceof String partitionId)) {
+            return null;
+        }
+        Object action = payload.get(ACTION);
+        if (DELETE.equals(action)) {
+            return new WorkItem(claim.documentId(), null, WorkItem.Action.DELETE, partitionId, Map.of(), null);
+        }
+        if (action != null) {
+            // An action this build does not know: not something to guess at.
             return null;
         }
         Map<String, String> hints = new LinkedHashMap<>();

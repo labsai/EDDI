@@ -1695,14 +1695,51 @@ export const handlers = [
   // with the new identity.keys entry, and Location names the agent version it
   // was saved as.
   http.post("*/agentstore/agents/:id/signing-keys", ({ request, params }) => {
-    const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+    const query = new URL(request.url).searchParams;
+    const version = Number(query.get("version") ?? "1");
     return HttpResponse.json(
-      { version: 1, publicKeyB64: "MCowBQYDK2VwAyEAmockPublicKeyForTestsOnly00000000000=", validFromMs: Date.now(), validUntilMs: 0, revoked: false },
+      {
+        version: 1,
+        publicKeyB64: "MCowBQYDK2VwAyEAmockPublicKeyForTestsOnly00000000000=",
+        validFromMs: Date.now(),
+        validUntilMs: 0,
+        revoked: false,
+        algorithm: query.get("algorithm") ?? "Ed25519",
+      },
       {
         status: 200,
         headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=${version + 1}` },
       },
     );
+  }),
+
+  // Supersede a signing key: 200 with the superseded entry; Location names the
+  // agent version that records it.
+  http.post("*/agentstore/agents/:id/signing-keys/:keyVersion/supersede", ({ request, params }) => {
+    const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+    return HttpResponse.json(
+      {
+        version: Number(params.keyVersion),
+        publicKeyB64: "MCowBQYDK2VwAyEAmockPublicKeyForTestsOnly00000000000=",
+        validFromMs: 0,
+        validUntilMs: 0,
+        revoked: false,
+        algorithm: "Ed25519",
+        supersededAtMs: Date.now(),
+      },
+      { status: 200, headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=${version + 1}` } },
+    );
+  }),
+
+  // Set the minimum signature algorithm ("none" removes it): 200 with the value
+  // now stored; Location names the agent version that records it.
+  http.post("*/agentstore/agents/:id/minimum-signature-algorithm/:algorithm", ({ request, params }) => {
+    const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+    const algorithm = String(params.algorithm);
+    return HttpResponse.json(algorithm === "none" ? {} : { minimumSignatureAlgorithm: algorithm }, {
+      status: 200,
+      headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=${version + 1}` },
+    });
   }),
 
   // Revoke a signing key: 200 with the revoked entry; Location names the agent

@@ -41,6 +41,9 @@ import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -76,12 +79,42 @@ class IngestionPipelineCursorTest {
     private static class FaultyStore extends InMemoryIngestionStateStore {
         boolean failMarkTombstoned;
         boolean failActiveRun;
+        boolean failSeen;
+        /** A successor took the source over: the run's fenced clear matches nothing. */
+        boolean runLost;
+        /** Makes every stored cursor read as a listing begun long ago. */
+        boolean cursorsAged;
+
+        @Override
+        public synchronized List<PartitionCursor> cursors(String sourceId) {
+            var stored = super.cursors(sourceId);
+            return !cursorsAged
+                    ? stored
+                    : stored.stream().map(cursor -> new PartitionCursor(cursor.partitionId(), cursor.cursor(), Instant.EPOCH,
+                            cursor.updatedAt())).toList();
+        }
+
+        @Override
+        public synchronized boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+            return !runLost && super.clearCursorOwnedBy(sourceId, partitionId, runId);
+        }
+
+        @Override
+        public synchronized void recordSeen(String sourceId, String documentId, String runId) {
+            if (failSeen) {
+                throw new IllegalStateException("state store unavailable");
+            }
+            super.recordSeen(sourceId, documentId, runId);
+        }
         /** The outstanding work rows of the source at each cursor save, in order. */
         final List<Long> outstandingAtSave = new ArrayList<>();
 
         @Override
         public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
                                                String runId) {
+            if (runLost) {
+                return false;
+            }
             outstandingAtSave.add(workCounts(sourceId, Instant.now()).outstanding());
             return super.saveCursor(sourceId, partitionId, cursor, listingStartedAt, runId);
         }
@@ -161,6 +194,12 @@ class IngestionPipelineCursorTest {
         final Map<String, List<List<Entry>>> pages = new HashMap<>();
         List<Partition> partitions = List.of(Partition.IMPLICIT);
         final Set<String> transientIds = new HashSet<>();
+        /** Documents whose download now has no text at all. */
+        final Set<String> blankIds = new HashSet<>();
+        /** Items too large to queue: processed where they are found. */
+        final Set<String> hugeIds = new HashSet<>();
+        /** Documents whose text changed since the first run. */
+        final Set<String> changedIds = new HashSet<>();
         final Set<String> failingPartitions = new HashSet<>();
         /** Partitions whose stored cursor the provider no longer accepts. */
         final Set<String> expiredCursors = new HashSet<>();
@@ -230,7 +269,8 @@ class IngestionPipelineCursorTest {
                     try {
                         context.accept(entry.delete()
                                 ? WorkItem.delete(entry.id(), context.partition())
-                                : WorkItem.upsert(entry.id(), null, context.partition(), null));
+                                : WorkItem.upsert(entry.id(), null, context.partition(),
+                                        hugeIds.contains(entry.id()) ? Map.of("name", "x".repeat(20_000)) : null));
                     } catch (RuntimeException e) {
                         if (!swallowItemErrors) {
                             throw e;
@@ -254,8 +294,12 @@ class IngestionPipelineCursorTest {
             if (transientIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Transient("timeout"));
             }
+            if (blankIds.contains(item.documentId())) {
+                return new SourceDocument(item.documentId(), new Content.Text(""), null, null, false, Map.of());
+            }
             return new SourceDocument(item.documentId(),
-                    new Content.FileBytes(("Text of " + item.documentId()).getBytes(StandardCharsets.UTF_8),
+                    new Content.FileBytes(((changedIds.contains(item.documentId()) ? "New text of " : "Text of ") + item.documentId())
+                            .getBytes(StandardCharsets.UTF_8),
                             "text/plain"),
                     null, null, false,
                     Map.of(SourceMetadataKeys.TITLE, "Title " + item.documentId(),
@@ -402,6 +446,51 @@ class IngestionPipelineCursorTest {
         run(feed, source(1));
         assertEquals("default=1", feed.cursorsSeen.get(2), "the third run resumes from the checkpoint");
         assertFalse(embeddingStore.segmentsOf("c").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a change feed's cursor does not pass a document the budget deferred where it was found")
+    void budgetDeferralHoldsACommittedCursor() {
+        List<Boolean> committed = new ArrayList<>();
+        var connector = new Feed() {
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) {
+                for (String id : List.of("a", "b")) {
+                    context.accept(WorkItem.prefetched(new SourceDocument(id, new Content.Text("Text of " + id), "v1",
+                            null, false, Map.of(SourceMetadataKeys.CITATION_URL, "doc:" + id)), context.partition()));
+                }
+                committed.add(context.commitCursor("1"));
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null, null, null);
+            }
+        };
+
+        run(connector, source(1));
+
+        assertEquals(List.of(false), committed, "b was deferred, and a change feed reports it only once");
+        assertNull(storedCursor("default"));
+    }
+
+    @Test
+    @DisplayName("a change feed's cursor does not pass a document whose processing threw and was swallowed")
+    void aSwallowedItemErrorHoldsACommittedCursor() {
+        List<Boolean> committed = new ArrayList<>();
+        var connector = new Feed() {
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) {
+                try {
+                    context.accept(WorkItem.unchanged("a", context.partition()));
+                } catch (RuntimeException ignored) {
+                    // A lenient connector carries on.
+                }
+                committed.add(context.commitCursor("1"));
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null, null, null);
+            }
+        };
+        stateStore.failSeen = true;
+
+        run(connector, source());
+
+        assertEquals(List.of(false), committed);
     }
 
     @Test
@@ -613,6 +702,9 @@ class IngestionPipelineCursorTest {
     @Test
     @DisplayName("a state store failing inside accept holds the cursor, even when the connector carries on")
     void failureInsideAcceptHoldsTheCursor() {
+        // Inline, not queued: a queued deletion is durable and the drain retries it, so
+        // the cursor may pass it.
+        queueWork = false;
         var feed = new Feed().page("default", Entry.upsert("a"));
         run(feed);
 
@@ -669,6 +761,76 @@ class IngestionPipelineCursorTest {
 
         assertNull(storedCursor("default"));
         assertEquals(1, meters.find("eddi.ingestion.cursor.held").counter().count());
+    }
+
+    @Test
+    @DisplayName("an oversized cursor from a run that lost the source leaves the successor's checkpoint")
+    void oversizedCursorOfALostRunClearsNothing() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.oversizedCursors = true;
+        feed.page("default", Entry.upsert("b"));
+        stateStore.runLost = true;
+
+        run(feed);
+
+        assertEquals("1", storedCursor("default"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"partition removed", "resync due", "cursor no longer valid"})
+    @DisplayName("a run that lost the source clears nothing of its successor's checkpoint")
+    void aLostRunKeepsTheSuccessorsCheckpoint(String reason) {
+        var feed = new Feed().page("default", Entry.upsert("a")).page("gone", Entry.upsert("g"));
+        feed.partitions = List.of(new Partition("default", null), new Partition("gone", null));
+        run(feed);
+        assertEquals("1", storedCursor("gone"));
+        switch (reason) {
+            case "partition removed" -> feed.partitions = List.of(new Partition("default", null));
+            case "resync due" -> stateStore.cursorsAged = true;
+            default -> feed.expiredCursors.add("gone");
+        }
+        stateStore.runLost = true;
+
+        run(feed);
+
+        assertEquals("1", storedCursor("gone"));
+    }
+
+    @Test
+    @DisplayName("a refused removal of a document that now has no text keeps its work queued")
+    void aRefusedWithdrawalKeepsTheWork() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.upsert("a"));
+        feed.blankIds.add("a");
+        embeddingStore.withRefusedRemoval();
+
+        run(feed);
+
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    @DisplayName("a live item too large to queue withdraws the deletion queued before it")
+    void anInlineLiveItemWithdrawsTheDeletion(boolean samePage, boolean changed) {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        if (samePage) {
+            feed.page("default", Entry.delete("a"), Entry.upsert("a"));
+        } else {
+            feed.page("default", Entry.delete("a")).page("default", Entry.upsert("a"));
+        }
+        feed.hugeIds.add("a");
+        if (changed) {
+            feed.changedIds.add("a");
+        }
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
     }
 
     @Test
