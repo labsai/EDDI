@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfig;
 import ai.labs.eddi.modules.llm.tools.impl.AgentOpsScope;
@@ -140,7 +141,8 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
         }
         if (ctx.isWhitelisted(AgentOpsConfig.SLUG_FOLLOW_UP) && scheduleStore != null) {
             tools.add(new FollowUpTools(new FollowUpTools.Booker(ctx.agentId(), memory.getUserId(), memory.getConversationId(),
-                    ctx.groupConversationId() != null, creatorTeams(), EmailApprovalGate.carriedBy(memory)), AgentOpsConfig.followUpOf(config),
+                    ctx.groupConversationId() != null, creatorTeams(), EmailApprovalGate.carriedBy(memory), isConsultation(memory)),
+                    AgentOpsConfig.followUpOf(config),
                     scheduleStore, clock));
         }
         if (tools.isEmpty()) {
@@ -149,6 +151,15 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
         var reflected = ToolObjectReflector.reflect(tools);
         return new ToolContribution(reflected.specs(), reflected.executors(), reflected.toolSources(), Map.of(), List.of(),
                 reflected.toolCanonicalNames());
+    }
+
+    /**
+     * Whether this turn is a consultation a mail asked for, whose conversation is
+     * ended once it has answered. Exact key, current step only.
+     */
+    static boolean isConsultation(IConversationMemory memory) {
+        var step = memory.getCurrentStep();
+        return step != null && step.getData("context:" + ConverseWithAgentTool.CONTEXT_CONSULTATION) != null;
     }
 
     /**

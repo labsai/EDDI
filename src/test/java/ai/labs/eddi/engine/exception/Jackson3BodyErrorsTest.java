@@ -44,7 +44,8 @@ class Jackson3BodyErrorsTest {
     @ValueSource(strings = {"{\"nmae\":\"x\"}", "{\"child\":{\"colr\":1}}", "{\"children\":[{\"x\":1}]}", "{\"count\":\"many\"}",
             "{\"big\":[1]}", "{\"flag\":\"maybe\"}", "{\"ratio\":\"half\"}", "{\"colour\":\"GREEN\"}", "{\"tags\":{\"a\":1}}",
             "{\"labels\":[1]}", "{\"name\":{\"a\":1}}", "{\"child\":[1]}", "[1]", "{\"shape\":{\"type\":\"square\"}}",
-            "{\"shape\":{\"radius\":1}}", "", "{\n  \"name\": tru\n}", "{\"name\": \"x\""})
+            "{\"shape\":{\"radius\":1}}", "{\"policy\":\"sometimes\"}", "{\"children\":[{\"policy\":\"sometimes\"}]}", "", "{\n  \"name\": tru\n}",
+            "{\"name\": \"x\""})
     @DisplayName("a bad body gets the same message from Jackson 3 as it did from Jackson 2")
     void sameMessageAsJackson2(String json) {
         JsonProcessingException jackson2 = assertThrows(JsonProcessingException.class, () -> JACKSON2.readValue(json, Body.class));

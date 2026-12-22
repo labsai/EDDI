@@ -46,6 +46,7 @@ import { useAgentNames } from "@/hooks/use-agent-names";
 import { useOperatorConfig, useOperatorUpgradeAssessment } from "@/hooks/use-operator";
 import { useAttentionCount } from "@/hooks/use-ratings";
 import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade";
+import { AgentHealthCard } from "@/components/health/agent-health-card";
 
 // ─── State badge color helper ────────────────────────────────────────────────
 
@@ -328,6 +329,9 @@ export function DashboardPage() {
             })}
       </div>
       )}
+
+      {/* ─── Agent health: statuses, who needs a look, open health alerts ─── */}
+      <AgentHealthCard />
 
       {/* Quick Actions */}
       <div>

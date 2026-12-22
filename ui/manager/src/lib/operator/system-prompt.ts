@@ -584,12 +584,12 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
   cause, e.g. a \${vault:…} reference that names no secret in the tenant it was
   looked up in (\${vault:name} always means tenant \`default\`; another tenant
   needs \${vault:tenant/name}), or a secret sent to a host its allowedHosts does
-  not list. That is the agent's configuration to fix, not a server fault. A 500
-  is not classified by this: an unresolved LLM parameter or a runtime host
-  refusal can also answer 500, so read the available diagnostic (the log line,
-  the error text) before deciding whether it is the agent's configuration or
-  the server. \`"error": "agent_start_failed"\` (also 422, no conversation) is
-  a start turn that failed otherwise; its text is fixed, the cause is in the
+  not list. That is the agent's configuration to fix, not a server fault; so
+  are 403 \`secret_not_granted\` (a vault grant omits the agent) and 503
+  \`secret_changing\` (retry once; earlier calls of that turn may repeat). A 500
+  is not classified by this: read the log line or error text before deciding
+  which it is. \`"error": "agent_start_failed"\` (also 422, no conversation) is
+  another failed start turn; its text is fixed, the cause is in the
   platform log.`;
 
 /**
@@ -1983,7 +1983,8 @@ your tool schemas do not cover it, not as a routine first step:
   allowedSenders refuse other senders of a new conversation
   (blocked:target_not_allowed), never reroute; a reply in an existing thread
   keeps its agent and passes when ANY target naming that agent admits the
-  sender, so tightening one target does not restrict it. Usual symptoms:
+  sender, so tightening one target does not restrict it. consultable: docs.
+  Symptoms:
   replies land in spam = the mail server does not DKIM-sign for the address's
   domain (the platform does not DKIM-sign; S/MIME signing is separate, below);
   unauthenticated:multipart_preamble: docs; replies stop in a thread =

@@ -93,6 +93,14 @@ public class ConverseWithAgentTool {
     public static final String CONTEXT_DELEGATION_DEPTH_MAX = "delegationDepthMax";
 
     /**
+     * Context key marking a consultation a mail asked for: its conversation is
+     * ended once it has answered. A group member's delegation does not carry it.
+     * Inside the reserved {@code delegationDepth*} namespace
+     * ({@code ClientContextGuard}), so a client cannot set it.
+     */
+    public static final String CONTEXT_CONSULTATION = CONTEXT_DELEGATION_DEPTH + "Consultation";
+
+    /**
      * Context key carrying how many hops the files shared on this turn have
      * travelled ({@code documents.sharing.maxDepth}). Reserved
      * ({@code ClientContextGuard}), so a client cannot set it.
@@ -229,7 +237,7 @@ public class ConverseWithAgentTool {
      */
     public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
             BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount) {
-        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, null, null);
+        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, null, null, null);
     }
 
     /**
@@ -244,7 +252,7 @@ public class ConverseWithAgentTool {
     public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
             BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount,
             AttachmentShareBinding shareBinding) {
-        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, null, shareBinding);
+        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, null, shareBinding, null);
     }
 
     /**
@@ -265,6 +273,67 @@ public class ConverseWithAgentTool {
     public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
             BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount, DelegationBudget budget,
             AttachmentShareBinding shareBinding) {
+        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, budget, shareBinding, null);
+    }
+
+    /**
+     * Who a delegation runs as when the caller's own identity must not be used for
+     * it — an email turn (email v2 plan §10.3).
+     *
+     * @param delegateUserId
+     *            the user id a new delegate conversation starts as
+     * @param accessPrincipal
+     *            the principal the USE check asks about
+     * @param onlyTargets
+     *            the only agent ids this turn may talk to; {@code null} narrows
+     *            nothing (the {@code allowedDelegationTargets} guardrail still
+     *            applies)
+     * @param newConversationsOnly
+     *            whether a model-supplied {@code conversationId} is refused: a
+     *            delegate conversation of another identity can never be this
+     *            caller's to continue
+     */
+    public record CallerScope(String delegateUserId, String accessPrincipal, Set<String> onlyTargets, boolean newConversationsOnly,
+            Map<String, Map<String, Context>> startContextByAgent) {
+        public CallerScope {
+            onlyTargets = onlyTargets == null ? null : Set.copyOf(onlyTargets);
+            startContextByAgent = startContextByAgent == null ? Map.of() : Map.copyOf(startContextByAgent);
+        }
+
+        public CallerScope(String delegateUserId, String accessPrincipal, Set<String> onlyTargets, boolean newConversationsOnly) {
+            this(delegateUserId, accessPrincipal, onlyTargets, newConversationsOnly, null);
+        }
+
+        /**
+         * Whether the conversation is one the caller's mail asked for (a consultation
+         * of a target the processor named), as opposed to a group member's delegation.
+         */
+        boolean isConsultation() {
+            return onlyTargets != null;
+        }
+    }
+
+    /**
+     * The scope this tool runs under; {@code null} when the caller's own identity
+     * serves every purpose.
+     */
+    private final CallerScope scope;
+
+    /**
+     * @param delegationCount
+     *            see the seven-argument constructor taking it
+     * @param budget
+     *            see the nine-argument constructor
+     * @param shareBinding
+     *            see the nine-argument constructor
+     * @param scope
+     *            who the delegation runs as and whom it may reach, or {@code null}
+     *            for the caller itself
+     */
+    public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
+            BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount, DelegationBudget budget,
+            AttachmentShareBinding shareBinding, CallerScope scope) {
+        this.scope = scope;
         this.shareBinding = shareBinding;
         this.delegationCount = delegationCount != null ? delegationCount : TurnCounter.local();
         this.budget = budget != null ? budget : DelegationBudget.UNLIMITED;
@@ -340,11 +409,26 @@ public class ConverseWithAgentTool {
                 return "⚠️ Agent '%s' is not an allowed delegation target. Allowed: %s".formatted(agentId, allowedTargets);
             }
 
+            // --- Guardrail: the caller's scope (email v2 plan §10) ---
+            // A turn a mail started may reach only the agents the mail asked for and the
+            // integration allows; the set is decided before the turn, not by the model.
+            if (scope != null && scope.onlyTargets() != null && !scope.onlyTargets().contains(agentId)) {
+                LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: not a consultation this turn may make", sanitize(agentId));
+                return ("⚠️ Agent '%s' cannot be consulted from this conversation: only an agent the sender named and the "
+                        + "integration lists as consultable can be.").formatted(agentId);
+            }
+            if (scope != null && scope.newConversationsOnly() && conversationId != null && !conversationId.isBlank()) {
+                LOGGER.warnf("[CONVERSE] Continuation of conversation '%s' refused: this caller always consults in a new conversation",
+                        sanitize(conversationId));
+                return "⚠️ A consultation from this conversation always starts a new conversation; call again without conversationId.";
+            }
+
             // --- Guardrail: the user may use the target (M-A1) ---
             // For a continuation too: the ownership check below admits any conversation
             // of this user's, which says nothing about whether the user may still use the
             // agent behind it. Before the per-task counter, so a refusal burns no slot.
-            if (useCheck != null && !useCheck.test(agentId, userId)) {
+            String accessPrincipal = scope != null ? scope.accessPrincipal() : userId;
+            if (useCheck != null && !useCheck.test(agentId, accessPrincipal)) {
                 LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: the user has no access to it", sanitize(agentId));
                 return "⚠️ Agent '%s' is not available to this user, so it cannot be consulted.".formatted(agentId);
             }
@@ -415,6 +499,16 @@ public class ConverseWithAgentTool {
             // The caller's remaining allowance rides the same way, on both the start and
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
+            if (scope != null && scope.isConsultation()) {
+                delegationContext.put(CONTEXT_CONSULTATION, new Context(Context.ContextType.string, "true"));
+            }
+            // A consulted target runs under its own email approval gate, as direct mail to
+            // it
+            // would: the caller's policy authorizes the delegation call, not what the child
+            // does.
+            if (scope != null && scope.startContextByAgent().containsKey(agentId)) {
+                delegationContext.putAll(scope.startContextByAgent().get(agentId));
+            }
 
             // --- Start new conversation if no conversationId provided ---
             boolean startedHere = false;
@@ -423,7 +517,7 @@ public class ConverseWithAgentTool {
             if (conversationId == null || conversationId.isBlank()) {
                 try {
                     ConversationResult convResult = conversationService.startConversation(
-                            DEFAULT_ENV, agentId, userId, delegationContext);
+                            DEFAULT_ENV, agentId, scope != null ? scope.delegateUserId() : userId, delegationContext);
                     conversationId = convResult.conversationId();
                     startedHere = true;
                     // Recorded before anything else can fail: this conversation started
@@ -455,6 +549,9 @@ public class ConverseWithAgentTool {
                         // turn instead, as for a delegation that timed out.
                         hold.keep(remaining.getAsDouble());
                         settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            endQuietly(conversationId, "consult_start_unreadable");
+                        }
                         return "⚠️ What agent '%s' spent starting could not be read, so the message was not sent. Try again later."
                                 .formatted(agentId);
                     }
@@ -466,6 +563,9 @@ public class ConverseWithAgentTool {
                         // be resumed, so the rest of its allowance stays held.
                         DelegationBudget.settlePaused(budget, hold, startCost, remaining);
                         settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            return refuseScopedPause(agentId, conversationId, hold);
+                        }
                         return pausedForApprovalMessage(conversationId, null);
                     }
                     messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
@@ -473,6 +573,9 @@ public class ConverseWithAgentTool {
                         budget.charge(startCost);
                         hold.release();
                         settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            endQuietly(conversationId, "consult_budget_exhausted");
+                        }
                         return "⚠️ This conversation's cost ceiling was reached while agent '%s' started, so the message was not sent."
                                 .formatted(agentId);
                     }
@@ -561,6 +664,26 @@ public class ConverseWithAgentTool {
             // this turn. Return a structured, actionable result so the delegating
             // LLM can inform its user, rather than reporting "[no response]" and
             // silently losing the eventual approved output.
+            if (scope != null && scope.newConversationsOnly()) {
+                // A scoped consultation is one question in a conversation nobody can
+                // continue: end it now, so it holds nothing open. One that paused for an
+                // approval could never deliver its answer to this caller (the delegate
+                // conversation is another identity's, and the asking turn is over by the
+                // time anyone decides), so it is ended undecided and refused — approval of
+                // a consultation belongs on the caller's converseWithAgent.
+                boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
+                if (paused) {
+                    return refuseScopedPause(agentId, convId, hold);
+                }
+                // Only a consultation the mail asked for is ended: a group member's delegation
+                // keeps
+                // its conversation open, since the delegate may have armed a next phase of
+                // work.
+                if (scope.isConsultation() && !endQuietly(convId, "consult_answered") && !endQuietly(convId, "consult_answered_retry")) {
+                    LOGGER.warnf("[CONVERSE] Consultation conversation '%s' of agent '%s' answered but could not be ended; "
+                            + "its answer is still returned", sanitize(convId), sanitize(agentId));
+                }
+            }
             if (snapshot != null
                     && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
                 // Skipped because the conversation had paused before this message's turn
@@ -607,6 +730,11 @@ public class ConverseWithAgentTool {
             // delegation watchdog or surfacing a generic error.
             LOGGER.debugf("[CONVERSE] Conversation '%s' with agent '%s' is awaiting approval",
                     conversationId, agentId);
+            if (scope != null && scope.newConversationsOnly() && conversationId != null) {
+                // A consultation paused while it started: nobody can continue it by id, so it
+                // is ended and refused like one that paused on its message turn.
+                return refuseScopedPause(agentId, conversationId, hold);
+            }
             // Already-paused at submit — no snapshot available here, so we cannot
             // determine the pause type; report the base (RULE-shaped) message.
             return pausedForApprovalMessage(conversationId, null) + notDelivered(filesNote);
@@ -815,6 +943,37 @@ public class ConverseWithAgentTool {
                 .map(PendingToolCall::getToolName)
                 .filter(Objects::nonNull)
                 .toList();
+    }
+
+    /**
+     * Ends a scoped consultation's conversation; a failure only costs retention.
+     */
+    private boolean endQuietly(String conversationId, String reason) {
+        try {
+            conversationService.endConversation(conversationId, "system:consult", reason);
+            return true;
+        } catch (Exception e) {
+            LOGGER.debugf("[CONVERSE] Consultation conversation '%s' could not be ended: %s", sanitize(conversationId), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * A scoped consultation that paused for an approval — on its start turn or on
+     * its message turn — can never deliver its answer to this caller (the delegate
+     * conversation is another identity's, and the asking turn is over by the time
+     * anyone decides): it is ended undecided and refused. Once the end is confirmed
+     * nothing can resume it, so the allowance a pause would have kept held (its
+     * spend is already charged) is released; an end that failed keeps it held.
+     */
+    private String refuseScopedPause(String agentId, String conversationId, DelegationBudget.Hold hold) {
+        boolean ended = endQuietly(conversationId, "consult_needs_approval");
+        if (ended && hold != null) {
+            hold.release();
+        }
+        LOGGER.warnf("[CONVERSE] Consultation of agent '%s' paused for approval; ended without an answer", sanitize(agentId));
+        return ("⚠️ Agent '%s' needs a human approval to answer, which a consultation from this conversation cannot "
+                + "wait for; its conversation was ended. Answer without it.").formatted(agentId);
     }
 
     private record OwnershipCheck(String refusal, double costBefore) {

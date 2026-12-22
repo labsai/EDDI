@@ -172,6 +172,20 @@ class VaultGrantServiceTest {
     }
 
     @Test
+    @DisplayName("dryRun on a host-restricted secret reports the allowedHosts the grant keeps, not an empty (= any host) list")
+    void dryRunKeepsAllowedHosts() throws Exception {
+        ISecretProvider provider = mock(ISecretProvider.class);
+        when(provider.getMetadata(SECRET)).thenReturn(new SecretMetadata("default", "gemini-api-key", null, null, null, "0000000000000000",
+                "desc", List.of(EXISTING), List.of("api.example.com:443")));
+        var hostService = new VaultGrantService(provider, ledger, resolver);
+
+        var result = hostService.grantAgent(SECRET, NEW_AGENT, "admin", "rest", true);
+
+        assertEquals(List.of(EXISTING, NEW_AGENT), result.after().allowedAgents());
+        assertEquals(List.of("api.example.com:443"), result.after().allowedHosts());
+    }
+
+    @Test
     @DisplayName("every real change writes an audit entry naming actor, secret, agent and origin")
     void auditsTheChange() throws Exception {
         service.grantAgent(SECRET, NEW_AGENT, "alice", "setup", false);

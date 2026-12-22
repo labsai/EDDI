@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.channels;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
+import ai.labs.eddi.configs.channels.ChannelIntegrationsChanged;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelKeyProof;
@@ -111,6 +112,21 @@ class ChannelTargetRouterRefreshTest {
         }).when(descriptorStore).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
 
         router.resolveTarget("slack", CHANNEL_ID, "hello");
+        router.resolveTarget("slack", CHANNEL_ID, "hello");
+
+        verify(descriptorStore, times(2)).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("a channel integration saved on this node is served at once, not after the 60 s refresh (rt681 channels L2)")
+    void integrationChangeMarksTheCacheStale() throws Exception {
+        setupNewStyleConfig(CHANNEL_ID, "xoxb-original", "signing-original");
+
+        router.resolveTarget("slack", CHANNEL_ID, "hello");
+        router.resolveTarget("slack", CHANNEL_ID, "hello");
+        verify(descriptorStore, times(1)).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
+
+        router.onIntegrationsChanged(new ChannelIntegrationsChanged(CHANNEL_CONFIG_ID));
         router.resolveTarget("slack", CHANNEL_ID, "hello");
 
         verify(descriptorStore, times(2)).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());

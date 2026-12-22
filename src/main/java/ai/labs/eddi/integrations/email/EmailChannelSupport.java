@@ -463,8 +463,19 @@ public class EmailChannelSupport {
         if (outcome.unavailable() != null) {
             errors.add("emailControl.smime.sign is 'required', but the signing certificate cannot be used: " + outcome.unavailable() + ".");
         } else if (outcome.result() != null && !outcome.result().usable()) {
-            errors.add("emailControl.smime.sign is 'required', but " + outcome.result().describe());
+            errors.add("emailControl.smime.sign is 'required', but " + lowerFirst(outcome.result().describe()));
         }
+    }
+
+    /**
+     * {@code text} with its first letter in lower case, to continue a sentence ("…,
+     * but the signing certificate …"); an acronym such as {@code RSA} is kept.
+     */
+    static String lowerFirst(String text) {
+        if (text == null || text.length() < 2 || !Character.isUpperCase(text.charAt(0)) || Character.isUpperCase(text.charAt(1))) {
+            return text;
+        }
+        return Character.toLowerCase(text.charAt(0)) + text.substring(1);
     }
 
     /**
@@ -587,6 +598,13 @@ public class EmailChannelSupport {
             LOGGER.warnf("Email integration '%s': %s write(s) to a path the email escalation guard protects, on a host that is not this "
                     + "deployment. A turn a mail started is refused that call at run time, whatever the host.",
                     sanitize(configuration.getName()), sanitize(String.join("; ", foreign)));
+        }
+        List<String> noConsult = toolsInspector.targetsWithoutConsultTool(configuration.getTargets());
+        if (!noConsult.isEmpty()) {
+            warnings.add(EmailChannelSettings.WARNING_CONSULT_NOT_ENABLED);
+            LOGGER.warnf("Email integration '%s': target(s) %s name consultable targets, but their agent has no LLM task with "
+                    + "enableBuiltInTools and converse_with_agent in builtInToolsWhitelist, so it can never consult them.",
+                    sanitize(configuration.getName()), sanitize(String.join(", ", noConsult)));
         }
         // Email plan v3 §8.1: a target that can act but has no email approval gate,
         // and a gated target whose rule-driven calls a mail turn will refuse.
@@ -730,7 +748,8 @@ public class EmailChannelSupport {
     }
 
     private static boolean isMarker(IEmailMessageLedger.LedgerEntry row) {
-        return IEmailMessageLedger.MARKER_REASON.equals(row.lastError());
+        // Signature markers and self-test slots: bookkeeping rows, not mail.
+        return IEmailMessageLedger.isBookkeeping(row);
     }
 
     private IEmailMessageLedger requireLedger() {

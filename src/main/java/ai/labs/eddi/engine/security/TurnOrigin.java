@@ -329,7 +329,7 @@ public final class TurnOrigin {
      */
     public static String ofConversation(String storedOrigin, String userId) {
         String origin = combine(normalise(storedOrigin), current());
-        return origin != null ? origin : EmailUserIdentity.isEmailIdentity(userId) ? EMAIL : null;
+        return origin != null ? origin : EmailUserIdentity.originatesFromEmail(userId) ? EMAIL : null;
     }
 
     /**
@@ -343,7 +343,7 @@ public final class TurnOrigin {
         if (principal.origin() != null) {
             return principal.origin();
         }
-        return EmailUserIdentity.isEmailIdentity(principal.userId()) ? EMAIL : null;
+        return EmailUserIdentity.originatesFromEmail(principal.userId()) ? EMAIL : null;
     }
 
     /** The taint a context map carries in {@link #CONTEXT_KEY}, or {@code null}. */

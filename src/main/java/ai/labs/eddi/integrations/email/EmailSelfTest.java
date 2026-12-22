@@ -230,7 +230,7 @@ public class EmailSelfTest {
     /** The idempotency-key prefix of a slot row. */
     static final String SLOT_PREFIX = "self-test-slot:";
     /** The {@code sourceRef} of a slot row (a test row holds a token hash). */
-    static final String SLOT_SOURCE = "slot";
+    static final String SLOT_SOURCE = IEmailMessageLedger.SELF_TEST_SLOT_SOURCE;
 
     /** The test mail, with the token in its header (never in its body). */
     static byte[] render(EmailChannelSettings settings, String messageId, String token, Instant now) {

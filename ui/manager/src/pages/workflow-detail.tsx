@@ -951,6 +951,9 @@ export function WorkflowDetailPage() {
           "editor.discardMessage",
           "Are you sure you want to discard all unsaved changes? This action cannot be undone."
         )}
+        // Discarding stays on the page, so the button does not say "& Leave".
+        confirmLabel={t("editor.discard", "Discard")}
+        cancelLabel={t("editor.keepEditing", "Keep editing")}
       >
         {createdResources.length > 0 && (
           <label className="mt-3 flex cursor-pointer items-start gap-2 text-sm text-foreground">

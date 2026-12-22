@@ -349,8 +349,9 @@ public class EmailControl {
         }
 
         /**
-         * For mail that does not address the integration (v2 phase 3). Reserved: only
-         * {@code drop} is accepted until addressing exists.
+         * For mail refused {@code not_addressed} ({@code actWhen: addressed}).
+         * Reserved: only {@code drop} is accepted — holding such mail for review is not
+         * implemented.
          */
         public String getNotAddressed() {
             return notAddressed;

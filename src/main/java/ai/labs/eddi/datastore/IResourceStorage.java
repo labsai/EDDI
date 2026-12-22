@@ -430,6 +430,35 @@ public interface IResourceStorage<T> {
     }
 
     /**
+     * Replaces the current row only while what is stored is still exactly what
+     * {@code expected} - a row returned by {@link #read} - holds, evaluated inside
+     * the one atomic write.
+     * <p>
+     * For a rewrite that changes neither the version nor any revision stamp, such
+     * as GDPR erasure: two of them reading the same row both pass a version or
+     * stamp check, and the second write would put back what the first removed.
+     *
+     * @return {@code false} when the row changed or is gone; nothing was written
+     */
+    default boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
+        throw new UnsupportedOperationException(
+                "replaceIfUnchanged is not implemented by " + getClass().getName());
+    }
+
+    /**
+     * {@link #replaceHistory}, made conditional like {@link #replaceIfUnchanged}:
+     * the history row is replaced only while its content and deleted flag are still
+     * those of {@code expected}, a row returned by {@link #readHistory}. It never
+     * creates a row.
+     *
+     * @return {@code false} when the row changed or is gone; nothing was written
+     */
+    default boolean replaceHistoryIfUnchanged(IHistoryResource<T> history, IHistoryResource<T> expected) {
+        throw new UnsupportedOperationException(
+                "replaceHistoryIfUnchanged is not implemented by " + getClass().getName());
+    }
+
+    /**
      * Find resource IDs where the JSON data contains the given value at the given
      * path. Used by AgentStore/WorkflowStore for "find configs containing resource"
      * queries.
