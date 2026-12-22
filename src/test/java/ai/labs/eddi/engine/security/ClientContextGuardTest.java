@@ -53,7 +53,7 @@ class ClientContextGuardTest {
     @Test
     @DisplayName("every reserved key is covered by the parameterized test above")
     void reservedSetIsExactlyTheDocumentedOnes() {
-        assertEquals(17, ClientContextGuard.RESERVED_KEYS.size());
+        assertEquals(18, ClientContextGuard.RESERVED_KEYS.size());
     }
 
     @Test
