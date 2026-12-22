@@ -1,0 +1,4 @@
+# Lines of the default operator instructions that revision note 2026-12-19-email-consult added. Generated; see history.txt.
+52c12181
+8bc7985e
+bd03fc76

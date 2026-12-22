@@ -1667,6 +1667,8 @@ With `sharing.delegation: true`, `converse_with_agent` gains a fourth, optional 
 
 The three counts have operator bounds (`eddi.documents.sharing.*`, see the [configuration reference](configuration-reference.md#documents)); a higher value is refused at save. `sharing.delegation` is an extra switch on top of the delegation policy: delegation itself (`allowDelegation`, the allowed targets, depth and per-task limits) is unchanged, and refuses before anything is shared.
 
+In a group discussion, the same switch and limits also govern `shareWithGroup`, which a member is offered only when its group sets [`attachmentConfig.allowMemberSharing`](group-conversations.md#members-sharing-files-attachmentconfig) as well; its shares count against the same per-turn total.
+
 The rules the tool follows:
 
 - **The argument appears only when it can be used.** The four-argument tool is assembled when `sharing.delegation` is on, delegation is allowed, and the conversation's memory shows a stored file on this or an earlier turn; otherwise the tool and its specification are exactly the three-argument one. A turn without files never reads the attachment store.
