@@ -30,9 +30,22 @@ import java.util.regex.Pattern;
  *            the deployment default
  *            ({@code eddi.documents.library.retention-days}), {@code 0} for
  *            never
+ * @param approvedBy
+ *            who confirmed the add when a mandatory approval was needed (team
+ *            libraries), else {@code null}; blank reads as {@code null}
+ * @param onBehalfOf
+ *            the user an administrator confirmed it for, else {@code null}
  * @since 6.8.0
  */
-public record LibraryMeta(String title, String slug, String agentScope, Integer retentionDays) {
+public record LibraryMeta(String title, String slug, String agentScope, Integer retentionDays, String approvedBy, String onBehalfOf) {
+
+    /** The longest user id an approval attribution keeps. */
+    public static final int MAX_USER_ID_CHARS = 256;
+
+    /** Without approval attribution. */
+    public LibraryMeta(String title, String slug, String agentScope, Integer retentionDays) {
+        this(title, slug, agentScope, retentionDays, null, null);
+    }
 
     /** The longest title a library entry keeps. */
     public static final int MAX_TITLE_CHARS = 200;
@@ -70,6 +83,18 @@ public record LibraryMeta(String title, String slug, String agentScope, Integer 
         if (retentionDays != null && (retentionDays < 0 || retentionDays > MAX_RETENTION_DAYS)) {
             throw new IllegalArgumentException("Retention days must be 0 to " + MAX_RETENTION_DAYS);
         }
+        approvedBy = userIdOrNull(approvedBy, "approvedBy");
+        onBehalfOf = userIdOrNull(onBehalfOf, "onBehalfOf");
+    }
+
+    private static String userIdOrNull(String value, String field) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if (value.length() > MAX_USER_ID_CHARS) {
+            throw new IllegalArgumentException(field + " must be at most " + MAX_USER_ID_CHARS + " characters");
+        }
+        return value;
     }
 
     /**

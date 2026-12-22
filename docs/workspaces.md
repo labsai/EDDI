@@ -121,6 +121,13 @@ added). Team features fail closed there. The user directory's recorded teams
 memberships: they are never a fallback for an empty snapshot and never grant a
 team membership (a schedule uses them only to *narrow* its creator's teams).
 
+For team document libraries this covers reading as well as adding. A turn that is
+not the user's own — resumed after somebody else's approval, resumed without a
+token (a channel button, a timeout), a schedule or a self-continuation — lists,
+opens and adds no team document, even if the user was a member when the turn
+started. The personal library is not affected. A standing team's cadence run is
+the one token-less case that reads team documents, by the rule below.
+
 ### Team document libraries
 
 A team space can hold a **document library**: PDFs and other files a team
@@ -133,7 +140,7 @@ team is the space — EDDI keeps no membership list of its own.
 | List, read, download | A verified member of the team; an administrator. Active documents only: a removed document is listed and read by its contributor and administrators alone, also with `includeRemoved=true` |
 | Remove (soft), restore, move to another team | The member who contributed the document; an administrator |
 | Read or change the team's settings | An administrator |
-| Add | Not available yet: adding needs the user's own confirmation and comes with a later release |
+| Add | A verified member, **with their own confirmation**: in a conversation, a [mandatory approval](hitl.md#mandatory-approvals) the conversation's user gives signed in themselves, through an agent whose `library.teams` names the team — their membership is checked again when the approved call runs; in the Manager or over REST, the member's own request — never one an agent's tool call made with the member's token (an httpcall to this deployment, or one carrying a released caller token): that answers `403 AGENT_ORIGINATED`, as do its removals, restores and moves of team documents. An administrator who is not a member does not add |
 
 - **Membership** is the current token's groups claim — the same rule as
   everywhere in workspaces. A contributor who leaves the team loses the document
@@ -146,6 +153,14 @@ team is the space — EDDI keeps no membership list of its own.
   document then counts against the new team's quota.
 - **Contributed by** is shown to members as a display name from the user
   directory, never as a user id, and not at all when the directory has no name.
+- **A file already opened stays readable.** Opening a team document gives the
+  conversation its own read grant on the file, and that grant is **not withdrawn**
+  when the member leaves the team or the document is moved to another owner. A
+  removed document cannot be read while it is removed (restoring it restores the
+  earlier grants), and a purge deletes it for good. Past the per-document grant
+  cap (`eddi.documents.library.max-grants-per-document`, 1000) the oldest grant
+  is dropped. A new open always checks the current membership and owner.
+  Withdrawing grants when membership ends is planned, not built.
 - **Per-team settings** (`maxDocuments`, `maxTotalBytes`, `retentionDays`,
   `allowExternalShare`, `maxConcurrentJobs`) only ever tighten the
   operator's values. Team documents are not expired by schedule yet, whatever
@@ -153,7 +168,36 @@ team is the space — EDDI keeps no membership list of its own.
   shows no `expiresAt`, and a removed one shows its purge date — see the [configuration reference](configuration-reference.md). A team's files leave the deployment
   only when the operator allows it and the team does.
 
+- **Which conversations a team's documents reach.** A 1:1 conversation of a
+  verified member; a group discussion only when its starter is a verified
+  member and the group is filed in the team space; a token-less run (cadence,
+  schedule) only for a standing team whose group is filed in the space; never a
+  discussion with a HUMAN member who is not a verified member, and never a
+  self-asserted user. An agent reads a team's documents only when its
+  `library.teams` names the team or it is filed in the team space; it adds only
+  when `library.teams` names it. See [Document Handover → Team libraries in a
+  conversation](document-handover.md#team-libraries-in-a-conversation).
+- **Discovery** is the team listing. Adding a document notifies nobody, and no
+  team document gets a memory card, on upload or on open: cards are recalled into
+  every later conversation of a user without a team check.
+- **Audit.** Adds, opens, searches (never the query), downloads, removals,
+  restores, moves and settings changes are written to the [audit
+  ledger](audit-ledger.md#team-library-records), each with the acting user and
+  the team, never a title or the document's reference. The record is best effort:
+  see the ledger page.
+
+> **What the approvals do not cover (I12).** `allowExternalShare` and the
+> approvals on files that leave the deployment cover **file arguments**: a
+> document handed to an A2A peer or an http call as a file. An agent that can read
+> a team's documents and also holds outbound tools — http calls, A2A, MCP — can
+> still send a document's **text** in an ordinary argument. The control for that
+> is which tools you give such an agent, plus the ordinary tool approvals: give an
+> agent with `library.teams` only the outbound tools it needs, and put those
+> behind `requireApproval`.
+
 REST: `GET /documentlibrary/documents?team=team:<path>` lists a team library;
+`POST /documentlibrary/documents` with `"team": "team:<path>"` adds a file of
+one of the caller's conversations;
 `…/documents/{ref}?team=…` (read, `DELETE` to remove, `/restore`,
 `/content`) acts on one document; `PUT …/documents/{ref}/space?team=…` with
 `{"team": "<target>"}` moves it; `GET|PUT /documentlibrary/teams/{spaceId}/settings`

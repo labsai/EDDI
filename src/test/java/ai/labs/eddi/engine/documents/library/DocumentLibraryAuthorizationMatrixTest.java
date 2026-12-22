@@ -6,7 +6,6 @@ package ai.labs.eddi.engine.documents.library;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
-import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
@@ -399,10 +398,11 @@ class DocumentLibraryAuthorizationMatrixTest {
      * Path REST, team actors (WP-5b.1), against the engineering library: read
      * against D§12.2. A member lists, reads and downloads; the contributor or an
      * administrator removes, restores and moves; settings are an administrator's
-     * only; nobody adds (WP-5b.2). Everyone else — a non-member, a contributor who
-     * left, a self-asserted caller (authorization off makes every caller an
-     * "administrator", which must not count), anyone while the team library is off
-     * — gets the one 404 and changes nothing.
+     * only; a member adds a file of their own conversation (WP-5b.2), an
+     * administrator outside the team does not. Everyone else — a non-member, a
+     * contributor who left, a self-asserted caller (authorization off makes every
+     * caller an "administrator", which must not count), anyone while the team
+     * library is off — gets the one 404 and changes nothing.
      */
     @Nested
     @DisplayName("path REST, team actors")
@@ -441,16 +441,16 @@ class DocumentLibraryAuthorizationMatrixTest {
                 boolean view = action == TeamAction.LIST || action == TeamAction.READ || action == TeamAction.DOWNLOAD;
                 boolean own = action == TeamAction.REMOVE || action == TeamAction.RESTORE || action == TeamAction.MOVE;
                 boolean settings = action == TeamAction.SETTINGS_READ || action == TeamAction.SETTINGS_WRITE;
-                rows.add(Arguments.of(TeamActor.CONTRIBUTOR, action, action == TeamAction.ADD ? 400 : view || own ? 200 : 404));
-                rows.add(Arguments.of(TeamActor.MEMBER, action, action == TeamAction.ADD ? 400 : view ? 200 : 404));
-                rows.add(Arguments.of(TeamActor.ADMINISTRATOR, action, action == TeamAction.ADD ? 400 : view || own || settings ? 200 : 404));
-                rows.add(Arguments.of(TeamActor.NON_MEMBER, action, action == TeamAction.ADD ? 400 : 404));
-                rows.add(Arguments.of(TeamActor.CONTRIBUTOR_WHO_LEFT, action, action == TeamAction.ADD ? 400 : 404));
-                // No team path is reached at all; POST with a team is refused before
-                // anything is looked up (400), and with authorization off there is no
-                // library to add to either (404).
+                // ADD (WP-5b.2) adds carol's own upload: only a verified member adding a file
+                // of their own conversation; an administrator outside the team does not add.
+                rows.add(Arguments.of(TeamActor.CONTRIBUTOR, action, view || own || action == TeamAction.ADD ? 200 : 404));
+                rows.add(Arguments.of(TeamActor.MEMBER, action, view ? 200 : 404));
+                rows.add(Arguments.of(TeamActor.ADMINISTRATOR, action, view || own || settings ? 200 : 404));
+                rows.add(Arguments.of(TeamActor.NON_MEMBER, action, 404));
+                rows.add(Arguments.of(TeamActor.CONTRIBUTOR_WHO_LEFT, action, 404));
+                // No team path is reached at all.
                 rows.add(Arguments.of(TeamActor.SELF_ASSERTED_MEMBER, action, 404));
-                rows.add(Arguments.of(TeamActor.TEAM_LIBRARY_OFF, action, action == TeamAction.ADD ? 400 : 404));
+                rows.add(Arguments.of(TeamActor.TEAM_LIBRARY_OFF, action, 404));
             }
             return rows.stream();
         }
@@ -475,7 +475,7 @@ class DocumentLibraryAuthorizationMatrixTest {
                             .anyMatch(v -> v.ref().equals(doc)));
                     case READ -> assertEquals(doc, rest.readDocument(doc, team).ref());
                     case DOWNLOAD -> assertEquals(200, rest.downloadDocument(doc, null, team).getStatus());
-                    case ADD -> rest.addDocument(new AddLibraryDocumentRequest(TeamLibraryRestFixture.CONV, TeamLibraryRestFixture.ALICES_DOC,
+                    case ADD -> rest.addDocument(new AddLibraryDocumentRequest(TeamLibraryRestFixture.CAROL_CONV, TeamLibraryRestFixture.CAROL_FILE,
                             null, null, team));
                     case REMOVE -> rest.removeDocument(doc, team);
                     case RESTORE -> rest.restoreDocument(doc, team);
@@ -493,8 +493,8 @@ class DocumentLibraryAuthorizationMatrixTest {
                 case MOVE -> assertEquals(changed ? TeamLibraryRestFixture.SALES.ownerKey() : TeamLibraryRestFixture.ENG.ownerKey(),
                         entry.ownerKey(), "moved only when allowed");
                 case SETTINGS_WRITE -> assertEquals(changed, !f.settingsRows.isEmpty(), "stored only when allowed");
-                case ADD -> assertEquals(OwnerScope.USER, f.store.libraryEntries().get(TeamLibraryRestFixture.ALICES_DOC).scope(),
-                        "nothing enters a team library");
+                case ADD -> assertEquals(changed, f.store.getLibraryEntry(TeamLibraryRestFixture.ENG.ownerKey(), TeamLibraryRestFixture.CAROL_FILE)
+                        .isPresent(), "added only when allowed");
                 default -> {
                     // Reads change nothing.
                 }
