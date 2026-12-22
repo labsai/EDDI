@@ -24,3 +24,9 @@
 
 - `license-maven-plugin` `generate-third-party` (profile `license-gen`) sets `useRepositoryMissingFiles=false`. The lookup asked Maven Central for third-party descriptor artifacts that do not exist on every full build, and Central's HTTP 429 answers then failed the build. `THIRD-PARTY.txt` is unchanged and the step is much faster.
 - `HealthOutcomeEvaluatorPendingMarksTest.keepIsBounded` ran with the class's 100 ms shutdown grace although it only checks the bound, so a slow runner could assert before the write thread had run. It now uses a longer grace and waits for the write.
+
+## 🔒 fix(docs-site): parse5 8.1.1 for GHSA-wp8c-jm64-5g84 (2026-12-22)
+
+**Repo:** EDDI (`docs-site/`) — also unrelated to the team library, carried on this branch.
+
+`docs-site/package-lock.json` moves `parse5` 7.3.0 → 8.1.1 (advisory range `>= 7.0.0, < 8.1.1`). `hast-util-from-html` 2.0.3 → 2.1.0 accepts parse5 8, so no `overrides` entry is needed, and `entities` moves 6.0.1 → 9.0.0 with it. Only `starlight-links-validator` uses the parser; the built site is byte-identical to the one before (130 pages), and the validator still rejects a broken raw HTML link.
