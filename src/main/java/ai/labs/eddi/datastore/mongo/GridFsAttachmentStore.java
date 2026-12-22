@@ -2920,7 +2920,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public List<LibraryEntry> expired(Instant now, int offset, int limit) {
         if (now == null) {
             throw new IllegalArgumentException("Expiry is decided at a given time");
         }
@@ -2938,16 +2938,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         Bson userOwned = Filters.eq("metadata." + META_OWNER_SCOPE, OwnerScope.USER.name());
         return entries(Filters.and(userOwned, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT),
                 Filters.eq("metadata." + META_REMOVED_AT, null), due),
-                Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
+                Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         if (cutoff == null) {
             throw new IllegalArgumentException("A purge needs its cutoff");
         }
         return entries(Filters.and(LIBRARY_OWNED, ROOTS_ONLY, Filters.lt("metadata." + META_REMOVED_AT, Date.from(cutoff))),
-                Sorts.orderBy(Sorts.ascending("metadata." + META_REMOVED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
+                Sorts.orderBy(Sorts.ascending("metadata." + META_REMOVED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
     }
 
     @Override

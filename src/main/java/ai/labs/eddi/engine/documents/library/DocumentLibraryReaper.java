@@ -86,7 +86,8 @@ public class DocumentLibraryReaper {
      *            documents listed but no longer due (opened, restored, gone) when
      *            read again
      * @param failed
-     *            documents whose deletion failed; retried at the next pass
+     *            documents whose deletion failed, plus steps that failed; retried
+     *            at the next pass
      */
     public record Result(int expired, int purged, int skipped, int failed) {
         /** Whether the pass found nothing to do. */
@@ -136,20 +137,21 @@ public class DocumentLibraryReaper {
         Counts expired = new Counts();
         Counts purged = new Counts();
         try {
-            step(store, "expired", limit -> store.expired(now, limit), DocumentLibraryReaper::stillExpired, expired);
+            step(store, "expired", offset -> store.expired(now, offset, BATCH), DocumentLibraryReaper::stillExpired, expired);
         } catch (RuntimeException e) {
             LOGGER.warnf("Library retention step failed; retried at the next pass: %s", e.getClass().getSimpleName());
             expired.failed++;
         }
         try {
             Instant cutoff = now.minus(Duration.ofDays(settings.libraryRemovalGraceDays()));
-            step(store, "removed", limit -> store.removedBefore(cutoff, limit), DocumentLibraryReaper::stillRemoved, purged);
+            step(store, "removed", offset -> store.removedBefore(cutoff, offset, BATCH), DocumentLibraryReaper::stillRemoved, purged);
         } catch (RuntimeException e) {
             LOGGER.warnf("Library purge step failed; retried at the next pass: %s", e.getClass().getSimpleName());
             purged.failed++;
         }
-        sweepPendingBytes(store);
-        Result result = new Result(expired.deleted, purged.deleted, expired.skipped + purged.skipped, expired.failed + purged.failed);
+        int failedSweeps = sweepPendingBytes(store) ? 0 : 1;
+        Result result = new Result(expired.deleted, purged.deleted, expired.skipped + purged.skipped,
+                expired.failed + purged.failed + failedSweeps);
         if (!result.isEmpty()) {
             LOGGER.infof("Library reaper: %d expired and %d removed documents deleted, %d skipped, %d failed", result.expired(),
                     result.purged(), result.skipped(), result.failed());
@@ -160,8 +162,10 @@ public class DocumentLibraryReaper {
     /**
      * Retries the blob deletions earlier passes (or anyone) could not finish. Only
      * tombstones that are due: a failed one backs off, by at most an hour.
+     *
+     * @return whether the sweep ran; {@code false} when it threw
      */
-    private void sweepPendingBytes(IAttachmentStore store) {
+    private boolean sweepPendingBytes(IAttachmentStore store) {
         try {
             int cleared = 0;
             for (int batch = 0; batch < MAX_BATCHES; batch++) {
@@ -174,8 +178,10 @@ public class DocumentLibraryReaper {
             if (cleared > 0) {
                 LOGGER.infof("Library reaper: %d pending attachment blob deletions finished", cleared);
             }
+            return true;
         } catch (RuntimeException e) {
             LOGGER.warnf("Sweeping pending attachment blob deletions failed; retried at the next pass: %s", e.getClass().getSimpleName());
+            return false;
         }
     }
 
@@ -187,18 +193,19 @@ public class DocumentLibraryReaper {
 
     /**
      * Deletes what {@code due} lists, batch by batch, each document only if
-     * {@code stillDue} holds for it when read again.
+     * {@code stillDue} holds for it when read again. A document that fails stays
+     * listed, in front of the ones not tried yet, so the next batch starts after
+     * the failures: they cannot keep later due documents from being reached, and
+     * the next pass tries them again.
      */
-    private void step(IAttachmentStore store, String reason, Function<Integer, List<LibraryEntry>> due, StillDue stillDue, Counts counts) {
+    private void step(IAttachmentStore store, String reason, Function<Integer, List<LibraryEntry>> dueFrom, StillDue stillDue, Counts counts) {
         for (int batch = 0; batch < MAX_BATCHES; batch++) {
-            List<LibraryEntry> page = due.apply(BATCH);
-            int progress = 0;
+            List<LibraryEntry> page = dueFrom.apply(counts.failed);
             for (LibraryEntry listed : page) {
                 try {
                     Optional<LibraryEntry> current = store.getLibraryEntry(listed.ownerKey(), listed.storageRef());
                     if (current.isEmpty() || !stillDue.test(listed, current.get())) {
                         counts.skipped++;
-                        progress++;
                         continue;
                     }
                     if (store.deleteLibraryDocument(listed.ownerKey(), listed.storageRef())) {
@@ -207,14 +214,13 @@ public class DocumentLibraryReaper {
                     } else {
                         counts.skipped++;
                     }
-                    progress++;
                 } catch (RuntimeException e) {
                     counts.failed++;
                     LOGGER.warnf("Could not delete a %s library document; retried at the next pass: %s", reason,
                             e.getClass().getSimpleName());
                 }
             }
-            if (page.size() < BATCH || progress == 0) {
+            if (page.size() < BATCH) {
                 return;
             }
         }

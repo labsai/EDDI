@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.util.Map;
 
@@ -29,6 +30,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -202,6 +205,38 @@ class ConverseWithAgentToolDepthPropagationTest {
         verify(conversationService).startConversation(eq(Environment.production), eq("agent-b"), eq("user-1"), captor.capture());
         assertTrue(A2AConversations.isPeerContext(captor.getValue()));
         assertTrue(A2AConversations.isPeerContext(capturedInputData().getContext()));
+    }
+
+    @Test
+    @DisplayName("a peer's delegation into an existing conversation stores the mark before the message is sent")
+    void continuedConversationIsMarkedBeforeTheTurn() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(() -> true)
+                .converseWithAgent("agent-b", "hi", "conv-own");
+
+        InOrder order = inOrder(conversationService);
+        order.verify(conversationService).markA2aPeer("conv-own");
+        order.verify(conversationService).say(any(), eq("agent-b"), eq("conv-own"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+    }
+
+    @Test
+    @DisplayName("a peer mark that cannot be stored sends nothing")
+    void nothingIsSentWithoutTheMark() throws Exception {
+        doThrow(new IllegalStateException("store down")).when(conversationService).markA2aPeer("conv-own");
+
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(() -> true)
+                .converseWithAgent("agent-b", "hi", "conv-own");
+
+        verify(conversationService, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+    }
+
+    @Test
+    @DisplayName("an ordinary conversation's delegation into an existing one stores no mark")
+    void noStoredMarkWithoutAPeer() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "hi", "conv-own");
+
+        verify(conversationService, never()).markA2aPeer(anyString());
     }
 
     @Test

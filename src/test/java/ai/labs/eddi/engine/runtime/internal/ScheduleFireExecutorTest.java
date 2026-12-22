@@ -247,6 +247,9 @@ class ScheduleFireExecutorTest {
         assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "node-1", 1).status());
         verify(scheduleStore).logFire(any());
 
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(1, 0, 0, 1));
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status(), "a failed deletion or step");
+
         when(reaper.reap()).thenThrow(new IllegalStateException("db down"));
         assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status());
         verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());

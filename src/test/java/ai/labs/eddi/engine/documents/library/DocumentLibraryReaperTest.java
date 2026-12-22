@@ -50,8 +50,8 @@ class DocumentLibraryReaperTest {
         store = mock(IAttachmentStore.class);
         meters = new SimpleMeterRegistry();
         reaper = new DocumentLibraryReaper(store, DocumentSettings.none(), meters, Clock.fixed(NOW, ZoneOffset.UTC));
-        when(store.expired(any(), anyInt())).thenReturn(List.of());
-        when(store.removedBefore(any(), anyInt())).thenReturn(List.of());
+        when(store.expired(any(), anyInt(), anyInt())).thenReturn(List.of());
+        when(store.removedBefore(any(), anyInt(), anyInt())).thenReturn(List.of());
     }
 
     private static LibraryEntry entry(String ref, String ownerKey, Instant lastAccessed, Instant removedAt) {
@@ -87,11 +87,11 @@ class DocumentLibraryReaperTest {
     }
 
     @Test
-    @DisplayName("a sweep that fails does not fail the pass")
+    @DisplayName("a sweep that fails is contained and counts as a failed step")
     void sweepFailureIsContained() {
         when(store.sweepTombstones(anyInt())).thenThrow(new IllegalStateException("boom"));
 
-        assertTrue(reaper.reap().isEmpty());
+        assertEquals(1, reaper.reap().failed());
     }
 
     @Test
@@ -99,7 +99,7 @@ class DocumentLibraryReaperTest {
     void deletesExpiredOfTheRightOwner() {
         LibraryEntry a = entry("ref-a", KEY_A, NOW.minus(Duration.ofDays(366)), null);
         LibraryEntry b = entry("ref-b", KEY_B, NOW.minus(Duration.ofDays(370)), null);
-        when(store.expired(eq(NOW), anyInt())).thenReturn(List.of(b, a)).thenReturn(List.of());
+        when(store.expired(eq(NOW), anyInt(), anyInt())).thenReturn(List.of(b, a)).thenReturn(List.of());
         unchanged(a, b);
 
         DocumentLibraryReaper.Result result = reaper.reap();
@@ -117,7 +117,7 @@ class DocumentLibraryReaperTest {
     void openedSinceListingIsKept() {
         LibraryEntry listed = entry("ref-a", KEY_A, NOW.minus(Duration.ofDays(366)), null);
         LibraryEntry opened = entry("ref-a", KEY_A, NOW.minus(Duration.ofMinutes(1)), null);
-        when(store.expired(eq(NOW), anyInt())).thenReturn(List.of(listed));
+        when(store.expired(eq(NOW), anyInt(), anyInt())).thenReturn(List.of(listed));
         when(store.getLibraryEntry(KEY_A, "ref-a")).thenReturn(Optional.of(opened));
 
         DocumentLibraryReaper.Result result = reaper.reap();
@@ -132,7 +132,7 @@ class DocumentLibraryReaperTest {
     void removedMeanwhileIsLeftToThePurge() {
         LibraryEntry listed = entry("ref-a", KEY_A, NOW.minus(Duration.ofDays(366)), null);
         LibraryEntry removed = entry("ref-a", KEY_A, listed.lastAccessedAt(), NOW.minus(Duration.ofDays(1)));
-        when(store.expired(eq(NOW), anyInt())).thenReturn(List.of(listed));
+        when(store.expired(eq(NOW), anyInt(), anyInt())).thenReturn(List.of(listed));
         when(store.getLibraryEntry(KEY_A, "ref-a")).thenReturn(Optional.of(removed));
 
         assertEquals(0, reaper.reap().expired());
@@ -145,7 +145,7 @@ class DocumentLibraryReaperTest {
         LibraryEntry stale = entry("ref-old", KEY_A, NOW.minus(Duration.ofDays(60)), NOW.minus(Duration.ofDays(31)));
         LibraryEntry restored = entry("ref-back", KEY_A, NOW.minus(Duration.ofDays(60)), NOW.minus(Duration.ofDays(40)));
         Instant cutoff = NOW.minus(Duration.ofDays(LibraryRetention.DEFAULT_REMOVAL_GRACE_DAYS));
-        when(store.removedBefore(eq(cutoff), anyInt())).thenReturn(List.of(restored, stale));
+        when(store.removedBefore(eq(cutoff), anyInt(), anyInt())).thenReturn(List.of(restored, stale));
         unchanged(stale);
         when(store.getLibraryEntry(KEY_A, "ref-back")).thenReturn(Optional.of(entry("ref-back", KEY_A, restored.lastAccessedAt(), null)));
 
@@ -153,7 +153,7 @@ class DocumentLibraryReaperTest {
 
         assertEquals(1, result.purged());
         assertEquals(1, result.skipped());
-        verify(store).removedBefore(cutoff, DocumentLibraryReaper.BATCH);
+        verify(store).removedBefore(cutoff, 0, DocumentLibraryReaper.BATCH);
         verify(store).deleteLibraryDocument(KEY_A, "ref-old");
         verify(store, never()).deleteLibraryDocument(KEY_A, "ref-back");
         assertEquals(1.0, meters.counter(DocumentLibraryReaper.METER_REAPED, "reason", "removed").count());
@@ -163,7 +163,7 @@ class DocumentLibraryReaperTest {
     @DisplayName("a purge candidate removed again after a restore (another removal time) waits for its own grace period")
     void removedAgainIsNotPurged() {
         LibraryEntry listed = entry("ref-a", KEY_A, NOW.minus(Duration.ofDays(60)), NOW.minus(Duration.ofDays(31)));
-        when(store.removedBefore(any(), anyInt())).thenReturn(List.of(listed));
+        when(store.removedBefore(any(), anyInt(), anyInt())).thenReturn(List.of(listed));
         when(store.getLibraryEntry(KEY_A, "ref-a"))
                 .thenReturn(Optional.of(entry("ref-a", KEY_A, listed.lastAccessedAt(), NOW.minus(Duration.ofHours(1)))));
 
@@ -179,19 +179,19 @@ class DocumentLibraryReaperTest {
             first.add(entry("ref-" + i, KEY_A, NOW.minus(Duration.ofDays(400)), null));
         }
         LibraryEntry last = entry("ref-last", KEY_A, NOW.minus(Duration.ofDays(400)), null);
-        when(store.expired(eq(NOW), anyInt())).thenReturn(first).thenReturn(List.of(last));
+        when(store.expired(eq(NOW), anyInt(), anyInt())).thenReturn(first).thenReturn(List.of(last));
         unchanged(first.toArray(LibraryEntry[]::new));
         unchanged(last);
 
         assertEquals(DocumentLibraryReaper.BATCH + 1, reaper.reap().expired());
-        verify(store, times(2)).expired(NOW, DocumentLibraryReaper.BATCH);
+        verify(store, times(2)).expired(NOW, 0, DocumentLibraryReaper.BATCH);
     }
 
     @Test
     @DisplayName("idempotent: a document already gone is skipped, never an error")
     void alreadyGoneIsSkipped() {
         LibraryEntry a = entry("ref-a", KEY_A, NOW.minus(Duration.ofDays(400)), null);
-        when(store.expired(eq(NOW), anyInt())).thenReturn(List.of(a));
+        when(store.expired(eq(NOW), anyInt(), anyInt())).thenReturn(List.of(a));
         when(store.getLibraryEntry(KEY_A, "ref-a")).thenReturn(Optional.empty());
 
         DocumentLibraryReaper.Result result = reaper.reap();
@@ -201,34 +201,37 @@ class DocumentLibraryReaperTest {
     }
 
     @Test
-    @DisplayName("a document that keeps failing ends the step instead of spinning, and the purge still runs")
+    @DisplayName("a full batch of failing documents does not hide later due ones, and the purge still runs")
     void failingDeleteDoesNotSpinOrStarveThePurge() {
         List<LibraryEntry> full = new ArrayList<>();
         for (int i = 0; i < DocumentLibraryReaper.BATCH; i++) {
             full.add(entry("ref-" + i, KEY_A, NOW.minus(Duration.ofDays(400)), null));
         }
-        when(store.expired(eq(NOW), anyInt())).thenReturn(full);
+        LibraryEntry later = entry("ref-later", KEY_A, NOW.minus(Duration.ofDays(399)), null);
+        when(store.expired(NOW, 0, DocumentLibraryReaper.BATCH)).thenReturn(full);
+        when(store.expired(NOW, DocumentLibraryReaper.BATCH, DocumentLibraryReaper.BATCH)).thenReturn(List.of(later));
         for (LibraryEntry e : full) {
             when(store.getLibraryEntry(e.ownerKey(), e.storageRef())).thenReturn(Optional.of(e));
             when(store.deleteLibraryDocument(e.ownerKey(), e.storageRef())).thenThrow(new IllegalStateException("backend down"));
         }
+        unchanged(later);
         LibraryEntry removed = entry("ref-removed", KEY_B, NOW.minus(Duration.ofDays(60)), NOW.minus(Duration.ofDays(45)));
-        when(store.removedBefore(any(), anyInt())).thenReturn(List.of(removed));
+        when(store.removedBefore(any(), anyInt(), anyInt())).thenReturn(List.of(removed));
         unchanged(removed);
 
         DocumentLibraryReaper.Result result = reaper.reap();
 
         assertEquals(DocumentLibraryReaper.BATCH, result.failed());
-        verify(store, times(1)).expired(NOW, DocumentLibraryReaper.BATCH);
+        assertEquals(1, result.expired(), "the document behind the failures");
         assertEquals(1, result.purged(), "the purge is not starved");
     }
 
     @Test
     @DisplayName("a store that throws on listing fails its step only")
     void listingFailureFailsItsStepOnly() {
-        when(store.expired(any(), anyInt())).thenThrow(new IllegalStateException("db down"));
+        when(store.expired(any(), anyInt(), anyInt())).thenThrow(new IllegalStateException("db down"));
         LibraryEntry removed = entry("ref-removed", KEY_B, NOW.minus(Duration.ofDays(60)), NOW.minus(Duration.ofDays(45)));
-        when(store.removedBefore(any(), anyInt())).thenReturn(List.of(removed));
+        when(store.removedBefore(any(), anyInt(), anyInt())).thenReturn(List.of(removed));
         unchanged(removed);
 
         DocumentLibraryReaper.Result result = reaper.reap();
@@ -242,7 +245,7 @@ class DocumentLibraryReaperTest {
         Instant accessed = NOW.minus(Duration.ofDays(400));
         int[] calls = {0};
         // A store that always has another full batch due.
-        when(store.expired(eq(NOW), anyInt())).thenAnswer(inv -> {
+        when(store.expired(eq(NOW), anyInt(), anyInt())).thenAnswer(inv -> {
             int call = calls[0]++;
             List<LibraryEntry> page = new ArrayList<>();
             for (int i = 0; i < DocumentLibraryReaper.BATCH; i++) {

@@ -1308,8 +1308,8 @@ public class ScheduleFireExecutor {
 
     /**
      * One pass of the personal library's reaper. Like alert maintenance, a pass
-     * that did nothing writes no fire log; one whose deletions partly failed is
-     * logged as completed (the reaper retries them at the next pass).
+     * that did nothing writes no fire log; one in which a deletion or a step failed
+     * is logged as failed (the reaper retries at the next pass).
      */
     private ScheduleFireLog fireDocumentLibraryReap(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
         Instant startedAt = Instant.now();
@@ -1319,6 +1319,10 @@ public class ScheduleFireExecutor {
         try {
             DocumentLibraryReaper.Result result = documentLibraryReaper.reap();
             worthLogging = !result.isEmpty();
+            if (result.failed() > 0) {
+                status = ScheduleConfiguration.FireStatus.FAILED.name();
+                errorMessage = result.failed() + " library deletion(s) or maintenance step(s) failed; retried at the next pass";
+            }
         } catch (Exception e) {
             status = ScheduleConfiguration.FireStatus.FAILED.name();
             errorMessage = failureMessage(e);

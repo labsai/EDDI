@@ -432,7 +432,8 @@ public class ConverseWithAgentTool {
             // The caller's remaining allowance rides the same way, on both the start and
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
-            if (peerOrigin.getAsBoolean()) {
+            boolean fromPeer = peerOrigin.getAsBoolean();
+            if (fromPeer) {
                 delegationContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
             }
 
@@ -519,6 +520,14 @@ public class ConverseWithAgentTool {
             // start turn's spend against this conversation.
             if (startedHere) {
                 delegatedConversation = conversationId;
+            }
+
+            // A continued conversation is marked as an A2A peer's in the store before the
+            // files and the message, as A2ATaskHandler does: the turn's own mark is lost
+            // with a turn that is cancelled or never stored. A started one carries it
+            // from its start context. A mark that cannot be stored sends nothing.
+            if (fromPeer && !startedHere) {
+                conversationService.markA2aPeer(conversationId);
             }
 
             // --- Files: shared after every guardrail, before the message is sent ---

@@ -433,14 +433,14 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public synchronized List<LibraryEntry> expired(Instant now, int limit) {
+    public synchronized List<LibraryEntry> expired(Instant now, int offset, int limit) {
         // As the real stores: user-owned only. This fake has no deployment default,
         // so only a document with a retention of its own runs out.
         return library.values().stream().filter(e -> e.scope() == OwnerScope.USER && !e.removed())
                 .filter(e -> e.retentionDays() != null && e.retentionDays() > 0
                         && !e.lastAccessedAt().plus(Duration.ofDays(e.retentionDays())).isAfter(now))
                 .sorted(Comparator.comparing(LibraryEntry::lastAccessedAt).thenComparing(LibraryEntry::storageRef))
-                .limit(limit).toList();
+                .skip(offset).limit(limit).toList();
     }
 
     @Override
@@ -449,7 +449,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public synchronized List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public synchronized List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         throw new UnsupportedOperationException();
     }
 

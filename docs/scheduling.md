@@ -884,7 +884,9 @@ A request is idempotent on `(owner, document, stages, configuration hash)`: aski
 same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share
 a job. A request is refused, with the limit named, beyond `.max-queued-per-user` (3) or `.max-queued`
 (50) waiting jobs; the document stays readable page by page. When a document moves to a library, its
-jobs move with it; when it is deleted, its jobs are deleted. A user's jobs are cancelled and deleted
+jobs move with it; when it is deleted, its jobs are deleted. That removal follows the deletion and is
+not durable: if the node stops in between, or the job store fails, the job record stays. The sweeper
+cancels a waiting one when it finds the document gone, and the user's erasure deletes it. A user's jobs are cancelled and deleted
 when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)). Settings:
 [configuration-reference.md](configuration-reference.md#documents-background-jobs); meters:
 [metrics.md](metrics.md#document-job-metrics).
@@ -915,9 +917,11 @@ Each fire, on whichever node holds the schedule's claim, runs three independent 
 
 Each step handles at most 10 batches of 100 per pass. Every document is read again just before
 it is deleted, and one opened, restored or removed again since it was listed is left alone. A deletion
-takes the document's derived views, the grants on it and its bytes, and removes its background jobs
-and memory card. A deletion that fails is logged and retried at the next pass; a step that fails does
-not stop the other. Deleted documents are counted as `eddi.document.library.reaped{reason=expired|removed}`.
+takes the document's derived views, the grants on it and its bytes, and then removes its background jobs
+and memory card (not durably for the job records — see [Document job sweeper](#document-job-sweeper)). A deletion that fails is logged and retried at the next pass, and the pass goes on to
+the documents behind it; a step that fails does not stop the others. A pass with a failed deletion or
+step is logged as a `FAILED` fire, and the schedule is re-armed for its next hour: it is never
+dead-lettered. Deleted documents are counted as `eddi.document.library.reaped{reason=expired|removed}`.
 A user's whole library is deleted when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)).
 Settings: [configuration-reference.md](configuration-reference.md).
 

@@ -602,18 +602,19 @@ public interface LibraryStoreContract {
         store().promote(forever, ORIGIN, LIB_MINE, new LibraryMeta("Forever", "forever", null, 0));
         Instant now = Instant.now();
 
-        assertTrue(store().expired(now, 10).isEmpty(), "just saved");
+        assertTrue(store().expired(now, 0, 10).isEmpty(), "just saved");
         for (String ref : List.of(oneDay, byDefault, forever)) {
             setLastAccessed(ref, now.minus(Duration.ofDays(2)));
         }
-        assertEquals(List.of(oneDay), refs(store().expired(now, 10)));
+        assertEquals(List.of(oneDay), refs(store().expired(now, 0, 10)));
         setLastAccessed(byDefault, now.minus(Duration.ofDays(31)));
         setLastAccessed(forever, now.minus(Duration.ofDays(3650)));
-        assertEquals(List.of(byDefault, oneDay), refs(store().expired(now, 10)), "oldest access first; zero never runs out");
-        assertEquals(List.of(byDefault), refs(store().expired(now, 1)));
+        assertEquals(List.of(byDefault, oneDay), refs(store().expired(now, 0, 10)), "oldest access first; zero never runs out");
+        assertEquals(List.of(byDefault), refs(store().expired(now, 0, 1)));
+        assertEquals(List.of(oneDay), refs(store().expired(now, 1, 10)), "the offset leaves out the oldest");
 
         setLibraryLimits(new LibraryStoreSupport.Limits(50, 0, 0, 1000));
-        assertEquals(List.of(oneDay), refs(store().expired(now, 10)), "a default of zero keeps the documents without their own");
+        assertEquals(List.of(oneDay), refs(store().expired(now, 0, 10)), "a default of zero keeps the documents without their own");
     }
 
     @Test
@@ -628,9 +629,10 @@ public interface LibraryStoreContract {
         store().softRemove(LIB_KEY, early, now.minus(Duration.ofDays(40)));
         store().softRemove(LIB_KEY, late, now.minus(Duration.ofDays(35)));
 
-        assertEquals(List.of(early, late), refs(store().removedBefore(now.minus(Duration.ofDays(30)), 10)));
-        assertEquals(List.of(early), refs(store().removedBefore(now.minus(Duration.ofDays(38)), 10)));
-        assertEquals(List.of(early), refs(store().removedBefore(now, 1)));
+        assertEquals(List.of(early, late), refs(store().removedBefore(now.minus(Duration.ofDays(30)), 0, 10)));
+        assertEquals(List.of(early), refs(store().removedBefore(now.minus(Duration.ofDays(38)), 0, 10)));
+        assertEquals(List.of(early), refs(store().removedBefore(now, 0, 1)));
+        assertEquals(List.of(late), refs(store().removedBefore(now, 1, 1)), "the offset leaves out the longest removed");
     }
 
     // ------------------------------------------------------------------ move
@@ -865,12 +867,12 @@ public interface LibraryStoreContract {
         store().promote(root, ORIGIN, LIB_MINE, new LibraryMeta("Old", "old", null, 1));
         Instant now = Instant.now();
         setLastAccessed(root, now.minus(Duration.ofDays(10)));
-        assertEquals(List.of(root), refs(store().expired(now, 10)));
+        assertEquals(List.of(root), refs(store().expired(now, 0, 10)));
 
         store().softRemove(LIB_KEY, root, now);
-        assertTrue(store().expired(now, 10).isEmpty(), "the grace period decides for a removed document");
+        assertTrue(store().expired(now, 0, 10).isEmpty(), "the grace period decides for a removed document");
         store().restore(LIB_KEY, root);
-        assertEquals(List.of(root), refs(store().expired(now, 10)));
+        assertEquals(List.of(root), refs(store().expired(now, 0, 10)));
     }
 
     @Test
@@ -897,8 +899,8 @@ public interface LibraryStoreContract {
         setLastAccessed(mine, now.minus(Duration.ofDays(31)));
         store().softRemove(LIB_TEAM_KEY, teamRemoved, now.minus(Duration.ofDays(31)));
 
-        assertEquals(List.of(mine), refs(store().expired(now, 1)), "a skipped team row takes no place in the batch");
-        assertEquals(List.of(mine), refs(store().expired(now, 10)));
+        assertEquals(List.of(mine), refs(store().expired(now, 0, 1)), "a skipped team row takes no place in the batch");
+        assertEquals(List.of(mine), refs(store().expired(now, 0, 10)));
 
         var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), null, Clock.fixed(now, ZoneOffset.UTC));
         DocumentLibraryReaper.Result result = reaper.reap();
@@ -940,7 +942,7 @@ public interface LibraryStoreContract {
         assertEquals(1, result.purged(), "removed longer than the grace period ago, although its retention also ran out");
         assertEquals(0, result.failed());
         assertEquals(List.of(fresh), refs(store().listByOwner(LIB_KEY, null, false, 0, 10)));
-        assertEquals(List.of(inGrace), refs(store().removedBefore(now, 10)), "still restorable");
+        assertEquals(List.of(inGrace), refs(store().removedBefore(now, 0, 10)), "still restorable");
         assertTrue(store().listByOwner(libraryOf(ERASED_USER).ownerKey(), null, true, 0, 10).isEmpty());
         assertEquals(0, lineageRows(expired), "with its views");
         assertEquals(3, rootDeletions().size(), "each deletion is announced");

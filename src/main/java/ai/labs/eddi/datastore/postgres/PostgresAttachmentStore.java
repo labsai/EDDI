@@ -2856,7 +2856,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public List<LibraryEntry> expired(Instant now, int offset, int limit) {
         if (now == null) {
             throw new IllegalArgumentException("Expiry is decided at a given time");
         }
@@ -2868,15 +2868,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         // here: its retention is the team's, which the store does not know.
         return entriesWhere(" AND owner_scope = 'USER' AND removed_at IS NULL AND COALESCE(retention_days, ?) > 0 "
                 + "AND COALESCE(last_accessed_at, saved_at) + COALESCE(retention_days, ?) * INTERVAL '1 day' <= ?",
-                "COALESCE(last_accessed_at, saved_at), storage_ref", limit, 0, fallback, fallback, now);
+                "COALESCE(last_accessed_at, saved_at), storage_ref", limit, offset, fallback, fallback, now);
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         if (cutoff == null) {
             throw new IllegalArgumentException("A purge needs its cutoff");
         }
-        return entriesWhere(" AND removed_at IS NOT NULL AND removed_at < ?", "removed_at, storage_ref", limit, 0, cutoff);
+        return entriesWhere(" AND removed_at IS NOT NULL AND removed_at < ?", "removed_at, storage_ref", limit, offset, cutoff);
     }
 
     @Override

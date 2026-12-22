@@ -513,7 +513,7 @@ each of their conversations, and every node drains its asynchronous writers — 
     lookup) and deletes every document, soft-removed ones included, with its derived views (text
     parts, images, slices), the grants that let conversations read it and the library's quota
     reservations, and returns the number of documents. Each deletion is announced, which removes the
-    document's background jobs, its memory card (cards are user memories, so the memory erasure has
+    document's background jobs (not durably; `documentJobs` deletes the user's job records itself), its memory card (cards are user memories, so the memory erasure has
     usually removed them already) and its cached structure. The participant has no in-flight work of its
     own: document jobs are stopped by `documentJobs`. The export lists the user's documents, removed ones
     included, under `documents` in the `libraryDocuments` section of `additionalData` — qualified name,
@@ -521,15 +521,18 @@ each of their conversations, and every node drains its asynchronous writers — 
     with their derived views as `derivedViews`, one line per kind (`kind`, `count`, `totalBytes`):
     **metadata only, never the bytes**, a storage reference, an owner key or an agent id; at most 1,000
     documents, past that the section says `"truncated": true`. The documents themselves are downloaded
-    through the library, not through the export
+    through the library, not through the export. A removed one cannot be downloaded (`404`) until it is
+    restored (`POST /documentlibrary/documents/{ref}/restore`), which is possible only while it is in the
+    removal grace period
 22. **Library bytes still pending in a blob backend** (`libraryPendingBlobDeletes`) — **a failed step
     while any are pending**. When a blob backend cannot delete an object at once, the record is gone but a
     tombstone remains, and the store's sweep retries the deletion (after other writes and deletes, and
     hourly from the [`document-library-reaper`](scheduling.md#document-library-reaper)). This participant runs after
     `libraryDocuments` and checks how many of the user's library objects still await deletion. If any
     do, the step **fails**, exactly as the `attachments` step does for a conversation's pending blobs:
-    `failedSteps` names `libraryPendingBlobDeletes`, the erasure is **not** `complete`, and it carries a
-    notice saying the sweeper retries them. Re-run the erasure once the sweep has finished; it then
+    `failedSteps` names `libraryPendingBlobDeletes` and the erasure is **not** `complete`. It normally
+    also carries a notice saying the sweeper retries them; the notice is left out when the pending count
+    cannot be read at that moment. Re-run the erasure once the sweep has finished; it then
     reports `0` and completes
 
 #### The erasure guarantee for asynchronously written data

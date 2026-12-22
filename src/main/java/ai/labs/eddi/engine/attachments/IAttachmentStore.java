@@ -772,15 +772,15 @@ public interface IAttachmentStore {
      * {@link #removedBefore} after its grace period, so it stays restorable for all
      * of it. A team's document is never listed, whatever its own or the
      * deployment's retention: until a team's {@code retentionDays} is enforced,
-     * only its removal deletes it.
+     * only its removal deletes it. The first {@code offset} are left out.
      */
-    List<LibraryEntry> expired(Instant now, int limit);
+    List<LibraryEntry> expired(Instant now, int offset, int limit);
 
     /**
      * Soft-removed library documents removed before {@code cutoff}, longest removed
-     * first.
+     * first. The first {@code offset} are left out.
      */
-    List<LibraryEntry> removedBefore(Instant cutoff, int limit);
+    List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit);
 
     /**
      * Opens {@code length} bytes from {@code offset} of a library document <b>for

@@ -303,7 +303,7 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public List<LibraryEntry> expired(Instant now, int offset, int limit) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
 
@@ -313,7 +313,7 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
 
