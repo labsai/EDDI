@@ -201,6 +201,27 @@ public class SecretScrubber {
      */
     private static final Pattern RANDOM_LOOKING_SEGMENT = Pattern.compile("(?=[^\\d]{0,256}+\\d)(?=[^A-Za-z]{0,256}+[A-Za-z])[^/]{4,256}+");
 
+    /**
+     * Where a knowledge base's ingestion sources say what to read: ids, folder
+     * paths, names and filters, by their path from the document's root. None of
+     * them can hold a credential — a source names a connection for that — but the
+     * entropy heuristic cannot tell {@code Projects/Drafts}, a Drive folder id or a
+     * source's UUID from a key, and an archive with a redacted folder was refused
+     * on import. By path, because {@code path} and {@code id} are judged everywhere
+     * else. The credential shape rules still apply — see {@link #sourceLocators}.
+     */
+    private static final Set<String> SOURCE_LOCATOR_PATHS = Set.of("sources[].id",
+            "sources[].web.pathPrefix", "sources[].web.excludePatterns[]",
+            "sources[].sitemap.pathPrefix", "sources[].sitemap.excludePatterns[]",
+            "sources[].googleDrive.connection", "sources[].googleDrive.sharedDriveId", "sources[].googleDrive.folderIds[]",
+            "sources[].googleDrive.folders[].id", "sources[].googleDrive.folders[].path", "sources[].googleDrive.folders[].label",
+            "sources[].googleDrive.excludeFolders[].id", "sources[].googleDrive.excludeFolders[].path",
+            "sources[].googleDrive.excludeFolders[].label", "sources[].googleDrive.mimeTypes[]", "sources[].googleDrive.excludeNamePatterns[]",
+            "sources[].microsoft365Files.connection", "sources[].microsoft365Files.site", "sources[].microsoft365Files.driveName",
+            "sources[].microsoft365Files.driveId", "sources[].microsoft365Files.folders[].id", "sources[].microsoft365Files.folders[].path",
+            "sources[].microsoft365Files.folders[].label", "sources[].microsoft365Files.excludeFolders[].id",
+            "sources[].microsoft365Files.excludeFolders[].path", "sources[].microsoft365Files.excludeFolders[].label");
+
     /** Known secret field names (case-insensitive matching) */
     private static final Set<String> SECRET_FIELD_NAMES = Set.of("apikey", "api_key", "apitoken", "api_token", "password", "passwd", "secret",
             "secretkey", "secret_key", "token", "accesstoken", "access_token", "authorization", "auth", "credential", "credentials", "privatekey",
@@ -442,7 +463,54 @@ public class SecretScrubber {
      */
     private void scrubNode(JsonNode node, String parentFieldName) {
         maskKeyNamedParameters(node, "");
+        List<Runnable> locators = new ArrayList<>();
+        if (!strict) {
+            sourceLocators(node, "", locators);
+        }
         scrubNode(node, parentFieldName, false);
+        locators.forEach(Runnable::run);
+    }
+
+    /**
+     * Collects, before the walk, how to put each value at one of the
+     * {@link #SOURCE_LOCATOR_PATHS} back after it. The walk edits the document in
+     * place, so the containers stay the same objects. A URL is left to the walk,
+     * which takes a credential out of it part by part, and a token that is a
+     * credential by its shape is still redacted.
+     */
+    private static void sourceLocators(JsonNode node, String pattern, List<Runnable> restore) {
+        if (node instanceof ObjectNode object) {
+            for (Map.Entry<String, JsonNode> field : object.properties()) {
+                String name = field.getKey();
+                String path = pattern.isEmpty() ? name : pattern + "." + name;
+                if (isSourceLocator(path, field.getValue())) {
+                    TextNode kept = locatorValue(field.getValue().asText());
+                    restore.add(() -> object.set(name, kept));
+                } else {
+                    sourceLocators(field.getValue(), path, restore);
+                }
+            }
+        } else if (node instanceof ArrayNode array) {
+            String path = pattern + "[]";
+            for (int i = 0; i < array.size(); i++) {
+                int index = i;
+                if (isSourceLocator(path, array.get(i))) {
+                    TextNode kept = locatorValue(array.get(i).asText());
+                    restore.add(() -> array.set(index, kept));
+                } else {
+                    sourceLocators(array.get(i), path, restore);
+                }
+            }
+        }
+    }
+
+    private static boolean isSourceLocator(String path, JsonNode value) {
+        return value.isTextual() && SOURCE_LOCATOR_PATHS.contains(path) && !looksLikeUrl(value.asText());
+    }
+
+    private static TextNode locatorValue(String value) {
+        String redacted = redactCredentialShapes(value);
+        return new TextNode(redacted == null ? value : redacted);
     }
 
     /**

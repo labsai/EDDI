@@ -43,7 +43,9 @@ When you export an agent, EDDI packages:
 **Every document is scrubbed**, the agent and its workflows included: a Dream job's model
 `apiKey` or a legacy channel's bot token leaves as `${vault:REDACTED}`. A query parameter
 whose name marks a credential (`key`, `sig`, `signature`, `accessKey`, …) is redacted in
-paths and URLs exactly as an editor's read redacts it.
+paths and URLs exactly as an editor's read redacts it. What a knowledge base's sources read
+(folder paths and ids, sites, filters, connection names) is kept as written, unless it has the
+shape of a known credential.
 
 **Workspaces (`eddi.workspaces.enabled=true`).** Export carries what `VIEW` on the agent
 covers: the configurations its workflow steps name, which were checked when the workflow was

@@ -1960,7 +1960,10 @@ reports no folder paths, and does not return the files below a folder that was r
 - **A missing folder.** A folder to read that is gone fails the run and removes nothing. An excluded
   folder that was never found fails it too. One that was found before and is gone stays excluded.
 - **Changing the scope.** The next complete run removes the files that left it. Retrieval applies the
-  scope at once to every chunk that carries its folder, which is every chunk this mode wrote. Chunks
+  scope at once to every chunk that carries its folder, which is every chunk this mode wrote. A folder
+  given by a **path** no run has resolved yet is the exception: its id is unknown until the next run, so
+  until then a new `excludeFolders` path hides nothing, and a new `folders` path lifts the limit to the
+  folders to read. A folder given by `id` applies at once. Chunks
   ingested while the library was read whole carry none, so after a first narrowing they stay
   retrievable until that run completes. To hide them immediately, purge the source instead.
 - **A file moved out of the scope** is removed after `tombstoneAfterMissedRuns` complete runs, like a
@@ -2727,7 +2730,8 @@ millions of chunks:
   (`host`, `port`, `database`, `user`, password) instead of a new connection for every search,
   insert and delete. A pool opens at most `eddi.rag.pgvector.pool.max-size` connections (default
   `10`, see the [configuration reference](configuration-reference.md#knowledge-bases-rag)) and closes
-  idle ones after two minutes.
+  idle ones after two minutes. Each is checked before use, so a restarted server is picked up by the
+  next request.
 
 | Parameter | Default | Meaning |
 |---|---|---|

@@ -24,6 +24,16 @@ somebody else leaves the sources out. What was not changed is listed under known
 **Also fixed:** a permanent delete that followed an ordinary delete of any knowledge base answered 404
 (`RestRagStore.readQuietly` let the undeclared "not found" through). A personal knowledge base needs that retry.
 
+**Found by running it** on MongoDB and PostgreSQL against a fake Microsoft service:
+
+- An export replaced a source's folder path, such as `Projects/Drafts`, and often its id with
+  `${vault:REDACTED}`, and the import refused the archive. `SecretScrubber` now keeps what a source reads,
+  by its place in the document; tokens with a credential's shape are still redacted. This affected Google Drive
+  sources before this branch too. An id redacted by an earlier export is replaced on import.
+- After a restart of the pgvector server, a knowledge base kept failing on closed pooled connections
+  (`PgVectorConnectionPools`, since the pool was introduced). A connection is now checked before use.
+- `docs/rag.md` promised that a narrowed SharePoint scope applies at once. For a new path it takes one run.
+
 **Known limits:** the note to the model that a knowledge base was not searched is marked as retrieved content, like
 the rest of the context. An erasure is several steps, not one transaction; a failed one can be repeated until the
 stored versions are blanked.

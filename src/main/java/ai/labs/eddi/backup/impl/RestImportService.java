@@ -2467,7 +2467,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         RestRagStore.tolerateLegacySettings(config);
         if (config.getSources() != null) {
             for (var source : config.getSources()) {
-                if (source != null && (source.getId() == null || source.getId().isBlank())) {
+                // An archive of an earlier release may carry the scrubber's placeholder for an
+                // id: two sources would share it, and with it their ingestion state.
+                if (source != null && (source.getId() == null || source.getId().isBlank() || source.getId().contains(SecretScrubber.REDACTED))) {
                     source.setId(UUID.randomUUID().toString());
                 }
             }
