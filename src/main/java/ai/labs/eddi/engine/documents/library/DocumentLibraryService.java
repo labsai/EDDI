@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.documents.library;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
@@ -12,8 +13,14 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededE
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.LibraryMeta;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -64,9 +71,21 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@link #restore} writes it again. A card is never worth failing the library
  * operation for: the writer logs and goes on.
  * <p>
+ * <b>Team libraries (WP-5b.2):</b> {@link #listTeam}, {@link #resolveTeam},
+ * {@link #openTeam} and {@link #saveToTeam} act on a team library the <b>caller
+ * has already admitted</b>: membership, the agent's {@code library.teams}, the
+ * admission table ({@code TeamAdmission}) and, for an add, the user's
+ * confirmation are decided by the surface (the library tools, REST) through
+ * {@link LibraryAccessCheck} — this service cannot see a token. What it does
+ * decide is the same as for a personal library: withheld roots, names resolved
+ * only within that team's documents, never a hard delete. Every team operation
+ * is written to the audit ledger ({@link DocumentLibraryAudit}), never with a
+ * query, a title or a storage reference.
+ * <p>
  * Meters: {@value #METER_DOCUMENTS}{@code {scope}} counts documents put into
- * libraries, {@value #METER_REFUSED}{@code {reason}} the refusals. Tags are the
- * enum names only.
+ * libraries ({@code self}, {@code global}, {@code team}),
+ * {@value #METER_REFUSED}{@code {reason}} the refusals. Tags are the enum names
+ * only.
  *
  * @since 6.8.0
  */
@@ -140,6 +159,16 @@ public class DocumentLibraryService {
         SCOPE_NOT_OFFERED,
         /** The per-turn cap of the tools. */
         TURN_LIMIT,
+        /**
+         * A team add without the user's confirmation (a mandatory approval by the
+         * conversation's user or an administrator on their behalf).
+         */
+        NOT_CONFIRMED,
+        /**
+         * The team's documents may not reach this conversation, or this agent may not
+         * use the team (D§12.3).
+         */
+        NOT_ADMITTED,
         /** The store failed or refused the input. */
         UNAVAILABLE;
 
@@ -234,6 +263,12 @@ public class DocumentLibraryService {
     /** Tests: the memory card writer, or {@code null} for none. */
     private DocumentCardWriter directCardWriter;
 
+    /** CDI: the team library's audit records (WP-5b.2). */
+    @Inject
+    Instance<DocumentLibraryAudit> auditInstance;
+    /** Tests: the audit, or {@code null} for none. */
+    private DocumentLibraryAudit directAudit;
+
     @Inject
     public DocumentLibraryService(Instance<IAttachmentStore> attachmentStore, MeterRegistry meterRegistry) {
         this.storeInstance = attachmentStore;
@@ -271,6 +306,25 @@ public class DocumentLibraryService {
         return cardWriterInstance != null && cardWriterInstance.isResolvable() ? cardWriterInstance.get() : null;
     }
 
+    /** Tests: records team operations with {@code audit}. */
+    public DocumentLibraryService withAudit(DocumentLibraryAudit audit) {
+        this.directAudit = audit;
+        return this;
+    }
+
+    /** The team library's audit; never {@code null} (a no-op without a ledger). */
+    public DocumentLibraryAudit audit() {
+        if (directAudit != null) {
+            return directAudit;
+        }
+        if (auditInstance != null && auditInstance.isResolvable()) {
+            return auditInstance.get();
+        }
+        return NO_AUDIT;
+    }
+
+    private static final DocumentLibraryAudit NO_AUDIT = new DocumentLibraryAudit((AuditLedgerService) null);
+
     private IAttachmentStore store() {
         if (storeInstance != null) {
             return storeInstance.isResolvable() ? storeInstance.get() : null;
@@ -307,6 +361,11 @@ public class DocumentLibraryService {
     /** The owner-qualified name of a document of the caller's personal library. */
     public static QualifiedName nameOf(LibraryEntry entry) {
         return QualifiedName.mine(entry.slug());
+    }
+
+    /** The owner-qualified name of a document of {@code team}'s library. */
+    public static QualifiedName nameOf(LibraryEntry entry, TeamSpace team) {
+        return new QualifiedName(QualifiedName.Kind.TEAM, team.path(), entry.slug());
     }
 
     // ------------------------------------------------------------------ list
@@ -357,7 +416,7 @@ public class DocumentLibraryService {
         if (QualifiedName.isQualified(text)) {
             Optional<QualifiedName> parsed = QualifiedName.parse(text);
             if (parsed.isPresent() && parsed.get().kind() == QualifiedName.Kind.TEAM) {
-                throw refuse(Reason.NOT_FOUND, "Team libraries are not available in this version.");
+                throw refuse(Reason.NOT_FOUND, "That names a team document, not one of your personal library.");
             }
             String slug = parsed.map(QualifiedName::slug).orElse(null);
             for (LibraryEntry entry : visible) {
@@ -565,8 +624,9 @@ public class DocumentLibraryService {
         }
         IAttachmentStore store = requireStore();
         try {
-            // Only a reference just resolved under the caller's own owner key is granted.
-            store.grantAccess(entry.storageRef(), caller.conversationId());
+            // Only a reference just resolved under the caller's own owner key is granted,
+            // and only while that key still owns it: it may have moved since.
+            store.grantAccessIfOwnedBy(entry.storageRef(), caller.conversationId(), caller.user().ownerKey());
         } catch (AttachmentNotFoundException e) {
             throw notFound();
         } catch (AttachmentStoreException | RuntimeException e) {
@@ -685,18 +745,214 @@ public class DocumentLibraryService {
     private record Scan(List<LibraryEntry> entries, boolean limited) {
     }
 
+    // ------------------------------------------------------------------ teams
+
+    /**
+     * The documents of {@code team}'s library, most recently opened first, filtered
+     * by {@code query} like {@link #list}. A filtered listing is recorded as a
+     * search — the count, never the query.
+     */
+    public Listing listTeam(Caller caller, TeamSpace team, String query, int maxShown, Surface surface) throws LibraryRefusal {
+        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
+        requireTeam(team);
+        String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        Scan scan = scan(team.ownerKey(), null, caller.conversationId());
+        List<LibraryEntry> shown = new ArrayList<>();
+        int matched = 0;
+        for (LibraryEntry entry : scan.entries()) {
+            if (entry.scope() != OwnerScope.TEAM) {
+                continue;
+            }
+            if (!q.isEmpty() && !contains(entry.title(), q) && !contains(entry.slug(), q) && !contains(entry.filename(), q)
+                    && !contains(nameOf(entry, team).format(), q)) {
+                continue;
+            }
+            matched++;
+            if (shown.size() < Math.max(0, maxShown)) {
+                shown.add(entry);
+            }
+        }
+        if (!q.isEmpty()) {
+            audit().searched(caller.user().userId(), surface, team.spaceId(), matched);
+        }
+        return new Listing(shown, matched, scan.limited());
+    }
+
+    /**
+     * The document of {@code team}'s library that {@code name} points to: a
+     * qualified name of that team ({@code team:<path>/<slug>}) or an unqualified
+     * slug, title or file name — exactly one, or refused with candidates (all of
+     * them that team's).
+     */
+    public LibraryEntry resolveTeam(Caller caller, TeamSpace team, String name) throws LibraryRefusal {
+        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
+        requireTeam(team);
+        if (name == null || name.isBlank()) {
+            throw teamNotFound();
+        }
+        String text = name.strip();
+        List<LibraryEntry> visible = scan(team.ownerKey(), null, caller.conversationId()).entries().stream()
+                .filter(e -> e.scope() == OwnerScope.TEAM).toList();
+        if (QualifiedName.isQualified(text)) {
+            Optional<QualifiedName> parsed = QualifiedName.parse(text);
+            if (parsed.isEmpty() || parsed.get().kind() != QualifiedName.Kind.TEAM) {
+                throw teamNotFound();
+            }
+            Optional<TeamSpace> named = TeamSpace.parse(parsed.get().team());
+            if (named.isEmpty() || !named.get().ownerKey().equals(team.ownerKey())) {
+                throw teamNotFound();
+            }
+            String slug = parsed.get().slug();
+            return visible.stream().filter(e -> e.slug().equals(slug)).findFirst().orElseThrow(this::teamNotFound);
+        }
+        for (EntryMatch matcher : List.<EntryMatch>of(e -> e.slug().equalsIgnoreCase(text), e -> text.equalsIgnoreCase(e.title()),
+                e -> text.equalsIgnoreCase(e.filename()))) {
+            List<LibraryEntry> matches = visible.stream().filter(matcher::matches).toList();
+            if (matches.size() == 1) {
+                return matches.get(0);
+            }
+            if (matches.size() > 1) {
+                List<String> candidates = matches.stream().limit(MAX_CANDIDATES).map(e -> nameOf(e, team).format()).toList();
+                throw refuse(Reason.AMBIGUOUS, "More than one document of the team is called that; name one of them: "
+                        + String.join(", ", candidates) + ".", candidates);
+            }
+        }
+        throw teamNotFound();
+    }
+
+    /**
+     * Opens a team document in the acting conversation: a grant on the root — only
+     * while {@code team} still owns it — the access recorded and an {@code OPENED}
+     * audit record. <b>No memory card</b>: a card is recalled into every later
+     * conversation of the user without any team check, so a team document's title
+     * would follow a member out of the team. The team listing is how it is found.
+     */
+    public LibraryEntry openTeam(Caller caller, TeamSpace team, String name, Set<String> withheldRootRefs) throws LibraryRefusal {
+        if (withheldRootRefs == null) {
+            throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
+        }
+        LibraryEntry entry = resolveTeam(caller, team, name);
+        if (withheldRootRefs.contains(entry.storageRef())) {
+            throw refuse(Reason.WITHHELD, "This document was part of a message that was refused here, so it cannot be opened in this "
+                    + "conversation.");
+        }
+        IAttachmentStore store = requireStore();
+        try {
+            // Only a reference just resolved under the team's own owner key is granted,
+            // and the store refuses one that has left the team since.
+            store.grantAccessIfOwnedBy(entry.storageRef(), caller.conversationId(), team.ownerKey());
+        } catch (AttachmentNotFoundException e) {
+            throw teamNotFound();
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Opening a team library document in conversation '%s' failed: %s", sanitize(caller.conversationId()),
+                    e.getClass().getSimpleName());
+            throw refuse(Reason.UNAVAILABLE, "The document could not be opened right now.");
+        }
+        try {
+            store.touchAccess(entry.storageRef());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not record the opening of a team library document: %s", e.getClass().getSimpleName());
+        }
+        audit().opened(caller.user().userId(), Surface.TOOL, team.spaceId(), entry.storageRef());
+        return entry;
+    }
+
+    /**
+     * Puts a file of the acting conversation into {@code team}'s library. The store
+     * moves the root and its lineage under the team's owner key (the team's quota
+     * counts, not the user's), records the caller as the contributor and — when a
+     * mandatory approval confirmed the add — who approved it and for whom; the
+     * conversation keeps a grant. No memory card is written: discovery is the team
+     * listing, and a card follows a user's own first open.
+     *
+     * @param approval
+     *            how the user's confirmation was given: the mandatory approval's
+     *            attribution on the tool path ({@code USER} or
+     *            {@code ADMIN_ON_BEHALF}, never {@code null} there); {@code null}
+     *            on the REST path, where the user's own request is the confirmation
+     * @param surface
+     *            the surface, for the audit record
+     */
+    public LibraryEntry saveToTeam(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
+                                   String fileName, MandatoryApprovalAttribution approval, Surface surface)
+            throws LibraryRefusal {
+        requireTeam(team);
+        if (withheldRootRefs == null) {
+            throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
+        }
+        if (rootRef == null || rootRef.isBlank()) {
+            throw notFound();
+        }
+        if (withheldRootRefs.contains(rootRef)) {
+            throw refuse(Reason.WITHHELD, "This file was part of a message that was refused, so it cannot be added to a team library.");
+        }
+        IAttachmentStore store = requireStore();
+        requireNoA2aPeer(caller.conversationId(),
+                "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
+        String cleanTitle = sanitizeTitle(title);
+        boolean fromFileName = cleanTitle.isEmpty();
+        if (fromFileName) {
+            cleanTitle = sanitizeTitle(fileName);
+        }
+        if (cleanTitle.isEmpty()) {
+            cleanTitle = QualifiedName.FALLBACK_SLUG;
+        }
+        String slugSource = fromFileName ? EXTENSION.matcher(cleanTitle).replaceFirst("") : cleanTitle;
+        String approvedBy = approval == null ? null : approval.approvedBy();
+        String onBehalfOf = approval == null ? null : approval.onBehalfOf();
+        LibraryEntry saved;
+        try {
+            LibraryMeta meta = new LibraryMeta(cleanTitle, QualifiedName.slugOf(slugSource), null, null, approvedBy, onBehalfOf);
+            saved = store.promote(rootRef, caller.conversationId(), new OwnerRef(OwnerScope.TEAM, team.ownerKey(), caller.user().userId()),
+                    meta);
+        } catch (AttachmentNotFoundException e) {
+            throw notFound();
+        } catch (AttachmentAccessDeniedException e) {
+            throw refuse(Reason.NOT_OWNED, "Only a file uploaded to this conversation can be added, and only once: this one belongs to "
+                    + "another conversation or is in a library already.");
+        } catch (AttachmentQuotaExceededException e) {
+            throw refuse(Reason.LIBRARY_FULL, e.getMessage());
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Adding a file of conversation '%s' to a team library failed: %s", sanitize(caller.conversationId()),
+                    e.getClass().getSimpleName());
+            throw refuse(Reason.UNAVAILABLE, "The file could not be added to the team library right now.");
+        }
+        meterRegistry.counter(METER_DOCUMENTS, "scope", "team").increment();
+        audit().added(caller.user().userId(), surface, team.spaceId(), saved.storageRef(), approval);
+        return saved;
+    }
+
+    private static void requireTeam(TeamSpace team) {
+        if (team == null) {
+            throw new IllegalArgumentException("A team library operation needs its team");
+        }
+    }
+
+    private LibraryRefusal teamNotFound() {
+        return refuse(Reason.NOT_FOUND, "No document of that name is in the team's library. Call listLibraryDocuments to see what is "
+                + "there.");
+    }
+
     /**
      * Every document of the caller's library this agent sees, not removed — read
      * page by page until a page comes back empty (the store may clamp a page below
      * {@link #PAGE}), at most {@link #MAX_SCANNED}.
      */
     private Scan scan(Caller caller) throws LibraryRefusal {
+        return scan(caller.user().ownerKey(), caller.agentId(), caller.conversationId());
+    }
+
+    /**
+     * As {@link #scan(Caller)}, for the library under {@code ownerKey}: a team's
+     * with {@code agentId} {@code null} (team documents are scoped to no agent).
+     */
+    private Scan scan(String ownerKey, String agentId, String conversationId) throws LibraryRefusal {
         IAttachmentStore store = requireStore();
         Map<String, LibraryEntry> unique = new LinkedHashMap<>();
         int offset = 0;
         try {
             while (offset < MAX_SCANNED) {
-                List<LibraryEntry> page = store.listByOwner(caller.user().ownerKey(), caller.agentId(), false, offset,
+                List<LibraryEntry> page = store.listByOwner(ownerKey, agentId, false, offset,
                         Math.min(PAGE, MAX_SCANNED - offset));
                 if (page == null || page.isEmpty()) {
                     return new Scan(List.copyOf(unique.values()), false);
@@ -709,7 +965,7 @@ public class DocumentLibraryService {
                 offset += page.size();
             }
         } catch (RuntimeException e) {
-            LOGGER.warnf("Listing a library failed in conversation '%s': %s", sanitize(caller.conversationId()),
+            LOGGER.warnf("Listing a library failed in conversation '%s': %s", sanitize(conversationId),
                     e.getClass().getSimpleName());
             throw refuse(Reason.UNAVAILABLE, "The document library could not be read right now.");
         }

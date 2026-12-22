@@ -119,12 +119,15 @@ class LibraryStoreSupportTest {
     class Owners {
 
         @Test
-        void aUserOrATeamLibraryIsAnOwnerButOnlyAUserLibraryTakesAPromotion() {
+        void aUserOrATeamLibraryIsAnOwnerAndATeamPromotionNamesItsContributor() {
             assertDoesNotThrow(() -> LibraryStoreSupport.requireLibraryOwner(new OwnerRef(OwnerScope.USER, "space-1", "u")));
             assertDoesNotThrow(() -> LibraryStoreSupport.requireLibraryOwner(new OwnerRef(OwnerScope.TEAM, "space-1", "u")));
             assertDoesNotThrow(() -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.USER, "space-1", "u")));
             assertThrows(IllegalArgumentException.class,
-                    () -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.TEAM, "space-1", "u")));
+                    () -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.TEAM, "space-1", " ")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.TEAM, "space-1", null)));
+            assertDoesNotThrow(() -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.TEAM, "space-1", "u")));
             assertThrows(IllegalArgumentException.class,
                     () -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.CONVERSATION, "6aba70011a25f8be7920e001", "u")));
             assertThrows(IllegalArgumentException.class,

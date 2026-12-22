@@ -210,6 +210,22 @@ public interface IAttachmentStore {
     void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException;
 
     /**
+     * {@link #grantAccess}, only while the root is still owned by
+     * {@code expectedOwnerKey} — for a caller that was admitted to a document
+     * because of who owns it (a library open). Checking and granting are one step
+     * against {@link #moveOwner}, so a document that left that library between the
+     * caller's lookup and the grant is not granted under its new owner. <b>Trusted
+     * callers only</b>, like {@code grantAccess}.
+     * <p>
+     * A grant already written is not taken back by a later move or a lost
+     * membership.
+     *
+     * @throws AttachmentNotFoundException
+     *             if there is no such blob or its root has another owner
+     */
+    void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException;
+
+    /**
      * Delete a single attachment. Restricted to the owning conversation — a grantee
      * cannot delete another conversation's blob. Deleting a root deletes its whole
      * lineage and its grants, then fires one {@link AttachmentRootDeleted};
@@ -676,10 +692,25 @@ public interface IAttachmentStore {
      *             with scope {@code library} if the library is full; nothing is
      *             moved then
      * @throws IllegalArgumentException
-     *             for a conversation or team owner (a file enters a team library
-     *             only through the team add of WP-5b.2, which is not available yet)
+     *             for a conversation owner, or a team owner without the user who
+     *             adds (the team add of WP-5b.2 decides consent and admission)
      */
     LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta) throws AttachmentStoreException;
+
+    /**
+     * The file of a team {@link #promote} that moved the root into {@code newOwner}
+     * and then failed before it was done — present only for the same conversation,
+     * team and adding user, and only while the document is still that team's and
+     * has been neither removed nor moved since (a restore or a move back does not
+     * reopen it). The same {@code promote} call finishes such an add; every other
+     * call on a file that is in a library is refused as before.
+     * <p>
+     * Empty by default: a store that promotes in one transaction has no half-done
+     * add.
+     */
+    default Optional<Attachment> unfinishedTeamAdd(String storageRef, String conversationId, OwnerRef newOwner) {
+        return Optional.empty();
+    }
 
     /**
      * Moves a library document — the root and its lineage — from one library to

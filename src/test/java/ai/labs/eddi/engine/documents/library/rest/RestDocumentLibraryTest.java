@@ -392,14 +392,22 @@ class RestDocumentLibraryTest {
         }
 
         @ParameterizedTest(name = "scope={0}, team={1} → {2}")
-        @CsvSource(nullValues = "null", value = {"team,null,TEAM_NOT_AVAILABLE", "null,finance,TEAM_NOT_AVAILABLE",
-                "everyone,null,UNKNOWN_SCOPE"})
-        @DisplayName("team and unknown scopes are 400")
+        @CsvSource(nullValues = "null", value = {"team,null,TEAM_REQUIRED", "everyone,null,UNKNOWN_SCOPE"})
+        @DisplayName("scope=team without a team and unknown scopes are 400")
         void badScopes(String scope, String team, String expected) {
             var e = assertThrows(WebApplicationException.class,
                     () -> rest.addDocument(new AddLibraryDocumentRequest(ALICE_CONV, PDF, scope, null, team)));
             assertEquals(400, e.getResponse().getStatus());
             assertEquals(expected, code(e));
+            assertFalse(store.libraryEntries().containsKey(PDF));
+        }
+
+        @Test
+        @DisplayName("a team add where there are no team libraries is the one 404")
+        void teamWithoutTeamLibraries() {
+            var e = assertThrows(WebApplicationException.class,
+                    () -> rest.addDocument(new AddLibraryDocumentRequest(ALICE_CONV, PDF, null, null, "finance")));
+            assertEquals(404, e.getResponse().getStatus());
             assertFalse(store.libraryEntries().containsKey(PDF));
         }
 

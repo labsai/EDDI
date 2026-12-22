@@ -239,6 +239,22 @@ A record never holds the request body, the text of a change note or the request'
 
 List them with [`GET /auditstore/admin-actions`](#list-administrative-actions). Switch the records off with `eddi.audit.admin-actions.enabled=false`.
 
+### Team library records
+
+Every operation on a [team document library](workspaces.md#team-document-libraries) writes one record, whichever surface it came through — the library tools, REST or, later, MCP. Like administrative actions, the records have no conversation and take no chain position, are HMAC-signed, and never fail the operation they describe.
+
+**They are best effort.** A record is handed to the ledger after the operation has committed. If the ledger does not take it (its queue is full, or the hand-off fails), the operation stands and no record of it exists; nothing re-creates it later. Every such case is logged at WARN and counted in `eddi_document_library_audit_lost_total`: alert on that counter if the trail has to be complete. A disabled ledger records nothing and counts nothing.
+
+| Field | Value |
+| ----- | ----- |
+| `userId` | the acting user — pseudonymised by a GDPR erasure like every other record |
+| `taskId` / `taskType` | `ai.labs.documents.library` / `documentlibrary` |
+| `input` | `action`: `TEAM_LIBRARY_ADDED`, `_OPENED`, `_SEARCHED`, `_SHARED_ONWARD`, `_DOWNLOADED`, `_REMOVED`, `_RESTORED`, `_MOVED`, `_EXPIRED` or `_SETTINGS_CHANGED` |
+| `output` | `surface` (`tool`, `rest`, `mcp`, `system`), `team` (`team:<path>`), `documentId` (the first 16 bytes of the SHA-256 of the document's reference, hex — never the reference itself); an add also `actingAs` (when a mandatory approval confirmed it: `USER` — the tool refuses an administrator's approval on the user's behalf, so `ADMIN_ON_BEHALF` and `onBehalfOf`, the user's keyed pseudonym, are defined but not written in this release); a search `matched`, the number of documents found; a move `toTeam` |
+| `actions` | the `action` |
+
+A record never holds a search query, a title, a file name or any text of the document. An administrator who holds a document's reference finds its records by computing its `documentId`. In this release the tools and REST write `ADDED`, `OPENED`, `SEARCHED`, `DOWNLOADED`, `REMOVED`, `RESTORED`, `MOVED` and `SETTINGS_CHANGED`; `SHARED_ONWARD` and `EXPIRED` are defined for the sharing paths and the retention reaper, which do not write them yet.
+
 ### Keyed GDPR pseudonyms
 
 GDPR erasure replaces a user id in the ledger with a pseudonym. Up to v4 both the signature's identity token and the stored pseudonym were `gdpr-erased:<sha256(userId)>` — an unsalted hash, so anyone with a list of candidate ids could tell whose rows were erased. v5 rows use `gdpr-erased:k1:<HMAC(key, userId)>`, computed under a key derived from the signing key, which cannot be recomputed without it; erasure writes that form into the v5 rows each key signed. Rows written before v5 still receive the unkeyed form, because their signatures cover it — changing it would make them read as tampered. The database logs use a keyed form too (`gdpr-erased:k1:…`, or `gdpr-erased:s1:…` under a per-deployment salt); only legacy log rows and an erasure that cannot read the salt carry the unkeyed form.
