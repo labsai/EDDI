@@ -309,6 +309,18 @@ public interface IngestionWorkQueue {
     int cancelUnlistedWork(String sourceId, String runId);
 
     /**
+     * Withdraws the pending or poisoned work of one document — a change feed that
+     * reports it deleted after an earlier listing queued it. Left in place, the
+     * drain would fetch and index the document again after the cursor has passed
+     * its deletion. A row still claimed by another (closed) run is withdrawn too:
+     * this run's drain would take that claim over. Work queued after this call is
+     * untouched. Fenced on {@code runId}, like {@link #cancelUnlistedWork}.
+     *
+     * @return whether the document had work that was withdrawn
+     */
+    boolean cancelWork(String sourceId, String documentId, String runId);
+
+    /**
      * Withdraws the queued deletion of one document: a listing reported it live and
      * its item is processed where it was found, so no queued upsert replaces the
      * deletion. Pending, claimed and poisoned deletions alike; any other work

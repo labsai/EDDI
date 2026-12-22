@@ -31,6 +31,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -282,7 +284,7 @@ class GoogleDriveIngestionPipelineTest {
     }
 
     @Test
-    @DisplayName("a Google Doc rename whose citation update fails is exported and embedded again next run")
+    @DisplayName("a Google Doc rename whose citation update fails is exported and embedded again once its retry is due")
     void failedCitationUpdateIsRetried() {
         run(Mode.INGEST);
         drive.nativeFile("d1", "Leave policy (renamed)", FakeDrive.DOC, DRIVE, 5,
@@ -292,12 +294,28 @@ class GoogleDriveIngestionPipelineTest {
         run(Mode.INGEST);
         assertEquals("Leave policy", titleOf("d1"), "the update failed");
         int exports = drive.countRequests("/export");
+        // The drain left the queued row to the work table's retry, a minute later.
+        pipeline.clock = () -> Instant.now().plus(Duration.ofMinutes(2));
 
         IngestionReport retried = run(Mode.INGEST);
 
         assertEquals(exports + 1, drive.countRequests("/export"), "the new version was not recorded as seen");
         assertEquals(1, retried.documentsIngested(), "a failed update says nothing about the chunks: embedded again");
         assertEquals("Leave policy (renamed)", titleOf("d1"));
+    }
+
+    @Test
+    @DisplayName("a rename whose citation update fails in the drain leaves its queued row to be retried, not settled")
+    void failedCitationUpdateInTheDrainKeepsTheWork() {
+        run(Mode.INGEST);
+        drive.nativeFile("d1", "Leave policy (renamed)", FakeDrive.DOC, DRIVE, 5,
+                Map.of("text/markdown", utf8("# Leave\n\nTwenty-five days a year.")));
+        embeddingStore.failNextMetadataUpdate();
+
+        run(Mode.INGEST);
+
+        var counts = stateStore.workCounts(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), Instant.now());
+        assertEquals(1, counts.outstanding(), "a change feed reports the rename once: the row is all that is left of it");
     }
 
     @Test

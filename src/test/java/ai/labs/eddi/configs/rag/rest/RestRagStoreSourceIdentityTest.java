@@ -146,6 +146,33 @@ class RestRagStoreSourceIdentityTest {
         }
 
         @Test
+        @DisplayName("a website switched to a sitemap source keeps its stored id: the two are one family")
+        void sitemapKeepsTheWebsiteId() {
+            var sitemap = web("new-id", "docs");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var updated = knowledgeBase(sitemap);
+
+            IngestionSourceIdentity.keep(KB_ID, knowledgeBase(web(STORED_ID, "docs")), updated);
+
+            assertEquals(STORED_ID, updated.getSources().get(0).getId());
+        }
+
+        @Test
+        @DisplayName("same-named sources keep their own ids by type, whatever order the body lists them in")
+        void sameNamedSourcesKeepTheirIdsByType() {
+            var storedSitemap = web("S", "docs");
+            storedSitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var sitemap = web(null, "docs");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var updated = knowledgeBase(sitemap, web(null, "docs"));
+
+            var kept = IngestionSourceIdentity.keep(KB_ID, knowledgeBase(web("W", "docs"), storedSitemap), updated);
+
+            assertEquals(List.of("S", "W"), ids(updated), "the family fallback would have swapped them");
+            assertEquals(List.of(sitemap, updated.getSources().get(1)), kept, "in the order of the body");
+        }
+
+        @Test
         @DisplayName("a stored source another source of the body names by id is not taken twice")
         void claimedSourceIsNotTakenAgain() {
             var updated = knowledgeBase(web(STORED_ID, "docs"), web("new-id", "docs"));
@@ -165,6 +192,22 @@ class RestRagStoreSourceIdentityTest {
 
             assertEquals(2, kept.size());
             assertEquals(List.of("first", "second", "z"), ids(updated));
+        }
+
+        @Test
+        @DisplayName("same-named sources of different types keep their own ids when the save lists them in another order")
+        void exactTypeBeatsListOrder() {
+            var storedWebsite = web("W", "docs");
+            var storedSitemap = web("S", "docs");
+            storedSitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var sitemap = web("n1", "docs");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var updated = knowledgeBase(sitemap, web("n2", "docs"));
+
+            var kept = IngestionSourceIdentity.keep(KB_ID, knowledgeBase(storedWebsite, storedSitemap), updated);
+
+            assertEquals(2, kept.size());
+            assertEquals(List.of("S", "W"), ids(updated));
         }
 
         @Test

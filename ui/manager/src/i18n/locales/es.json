@@ -2742,7 +2742,7 @@
       "maxUrls": "Páginas máx.",
       "maxUrlsHint": "Páginas que lee una ejecución, 5000 como máximo",
       "maxCostPerMonth": "Límite de coste mensual (USD)",
-      "maxCostPerMonthHint": "Una ejecución se detiene antes del embedding que lo superaría; vacío significa sin límite para esta fuente",
+      "maxCostPerMonthHint": "Una ejecución se detiene antes del embedding que lo superaría; vacío significa sin límite para esta fuente. Solo se aplica si el modelo de embeddings tiene precio (costPerMillionTokens o el catálogo de precios)",
       "noCeiling": "Sin límite",
       "sitemapUrlsSitemapHint": "Obligatorio, separados por comas. El sitio es el origen del primer mapa; también se leen los mapas de robots.txt y los índices",
       "switchTypeTitleOther": "¿Cambiar el tipo de esta fuente?",
@@ -2858,12 +2858,12 @@
       "stopCancelled": "Se detuvo antes: cancelada, reemplazada o alcanzó su presupuesto de fragmentos",
       "throttled": "En espera (límite de frecuencia)",
       "throttledCount": "{{waiting}} en espera",
-      "stopThrottled": "En pausa por la cuota del proveedor. La limitación solo detiene la incrustación; el resto se retoma después y nada falla por ello. Si el listado estaba completo, se eliminaron los documentos que salieron de la fuente o de su ámbito",
-      "stopThrottledUntil": "En pausa por el límite de tasa del proveedor — acepta solicitudes de nuevo desde {{time}}. La limitación solo detiene la incrustación; el resto se retoma después y nada falla por ello. Si el listado estaba completo, se eliminaron los documentos que salieron de la fuente o de su ámbito",
+      "stopThrottled": "En pausa por un límite de tasa de la fuente o del proveedor de incrustaciones. El trabajo restante se retoma después y nada falla por ello. Un listado completo eliminó igualmente los documentos ausentes durante el número de ejecuciones configurado o fuera de un ámbito modificado",
+      "stopThrottledUntil": "En pausa por un límite de tasa — la fuente o el proveedor de incrustaciones acepta solicitudes de nuevo desde {{time}}. El trabajo restante se retoma después y nada falla por ello. Un listado completo eliminó igualmente los documentos ausentes durante el número de ejecuciones configurado o fuera de un ámbito modificado",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "En pausa: se alcanzó un límite de coste mensual; el resto espera a una ejecución posterior y nada se trató como eliminado"
+      "stopBudgetExhausted": "En pausa: se alcanzó un límite de coste mensual; el resto espera a una ejecución posterior. Un listado completo eliminó igualmente los documentos ausentes durante el número de ejecuciones configurado o fuera de un ámbito modificado"
     },
     "schedule": {
       "presetCustom": "Cron personalizado…",
