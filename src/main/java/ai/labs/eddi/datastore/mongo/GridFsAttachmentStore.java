@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservation;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.attachments.blob.BlobBackend;
 import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.blob.BlobKeys;
@@ -56,6 +57,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -346,6 +348,20 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     @ConfigProperty(name = "eddi.documents.library.max-grants-per-document",
                     defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT)
     int libraryMaxGrantsPerDocument = LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-per-team", defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_PER_TEAM)
+    long teamLibraryMaxPerTeam = LibraryStoreSupport.DEFAULT_MAX_PER_TEAM;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-total-bytes-per-team",
+                    defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM)
+    long teamLibraryMaxTotalBytesPerTeam = LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM;
+
+    /**
+     * A team's own settings, which tighten its quota; {@code null} outside CDI
+     * (tests).
+     */
+    @Inject
+    Instance<TeamLibraryPolicy> teamLibraryPolicy;
 
     /**
      * The longest a streamed upload may take: the reservation the store takes for
@@ -2152,7 +2168,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         boolean media = DerivedCaps.countsTowardOwnerQuota(kind);
         boolean conversationQuota = media && !library && maxTotalBytesPerConversation > 0;
         boolean userQuota = media && !library && userId != null && maxTotalBytesPerUser > 0;
-        boolean libraryQuota = media && library && libraryMaxTotalBytesPerUser > 0;
+        boolean libraryQuota = media && library;
         // Lock order: conversation → user → team → source, as every writer takes them;
         // a library's bucket locks in its owner's place.
         List<Lock> locks = bucketLocks(conversationQuota ? conversationId : null, userQuota ? userId : null);
@@ -2243,7 +2259,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                         bytes.length, 0, maxTotalBytesPerUser);
             }
             if (libraryQuota) {
-                LibraryStoreSupport.checkQuota(0, libraryUsage(scope, ownerKey)[1], 0, bytes.length, libraryLimits());
+                LibraryStoreSupport.checkQuota(0, libraryUsage(scope, ownerKey, supersededIds)[1], 0, bytes.length, libraryLimits(scope, ownerKey));
             }
             String storageRef = UUID.randomUUID().toString();
             Document metadata = new Document()
@@ -2526,8 +2542,18 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
 
     // ------------------------------------------------------------------ library
 
-    private LibraryStoreSupport.Limits libraryLimits() {
-        return new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument);
+    /**
+     * The limits of the library {@code ownerKey}: a personal library's are the
+     * per-user properties, a team library's the per-team ones, tightened by the
+     * team's settings.
+     */
+    private LibraryStoreSupport.Limits libraryLimits(OwnerScope scope, String ownerKey) {
+        TeamLibraryPolicy policy = teamLibraryPolicy != null && teamLibraryPolicy.isResolvable() ? teamLibraryPolicy.get() : null;
+        return LibraryStoreSupport.limitsFor(scope, ownerKey,
+                new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument),
+                new LibraryStoreSupport.Limits(teamLibraryMaxPerTeam, teamLibraryMaxTotalBytesPerTeam, libraryRetentionDays,
+                        libraryMaxGrantsPerDocument),
+                policy);
     }
 
     /** The roots a library owns, soft-removed ones included. */
@@ -2544,6 +2570,14 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * an index: the roots by owner key, their views by root.
      */
     private long[] libraryUsage(OwnerScope scope, String ownerKey) {
+        return libraryUsage(scope, ownerKey, Set.of());
+    }
+
+    /**
+     * {@link #libraryUsage(OwnerScope, String)} without the views {@code without}
+     * names: the ones a write is about to replace, which must not be charged twice.
+     */
+    private long[] libraryUsage(OwnerScope scope, String ownerKey, Set<ObjectId> without) {
         long count = 0;
         long totalBytes = 0;
         List<String> refs = new ArrayList<>();
@@ -2555,7 +2589,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         if (!refs.isEmpty()) {
             for (GridFSFile view : primaryReadBucket.find(Filters.and(Filters.in("metadata." + META_ROOT_REF, refs), MEDIA_KINDS))) {
-                totalBytes += sizeOf(view);
+                if (!without.contains(view.getObjectId())) {
+                    totalBytes += sizeOf(view);
+                }
             }
         }
         return new long[]{count, totalBytes};
@@ -2595,7 +2631,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     @Override
     public LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
             throws AttachmentStoreException {
-        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        LibraryStoreSupport.requirePromotionOwner(newOwner);
         if (meta == null) {
             throw new IllegalArgumentException("A library document needs its title and slug");
         }
@@ -2609,6 +2645,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         String rootRef = canonicalRef(found);
         String oldOwnerKey;
         LibraryEntry entry;
+        // Read before the locks, as moveOwner does.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         List<String[]> held = new ArrayList<>();
         try {
             lockAll(List.of(LibraryStoreSupport.bucketLock(newOwner.scope(), newOwner.ownerKey()),
@@ -2626,9 +2664,11 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             }
             oldOwnerKey = meta(root, META_OWNER_KEY) != null ? meta(root, META_OWNER_KEY) : conversationId;
             long[] usage = libraryUsage(newOwner.scope(), newOwner.ownerKey());
-            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), libraryLimits());
+            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), limits);
             String slug = LibraryStoreSupport.uniqueSlug(meta.slug(), candidate -> slugTaken(newOwner.ownerKey(), candidate));
+            requireHolding(held);
             rekeyLineage(rootRef, newOwner);
+            requireHolding(held);
             Date now = new Date();
             var moved = filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), CONVERSATION_OWNED), Updates.combine(
                     Updates.set("metadata." + META_OWNER_SCOPE, newOwner.scope().name()),
@@ -2676,6 +2716,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         String rootRef = canonicalRef(found);
         LibraryEntry entry;
+        // The team's settings come from another store: read before the locks, so a slow
+        // read does not eat into the lease the writes below depend on.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         List<String[]> held = new ArrayList<>();
         try {
             lockAll(List.of(LibraryStoreSupport.bucketLock(newOwner.scope(), newOwner.ownerKey()),
@@ -2685,9 +2728,15 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 throw new AttachmentNotFoundException("Library document not found: " + storageRef);
             }
             long[] usage = libraryUsage(newOwner.scope(), newOwner.ownerKey());
-            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), libraryLimits());
+            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), limits);
             String slug = LibraryStoreSupport.uniqueSlug(meta(root, META_LIBRARY_SLUG), candidate -> slugTaken(newOwner.ownerKey(), candidate));
+            // Still the holder of both locks? The usage above is only true while they are
+            // held: a mover that stalled past its lease may have been taken over by one
+            // that filled the team since. Checked again before the root is rewritten, so
+            // neither the lineage rekey nor the root update runs on a lapsed claim.
+            requireHolding(held);
             rekeyLineage(rootRef, newOwner);
+            requireHolding(held);
             var moved = filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), libraryRoots(oldOwnerKey)), Updates.combine(
                     Updates.set("metadata." + META_OWNER_SCOPE, newOwner.scope().name()),
                     Updates.set("metadata." + META_OWNER_KEY, newOwner.ownerKey()),
@@ -3144,6 +3193,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 Thread.currentThread().interrupt();
                 throw new AttachmentStoreException("Interrupted while waiting for the attachment quota lock", e);
             }
+        }
+    }
+
+    /**
+     * Refuses a write whose locks have lapsed: another writer may have taken them
+     * over.
+     */
+    private void requireHolding(List<String[]> held) throws AttachmentStoreException {
+        if (!holdsAll(held)) {
+            throw new AttachmentStoreException("The library was being changed concurrently. Please retry.");
         }
     }
 

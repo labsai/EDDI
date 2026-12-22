@@ -37,6 +37,13 @@ public final class LibraryStoreSupport {
      * Built-in default of {@code eddi.documents.library.max-grants-per-document}.
      */
     public static final int DEFAULT_MAX_GRANTS_PER_DOCUMENT = 1000;
+    /** Built-in default of {@code eddi.documents.team-library.max-per-team}. */
+    public static final long DEFAULT_MAX_PER_TEAM = 500;
+    /**
+     * Built-in default of
+     * {@code eddi.documents.team-library.max-total-bytes-per-team}: 20 GiB.
+     */
+    public static final long DEFAULT_MAX_TOTAL_BYTES_PER_TEAM = 21_474_836_480L;
     /** How many collision suffixes a slug tries before the save is refused. */
     static final int MAX_SLUG_ATTEMPTS = 1000;
     /**
@@ -72,9 +79,10 @@ public final class LibraryStoreSupport {
     }
 
     /**
-     * Refuses an owner a library cannot have in this release: a conversation (a
-     * library document is never conversation-owned), a team (the team library is
-     * not available yet), or one without a key.
+     * Refuses an owner no library can have: a conversation (a library document is
+     * never conversation-owned) or one without a key. A user's and a team's library
+     * are both accepted — the move between libraries ({@code moveOwner}) takes
+     * either.
      *
      * @throws IllegalArgumentException
      *             for any of those
@@ -86,9 +94,46 @@ public final class LibraryStoreSupport {
         if (owner.scope() == OwnerScope.CONVERSATION) {
             throw new IllegalArgumentException("A library owner is a user or a team, never a conversation");
         }
+    }
+
+    /**
+     * {@link #requireLibraryOwner}, for a file entering a library from a
+     * conversation ({@code promote}): only a personal library takes one in this
+     * release. Adding to a team library needs the user's confirmation, admission
+     * rules and an audit record (WP-5b.2), none of which the store can check.
+     *
+     * @throws IllegalArgumentException
+     *             for a team owner, and for what {@link #requireLibraryOwner}
+     *             refuses
+     */
+    public static void requirePromotionOwner(OwnerRef owner) {
+        requireLibraryOwner(owner);
         if (owner.scope() == OwnerScope.TEAM) {
-            throw new IllegalArgumentException("Team libraries are not available in this version");
+            throw new IllegalArgumentException("A file enters a team library only through the team add, which is not available yet");
         }
+    }
+
+    /**
+     * The limits of one library: a personal library's are the operator's per-user
+     * values; a team library's are the operator's per-team values, tightened by the
+     * team's own settings when a {@link TeamLibraryPolicy} is present.
+     *
+     * @param personal
+     *            the operator's per-user limits
+     * @param team
+     *            the operator's per-team limits
+     * @param policy
+     *            the team settings, or {@code null} (tests, no team library)
+     */
+    public static Limits limitsFor(OwnerScope scope, String ownerKey, Limits personal, Limits team, TeamLibraryPolicy policy) {
+        if (scope != OwnerScope.TEAM) {
+            return personal;
+        }
+        if (policy == null) {
+            return team;
+        }
+        Limits tightened = policy.libraryLimits(ownerKey, team);
+        return tightened == null ? team : tightened;
     }
 
     /**
