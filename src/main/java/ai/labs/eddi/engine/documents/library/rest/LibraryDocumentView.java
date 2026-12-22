@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.documents.library.rest;
 
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
+import ai.labs.eddi.engine.documents.library.QualifiedName;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 
 import java.time.Instant;
 
@@ -31,7 +33,9 @@ import java.time.Instant;
  *            {@code self} (one agent sees it), {@code global} (all of the
  *            user's agents) or, with the team library, {@code team}
  * @param team
- *            {@code null} unless {@code scope} is {@code team}
+ *            {@code null} unless {@code scope} is {@code team}: then the team
+ *            space ({@code team:<path>}), as the paths' {@code team} parameter
+ *            takes it
  * @param agentId
  *            for {@code self}: the agent that sees it; else {@code null}
  * @param mimeType
@@ -53,8 +57,9 @@ import java.time.Instant;
  * @param expiresAt
  *            when retention runs out, or {@code null} for never
  * @param contributedBy
- *            {@code null} for a personal document (the team library fills in a
- *            display name)
+ *            {@code null} for a personal document; for a team document the
+ *            contributor's display name — shown to the team's members only,
+ *            never a user id, {@code null} when the directory has no name
  * @since 6.8.0
  */
 public record LibraryDocumentView(String ref, String name, String title, String scope, String team, String agentId, String mimeType,
@@ -74,5 +79,21 @@ public record LibraryDocumentView(String ref, String name, String title, String 
         return new LibraryDocumentView(entry.storageRef(), DocumentLibraryService.nameOf(entry).format(), entry.title(), scope.wire(),
                 null, scope == DocumentLibraryService.Scope.SELF ? entry.agentScope() : null, entry.mimeType(), entry.sizeBytes(),
                 entry.pageCount(), processingState, entry.savedAt(), entry.lastAccessedAt(), entry.removedAt(), expiresAt, null);
+    }
+
+    /**
+     * The view of a team library document.
+     *
+     * @param team
+     *            the team whose library holds it
+     * @param contributedBy
+     *            the contributor's display name, or {@code null} — always
+     *            {@code null} for a caller who is not a member of the team
+     */
+    public static LibraryDocumentView team(LibraryEntry entry, TeamSpace team, String processingState, Instant expiresAt,
+                                           String contributedBy) {
+        return new LibraryDocumentView(entry.storageRef(), new QualifiedName(QualifiedName.Kind.TEAM, team.path(), entry.slug()).format(),
+                entry.title(), "team", team.spaceId(), null, entry.mimeType(), entry.sizeBytes(), entry.pageCount(), processingState,
+                entry.savedAt(), entry.lastAccessedAt(), entry.removedAt(), expiresAt, contributedBy);
     }
 }
