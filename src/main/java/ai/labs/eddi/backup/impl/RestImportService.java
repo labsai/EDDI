@@ -1681,7 +1681,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         (id, version, config) -> restoreAgent(restAgentStore, id, version, config, compatible), transaction);
                 if (signedBefore && (security == null || !security.isSignInterAgentMessages())) {
                     IResourceId written = RestUtilities.extractResourceId(updated);
-                    recordSigningTurnedOff(written.getId(), written.getVersion(), "import-merge");
+                    if (written != null) {
+                        recordSigningTurnedOff(written.getId(), written.getVersion(), "import-merge");
+                    }
                 }
                 return updated;
             }

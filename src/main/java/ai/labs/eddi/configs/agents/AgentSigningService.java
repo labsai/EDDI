@@ -205,8 +205,8 @@ public class AgentSigningService {
         }
         this.retiredKeyGraceMs = retiredKeyGrace.toMillis();
         if (this.minimumAlgorithm != null) {
-            LOGGER.infof("Agent signing: eddi.agents.signing.minimum-algorithm=%s — signatures made with a weaker key are refused in "
-                    + "group conversations and reported as a legacy key by audit verification, for every agent", this.minimumAlgorithm.id());
+            LOGGER.infof("Agent signing: eddi.agents.signing.minimum-algorithm=%s — signatures made with a weaker key are refused by "
+                    + "members that verify peers and reported as a legacy key by audit verification, for every agent", this.minimumAlgorithm.id());
         }
     }
 

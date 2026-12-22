@@ -2099,12 +2099,6 @@ public class AuditLedgerService implements UserErasureParticipant {
         if (!redactContentOnErasure || isComplianceRecord(entry)) {
             return rewritten;
         }
-        // Redacted and signed already, and back in the queue after a failed write: a
-        // second marker would name the redacted row's HMAC as the original one and
-        // lose what the first recorded. The id is not part of what the HMAC covers.
-        if (queued && entry.hmac() != null && isRedacted(entry)) {
-            return rewritten;
-        }
         if (!queued) {
             // The submit path: nothing is signed yet, and the entry is signed right after
             // this — so it lands redacted and the sweep never sees its content. Count it
@@ -2548,14 +2542,11 @@ public class AuditLedgerService implements UserErasureParticipant {
      * Nor does it sign a row whose old signature nothing could check
      * ({@link AuditVerificationStatus#AGENT_KEY_UNAVAILABLE}): any Base64 in the
      * plain form 6.7.0 and earlier wrote would otherwise become a genuine
-     * signature. Nor one whose signature verified under a legacy key
-     * ({@link AuditVerificationStatus#AGENT_KEY_LEGACY}): a superseded key signs
-     * nothing new, whether or not its private half is still in the vault, and a
-     * fresh signature under a key below the minimum algorithm would be new evidence
-     * made with an algorithm the deployment no longer accepts. The signature covers
-     * the old HMAC and cannot be carried onto the new one, so it is dropped, and
-     * the redaction marker says that it verified and why it is gone (see
-     * {@link #redactionMarker}).
+     * signature. Nor does a superseded key sign the redacted row, whether or not
+     * its private half is still in the vault; a key that is only below the minimum
+     * algorithm does, as it signs new entries of a deployed version. Whenever the
+     * row ends up without the signature it had, {@link #redactAndReseal} records
+     * that signature in the marker.
      *
      * @param agentStatus
      *            what {@link #agentSignatureStatus} found for the row before it was

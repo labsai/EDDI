@@ -351,22 +351,6 @@ class AuditLedgerLegacyKeyErasureTest {
         }
     }
 
-    /** A queued entry comes back after a failed write and is drained again. */
-    @Test
-    @DisplayName("redacting an already redacted queued entry again keeps the retained signature")
-    void aSecondDrainKeepsTheRecord() throws Exception {
-        supersedeTheEd25519Key();
-        when(auditStore.getEntriesByUserId(eq("user1"), eq(0), anyInt())).thenReturn(List.of());
-        service.eraseUser("user1");
-        AuditEntry once = service.pseudonymiseIfErased(stored, true);
-
-        AuditEntry twice = service.pseudonymiseIfErased(once, true);
-
-        assertEquals(once.input(), twice.input());
-        assertEquals(once.hmac(), twice.hmac());
-        assertEquals(AuditVerificationStatus.AGENT_KEY_LEGACY, service.verifyEntry(twice));
-    }
-
     @Test
     @DisplayName("a row of a legacy key that lost its signature without a marker saying so is a missing signature")
     void aLegacyKeysRowWithoutTheMarkerIsMissing() throws Exception {

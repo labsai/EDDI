@@ -63,7 +63,7 @@ The ML-DSA keys are pure ML-DSA, not a hybrid with Ed25519. Strength order, weak
 2. Generate the new key: `POST …/signing-keys?version={current}&algorithm=ML-DSA-65`. The agent signs its group messages with it at once.
 3. Deploy the agent version that declares the new key, so its audit entries are signed with it too, and undeploy the older versions.
 4. Let running group discussions finish, then **supersede** the Ed25519 key. Do not revoke it: revoking distrusts everything it ever signed.
-5. Optionally set the agent's minimum to the new algorithm, so that a weaker key can never be generated for it again and a forged Ed25519 signature is refused whatever it claims.
+5. Optionally set the agent's minimum to the new algorithm, so that a weaker key can never be generated for it again and members that verify refuse a forged Ed25519 signature whatever it claims.
 6. Once every signing agent has an ML-DSA key, set `eddi.agents.signing.minimum-algorithm` for the deployment.
 
 ## Superseding a key
