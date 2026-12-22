@@ -100,8 +100,7 @@ cursor moved before the work is queued — each fails its test. The listing-only
 
 The backfill frontier (§5.1) — a full listing that does not fit in one run's time budget still starts
 over — the `rag_ingestion_folders` index and `MAX_FOLDERS` 500 (§5.3, §5.7), scope-change `DELETE`
-rows instead of the immediate reconciliation S already does, and `maxFiles` on the feed. Deletions
-are not claimed ahead of an ingest backlog. `documentsUnderFolder` is an indexed lookup (a GIN index on
+rows instead of the immediate reconciliation S already does, and `maxFiles` on the feed. `documentsUnderFolder` is an indexed lookup (a GIN index on
 `folder_ids in PostgreSQL, `{sourceId, folderIds}` in MongoDB), run once per folder the feed decides. Unverified against Google: the status of an expired token (400/404/410 are all
 treated as one) and the unit cost of `changes.list` (100 assumed). A folder
 reached only through a shortcut is judged by the path the listing took while its files stay put; a
@@ -119,3 +118,4 @@ file inside it that moves is judged by its real ancestry.
 - *Second merge round.* A poisoned upsert still counts as held work for folder membership, so a folder that leaves the scope replaces it with a deletion. A cursor cleared for its size is not stored again at the end of the run.
 - *Feed switched off over a stored cursor.* A connector that never asked for the stored cursor keeps its full-listing coverage, so the run still reconciles deletions.
 - *Review round 4.* A deletion still buffered when the same document is discovered live again is no longer read as unchanged, so the live discovery replaces it. A blank-page withdrawal or unreadable-file cleanup that fails is retried by the work table instead of being completed, and a citation update that fails after the feed moved past the document drops the cursors, so the next run lists in full (reason `drain-failure`).
+- *Review round 5.* The `drain-failure` reset happens before the work row is completed, so a crash in between cannot lose it, and it is fenced on the run (`clearCursorsOwnedBy`, as in the phase F follow-ups), so a run that lost its source clears nothing and leaves the row queued. A document processed where it was found and deferred by a budget now holds a change feed's cursor. Queued deletions are claimed before anything else (with a partial index for them in both databases), and a run stopped by a cost ceiling, the segment budget or a throttle still applies them.

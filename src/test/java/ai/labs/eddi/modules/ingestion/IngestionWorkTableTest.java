@@ -135,6 +135,8 @@ class IngestionWorkTableTest {
          * again.
          */
         final List<String> deletesBefore = new ArrayList<>();
+        /** Documents discovery has already read, so they are processed in place. */
+        final List<String> inline = new ArrayList<>();
 
         @Override
         public String type() {
@@ -150,6 +152,8 @@ class IngestionWorkTableTest {
         public DiscoveryResult discover(DiscoveryContext context) {
             discoveries++;
             deletesBefore.forEach(id -> context.accept(WorkItem.delete(id, context.partition())));
+            inline.forEach(id -> context.accept(WorkItem.prefetched(new SourceDocument(id, new Content.Text("Body of " + id),
+                    "v1", null, false, Map.of(SourceMetadataKeys.CITATION_URL, "doc:" + id)), context.partition())));
             versions.forEach((id, version) -> context.accept(WorkItem.upsert(id, version, context.partition(),
                     Map.of("name", id + ".txt"), new WorkItem.Citation("T-" + id, "doc:" + id, FOLDERS))));
             validators.forEach((id, validator) -> context.accept(WorkItem.upsert(id, null, context.partition(),
@@ -522,6 +526,45 @@ class IngestionWorkTableTest {
 
         assertTrue(counts().outstanding() > 0, "the budget left work queued");
         assertNull(armed.get(armed.size() - 1), "and the run withdrew its safety net instead of re-arming");
+    }
+
+    @Test
+    @DisplayName("a queued deletion is applied by a run whose budget stops on older queued upserts")
+    void aDeletionDoesNotWaitBehindBudgetStoppedUpserts() {
+        list("v1", "a", "b", "c", "d");
+        run();
+        list("v2", "a", "b", "c");
+        // Still listed, so only the feed's deletion can remove it.
+        drive.versions.put("d", "v1");
+        IngestionSource budgeted = source();
+        budgeted.getSettings().setMaxSegmentsPerRun(1);
+        pipeline().run(KB, knowledgeBase(), budgeted, Mode.INGEST, null, IngestionRun.Trigger.MANUAL);
+        assertTrue(counts().outstanding() > 0, "upserts stay queued");
+        assertFalse(embeddingStore.segmentsOf("d").isEmpty());
+
+        drive.deletes.add("d");
+        pipeline().run(KB, knowledgeBase(), budgeted, Mode.INGEST, null, IngestionRun.Trigger.MANUAL);
+
+        assertTrue(embeddingStore.segmentsOf("d").isEmpty(), "the deleted document is not retrievable");
+        assertTrue(stateStore.lookup(sourceKey(), "d").orElseThrow().tombstoned());
+    }
+
+    @Test
+    @DisplayName("a run whose budget was spent while listing still applies its queued deletions")
+    void aBudgetSpentWhileListingStillAppliesDeletions() {
+        list("v1", "d");
+        run();
+        list("v1");
+        drive.inline.add("a");
+        drive.deletes.add("d");
+        IngestionSource budgeted = source();
+        budgeted.getSettings().setMaxSegmentsPerRun(1);
+
+        pipeline().run(KB, knowledgeBase(), budgeted, Mode.INGEST, null, IngestionRun.Trigger.MANUAL);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty(), "the inline document spent the budget");
+        assertTrue(embeddingStore.segmentsOf("d").isEmpty());
+        assertEquals(0, counts().outstanding());
     }
 
     @Test

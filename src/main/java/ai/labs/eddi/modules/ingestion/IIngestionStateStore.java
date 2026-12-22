@@ -375,6 +375,18 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
     void clearCursors(String sourceId);
 
     /**
+     * Forgets every cursor of a source, fenced on {@code runId} as
+     * {@link #saveCursor} is: only while that run still owns the source. A run that
+     * resets the cursors after a failed removal checks its ownership first, but a
+     * reap between that check and the clear would otherwise discard the progress
+     * its successor checkpointed meanwhile.
+     *
+     * @return whether the run still owned the source, so the cursors (if any) are
+     *         gone; false when it did not, and nothing was cleared
+     */
+    boolean clearCursorsOwnedBy(String sourceId, String runId);
+
+    /**
      * What a source has spent on embedding in one calendar month (UTC), in USD.
      * Zero for a month with no spend.
      */

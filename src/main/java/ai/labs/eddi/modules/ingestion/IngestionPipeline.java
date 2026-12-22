@@ -610,11 +610,6 @@ public class IngestionPipeline {
                 // drain then meets — a throttle, the deadline — says nothing about which
                 // documents exist.
                 drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
-                if (collector.owesListing) {
-                    // A drained document the feed will not report again could not be settled.
-                    stateStore.clearCursors(sourceKey);
-                    collector.cursorReset(CURSOR_RESET_DRAIN_FAILURE);
-                }
                 sourceRun = afterDrain(sourceRun, collector);
                 armContinuation(ragConfigId, source, sourceKey, collector);
             }
@@ -2245,18 +2240,7 @@ public class IngestionPipeline {
                     // unchanged (below), and no document is downloaded only to be deferred.
                     // Asked only once there is work, so a run with nothing queued is not
                     // reported throttled for another source's quota. A queued deletion
-                    // needs no provider: it is applied all the same.
-                    for (WorkClaim claim : batch) {
-                        if (!clock.get().isBefore(collector.deadline)) {
-                            // The cooldown exception is for DELETE work only; the deadline still binds it.
-                            break;
-                        }
-                        WorkItem item = WorkPayloads.decode(claim);
-                        if (item != null && item.action() == WorkItem.Action.DELETE
-                                && processed.add(claim.documentId())) {
-                            processClaim(claim, connector, context, collector);
-                        }
-                    }
+                    // needs no provider: it is applied below.
                     break;
                 }
                 if (!armed && continuations != null) {
@@ -2280,6 +2264,10 @@ public class IngestionPipeline {
                     processClaim(claim, connector, context, collector);
                 }
             }
+            if (collector.isCancelled()) {
+                drainDeletions(connector, context, ragConfigId, source, sourceKey, runId, collector, claimUntil,
+                        processed);
+            }
         } finally {
             collector.draining = false;
             try {
@@ -2287,6 +2275,54 @@ public class IngestionPipeline {
             } catch (RuntimeException e) {
                 LOGGER.warnf(e, "Could not release the queued documents run %s still held; they wait for the "
                         + "reaper", LogSanitizer.sanitize(runId));
+            }
+        }
+    }
+
+    /**
+     * The queued deletions of a run that may embed nothing more — a cost ceiling,
+     * the segment budget, a throttle. Removing chunks needs neither budget nor
+     * provider, and a deleted document stays retrievable while its deletion waits.
+     * The claim order puts deletions first, so the first other claim ends it.
+     */
+    private void drainDeletions(SourceConnector connector, SourceContext context, String ragConfigId,
+                                IngestionSource source, String sourceKey, String runId, Collector collector, Instant claimUntil,
+                                Set<String> processed) {
+        if (!collector.mayDelete() || !clock.get().isBefore(collector.deadline)) {
+            return;
+        }
+        // What the stopped run still holds goes back first, so that the deletions
+        // among it are claimed again.
+        try {
+            stateStore.releaseClaims(sourceKey, runId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not release the queued documents run %s held; its queued deletions wait for the "
+                    + "next run", LogSanitizer.sanitize(runId));
+            return;
+        }
+        boolean armed = false;
+        while (true) {
+            List<WorkClaim> batch = stateStore.claimWork(sourceKey, runId, Math.max(1, claimBatch), clock.get(),
+                    claimUntil);
+            if (batch.isEmpty()) {
+                return;
+            }
+            for (WorkClaim claim : batch) {
+                if (!IngestionWorkQueue.DELETE_TOKEN.equals(claim.versionToken()) || !collector.mayDelete()
+                        || !clock.get().isBefore(collector.deadline)) {
+                    return;
+                }
+                if (!armed && continuations != null) {
+                    continuations.arm(ragConfigId, source.effectiveId(),
+                            claimUntil.plus(CONTINUATION_DELAY));
+                    armed = true;
+                }
+                if (!processed.add(claim.documentId())) {
+                    stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
+                            collector.deadline);
+                    continue;
+                }
+                processClaim(claim, connector, context, collector);
             }
         }
     }
@@ -2721,10 +2757,11 @@ public class IngestionPipeline {
 
         @Override
         public void accept(WorkItem item) {
-            int unsettledBefore = collector.inconclusive + collector.throttled;
+            // Unsettled too: a budget stop defers a document through that count alone.
+            int unsettledBefore = collector.inconclusive + collector.throttled + collector.unsettled;
             try {
                 collector.process(item, connector, context);
-                if (collector.inconclusive + collector.throttled > unsettledBefore) {
+                if (collector.inconclusive + collector.throttled + collector.unsettled > unsettledBefore) {
                     acceptUnsettled = true;
                 }
             } catch (RuntimeException e) {
@@ -3018,9 +3055,10 @@ public class IngestionPipeline {
          */
         private final Set<String> bufferedDeletes = new HashSet<>();
         /**
-         * Set when a queued document could not be settled after the feed moved past it.
+         * Set once the drain has dropped the cursors, so that the next run lists in
+         * full.
          */
-        private boolean owesListing;
+        private boolean listingOwed;
         /** Whether the listing armed its safety continuation. */
         private boolean safetyNetArmed;
         /** Queued documents this run poisoned. */
@@ -3172,6 +3210,11 @@ public class IngestionPipeline {
         /** See {@link DiscoveryContext#storedByEarlierRun}. */
         boolean storedByEarlierRun(String documentId) {
             return stateStore.lookup(sourceKey, documentId).filter(state -> !state.tombstoned()).isPresent();
+        }
+
+        /** Whether a queued deletion may still be applied by this run. */
+        boolean mayDelete() {
+            return storeRefused == null && !interrupted && stillOwnsRun(false);
         }
 
         boolean isCancelled() {
@@ -3931,16 +3974,11 @@ public class IngestionPipeline {
          */
         private void onCitationPending(String documentId) {
             // Settled for this run: the row's version is untouched, so the next listing
-            // queues the
-            // document again. A queued document whose cursor has already moved past it is
-            // not
-            // reported again by a change feed, so the cursors are dropped at the end of the
-            // run
-            // and the next run lists in full.
-            workOutcome = WorkOutcome.DONE_OUTCOME;
-            if (draining) {
-                owesListing = true;
-            }
+            // queues the document again. A queued document whose cursor has already
+            // moved past it is not reported again by a change feed, so the cursors are
+            // dropped and the next run lists in full — before the row is completed, or
+            // a crash in between would leave neither.
+            workOutcome = !draining || oweListing() ? WorkOutcome.DONE_OUTCOME : WorkOutcome.RELEASE;
             failed++;
             inconclusive++;
             // A change feed does not report this document again, so the cursor must not
@@ -3952,6 +3990,24 @@ public class IngestionPipeline {
                 stateStore.recordSeen(sourceKey, documentId, runId);
             }
             reportProgress(false);
+        }
+
+        /**
+         * Drops the source's cursors, fenced on this run.
+         *
+         * @return false when the run no longer owns the source: the cursors are its
+         *         successor's, and the work must stay queued
+         */
+        private boolean oweListing() {
+            if (listingOwed) {
+                return true;
+            }
+            if (!stateStore.clearCursorsOwnedBy(sourceKey, runId)) {
+                return false;
+            }
+            listingOwed = true;
+            cursorReset(CURSOR_RESET_DRAIN_FAILURE);
+            return true;
         }
 
         void onUnchanged(String documentId) {

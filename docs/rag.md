@@ -1789,7 +1789,9 @@ So a Drive source reads Drive's change feed between full listings:
    excluded pattern is queued as a **deletion** — only if the source holds anything for it; a file it
    never had is ignored. The drain removes a deletion's vectors, then tombstones it; a deletion whose
    removal fails is retried like any failed document, never dropped, and a later complete listing does
-   not withdraw it. A row already gone, with nothing queued, gets no second deletion.
+   not withdraw it. A row already gone, with nothing queued, gets no second deletion. The drain takes
+   queued deletions before anything else, and applies them even when a cost ceiling, the segment budget
+   or a throttle has stopped the run's embedding.
 4. **In scope or not is decided as retrieval decides it.** A changed file's folder chain is judged by
    the same predicate the [retrieval-time scope filter](#scoping-by-folder) applies to chunks, so an
    excluded subtree is excluded at any depth. The chain is the one the file was last listed under while

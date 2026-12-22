@@ -30,9 +30,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -75,6 +77,24 @@ class GoogleDriveChangeFeedPipelineTest {
          * No row can be claimed: queued work stays queued, as behind a long backlog.
          */
         boolean claimsBlocked;
+        /** Completing a queued row fails, as when the node is lost right there. */
+        boolean completionFails;
+        /** The fenced clear finds the run no longer owning the source. */
+        boolean clearRefused;
+
+        @Override
+        public synchronized boolean completeWork(String sourceId, String documentId, String claimer,
+                                                 long workVersion) {
+            if (completionFails) {
+                throw new IngestionStateStoreException("the database went away", new RuntimeException());
+            }
+            return super.completeWork(sourceId, documentId, claimer, workVersion);
+        }
+
+        @Override
+        public synchronized boolean clearCursorsOwnedBy(String sourceId, String runId) {
+            return !clearRefused && super.clearCursorsOwnedBy(sourceId, runId);
+        }
 
         @Override
         public synchronized List<WorkClaim> claimWork(String sourceId, String claimer, int limit, Instant now,
@@ -490,6 +510,44 @@ class GoogleDriveChangeFeedPipelineTest {
 
         run();
         assertTrue(live("b1"), "which ingests what the folder brought in: " + lastRun());
+    }
+
+    /**
+     * A Google Doc renamed with its text unchanged: it is queued, and the drain
+     * finds only its citation to refresh — which fails.
+     */
+    private void renameADocWhoseCitationUpdateFails() {
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 1,
+                Map.of("text/markdown", "Twenty-five days a year.".getBytes(StandardCharsets.UTF_8)));
+        run();
+        assertTrue(cursor().isPresent());
+        drive.nativeFile("d1", "Leave policy (renamed)", FakeDrive.DOC, "fSales", 2,
+                Map.of("text/markdown", "Twenty-five days a year.".getBytes(StandardCharsets.UTF_8)));
+        embeddingStore.failNextMetadataUpdate();
+    }
+
+    @Test
+    @DisplayName("a drained citation failure drops the cursors before the row is completed")
+    void citationFailureDropsTheCursorsBeforeTheRowCompletes() {
+        renameADocWhoseCitationUpdateFails();
+        stateStore.completionFails = true;
+
+        run();
+
+        assertEquals("FAILED", lastRun().status().name());
+        assertTrue(cursor().isEmpty(), "the next listing is owed although the run never got further");
+    }
+
+    @Test
+    @DisplayName("a run that lost its source clears no cursors and leaves the citation work queued")
+    void staleRunKeepsTheWorkAndTheCursors() {
+        renameADocWhoseCitationUpdateFails();
+        stateStore.clearRefused = true;
+
+        run();
+
+        assertTrue(cursor().isPresent());
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding());
     }
 
     @Test

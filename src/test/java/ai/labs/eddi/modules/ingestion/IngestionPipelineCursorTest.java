@@ -405,6 +405,28 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
+    @DisplayName("a change feed's cursor does not pass a document the budget deferred where it was found")
+    void budgetDeferralHoldsACommittedCursor() {
+        List<Boolean> committed = new ArrayList<>();
+        var connector = new Feed() {
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) {
+                for (String id : List.of("a", "b")) {
+                    context.accept(WorkItem.prefetched(new SourceDocument(id, new Content.Text("Text of " + id), "v1",
+                            null, false, Map.of(SourceMetadataKeys.CITATION_URL, "doc:" + id)), context.partition()));
+                }
+                committed.add(context.commitCursor("1"));
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null, null, null);
+            }
+        };
+
+        run(connector, source(1));
+
+        assertEquals(List.of(false), committed, "b was deferred, and a change feed reports it only once");
+        assertNull(storedCursor("default"));
+    }
+
+    @Test
     @DisplayName("a preview reads the stored cursor but never writes one")
     void previewWritesNoCursor() {
         var feed = new Feed().page("default", Entry.upsert("a"));
