@@ -1089,8 +1089,12 @@ public class RagSourceIngestionService {
      * find what was deleted at the source.
      */
     private static void adoptBudgetCeilings(IngestionSource scheduled, IngestionSource newest) {
-        scheduled.settings().setMaxCostPerRunUsd(newest.settings().getMaxCostPerRunUsd());
-        scheduled.settings().setMaxCostPerDayUsd(newest.settings().getMaxCostPerDayUsd());
+        if (scheduled.getSettings() == null) {
+            // settings() hands out a throwaway default when the block is absent.
+            scheduled.setSettings(new IngestionSource.IngestionSettings());
+        }
+        scheduled.getSettings().setMaxCostPerRunUsd(newest.settings().getMaxCostPerRunUsd());
+        scheduled.getSettings().setMaxCostPerDayUsd(newest.settings().getMaxCostPerDayUsd());
         if (scheduled.getGoogleDrive() != null && newest.getGoogleDrive() != null) {
             scheduled.getGoogleDrive().setMaxQuotaUnitsPerDay(newest.getGoogleDrive().getMaxQuotaUnitsPerDay());
         }

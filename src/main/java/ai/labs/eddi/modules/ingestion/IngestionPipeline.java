@@ -2644,6 +2644,18 @@ public class IngestionPipeline {
         }
     }
 
+    /**
+     * The budget ledger failed before a document was embedded: the run's failure,
+     * not the document's.
+     */
+    private static final class LedgerUnavailableException extends IngestionStateStoreException {
+        private static final long serialVersionUID = 1L;
+
+        LedgerUnavailableException(Throwable cause) {
+            super("Failed to reserve the ingestion budget", cause);
+        }
+    }
+
     /** What processing one queued document concluded about its row. */
     record WorkOutcome(Kind kind, Instant notBefore, String error) {
 
@@ -3669,7 +3681,7 @@ public class IngestionPipeline {
                 // A ledger that fails leaves no reservation behind, and fails the run like
                 // any state store failure: no attempt is counted against the document.
                 releaseReservations();
-                throw new IngestionStateStoreException("Failed to reserve the ingestion budget", e);
+                throw new LedgerUnavailableException(e);
             }
             return null;
         }
@@ -4844,6 +4856,9 @@ public class IngestionPipeline {
         }
 
         private void recordDocumentFailure(String documentId, RuntimeException e) {
+            if (e instanceof LedgerUnavailableException) {
+                throw e;
+            }
             // Each refusal ends the run: no later document could be stored either. A
             // vault grant that withholds the embedding or store key from knowledge-base
             // work (#1179) is one of them: the run fails with the grant's message, and,

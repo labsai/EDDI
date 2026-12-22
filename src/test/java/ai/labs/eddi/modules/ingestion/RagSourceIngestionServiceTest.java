@@ -913,7 +913,9 @@ class RagSourceIngestionServiceTest {
         void newestCeilingsApplyToTheFire() throws Exception {
             when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(driveSource("folderA", "0 2 * * *")));
             IngestionSource capped = driveSource("folderA", "0 2 * * *");
-            capped.settings().setMaxCostPerDayUsd(1.0);
+            var settings = new IngestionSource.IngestionSettings();
+            settings.setMaxCostPerDayUsd(1.0);
+            capped.setSettings(settings);
             capped.getGoogleDrive().setMaxQuotaUnitsPerDay(5000L);
             newestVersionIs(knowledgeBase(capped));
             var fired = ArgumentCaptor.forClass(IngestionSource.class);
