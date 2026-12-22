@@ -37,7 +37,8 @@ class ClientContextGuardTest {
     @ParameterizedTest(name = "reserved key {0} is removed")
     @ValueSource(strings = {"groupId", "groupConversationId", "groupDepth", "groupTranscript", "dynamicAgentConfig",
             "dynamicCreatedAgentIds", "delegationDepth", "selfContinuation", "delegationMaxCostUsd", "scheduleFireId",
-            "scheduleMaxCostPerFire", "turnOrigin", "attachmentShareDepth", "emailApproval", "emailToolCeiling", "emailReplyReview", "emailSendOut"})
+            "scheduleMaxCostPerFire", "turnOrigin", "attachmentShareDepth", "emailIntegration", "emailApproval", "emailToolCeiling",
+            "emailReplyReview", "emailSendOut"})
     void reservedKeyIsRemoved(String key) {
         Map<String, Context> context = new HashMap<>();
         context.put(key, str("x"));
