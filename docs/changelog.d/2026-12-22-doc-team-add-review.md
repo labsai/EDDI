@@ -46,7 +46,7 @@
 
 **Repo:** EDDI (`feat/doc-team-add`), third review round.
 
-- **MongoDB: the repeat is fenced.** Finishing a half-done add no longer rekeys the views (the first attempt did that before it marked the root), and the first write after the check is conditional on the root still being the team's and still marked. Without a match nothing else is written; the eviction and the removal of the mark test the owner too. Left open: the grant row is written after the fenced write, so a move in between can be followed by that one row.
+- **MongoDB: the repeat is fenced.** Finishing a half-done add no longer rekeys the views (the first attempt did that before it marked the root), and the first write after the check is conditional on the root still being the team's and still marked. Without a match nothing else is written; the eviction and the removal of the mark test the owner too. Left open, both only past a lapsed lease: the grant row is written after the fenced write, so a move in between can be followed by that one row; and the eviction tests the owner by re-reading it, its own deletes are unconditional (it applies the per-document cap, keeping the adding conversation).
 - **A removal ends a half-done add.** `softRemove` clears the mark, so restoring the document does not reopen the add. The in-memory test store now does the same, and clears it on a move.
 - **Documented:** what the `AGENT_ORIGINATED` refusal cannot see (a stored credential used through a host name not listed in `eddi.hitl.oversight.self-hosts`), in [Document Handover](../document-handover.md#team-libraries-in-a-conversation).
 
