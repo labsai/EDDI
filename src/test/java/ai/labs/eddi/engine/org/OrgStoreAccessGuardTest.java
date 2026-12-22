@@ -55,16 +55,16 @@ class OrgStoreAccessGuardTest {
     /**
      * A call that scopes or stamps, or a reference to such a method. Naming a
      * constant of the helper is not one: the schema runner tells an operator which
-     * column is missing and routes nothing.
-     * {@link #everyScopingMethodOfTheHelpersIsKnown} fails when a helper gains a
-     * method that neither this pattern nor {@link #NOT_SCOPING} names.
+     * column is missing and routes nothing. Adding the column scopes nothing
+     * either. {@link #everyScopingMethodOfTheHelpersIsKnown} fails when a helper
+     * gains a method that neither this pattern nor {@link #NOT_SCOPING} names.
      */
     private static final Pattern ROUTED = Pattern.compile("\\bOrgCollections(?:\\.|::)(?:filter|stamp|stampUpdate)\\b(?=\\s*[(,;)])"
-            + "|\\bOrgSql\\.(?:predicate|stampValue|ensureOrgColumn)\\(");
+            + "|\\bOrgSql\\.(?:predicate|stampValue)\\(");
     /**
      * Public methods of the helpers that neither scope a read nor stamp a write.
      */
-    private static final Set<String> NOT_SCOPING = Set.of("addColumnStatement");
+    private static final Set<String> NOT_SCOPING = Set.of("addColumnStatement", "ensureOrgColumn");
     /** Block and line comments; "://" is skipped so a URL in a string survives. */
     private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|(?<!:)//[^\\n]*", Pattern.DOTALL);
     private static final Pattern PREDICATE_BIND = Pattern.compile("\\b\\w+\\.bind\\(\\s*\\w+\\s*,");
@@ -170,13 +170,13 @@ class OrgStoreAccessGuardTest {
     void onlyACallThatScopesOrStampsCountsAsRouted() {
         List<String> routed = List.of("rows.find(OrgCollections.filter(query));", "rows.insertOne(OrgCollections.stamp(row));",
                 "rows.updateOne(query, OrgCollections.stampUpdate(update));", "documents.stream().map(OrgCollections::stamp).toList();",
-                "OrgSql.Predicate org = OrgSql.predicate();", "ps.setString(1, OrgSql.stampValue());",
-                "OrgSql.ensureOrgColumn(connection, TABLE);");
+                "OrgSql.Predicate org = OrgSql.predicate();", "ps.setString(1, OrgSql.stampValue());");
         for (String planted : routed) {
             assertTrue(isRouted("class Planted { void run() { " + planted + " } }"), "not seen: " + planted);
         }
         List<String> unrouted = List.of("document.remove(OrgCollections.ORG_ID_FIELD);", "row.append(OrgCollections.ORG_ID_FIELD, org);",
                 "columns.contains(OrgSql.ORG_ID_COLUMN);", "error.append(OrgSql.addColumnStatement(table));",
+                "OrgSql.ensureOrgColumn(connection, TABLE);",
                 "rows.find(query); // OrgCollections.filter(query) comes later", "/** See {@link OrgCollections#filter}. */ rows.find(query);",
                 "/* OrgSql.predicate() */ run();");
         for (String planted : unrouted) {

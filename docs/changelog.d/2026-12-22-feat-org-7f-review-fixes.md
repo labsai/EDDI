@@ -68,8 +68,9 @@ marked below.
   `continueOnFailure` the next tasks ran as if it had. Without either, the conversation ended in `ERROR`
   and the approval was gone.
   - Every failure of the journal is now a `JournalFailedException`, which neither setting absorbs. The
-    resume stores nothing, the pause is restored with its timeout, and the caller gets a 409. The
-    decision can be given again.
+    resume stores nothing, the pause is restored with its timeout, and the decision can be given again.
+    A caller that waits for the reply gets a 409. A plain resume, Slack and MCP have already been told
+    that the decision was accepted; the approval status shows the pause again.
   - No tool runs twice. A claim that was written although the call failed is reported as "outcome unknown"
     at the next decision.
   - A claim refused because another org's entry holds the key cannot succeed later. That resume ends in
