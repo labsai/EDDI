@@ -335,9 +335,12 @@ def require_llm(infra, agent):
     for i, node in enumerate(NODES):
         conv = start_conv(node, agent)
         tag = f"[pre-{(conv or 'none')[-6:]}]"
-        s, _, b, _ = say(node, conv, f"{tag} hello")
-        state = wait_until(lambda: conv_state(conv, node) == "READY" and "READY", 15) or conv_state(conv, node)
-        calls = len(mock_entries(tag))
+        for attempt in range(3):  # Docker Desktop's path to the host stalls at times; a refusal fails all three
+            s, _, b, _ = say(node, conv, f"{tag} hello {attempt}")
+            state = wait_until(lambda: conv_state(conv, node) == "READY" and "READY", 5) or conv_state(conv, node)
+            calls = len(mock_entries(tag))
+            if s == 200 and state == "READY" and calls:
+                break
         if s != 200 or state != "READY" or calls < 1:
             errors = [l for l in infra.logs(i).splitlines() if " ERROR " in l or "Exception: " in l]
             raise SystemExit(f"preflight: a turn on node {i + 1} answered {s}, left its conversation {state} and made {calls} "
@@ -923,6 +926,13 @@ def main():
                     f.write(infra.logs(i))
             except Exception as e:  # best effort: a node that is gone has no log to save
                 print(f"could not save the log of eddi-{i + 1}: {e!r}", file=sys.stderr)
+        try:
+            # why the proxy answered 502: its error log names the upstream and the reason
+            with open(os.path.join(logdir, "nginx.log"), "w", encoding="utf-8") as f:
+                lb = sh("docker", "logs", f"{P}-lb")
+                f.write(lb.stdout + lb.stderr)
+        except Exception as e:  # best effort, as above
+            print(f"could not save the log of the load balancer: {e!r}", file=sys.stderr)
         if args.summary_md:
             write_summary_md(args.summary_md, args, crashed)
         if not args.keep and not args.reuse:

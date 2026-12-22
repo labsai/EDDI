@@ -49,7 +49,7 @@ python scripts/cluster-demo/demo.py --reuse --only 2,3
 python scripts/cluster-demo/demo.py --baseline
 ```
 
-Each run writes `results-<db>[-s<scenarios>].json` and the three nodes' logs (`logs-<db>…/`)
+Each run writes `results-<db>[-s<scenarios>].json` and the logs of the three nodes and nginx (`logs-<db>…/`)
 next to the script and prints one line per scenario: `PASS`, `FAIL`, or `N/A` with the reason
 when a scenario cannot be driven through the public API. `--app` defaults to `$EDDI_APP`, then to
 this checkout's `target/quarkus-app`.
