@@ -751,6 +751,65 @@ class GoogleDriveChangeFeedPipelineTest {
     }
 
     @Test
+    @DisplayName("two nested folder moves read before a run keep both in the chain of a file edited on the next page")
+    void nestedFolderMovesKeepBothInTheChain() {
+        drive.folder("fA", "A", "fSales")
+                .folder("fB", "B", "fA")
+                .folder("fD", "D", "fA")
+                .file("x1", "x.txt", "text/plain", "fB", "A document two folders down.");
+        run();
+        // The two folder moves fill one page; the edit is on the next.
+        drive.changePageSize = 2;
+        drive.move("fB", "fD").move("fA", "fLegal").edit("x1", "The document, corrected.");
+
+        run();
+
+        assertEquals("/fLegal/fA/fD/fB/", stateStore.lookup(key(), "x1").orElseThrow().folderChain());
+        assertEquals("/fLegal/fA/fD/fB/",
+                embeddingStore.segmentsOf("x1").get(0).metadata().getString("folderIds"));
+    }
+
+    @Test
+    @DisplayName("a file too large to queue records its folder chain, so its folder leaving the scope removes it")
+    void inlineFileIsFoundByItsFolder() {
+        // The name goes into the payload twice over, which puts it past the work
+        // table's limit.
+        drive.file("big", "n".repeat(20_000) + ".txt", "text/plain", "fArchive", "A file with a very long name.");
+        run();
+        assertTrue(live("big"));
+        assertEquals("/fSales/fArchive/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
+
+        // Moved with the same bytes: processed inline again, and the chain follows.
+        drive.move("big", "fLegal");
+        run();
+        assertEquals("/fLegal/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
+
+        drive.folder("fBox", "Box", "fLegal").move("big", "fBox");
+        run();
+        drive.move("fBox", "fHR");
+        run();
+
+        assertFalse(live("big"), "its folder left the scope: " + lastRun());
+    }
+
+    @Test
+    @DisplayName("a file too large to queue, fetched again and found unchanged, records its new folder chain")
+    void inlineUnchangedFileRecordsItsNewChain() {
+        var export = Map.of("text/markdown", "The same text.".getBytes(StandardCharsets.UTF_8));
+        String name = "n".repeat(20_000);
+        drive.nativeFile("big", name, FakeDrive.DOC, "fArchive", 4, export);
+        run();
+        assertEquals("/fSales/fArchive/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
+
+        // A new version and folder with the same export: fetched, and judged unchanged.
+        drive.nativeFile("big", name, FakeDrive.DOC, "fLegal", 5, export);
+        IngestionReport moved = run();
+
+        assertEquals(0, moved.documentsIngested(), String.valueOf(moved));
+        assertEquals("/fLegal/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
+    }
+
+    @Test
     @DisplayName("a file trashed and restored before the drain removed it stays ingested")
     void restoreBeforeTheDrainKeepsTheFile() {
         backfill();

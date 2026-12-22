@@ -1298,6 +1298,37 @@ public class GroupConversationService implements IGroupConversationService, User
         return attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context, only);
     }
 
+    /**
+     * Gives a member the files other members shared with the discussion since its
+     * last turn (WP 3.4), at most {@code eddi.attachments.max-per-turn} at a time.
+     * Delegates to {@link GroupAttachmentBinder#deliverMemberShares}; public for
+     * the same reason as
+     * {@link #grantAndInjectAttachments(GroupConversation, String, Map)}.
+     *
+     * @return how many files were injected
+     */
+    public int deliverMemberShares(GroupConversation gc, String memberConvId, Map<String, Context> context) {
+        return attachmentBinder().deliverMemberShares(gc, memberConvId, context, attachmentsMaxPerTurn);
+    }
+
+    /**
+     * As {@link #deliverMemberShares(GroupConversation, String, Map)}, but the
+     * files are added to {@code deliveredOut} instead of being marked delivered:
+     * the caller marks them once the member's conversation accepted the turn.
+     */
+    public int deliverMemberShares(GroupConversation gc, String memberConvId, Map<String, Context> context,
+                                   List<AttachmentSelector> deliveredOut) {
+        return attachmentBinder().deliverMemberShares(gc, memberConvId, context, attachmentsMaxPerTurn, deliveredOut);
+    }
+
+    /**
+     * {@code eddi.attachments.max-per-turn}: how many files one turn takes in
+     * (non-positive: no cap).
+     */
+    public int attachmentsMaxPerTurn() {
+        return attachmentsMaxPerTurn;
+    }
+
     private GroupAttachmentBinder attachmentBinder() {
         return attachmentShareService != null
                 ? new GroupAttachmentBinder(attachmentStore, defaultTenantId, attachmentShareService)
@@ -2239,6 +2270,19 @@ public class GroupConversationService implements IGroupConversationService, User
             if (endedElsewhere != null) {
                 return endedElsewhere;
             }
+            // Only this discussion's own refusal: a nested child's propagates through the
+            // member turn, and must not name the child to this discussion's caller.
+            if (e instanceof DiscussionRefusedException refused && gc.getId() != null && gc.getId().equals(refused.getGroupConversationId())) {
+                // A deterministic refusal (the document split's cost estimate), not a crash:
+                // no stack trace, and its text — written for the caller, with both amounts
+                // — is what the stream says and what REST and MCP answer, with the id.
+                LOGGER.infof("Group discussion %s refused: %s", LogSanitizer.sanitize(gc.getId()), LogSanitizer.sanitize(refused.getMessage()));
+                failConversation(gc);
+                if (listener != null) {
+                    listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(refused.callerMessage()));
+                }
+                throw refused;
+            }
             LOGGER.errorf(e, "Group discussion %s failed", LogSanitizer.sanitize(gc.getId()));
             failConversation(gc);
             if (listener != null) {
@@ -2252,7 +2296,7 @@ public class GroupConversationService implements IGroupConversationService, User
             // failure (agent unavailable/unreachable/timeout, quota, config) — never a
             // state/concurrency conflict. Re-throw as GroupExecutionException so it maps to
             // 5xx at REST, preserving a more specific subtype (e.g. GroupTimeoutException).
-            if (e instanceof GroupExecutionException) {
+            if (e instanceof GroupExecutionException && !(e instanceof DiscussionRefusedException)) {
                 throw e;
             }
             throw new GroupExecutionException(e.getMessage(), e);
