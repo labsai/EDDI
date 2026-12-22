@@ -31,6 +31,7 @@ import static ai.labs.eddi.integrations.email.sendout.SendOutTestSupport.REQUEST
 import static ai.labs.eddi.integrations.email.sendout.SendOutTestSupport.args;
 import static ai.labs.eddi.integrations.email.sendout.SendOutTestSupport.grant;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -108,7 +109,7 @@ public interface EmailSendOutErasureContract {
         assertTrue(send(support, "call-1").contains("\"SENT\""));
 
         assertTrue(during.get(0).contains("limit for today"), during.get(0));
-        assertTrue(during.get(1).contains("\"UNKNOWN\""), during.get(1));
+        assertTrue(during.get(1).contains("\"ALREADY_HANDLED\""), during.get(1));
         verify(support.transport, times(1)).send(anyString(), any(), any(), anyString());
         LedgerEntry row = onlyRow();
         assertEquals(State.SENT, row.state());
@@ -185,14 +186,53 @@ public interface EmailSendOutErasureContract {
         verify(support.transport, times(1)).send(anyString(), any(), any(), anyString());
     }
 
-    @Test
-    @DisplayName("erasure after submission removes the row, and the day's count drops with it (documented)")
-    default void erasureAfterSubmission() {
+    @ParameterizedTest
+    @ValueSource(strings = {REQUESTER, JANE})
+    @DisplayName("erasure after submission strips the row: it keeps counting, and the same call is not sent again")
+    default void erasureAfterSubmission(String erased) throws Exception {
         SendOutTestSupport support = cappedAtOne(ledger());
+        var decision = support.service.check(grant(), AGENT, args(JANE, "Offer", "Hello"));
         assertTrue(send(support, "call-1").contains("\"SENT\""));
 
-        assertEquals(1, ledger().deleteByRecipient(REQUESTER));
+        assertEquals(1, ledger().deleteByRecipient(erased));
 
-        assertTrue(ledger().findByIntegration(INTEGRATION, LedgerQuery.all(10)).rows().isEmpty());
+        assertNoAddress(onlyRow());
+        assertTrue(send(support, "call-2").contains("limit for today"));
+        String again = support.service.send(grant(), AGENT, CONVERSATION, "call-1", decision);
+        assertTrue(again.contains("\"ALREADY_HANDLED\""), again);
+        assertEquals(0, ledger().deleteByRecipient(erased), "nothing names the address any more");
+        verify(support.transport, times(1)).send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("a stripped row's key names the call only: nothing of the address or the content")
+    default void strippedKeyNamesTheCallOnly() {
+        SendOutTestSupport support = cappedAtOne(ledger());
+        send(support, "call-1");
+
+        ledger().deleteByRecipient(JANE);
+
+        LedgerEntry row = onlyRow();
+        String call = EmailSendOutService.digest(CONVERSATION + "\ncall-1");
+        assertEquals(IEmailMessageLedger.ERASED_SENDOUT_KEY + call + ":" + row.id(), row.idempotencyKey());
+        assertTrue(ledger().hasErasedSendOut(INTEGRATION, call));
+        assertFalse(ledger().hasErasedSendOut("another", call));
+    }
+
+    @Test
+    @DisplayName("a repeated call while its mail is being submitted: UNKNOWN, one submission")
+    default void repeatedWhilePending() throws Exception {
+        SendOutTestSupport support = cappedAtOne(ledger());
+        List<String> during = new ArrayList<>();
+        var decision = support.service.check(grant(), AGENT, args(JANE, "Offer", "Hello"));
+        when(support.transport.send(anyString(), any(), any(), anyString())).thenAnswer(call -> {
+            during.add(support.service.send(grant(), AGENT, CONVERSATION, "call-1", decision));
+            return "250 OK";
+        });
+
+        send(support, "call-1");
+
+        assertTrue(during.get(0).contains("\"UNKNOWN\""), during.get(0));
+        verify(support.transport, times(1)).send(anyString(), any(), any(), anyString());
     }
 }

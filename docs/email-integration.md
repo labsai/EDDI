@@ -1283,18 +1283,19 @@ first and counting it with the day's others: of two sends racing for the last sl
 
 - **Send-out** rows keep the recipient, the requester, the Message-ID, the sending agent and the outcome — no subject,
   body or conversation id; the body stays in the requester's conversation, as the approved tool call. Erasure and
-  export by address reach those rows as recipient and as requester. Erasing an address removes its rows, so that day's
-  send count drops by them and the address counts as new again for `approveInternal: new` — the stricter side: its next
-  internal send needs an approval again.
-- **Erasure while a send is in flight.** A row that is still `PENDING` is the reservation of a mail that may be on its
-  way to the server, so erasure does not remove it: it clears the recipient and the requester and keeps the anonymous
-  row until retention. It goes on counting towards that day's cap, its outcome is still recorded (without the server's
-  reply or the error text), and the erasure does not wait for the send. Erasure does not recall the mail: a send
-  already being submitted still goes out, the requester's copy included. The requester's erasure cancels their running
-  turn, which then starts no further tool; a send already running at that moment can still reserve its row after the
-  ledger step, and that row keeps both addresses until retention. It does not cancel an approval that another person's
-  conversation is waiting on either: after an erasure of the recipient's address, approving such a pause still mails
-  the address.
+  export by address reach those rows as recipient and as requester.
+- **Erasure keeps an anonymous send-out row.** The row carries the day's send cap and the record that its call was
+  handled, so erasure does not remove it: it clears the recipient, the requester and the server's reply, cuts an error to
+  its category, reduces the row's key to a digest of the conversation and call ids, and leaves it to retention. It goes on
+  counting towards that day's cap, and the same call is answered `ALREADY_HANDLED` instead of being sent again (also a
+  different mail under a repeated call id of that conversation). The address counts as new again for
+  `approveInternal: new`, so its next internal send needs an approval.
+- **Erasure and a send under way.** Erasure does not wait for a send and does not recall the mail: one already being
+  submitted still goes out, the requester's copy included, and its outcome is recorded on the anonymous row. The
+  requester's erasure cancels their running turn, which then starts no further tool; a send already running at that
+  moment can still reserve its row after the ledger step, and that row keeps both addresses until retention. It does not
+  cancel an approval that another person's conversation is waiting on either: after an erasure of the recipient's
+  address, approving such a pause still mails the address.
 - **A recipient's answer** is stored as its own conversation of the sending agent, under an
   `email-sendout:<integrationId>:<hash>` identity that names no address. Export and erasure by the recipient's address
   reach it through the ledger row of the answer mail, and only where that conversation runs as this integration's

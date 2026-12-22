@@ -803,22 +803,51 @@ public interface IEmailMessageLedger {
 
     /**
      * The claim token {@link #deleteByRecipient} leaves on a send-out row it
-     * stripped while its send was in flight: the sender records the outcome under
-     * it, with no provider reply and no error text.
+     * stripped: if the send was still in flight, the sender records the outcome
+     * under it, with no provider reply and no error text.
      */
     String ERASED_CLAIM = "erased";
+
+    /**
+     * The idempotency key of a stripped send-out row starts with this, followed by
+     * the digest of its call, {@code :} and the row id.
+     */
+    String ERASED_SENDOUT_KEY = "sendout-erased:";
+
+    /**
+     * A send-out row's idempotency key. {@code callDigest} names the call and
+     * {@code mailDigest} what it sends; only the first survives an erasure, so it
+     * must not be derived from the recipient or the content.
+     */
+    static String sendOutKey(String callDigest, String mailDigest) {
+        return "sendout:" + callDigest + ":" + mailDigest;
+    }
+
+    /**
+     * The key {@link #deleteByRecipient} leaves on the stripped row {@code rowId}.
+     */
+    static String erasedSendOutKey(String idempotencyKey, String rowId) {
+        String[] parts = idempotencyKey.split(":", -1);
+        return ERASED_SENDOUT_KEY + (parts.length > 1 ? parts[1] : "") + ":" + rowId;
+    }
+
+    /**
+     * Whether an erasure stripped a send-out row of {@code integrationId} for the
+     * call {@code callDigest}: that call was handled and is not sent again.
+     */
+    boolean hasErasedSendOut(String integrationId, String callDigest);
 
     /**
      * Removes rows addressed to {@code recipient} (normalised), with their reply
      * recipients, and every reply recipient entry of that address on other rows —
      * and rows naming it as the requester of a send-out — for GDPR erasure.
      * <p>
-     * One exception keeps the daily send-out cap: a {@link State#PENDING}
-     * {@link Kind#SENDOUT} row is a reservation whose mail may be on its way, so it
-     * is not removed but stripped — recipient and requester set to null, the claim
-     * replaced by {@link #ERASED_CLAIM}. It goes on counting, its worker can still
-     * record the outcome, and retention removes it. The erasure does not wait for
-     * the send.
+     * {@link Kind#SENDOUT} rows are stripped instead of removed: they carry the
+     * daily cap and the at-most-once record of their call, and the mail of a
+     * {@link State#PENDING} one may be on its way. Recipient, requester and
+     * provider reply are cleared, the error cut to its category, the key replaced
+     * by {@link #erasedSendOutKey} and the claim by {@link #ERASED_CLAIM}.
+     * Retention removes them. The erasure does not wait for a send.
      *
      * @return rows removed plus rows stripped
      */

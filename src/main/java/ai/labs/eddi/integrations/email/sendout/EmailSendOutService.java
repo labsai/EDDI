@@ -264,7 +264,8 @@ public class EmailSendOutService {
         EmailSendOut.Effective sendOut = EmailSendOut.of(found.get().configuration().getEmailControl());
         // At most once per (conversation, call, mail): providers repeat call ids, so
         // the id alone would answer a different approved mail with "already sent".
-        String key = "sendout:" + digest(conversationId + "\n" + callId + "\n" + decision.hash());
+        String call = digest(conversationId + "\n" + callId);
+        String key = IEmailMessageLedger.sendOutKey(call, digest(conversationId + "\n" + callId + "\n" + decision.hash()));
         Optional<LedgerEntry> earlier = ledger.findByIdempotencyKey(key);
         if (earlier.isPresent()) {
             return switch (earlier.get().state()) {
@@ -274,6 +275,11 @@ public class EmailSendOutService {
                         + "It is not sent again.");
                 default -> result("NOT_SENT", "This mail was already attempted and not sent (" + earlier.get().state() + ").");
             };
+        }
+        // An erasure strips the row's key to the call alone, so what the call sent
+        // can no longer be compared: it is not sent again.
+        if (ledger.hasErasedSendOut(grant.integrationId(), call)) {
+            return result("ALREADY_HANDLED", "This call was already handled and its record has since been erased. It is not sent again.");
         }
         Instant now = clock.instant();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));

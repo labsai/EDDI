@@ -624,15 +624,26 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean hasErasedSendOut(String integrationId, String callDigest) {
+        return rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_THREAD, "sendout"),
+                Filters.regex(F_IDEMPOTENCY, "^" + Pattern.quote(ERASED_SENDOUT_KEY + callDigest + ":")))).first() != null;
+    }
+
+    @Override
     public long deleteByRecipient(String recipient) {
         Bson named = Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient));
-        Bson inFlight = Filters.and(Filters.eq(F_KIND, Kind.SENDOUT.name()), Filters.eq(F_STATE, State.PENDING.name()));
-        // Stripped first, then deleted around them: a plain delete would also take a
-        // reservation made between the two statements.
-        long stripped = rows.updateMany(Filters.and(named, inFlight),
-                Updates.combine(Updates.set(F_RECIPIENT, null), Updates.set(F_REQUESTER, null), Updates.set(F_CLAIM, ERASED_CLAIM)))
-                .getModifiedCount();
-        Bson removable = Filters.and(named, Filters.nor(inFlight));
+        Bson sendOut = Filters.eq(F_KIND, Kind.SENDOUT.name());
+        // Send-out rows are stripped, never removed: see the interface.
+        long stripped = 0;
+        for (Document row : rows.find(Filters.and(named, sendOut))) {
+            String id = row.getString(F_ID);
+            stripped += rows.updateOne(Filters.and(named, Filters.eq(F_ID, id)),
+                    Updates.combine(Updates.set(F_RECIPIENT, null), Updates.set(F_REQUESTER, null), Updates.set(F_PROVIDER, null),
+                            Updates.set(F_ERROR, IEmailMessageLedger.reasonCategory(row.getString(F_ERROR))), Updates.set(F_CLAIM, ERASED_CLAIM),
+                            Updates.set(F_IDEMPOTENCY, IEmailMessageLedger.erasedSendOutKey(row.getString(F_IDEMPOTENCY), id))))
+                    .getModifiedCount();
+        }
+        Bson removable = Filters.and(named, Filters.ne(F_KIND, Kind.SENDOUT.name()));
         List<String> rowIds = new ArrayList<>();
         for (Document document : rows.find(removable).projection(new Document(F_ID, 1))) {
             rowIds.add(document.getString(F_ID));

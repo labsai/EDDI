@@ -365,22 +365,27 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public synchronized boolean hasErasedSendOut(String integrationId, String callDigest) {
+        return rows.values().stream().anyMatch(r -> integrationId.equals(r.integrationId())
+                && r.idempotencyKey().startsWith(ERASED_SENDOUT_KEY + callDigest + ":"));
+    }
+
+    @Override
     public synchronized long deleteByRecipient(String recipient) {
-        List<LedgerEntry> inFlight = rows.values().stream()
-                .filter(r -> (recipient.equals(r.recipient()) || recipient.equals(r.requester())) && r.kind() == Kind.SENDOUT
-                        && r.state() == State.PENDING)
-                .toList();
-        for (LedgerEntry r : inFlight) {
+        List<LedgerEntry> sendOuts = rows.values().stream()
+                .filter(r -> (recipient.equals(r.recipient()) || recipient.equals(r.requester())) && r.kind() == Kind.SENDOUT).toList();
+        for (LedgerEntry r : sendOuts) {
             store(new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
-                    r.idempotencyKey(), null, r.state(), r.attempts(), r.nextAttemptAt(), ERASED_CLAIM, r.providerId(), r.lastError(),
-                    r.createdAt(), r.updatedAt(), r.expiresAt(), r.threadKey(), r.signed()));
+                    IEmailMessageLedger.erasedSendOutKey(r.idempotencyKey(), r.id()), null, r.state(), r.attempts(), r.nextAttemptAt(),
+                    ERASED_CLAIM, null, IEmailMessageLedger.reasonCategory(r.lastError()), r.createdAt(), r.updatedAt(), r.expiresAt(),
+                    r.threadKey(), r.signed()));
         }
         List<String> rowIds = rows.values().stream().filter(r -> recipient.equals(r.recipient()) || recipient.equals(r.requester()))
                 .map(LedgerEntry::id).toList();
         recipients.values().removeIf(r -> recipient.equals(r.address()) || rowIds.contains(r.rowId()));
         int before = rows.size();
         rows.values().removeIf(r -> recipient.equals(r.recipient()) || recipient.equals(r.requester()));
-        return inFlight.size() + before - rows.size();
+        return sendOuts.size() + before - rows.size();
     }
 
     /** Every row, for assertions. */

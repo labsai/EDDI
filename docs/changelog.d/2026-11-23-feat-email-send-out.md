@@ -110,7 +110,7 @@ resume of an approved send through `ToolLoopResumer` end to end (the executor's 
   gate reason, so its expiry always rejects. The source decides, not the name: an agent's own
   tool called `sendMail` keeps the agent's approval timeout.
 - An approver's amendment never changes the recipient, whatever the send's own approval need; the `SENDOUT` row's
-  source is `sendout:<agentId>` (no conversation id); GDPR erasure of an address resets its cap count and "known"
+  source is `sendout:<agentId>` (no conversation id); GDPR erasure of an address resets its "known"
   status, documented as the stricter side. The Manager validates `maxPerDay`.
 
 - `PUT /channelstore/channels/{id}/email-send-out` answers a save that another node landed after its version check with the documented 409 and the current send-out settings, as `email-roles` does, instead of a generic error.
@@ -120,11 +120,13 @@ is deferred (`sendout_pending`) for the row's five-minute send lease instead of 
 `allowedSenders` deliberately do not apply to the answer (the recipient is a third party); the guide now says so.
 The Manager's send-out editor is read-only while Apply is pending.
 
-**Review follow-up (erasure against a send in flight).** A GDPR erasure that deleted a `PENDING` send-out row after the
-final cap check freed its slot while the mail was still being submitted, and the outcome was lost. Such a row is now
-stripped instead of deleted, on MongoDB and PostgreSQL: recipient and requester are cleared, the claim becomes
-`IEmailMessageLedger.ERASED_CLAIM`, and the row keeps counting until retention. The sender records the outcome under
-that claim with no server reply and no error text, and logs a reservation that is gone instead of rewriting it. A
-repeated call that finds a `PENDING` row now answers `UNKNOWN` ("may have been sent") instead of `NOT_SENT`. Rows that
-reached an outcome are still deleted, so the day's count drops by them as before. Tests:
+**Review follow-up (erasure against a send).** A GDPR erasure that deleted a send-out row after the final cap check freed
+its slot while the mail was still being submitted, and the outcome was lost; deleting a finished row also forgot that its
+call had been handled, so a resubmitted turn under a repeated call id could send it again. Send-out rows are now stripped
+instead of deleted, on MongoDB and PostgreSQL: recipient, requester and server reply are cleared, the error is cut to its
+category, the claim becomes `IEmailMessageLedger.ERASED_CLAIM` and the idempotency key is reduced to the digest of the
+call, so it holds nothing derived from the address or the content. The row keeps counting until retention. The sender
+records a late outcome under the erased claim, answers a repeated call `ALREADY_HANDLED`, and logs a reservation that is
+gone instead of rewriting it. A repeated call that finds a `PENDING` row answers `UNKNOWN` ("may have been sent") instead
+of `NOT_SENT`. Tests:
 `EmailSendOutErasureContract` on both stores and the in-memory fake.
