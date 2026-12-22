@@ -418,22 +418,32 @@ public class DocumentLibraryService {
      * the peer's file is already listed. The mark is stored before the file.
      */
     private void requireNoA2aPeer(String conversationId) throws LibraryRefusal {
-        IConversationMemoryStore conversations = directConversationStore;
-        if (conversations == null && conversationStoreInstance != null && conversationStoreInstance.isResolvable()) {
-            conversations = conversationStoreInstance.get();
+        if (reachedByA2aPeer(conversationId)) {
+            throw refuse(Reason.NOT_OWNED, "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
         }
-        if (conversations == null || conversationId == null) {
-            return;
+    }
+
+    /**
+     * Whether the stored conversation carries the A2A peer mark
+     * ({@link IConversationMemoryStore#isA2aPeer}). Ask after the file is known to
+     * exist: the mark is stored before a peer's file is.
+     *
+     * @throws LibraryRefusal
+     *             {@code UNAVAILABLE} when it cannot be checked
+     */
+    public boolean reachedByA2aPeer(String conversationId) throws LibraryRefusal {
+        // Without CDI (direct construction in tests) there is no store to ask.
+        if (conversationId == null || (directConversationStore == null && conversationStoreInstance == null)) {
+            return false;
         }
-        boolean peer;
         try {
-            peer = conversations.isA2aPeer(conversationId);
+            IConversationMemoryStore conversations = directConversationStore != null
+                    ? directConversationStore
+                    : conversationStoreInstance.get();
+            return conversations.isA2aPeer(conversationId);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not check a conversation before a library save: %s", e.getClass().getSimpleName());
             throw refuse(Reason.UNAVAILABLE, "The file could not be saved to the library right now.");
-        }
-        if (peer) {
-            throw refuse(Reason.NOT_OWNED, "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
         }
     }
 

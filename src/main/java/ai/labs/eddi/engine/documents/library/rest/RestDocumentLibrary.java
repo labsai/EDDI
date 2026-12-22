@@ -250,8 +250,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         // A file an A2A peer sent, or any file of a conversation a peer reached, never
         // reaches a library (a2a-protocol.md, File parts).
         if (memory.isA2aPeer()) {
-            throw error(Response.Status.CONFLICT, "A2A_CONVERSATION",
-                    "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
+            throw a2aConversation();
         }
         // A turn that is still running may be deciding whether this file is withheld
         // (its refusal is recorded when it ends): a save now could move the file ahead
@@ -275,6 +274,16 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             throw unavailable("Whether this file may be saved could not be checked right now. Try again.");
         }
         Attachment file = uploadOf(store, conversationId, storageRef);
+        // Asked again now that the file is known to exist: a peer's message may have
+        // stored it since the memory above was loaded, and marks the conversation
+        // first.
+        try {
+            if (library.reachedByA2aPeer(conversationId)) {
+                throw a2aConversation();
+            }
+        } catch (LibraryRefusal refusal) {
+            throw refused(refusal);
+        }
 
         LibraryEntry saved;
         try {
@@ -362,6 +371,11 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             }
         }
         throw notFound();
+    }
+
+    private static WebApplicationException a2aConversation() {
+        return error(Response.Status.CONFLICT, "A2A_CONVERSATION",
+                "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
     }
 
     private static WebApplicationException refused(LibraryRefusal refusal) {

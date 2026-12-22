@@ -138,7 +138,9 @@ class RestDocumentLibraryTest {
         Instance<DocumentJobService> jobInstance = mock(Instance.class);
         jobs = jobInstance;
         when(jobs.isResolvable()).thenReturn(false);
-        rest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
+        var libraryService = new DocumentLibraryService(store, null);
+        libraryService.useConversationStore(memoryStore);
+        rest = new RestDocumentLibrary(stores, libraryService, guard, memoryStore,
                 DocumentSettings.of(Map.of(), null), jobs);
     }
 
@@ -273,6 +275,17 @@ class RestDocumentLibraryTest {
         @DisplayName("a file of a conversation an A2A peer reached never reaches the library: 409, and nothing moves")
         void a2aPeerConversation() {
             conversations.get(ALICE_CONV).setA2aPeer(true);
+
+            var e = assertThrows(WebApplicationException.class, () -> add(ALICE_CONV, PDF, null, null));
+            assertEquals(409, e.getResponse().getStatus());
+            assertEquals("A2A_CONVERSATION", code(e));
+            assertNull(store.libraryEntries().get(PDF));
+        }
+
+        @Test
+        @DisplayName("a peer mark stored after the memory was loaded is still a 409, and nothing moves")
+        void a2aPeerMarkStoredMeanwhile() {
+            when(memoryStore.isA2aPeer(ALICE_CONV)).thenReturn(true);
 
             var e = assertThrows(WebApplicationException.class, () -> add(ALICE_CONV, PDF, null, null));
             assertEquals(409, e.getResponse().getStatus());
