@@ -131,6 +131,19 @@ class GroupConversationSchemaMigrationsTest {
         assertNull(result.getMemberShares(), "and has no shares");
     }
 
+    /**
+     * {@code a2aPeer} is resume-consumed (v10): a build of v9 re-saves a peer's
+     * paused discussion without it, and members started afterwards get a document
+     * library. Such a pod must refuse the document.
+     */
+    @Test
+    void a2aPeerDocuments_claimAVersionAboveNine() throws Exception {
+        var result = GroupConversationSchemaMigrations.prepareForResume(gc(9));
+        assertTrue(result.getSchemaVersion() > 9, "a v9 pod must see a document carrying a2aPeer as newer than it understands");
+        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v9 document rides the identity hop");
+        assertFalse(result.isA2aPeer(), "and has no mark");
+    }
+
     @Test
     void prepareForResume_olderVersion_migratesForwardToCurrent() throws Exception {
         // A fixture "old" document — one artificial version below current. With no

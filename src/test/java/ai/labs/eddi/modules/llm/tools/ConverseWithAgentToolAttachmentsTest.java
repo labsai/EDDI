@@ -277,7 +277,7 @@ class ConverseWithAgentToolAttachmentsTest {
         String result = tool().converseWithAgent("agent-x", "and this one", OTHER_OF_SAME_USER, List.of("notes.txt"));
 
         verify(store, never()).grantAccess(any(), any());
-        assertTrue(result.startsWith("⚠️ Not shared: notes.txt (" + AttachmentShareService.Refusal.TARGET.text() + ")."), result);
+        assertTrue(result.contains("is not a conversation with agent 'agent-x'"), result);
         assertNull(memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_SHARED));
     }
 

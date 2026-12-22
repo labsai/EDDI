@@ -493,7 +493,7 @@ public class ConverseWithAgentTool {
             // What the callee's conversation had spent before this turn — the base the
             // charge-back below is measured from. Zero for a conversation started here.
             if (conversationId != null && !conversationId.isBlank()) {
-                OwnershipCheck ownership = checkOwnedByBoundUser(conversationId);
+                OwnershipCheck ownership = checkOwnedByBoundUser(conversationId, agentId);
                 if (ownership.refusal() != null) {
                     return ownership.refusal();
                 }
@@ -1029,7 +1029,7 @@ public class ConverseWithAgentTool {
      * @return a user-facing refusal (null when the conversation may be driven), and
      *         the conversation's spend so far — the base of the charge-back
      */
-    private OwnershipCheck checkOwnedByBoundUser(String conversationId) {
+    private OwnershipCheck checkOwnedByBoundUser(String conversationId, String agentId) {
         if (userId == null || userId.isBlank()) {
             // Fail closed: with no bound identity there is nothing to compare the
             // owner against, and the agent-id say(...) overload checks only the agent
@@ -1053,6 +1053,14 @@ public class ConverseWithAgentTool {
             if (!owner.equals(userId)) {
                 LOGGER.warnf("[CONVERSE] Refused continuation of conversation '%s' owned by another user", conversationId);
                 return OwnershipCheck.refused("⚠️ Conversation '%s' does not belong to you and cannot be continued.".formatted(conversationId));
+            }
+            // say(...) refuses another agent's conversation too, but only after the A2A
+            // peer mark would have been stored on it for good.
+            if (!agentId.equals(snapshot.getAgentId())) {
+                LOGGER.warnf("[CONVERSE] Refused continuation of conversation '%s': it is not a conversation with agent '%s'",
+                        sanitize(conversationId), sanitize(agentId));
+                return OwnershipCheck.refused("⚠️ Conversation '%s' is not a conversation with agent '%s' and cannot be continued."
+                        .formatted(conversationId, agentId));
             }
             return new OwnershipCheck(null, ConversationMemoryUtilities.totalCost(snapshot));
         } catch (IResourceStore.ResourceNotFoundException e) {

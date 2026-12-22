@@ -121,7 +121,12 @@ public class GroupConversation {
     // MemberShare's hop fields are part of v9: no v9 build without them was
     // released.
     // Identity hop: a v8 document has none.
-    public static final int CURRENT_SCHEMA_VERSION = 9;
+    // v10: a2aPeer. Resume-consumed: a pod that drops it re-saves a peer's
+    // discussion unmarked, and the members it starts afterwards get the delegating
+    // user's document library. Not folded into v9, although no release has v9
+    // either: v9 builds without the field are deployed from main, and only a higher
+    // version makes them refuse. Identity hop: a v9 document has no mark.
+    public static final int CURRENT_SCHEMA_VERSION = 10;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is
@@ -297,7 +302,7 @@ public class GroupConversation {
     /**
      * Whether a conversation an A2A peer reached delegated this discussion: every
      * member conversation and nested discussion is then a peer's too, and gets no
-     * document library.
+     * document library. Resume-consumed (schema 10).
      */
     private boolean a2aPeer;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */

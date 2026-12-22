@@ -63,6 +63,7 @@ class ConverseWithAgentToolDepthPropagationTest {
         // tests continue conversations the bound user owns.
         var ownSnapshot = new ConversationMemorySnapshot();
         ownSnapshot.setUserId("user-1");
+        ownSnapshot.setAgentId("agent-b");
         lenient().when(conversationService.getConversationMemorySnapshot(anyString())).thenReturn(ownSnapshot);
         lenient().when(conversationService.startConversation(any(), anyString(), any(), any()))
                 .thenReturn(new ConversationResult("conv-b", null));
@@ -216,6 +217,18 @@ class ConverseWithAgentToolDepthPropagationTest {
         InOrder order = inOrder(conversationService);
         order.verify(conversationService).markA2aPeer("conv-own");
         order.verify(conversationService).say(any(), eq("agent-b"), eq("conv-own"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+    }
+
+    @Test
+    @DisplayName("the same user's conversation with another agent is refused: not marked, nothing sent")
+    void anotherAgentsConversationIsNeitherMarkedNorSent() throws Exception {
+        String result = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(() -> true)
+                .converseWithAgent("agent-c", "hi", "conv-own");
+
+        assertTrue(result.contains("is not a conversation with agent 'agent-c'"), result);
+        verify(conversationService, never()).markA2aPeer(anyString());
+        verify(conversationService, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
                 any());
     }
 
