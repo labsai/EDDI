@@ -2864,8 +2864,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         // has the deployment's, and zero (its own or the default) never runs out.
         int fallback = Math.max(0, libraryRetentionDays);
         // A soft-removed document is the purge's (removedBefore): its grace period
-        // keeps it restorable whatever its retention.
-        return entriesWhere(" AND removed_at IS NULL AND COALESCE(retention_days, ?) > 0 "
+        // keeps it restorable whatever its retention. A team's document is not expired
+        // here: its retention is the team's, which the store does not know.
+        return entriesWhere(" AND owner_scope = 'USER' AND removed_at IS NULL AND COALESCE(retention_days, ?) > 0 "
                 + "AND COALESCE(last_accessed_at, saved_at) + COALESCE(retention_days, ?) * INTERVAL '1 day' <= ?",
                 "COALESCE(last_accessed_at, saved_at), storage_ref", limit, 0, fallback, fallback, now);
     }

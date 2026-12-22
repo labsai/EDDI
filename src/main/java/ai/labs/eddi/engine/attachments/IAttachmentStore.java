@@ -765,11 +765,14 @@ public interface IAttachmentStore {
     boolean deleteLibraryDocument(String ownerKey, String storageRef);
 
     /**
-     * Library documents whose retention has run out by {@code now}: their own
-     * {@code retentionDays} (or the deployment default when they have none) after
-     * their last access. A retention of zero never runs out. Oldest access first. A
-     * soft-removed document is never listed: it is purged by {@link #removedBefore}
-     * after its grace period, so it stays restorable for all of it.
+     * <b>User-owned</b> library documents whose retention has run out by
+     * {@code now}: their own {@code retentionDays} (or the deployment default when
+     * they have none) after their last access. A retention of zero never runs out.
+     * Oldest access first. A soft-removed document is never listed: it is purged by
+     * {@link #removedBefore} after its grace period, so it stays restorable for all
+     * of it. A team's document is never listed, whatever its own or the
+     * deployment's retention: until a team's {@code retentionDays} is enforced,
+     * only its removal deletes it.
      */
     List<LibraryEntry> expired(Instant now, int limit);
 

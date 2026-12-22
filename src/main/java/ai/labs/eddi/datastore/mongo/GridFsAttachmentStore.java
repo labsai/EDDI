@@ -2933,8 +2933,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         Bson due = Filters.expr(new Document("$and", List.of(new Document("$gt", List.of(retention, 0)),
                 new Document("$lte", List.of(expiresAt, Date.from(now))))));
         // A soft-removed document is the purge's (removedBefore): its grace period
-        // keeps it restorable whatever its retention.
-        return entries(Filters.and(LIBRARY_OWNED, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT),
+        // keeps it restorable whatever its retention. A team's document is not expired
+        // here: its retention is the team's, which the store does not know.
+        Bson userOwned = Filters.eq("metadata." + META_OWNER_SCOPE, OwnerScope.USER.name());
+        return entries(Filters.and(userOwned, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT),
                 Filters.eq("metadata." + META_REMOVED_AT, null), due),
                 Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
     }

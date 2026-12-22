@@ -30,7 +30,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -869,6 +871,44 @@ public interface LibraryStoreContract {
         assertTrue(store().expired(now, 10).isEmpty(), "the grace period decides for a removed document");
         store().restore(LIB_KEY, root);
         assertEquals(List.of(root), refs(store().expired(now, 10)));
+    }
+
+    @Test
+    default void scheduledRetentionLeavesTeamDocumentsAlone() throws Exception {
+        setLibraryLimits(new LibraryStoreSupport.Limits(50, 0, 30, 1000));
+        Instant now = Instant.now();
+        OwnerRef team = new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null);
+        String mine = upload(ORIGIN, "mine").storageRef();
+        String teamOwn = upload(ORIGIN, "team, own retention").storageRef();
+        String teamDefault = upload(ORIGIN, "team, default retention").storageRef();
+        String teamRemoved = upload(ORIGIN, "team, removed").storageRef();
+        promote(mine, "mine");
+        store().promote(teamOwn, ORIGIN, LIB_MINE, new LibraryMeta("Own", "own", null, 1));
+        promote(teamDefault, "default");
+        promote(teamRemoved, "removed");
+        for (String ref : List.of(teamOwn, teamDefault, teamRemoved)) {
+            store().moveOwner(ref, LIB_KEY, team);
+        }
+        // The team documents are the longest unopened: listed first if they were
+        // listed.
+        for (String ref : List.of(teamOwn, teamDefault, teamRemoved)) {
+            setLastAccessed(ref, now.minus(Duration.ofDays(60)));
+        }
+        setLastAccessed(mine, now.minus(Duration.ofDays(31)));
+        store().softRemove(LIB_TEAM_KEY, teamRemoved, now.minus(Duration.ofDays(31)));
+
+        assertEquals(List.of(mine), refs(store().expired(now, 1)), "a skipped team row takes no place in the batch");
+        assertEquals(List.of(mine), refs(store().expired(now, 10)));
+
+        var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), null, Clock.fixed(now, ZoneOffset.UTC));
+        DocumentLibraryReaper.Result result = reaper.reap();
+
+        assertEquals(1, result.expired());
+        assertEquals(1, result.purged(), "a removed team document is still purged after its grace period");
+        assertEquals(0, result.failed());
+        var kept = new HashSet<>(refs(store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10)));
+        assertEquals(Set.of(teamOwn, teamDefault), kept);
+        assertTrue(store().listByOwner(LIB_KEY, null, true, 0, 10).isEmpty());
     }
 
     @Test

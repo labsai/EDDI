@@ -28,10 +28,11 @@ import java.util.function.Function;
  * {@code ScheduleFireExecutor} (WP-5a.4). Three independent steps, each in
  * batches of {@value #BATCH}, at most {@value #MAX_BATCHES} batches a pass:
  * <ol>
- * <li><b>Retention:</b> deletes the documents whose retention ran out
- * ({@link IAttachmentStore#expired}: {@code retentionDays} after the last
+ * <li><b>Retention:</b> deletes the user-owned documents whose retention ran
+ * out ({@link IAttachmentStore#expired}: {@code retentionDays} after the last
  * opening, see {@link LibraryRetention}). A soft-removed document is not among
- * them — the grace period decides for it;</li>
+ * them — the grace period decides for it. A team's document is not among them
+ * either: team documents are not expired by schedule yet;</li>
  * <li><b>Purge:</b> deletes the soft-removed documents whose removal is older
  * than {@value LibraryRetention#REMOVAL_GRACE_DAYS_PROPERTY} days
  * ({@link IAttachmentStore#removedBefore});</li>
