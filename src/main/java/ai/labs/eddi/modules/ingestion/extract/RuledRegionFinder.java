@@ -29,6 +29,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -113,14 +114,48 @@ public final class RuledRegionFinder {
 
     /**
      * One page's regions, each in crop-box coordinates from the top-left, clipped
-     * to the page, the largest first.
+     * to the page, in reading order (top to bottom).
+     *
+     * @param tables
+     *            the ruled regions, each with its margin
+     * @param figures
+     *            the vector figures
+     * @param grids
+     *            the rules of each ruled region, at the same index as
+     *            {@code tables}: what structural table detection reads. Empty when
+     *            built without them
      */
-    public record PageRegions(List<Region> tables, List<Region> figures) {
-        public static final PageRegions NONE = new PageRegions(List.of(), List.of());
+    public record PageRegions(List<Region> tables, List<Region> figures, List<Grid> grids) {
+        public static final PageRegions NONE = new PageRegions(List.of(), List.of(), List.of());
 
         public PageRegions {
             tables = List.copyOf(tables);
             figures = List.copyOf(figures);
+            grids = grids == null ? List.of() : List.copyOf(grids);
+        }
+
+        /** Regions without their rules. */
+        public PageRegions(List<Region> tables, List<Region> figures) {
+            this(tables, figures, List.of());
+        }
+    }
+
+    /**
+     * One stroke of a ruled region, from the top-left of the crop box: a horizontal
+     * rule lies at {@code at} (its y) from {@code from} to {@code to} (x); a
+     * vertical one at x {@code at}, from y {@code from} to {@code to}.
+     */
+    public record Rule(float at, float from, float to) {
+    }
+
+    /**
+     * The rules of one ruled region, as painted; {@code left..bottom} is the
+     * cluster's box without the rendering margin.
+     */
+    public record Grid(float left, float top, float right, float bottom, List<Rule> horizontal, List<Rule> vertical) {
+        public Grid {
+            horizontal = List.copyOf(horizontal);
+            vertical = List.copyOf(vertical);
         }
     }
 
@@ -521,6 +556,7 @@ public final class RuledRegionFinder {
             (piece.kind() == Kind.HORIZONTAL || piece.kind() == Kind.VERTICAL ? rules : others).add(piece);
         }
         List<Box> tables = new ArrayList<>();
+        Map<Box, List<Piece>> tableRules = new IdentityHashMap<>();
         for (List<Piece> cluster : clusters(rules, GRID_TOLERANCE)) {
             long horizontal = cluster.stream().filter(p -> p.kind() == Kind.HORIZONTAL).count();
             long vertical = cluster.size() - horizontal;
@@ -528,6 +564,7 @@ public final class RuledRegionFinder {
             if (horizontal >= MIN_RULES_EACH_WAY && vertical >= MIN_RULES_EACH_WAY && bounds.width() >= MIN_TABLE_WIDTH
                     && bounds.height() >= MIN_TABLE_HEIGHT) {
                 tables.add(bounds);
+                tableRules.put(bounds, cluster);
             }
         }
         List<Piece> shapes = new ArrayList<>();
@@ -560,7 +597,53 @@ public final class RuledRegionFinder {
                 keptTables.add(table);
             }
         }
-        return new PageRegions(largest(keptTables, pageWidth, pageHeight), largest(figures, pageWidth, pageHeight));
+        List<Box> chosenTables = chosen(keptTables);
+        List<Region> tableRegions = new ArrayList<>();
+        List<Grid> grids = new ArrayList<>();
+        for (Box table : chosenTables) {
+            Region region = withMargin(table, pageWidth, pageHeight);
+            if (region != null) {
+                tableRegions.add(region);
+                grids.add(grid(table, tableRules.getOrDefault(table, List.of())));
+            }
+        }
+        return new PageRegions(tableRegions, largest(figures, pageWidth, pageHeight), grids);
+    }
+
+    /** The cluster's rules as a grid. */
+    private static Grid grid(Box bounds, List<Piece> rules) {
+        List<Rule> horizontal = new ArrayList<>();
+        List<Rule> vertical = new ArrayList<>();
+        for (Piece piece : rules) {
+            Box b = piece.box();
+            if (piece.kind() == Kind.HORIZONTAL) {
+                horizontal.add(new Rule((b.top() + b.bottom()) / 2f, b.left(), b.right()));
+            } else if (piece.kind() == Kind.VERTICAL) {
+                vertical.add(new Rule((b.left() + b.right()) / 2f, b.top(), b.bottom()));
+            }
+        }
+        return new Grid(bounds.left(), bounds.top(), bounds.right(), bounds.bottom(), horizontal, vertical);
+    }
+
+    /**
+     * At most {@link #MAX_REGIONS_PER_PAGE} boxes, the largest, in reading order
+     * (top to bottom).
+     */
+    private static List<Box> chosen(List<Box> boxes) {
+        List<Box> sorted = new ArrayList<>(boxes);
+        sorted.sort((a, b) -> Float.compare(b.area(), a.area()));
+        List<Box> kept = new ArrayList<>(sorted.subList(0, Math.min(MAX_REGIONS_PER_PAGE, sorted.size())));
+        kept.sort((a, b) -> Float.compare(a.top(), b.top()));
+        return kept;
+    }
+
+    /** A box with the rendering margin, clipped to the page; null when empty. */
+    private static Region withMargin(Box box, float pageWidth, float pageHeight) {
+        float left = Math.max(0, box.left() - MARGIN);
+        float top = Math.max(0, box.top() - MARGIN);
+        float right = Math.min(pageWidth, box.right() + MARGIN);
+        float bottom = Math.min(pageHeight, box.bottom() + MARGIN);
+        return right > left && bottom > top ? new Region(left, top, right - left, bottom - top) : null;
     }
 
     /**
@@ -572,12 +655,9 @@ public final class RuledRegionFinder {
         sorted.sort((a, b) -> Float.compare(b.area(), a.area()));
         List<Region> regions = new ArrayList<>();
         for (Box box : sorted.subList(0, Math.min(MAX_REGIONS_PER_PAGE, sorted.size()))) {
-            float left = Math.max(0, box.left() - MARGIN);
-            float top = Math.max(0, box.top() - MARGIN);
-            float right = Math.min(pageWidth, box.right() + MARGIN);
-            float bottom = Math.min(pageHeight, box.bottom() + MARGIN);
-            if (right > left && bottom > top) {
-                regions.add(new Region(left, top, right - left, bottom - top));
+            Region region = withMargin(box, pageWidth, pageHeight);
+            if (region != null) {
+                regions.add(region);
             }
         }
         // reading order: top to bottom

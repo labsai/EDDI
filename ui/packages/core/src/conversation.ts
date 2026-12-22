@@ -21,6 +21,39 @@ export interface AgentProfile {
   rating?: unknown;
   /** The deployed version's controls (B4); read with `parseConversationControls`. */
   conversationControls?: unknown;
+  /** The deployed version's presentation (B4); read with `parseAgentAppearance`. */
+  appearance?: unknown;
+}
+
+/**
+ * How an agent presents itself in a chat (`appearance`, B4): the name the chat
+ * shows, its accent colour and its conversation starters. Each is null / empty
+ * when the agent sets none, so the client's own default applies.
+ */
+export interface AgentAppearance {
+  displayName: string | null;
+  /** `#rgb` or `#rrggbb` only — it ends up in CSS. */
+  accentColor: string | null;
+  starters: string[];
+}
+
+/** The most starters a chat offers (the backend refuses more on save). */
+export const MAX_STARTERS = 6;
+
+/**
+ * The appearance a profile reports, checked again field by field: the backend
+ * validates it on save, but the values end up in the page (the accent in a
+ * style), so anything malformed is dropped rather than trusted.
+ */
+export function parseAgentAppearance(raw: unknown): AgentAppearance {
+  const a = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const displayName = typeof a.displayName === "string" && a.displayName.trim() ? a.displayName.trim() : null;
+  const accentColor =
+    typeof a.accentColor === "string" && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(a.accentColor) ? a.accentColor : null;
+  const starters = Array.isArray(a.starters)
+    ? a.starters.filter((s): s is string => typeof s === "string" && s.trim() !== "").slice(0, MAX_STARTERS)
+    : [];
+  return { displayName, accentColor, starters };
 }
 
 /**

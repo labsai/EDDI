@@ -227,7 +227,7 @@ export interface IngestionRun {
  * full; `RESET` — the cursor was unusable, listed in full from a new one;
  * `STOPPED` — stopped reading early, the next run reads on.
  */
-export type IngestionChangeFeed = "STARTED" | "APPLIED" | "APPLIED_THEN_LISTED" | "RESET" | "STOPPED";
+export type IngestionChangeFeed = "STARTED" | "NOT_STARTED" | "APPLIED" | "APPLIED_THEN_LISTED" | "RESET" | "STOPPED";
 
 /** What a preview says a run would do. */
 export interface IngestionReport {

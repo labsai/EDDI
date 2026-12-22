@@ -6,6 +6,9 @@ package ai.labs.eddi.integrations.email.reply;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
+import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -20,8 +23,10 @@ import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.mail.MessageIds;
 import ai.labs.eddi.engine.mail.PlainTextMailRenderer.RenderedMail;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.integrations.email.EmailApprovalNotes;
@@ -65,6 +70,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -218,6 +224,12 @@ public class EmailReplySender {
     private final EmailReplyComposer composer;
     private final EmailOwnerNotifier ownerNotifier;
     private final Instance<AuditLedgerService> auditLedger;
+    /**
+     * The agent store, for the {@code toolApprovals} of a pause persisted without
+     * its effective config; field-injected, absent in a sender built by hand.
+     */
+    @Inject
+    Instance<IAgentStore> agentStore;
     private final GdprPseudonymizer pseudonymizer;
     private final EmailMetrics metrics;
     private final Executor executor;
@@ -569,11 +581,14 @@ public class EmailReplySender {
         if (rejectedBeforeRun) {
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REJECTED, false, now);
         }
-        Optional<LedgerEntry> reply = resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name(), decisionKey)
-                .flatMap(request -> enqueue(request, now));
+        Optional<Request> notice = resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name(), decisionKey);
+        Optional<LedgerEntry> reply = notice.flatMap(request -> enqueue(request, now));
         if (reply.isPresent() && !rejectedBeforeRun && verdict == HitlVerdict.APPROVED && snapshot.getConversationState() != ConversationState.ERROR
                 && (AWAITING_HUMAN_NOTE.equals(inbound.lastError()) || RECOVERED_AWAITING_HUMAN_NOTE.equals(inbound.lastError()))
-                && answersWithAgentText(located.get(), snapshot)) {
+                // Read off the notice that was queued, not off a second read of the pause,
+                // which can succeed where the first failed: the neutral notice answers
+                // nothing.
+                && !notice.get().text().equals(resumeText(verdict.name(), snapshot.getConversationState(), null))) {
             // The turn ran after all and its answer has a reply row: an answered contact
             // now (firstContact). A refused or throttled reply is none. A mail whose reply
             // was reviewed becomes one only through its own approved REPLY
@@ -581,18 +596,6 @@ public class EmailReplySender {
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, null, false, now);
         }
         return reply;
-    }
-
-    /**
-     * Whether a resume notice to the mail of {@code located} carries the turn's
-     * answer ({@link #mayCarryAgentText}); a neutral notice answers nothing.
-     */
-    private static boolean answersWithAgentText(Located located, SimpleConversationMemorySnapshot snapshot) {
-        var outputs = snapshot.getConversationOutputs();
-        int step = EmailReplyThread.mailStep(outputs, located.inbound().messageId());
-        // A blank continuation is mailed as the neutral notice, which answers nothing.
-        String continuation = continuationOf(located.settings(), located.inbound(), outputs, step);
-        return continuation != null && !continuation.isBlank();
     }
 
     /**
@@ -1074,7 +1077,8 @@ public class EmailReplySender {
 
     private Optional<Request> pauseRequest(Located located, SimpleConversationMemorySnapshot snapshot, String pauseId) {
         LedgerEntry inbound = located.inbound();
-        var outputs = snapshot.getConversationOutputs();
+        // A tool pause's pending message names the gated tool: never mailed.
+        var outputs = senderOutputs(snapshot);
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
         if (step < 0) {
             // A pause before the mail's own turn (in CONVERSATION_START): the mail was
@@ -1111,8 +1115,15 @@ public class EmailReplySender {
     }
 
     private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict, String decisionKey) {
+        return resumeRequest(located, snapshot, verdict, decisionKey, false);
+    }
+
+    private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict, String decisionKey,
+                                            boolean strictRead) {
         LedgerEntry inbound = located.inbound();
-        var outputs = snapshot.getConversationOutputs();
+        // A continuation that paused again on another tool call ends in that pause's
+        // pending message, which names the tool: never mailed.
+        var outputs = senderOutputs(snapshot, strictRead);
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
         if (step < 0) {
             return Optional.empty();
@@ -1671,6 +1682,10 @@ public class EmailReplySender {
     @Scheduled(every = "${eddi.email.reply.sweep-interval:30s}", delayed = "45s", identity = "email-reply-sweeper",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweep() {
+        OrgJobs.run("job:EmailReplySender.sweep", () -> sweepBound());
+    }
+
+    private void sweepBound() {
         sweep(Instant.now());
     }
 
@@ -1752,7 +1767,8 @@ public class EmailReplySender {
             case RESUME -> {
                 // <verdict>[.<decision>].<text hash>, as resumeDiscriminator wrote it
                 String[] parts = ref[2].split("\\.");
-                yield resumeRequest(located, snapshot, parts[0], parts.length == 3 ? parts[1] : null);
+                // strict: a read that failed once must leave the row retryable, not suppress it
+                yield resumeRequest(located, snapshot, parts[0], parts.length == 3 ? parts[1] : null, true);
             }
             default -> Optional.empty();
         };
@@ -1982,14 +1998,93 @@ public class EmailReplySender {
         }
     }
 
-    /** The pause reason the agent designer configured, when it is this pause. */
+    /**
+     * The conversation's outputs as a notice to the mail's sender may carry them:
+     * for a tool pause, without the pending message and the model's narration of
+     * the gated message ({@link EmailPauseNotice#withoutPauseText}). Read from the
+     * stored conversation, because the conversation read's names-only batch holds
+     * neither the effective config nor the narration; a batch persisted without its
+     * effective config is matched against the agent's own {@code toolApprovals}.
+     * When the stored conversation cannot be read, the paused step's text is left
+     * out.
+     */
+    List<ConversationOutput> senderOutputs(SimpleConversationMemorySnapshot snapshot) {
+        return senderOutputs(snapshot, false);
+    }
+
+    /**
+     * As {@link #senderOutputs(SimpleConversationMemorySnapshot)}; with
+     * {@code strict} a failed read of the stored conversation is thrown instead of
+     * answered with the fallback, for a retry that compares the rebuilt text with a
+     * queued row: the fallback text differs from the one queued, so the row would
+     * be suppressed for good by a read that only failed once.
+     */
+    List<ConversationOutput> senderOutputs(SimpleConversationMemorySnapshot snapshot, boolean strict) {
+        var outputs = snapshot.getConversationOutputs();
+        if (!EmailPauseNotice.isToolPause(snapshot.getHitlPauseType())) {
+            return outputs;
+        }
+        try {
+            ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(snapshot.getConversationId());
+            if (stored == null || stored.getHitlPendingToolCalls() == null) {
+                return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
+            }
+            // The two reads are not one: a reviewer may have approved this pause and the
+            // turn reached the next one in between. The stored batch then belongs to the
+            // other pause, and filtering this pause's step with it can leave the gated
+            // call's narration in the mail. Fail closed: the paused step's text is left
+            // out.
+            if (!Objects.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()), HitlDecision.pauseIdOf(snapshot.getHitlPausedAt()))) {
+                return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
+            }
+            var batch = stored.getHitlPendingToolCalls();
+            ToolApprovalsConfig agentToolApprovals = batch.getEffectiveToolApprovals() == null
+                    ? agentToolApprovals(stored.getAgentId(), stored.getAgentVersion(), strict)
+                    : null;
+            return EmailPauseNotice.withoutPauseText(outputs, snapshot.getHitlPauseType(), batch, agentToolApprovals);
+        } catch (Exception e) {
+            LOGGER.debugf("Conversation %s could not be read for its pause: %s", sanitize(snapshot.getConversationId()), e.getMessage());
+            if (strict) {
+                throw new IllegalStateException("Conversation " + snapshot.getConversationId() + " could not be read to rebuild its reply", e);
+            }
+            return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
+        }
+    }
+
+    /**
+     * The agent version's own {@code toolApprovals}, or null when it cannot be read
+     * (thrown instead when {@code strict}).
+     */
+    private ToolApprovalsConfig agentToolApprovals(String agentId, Integer agentVersion, boolean strict) {
+        if (agentStore == null || !agentStore.isResolvable() || agentId == null || agentVersion == null) {
+            return null;
+        }
+        try {
+            AgentConfiguration agent = agentStore.get().read(agentId, agentVersion);
+            return agent == null || agent.getHitlConfig() == null ? null : agent.getHitlConfig().getToolApprovals();
+        } catch (Exception e) {
+            if (strict) {
+                throw new IllegalStateException("Agent " + agentId + " could not be read to rebuild a reply", e);
+            }
+            return null;
+        }
+    }
+
+    /**
+     * The pause reason the agent designer configured, when it is this pause — never
+     * one that names a gated tool ({@link EmailPauseNotice#senderReason}).
+     */
     private String pauseReason(String conversationId, String pauseId) {
         try {
             ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(conversationId);
             if (stored == null || !pauseId.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()))) {
                 return null;
             }
-            return stored.getHitlPauseReason();
+            var batch = stored.getHitlPendingToolCalls();
+            ToolApprovalsConfig agentToolApprovals = batch != null && batch.getEffectiveToolApprovals() == null
+                    ? agentToolApprovals(stored.getAgentId(), stored.getAgentVersion(), false)
+                    : null;
+            return EmailPauseNotice.senderReason(stored.getHitlPauseReason(), stored.getHitlPauseType(), batch, agentToolApprovals);
         } catch (Exception e) {
             return null;
         }

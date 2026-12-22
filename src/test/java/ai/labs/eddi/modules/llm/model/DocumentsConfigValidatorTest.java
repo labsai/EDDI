@@ -38,7 +38,7 @@ class DocumentsConfigValidatorTest {
     private static Set<String> allKeysLive() {
         Set<String> live = new HashSet<>(DocumentsDesignJson.LEAF_KEYS);
         DocumentsDesignJson.NULL_IN_DESIGN.forEach(k -> live.add(k.get(0)));
-        live.add("bridge");
+        live.addAll(DocumentsDesignJson.BRIDGE_KEYS);
         return live;
     }
 
@@ -52,7 +52,7 @@ class DocumentsConfigValidatorTest {
             }
             return List.of(path, node.toString());
         });
-        return Stream.concat(Stream.concat(withValues, DocumentsDesignJson.NULL_IN_DESIGN.stream()), Stream.of(List.of("bridge", "{}")));
+        return Stream.concat(withValues, DocumentsDesignJson.NULL_IN_DESIGN.stream());
     }
 
     /** The design leaves whose key is not available in this version. */
@@ -76,14 +76,14 @@ class DocumentsConfigValidatorTest {
 
     /**
      * Every property Jackson would accept on the class, as dotted leaf paths:
-     * nested {@code DocumentsConfig} types are walked, {@code bridge} is a leaf.
+     * nested {@code DocumentsConfig} types are walked; a map is a leaf.
      */
     private static void declaredLeaves(Class<?> type, String prefix, Set<String> out) {
         var bean = MAPPER.getDeserializationConfig().introspect(MAPPER.constructType(type));
         for (var property : bean.findProperties()) {
             String path = prefix + property.getName();
             Class<?> raw = property.getRawPrimaryType();
-            if (raw.getName().startsWith(DocumentsConfig.class.getName() + "$") && raw != DocumentsConfig.Bridge.class) {
+            if (raw.getName().startsWith(DocumentsConfig.class.getName() + "$")) {
                 declaredLeaves(raw, path + ".", out);
             } else {
                 out.add(path);
@@ -96,13 +96,10 @@ class DocumentsConfigValidatorTest {
     void declaredPropertiesMatchTheDesign() {
         Set<String> expected = new HashSet<>(DocumentsDesignJson.LEAF_KEYS);
         DocumentsDesignJson.NULL_IN_DESIGN.forEach(k -> expected.add(k.get(0)));
-        expected.add("bridge");
+        expected.addAll(DocumentsDesignJson.BRIDGE_KEYS);
         Set<String> declared = new HashSet<>();
         declaredLeaves(DocumentsConfig.class, "", declared);
         assertEquals(expected, declared);
-        Set<String> bridge = new HashSet<>();
-        declaredLeaves(DocumentsConfig.Bridge.class, "", bridge);
-        assertEquals(Set.of(), bridge, "the design names no bridge fields yet");
     }
 
     @Test
@@ -112,7 +109,7 @@ class DocumentsConfigValidatorTest {
         assertEquals(Set.copyOf(DocumentsDesignJson.LEAF_KEYS), keys);
 
         var bridge = DocumentsConfigValidator.setKeys(parse(DocumentsDesignJson.BRIDGE_SET)).keySet();
-        assertEquals(Set.of("bridge"), bridge);
+        assertEquals(Set.copyOf(DocumentsDesignJson.BRIDGE_KEYS), bridge);
         for (var nullKey : DocumentsDesignJson.NULL_IN_DESIGN) {
             var one = DocumentsConfigValidator.setKeys(parse(DocumentsDesignJson.withOnly(nullKey.get(0), nullKey.get(1)))).keySet();
             assertEquals(Set.of(nullKey.get(0)), one, nullKey.get(0));
@@ -166,9 +163,18 @@ class DocumentsConfigValidatorTest {
         assertTrue(tooSharp.getMessage().contains("eddi.documents.render.max-dpi"), tooSharp.getMessage());
         assertThrows(IllegalArgumentException.class,
                 () -> DocumentsConfigValidator.validate(parse("{\"images\":{\"pageRender\":\"SOMETIMES\"}}"), PATH));
-        // the table format is still not available
+    }
+
+    @Test
+    @DisplayName("WP-8.3 makes tables.format and tables.maxInlineRows live; an unknown format and a negative row count are refused")
+    void tableKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("tables.format", "tables.maxInlineRows")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"CSV\",\"maxInlineRows\":40,\"image\":\"LOW_CONFIDENCE\"}}"), PATH);
         assertThrows(IllegalArgumentException.class,
-                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"CSV\"}}"), PATH));
+                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"XLSX\"}}"), PATH));
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"maxInlineRows\":-1}}"), PATH));
     }
 
     @Test

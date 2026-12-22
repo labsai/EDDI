@@ -17,6 +17,7 @@ import {
   type WorkforceSession,
 } from "@/lib/workforce-sessions";
 import { useDeployedAgents } from "@eddi/app-kit/hooks/use-chat";
+import { useAgentDisplayNames } from "@/hooks/use-agent-display-names";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
 import { useCatalogGroups } from "@/hooks/use-catalog";
 import { useEnrichedGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
@@ -111,9 +112,13 @@ export function useWorkforceSessions(): {
   const chats = useMyChatDescriptors();
   const teams = useMyTeamSessions();
   const { data: agents } = useDeployedAgents();
+  const displayNames = useAgentDisplayNames();
 
   const sessions = useMemo(() => {
+    // The name the chat shows (appearance.displayName) wins over the internal one:
+    // it is what an untitled chat is called after.
     const agentNames = new Map<string, string>((agents ?? []).map((a) => [a.id, a.name ?? ""]));
+    for (const [id, name] of displayNames) agentNames.set(id, name);
     const teamConversations = teams.data?.sessions ?? [];
     const hidden = memberConversationIds(teamConversations);
     const chatItems = (chats.data ?? [])
@@ -122,7 +127,7 @@ export function useWorkforceSessions(): {
       .filter((s): s is WorkforceSession => s !== null);
     const teamItems = teamConversations.map((gc) => teamSession(gc, teams.data?.names[gc.groupId] ?? gc.groupId));
     return [...chatItems, ...teamItems].sort((a, b) => b.lastActivity - a.lastActivity);
-  }, [chats.data, teams.data, agents]);
+  }, [chats.data, teams.data, agents, displayNames]);
 
   return {
     sessions,

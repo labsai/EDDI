@@ -29,6 +29,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -268,6 +269,24 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("a queued deletion is claimed before upserts that have been due for longer")
+    default void deletionsAreClaimedFirst() {
+        String run = openRun(WORK_SOURCE);
+        Instant start = now();
+        store().enqueueWork(WORK_SOURCE, run, request("doc-a", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-b", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-z", IngestionWorkQueue.DELETE_TOKEN),
+                start.plus(Duration.ofMinutes(1)));
+        Instant at = start.plus(Duration.ofMinutes(2));
+
+        List<WorkClaim> first = store().claimWork(WORK_SOURCE, run, 1, at, at.plus(Duration.ofMinutes(30)));
+
+        assertEquals("doc-z", first.get(0).documentId(), "the deletion, though it was queued last");
+        List<WorkClaim> rest = claimAll(WORK_SOURCE, run, at);
+        assertEquals(List.of("doc-a", "doc-b"), rest.stream().map(WorkClaim::documentId).toList());
+    }
+
+    @Test
     @DisplayName("deferring keeps the attempts; failing counts one and poisons at the cap")
     default void deferIsNotFailAndTheCapPoisons() {
         String run = openRun(WORK_SOURCE);
@@ -381,6 +400,125 @@ public interface IngestionWorkQueueContract {
 
         assertEquals(EnqueueOutcome.ALREADY_QUEUED, store().enqueueWork(WORK_SOURCE, run, request("doc-a", null), start));
         assertTrue(claimAll(WORK_SOURCE, run, start).isEmpty(), "still deferred");
+    }
+
+    /** A row for {@code doc} with work pending, ingested earlier when asked. */
+    private String runWithRow(String documentId, boolean ingested) {
+        String run = openRun(WORK_SOURCE);
+        store().enqueueWork(WORK_SOURCE, run, request(documentId, "v1"), now());
+        if (ingested) {
+            WorkClaim claim = claimAll(WORK_SOURCE, run, now()).get(0);
+            store().recordIngested(WORK_SOURCE, documentId, "hash", null, null, run, null);
+            store().completeWork(WORK_SOURCE, documentId, run, claim.workVersion());
+        }
+        return run;
+    }
+
+    private String queuedToken(String run) {
+        List<WorkClaim> claims = claimAll(WORK_SOURCE, run, now().plusSeconds(1));
+        assertEquals(1, claims.size());
+        return claims.get(0).versionToken();
+    }
+
+    @Test
+    @DisplayName("a deletion then the live document again, in one page: the live document stays queued")
+    default void theLastRequestWinsOnAPendingRow() {
+        String run = runWithRow("doc-a", false);
+
+        List<EnqueueOutcome> outcomes = store().enqueueWork(WORK_SOURCE, run,
+                List.of(request("doc-a", IngestionWorkQueue.DELETE_TOKEN), request("doc-a", "v1")), now());
+
+        assertEquals(List.of(EnqueueOutcome.ALREADY_QUEUED, EnqueueOutcome.ALREADY_QUEUED), outcomes);
+        assertEquals("v1", queuedToken(run));
+    }
+
+    @Test
+    @DisplayName("a deletion then the live document again leaves no deletion on an ingested row")
+    default void theLastRequestWinsOnAnIngestedRow() {
+        String run = runWithRow("doc-a", true);
+
+        List<EnqueueOutcome> outcomes = store().enqueueWork(WORK_SOURCE, run,
+                List.of(request("doc-a", IngestionWorkQueue.DELETE_TOKEN), request("doc-a", "v1")), now());
+
+        assertEquals(List.of(EnqueueOutcome.ALREADY_QUEUED, EnqueueOutcome.QUEUED), outcomes,
+                "only the last request is judged");
+        assertEquals("v1", queuedToken(run));
+    }
+
+    @Test
+    @DisplayName("the live document then its deletion, in one page: the deletion is queued")
+    default void aLaterDeletionWins() {
+        String run = runWithRow("doc-a", true);
+
+        List<EnqueueOutcome> outcomes = store().enqueueWork(WORK_SOURCE, run,
+                List.of(request("doc-a", "v2"), request("doc-a", IngestionWorkQueue.DELETE_TOKEN)), now());
+
+        assertEquals(List.of(EnqueueOutcome.ALREADY_QUEUED, EnqueueOutcome.QUEUED), outcomes,
+                "only the last request is judged");
+        assertEquals(IngestionWorkQueue.DELETE_TOKEN, queuedToken(run));
+    }
+
+    @Test
+    @DisplayName("a new document named twice in one page is queued once and never reads as another run's")
+    default void aNewDocumentTwiceIsNotFenced() {
+        String run = openRun(WORK_SOURCE);
+
+        List<EnqueueOutcome> outcomes = store().enqueueWork(WORK_SOURCE, run, List.of(
+                request("doc-new", IngestionWorkQueue.DELETE_TOKEN), request("doc-new", "v1")), now());
+
+        assertEquals(List.of(EnqueueOutcome.ALREADY_QUEUED, EnqueueOutcome.QUEUED), outcomes);
+        assertEquals("v1", queuedToken(run));
+    }
+
+    @Test
+    @DisplayName("a queued deletion is withdrawn by the run that owns the row, and only a deletion")
+    default void aQueuedDeletionCanBeWithdrawn() {
+        String run = runWithRow("doc-a", true);
+        store().enqueueWork(WORK_SOURCE, run, List.of(request("doc-a", "v2"), request("doc-b", "v1")), now());
+
+        assertFalse(store().cancelQueuedDeletion(WORK_SOURCE, "doc-a", run), "other work stays");
+
+        store().enqueueWork(WORK_SOURCE, run, request("doc-a", IngestionWorkQueue.DELETE_TOKEN), now());
+        assertFalse(store().cancelQueuedDeletion(WORK_SOURCE, "doc-a", "another-run"), "fenced");
+        assertTrue(store().cancelQueuedDeletion(WORK_SOURCE, "doc-a", run));
+
+        List<WorkClaim> claims = claimAll(WORK_SOURCE, run, now().plusSeconds(1));
+        assertEquals(List.of("doc-b"), claims.stream().map(WorkClaim::documentId).toList());
+    }
+
+    @Test
+    @DisplayName("a claimed, a poisoned and an earlier run's deletion can all be withdrawn")
+    default void aDeletionInAnyHeldStateCanBeWithdrawn() {
+        String run = runWithRow("doc-a", true);
+        WorkRequest delete = request("doc-a", IngestionWorkQueue.DELETE_TOKEN);
+
+        store().enqueueWork(WORK_SOURCE, run, delete, now());
+        claimAll(WORK_SOURCE, run, now().plusSeconds(1));
+        assertTrue(store().cancelQueuedDeletion(WORK_SOURCE, "doc-a", run), "claimed");
+
+        store().enqueueWork(WORK_SOURCE, run, delete, now());
+        WorkClaim claim = claimAll(WORK_SOURCE, run, now().plusSeconds(1)).get(0);
+        assertEquals(FailOutcome.POISONED,
+                store().failWork(WORK_SOURCE, "doc-a", run, claim.workVersion(), "boom", now(), 1));
+        assertTrue(store().cancelQueuedDeletion(WORK_SOURCE, "doc-a", run), "poisoned");
+
+        store().enqueueWork(WORK_SOURCE, run, delete, now());
+        closeRun(run, WORK_SOURCE);
+        String next = openRun(WORK_SOURCE);
+        assertTrue(store().cancelQueuedDeletion(WORK_SOURCE, "doc-a", next), "queued by an earlier run");
+
+        assertTrue(claimAll(WORK_SOURCE, next, now().plusSeconds(1)).isEmpty());
+        assertEquals(0, store().workCounts(WORK_SOURCE, now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("an oversized payload is refused even when a later request would replace it")
+    default void everyPayloadIsValidated() {
+        String run = openRun(WORK_SOURCE);
+        WorkRequest huge = new WorkRequest("doc-a", "v1", "x".repeat(IngestionWorkQueue.MAX_PAYLOAD_LENGTH + 1), null);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> store().enqueueWork(WORK_SOURCE, run, List.of(huge, request("doc-a", "v2")), now()));
     }
 
     @Test

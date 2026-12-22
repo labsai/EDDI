@@ -88,7 +88,7 @@ class EffectiveDocumentsConfigTest {
     private static Set<String> allKeysLive() {
         Set<String> live = new HashSet<>(DocumentsDesignJson.LEAF_KEYS);
         DocumentsDesignJson.NULL_IN_DESIGN.forEach(k -> live.add(k.get(0)));
-        live.add("bridge");
+        live.addAll(DocumentsDesignJson.BRIDGE_KEYS);
         return live;
     }
 
@@ -168,13 +168,22 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"tables":{"maxInlineRows":1},"library":{"retentionDays":30,"scopes":["team"]},
+                    {"library":{"retentionDays":30,"scopes":["team"]},
                      "index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
             // structure=AUTO_EXPAND and unitForm are live since WP-2b.3, library.memoryCard
-            // since WP-5a.3.
-            assertEquals(7, e.clampWarnings().size(), e.clampWarnings().toString());
+            // since WP-5a.3, tables.format and tables.maxInlineRows since WP-8.3; an
+            // empty bridge block sets nothing since WP-8.2.
+            assertEquals(5, e.clampWarnings().size(), e.clampWarnings().toString());
+        }
+
+        @Test
+        @DisplayName("tables.format and tables.maxInlineRows are live since WP-8.3")
+        void tableKeysLive() throws Exception {
+            var e = EffectiveDocumentsConfig.resolve(parse("{\"tables\":{\"format\":\"JSON\",\"maxInlineRows\":5}}"), DocumentSettings.none());
+            assertEquals(new EffectiveDocumentsConfig.Tables(TableImage.NEVER, TableFormat.JSON, 5), e.tables());
+            assertTrue(e.clampWarnings().isEmpty(), e.clampWarnings().toString());
         }
 
         @Test

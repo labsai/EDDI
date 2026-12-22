@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
 import ai.labs.eddi.engine.cluster.NodeIdentity;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -111,11 +112,19 @@ public class AgentTestRunRecovery {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:AgentTestRunRecovery.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         sweep("at startup");
     }
 
     @Scheduled(every = "1m", delayed = "1m", identity = "agent-test-orphan-sweep", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweepPeriodically() {
+        OrgJobs.run("job:AgentTestRunRecovery.sweepPeriodically", () -> sweepPeriodicallyBound());
+    }
+
+    private void sweepPeriodicallyBound() {
         sweep("in the periodic sweep");
     }
 

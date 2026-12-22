@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.runtime.internal.CronParser;
@@ -1282,6 +1283,10 @@ public class RagSourceIngestionService {
     }
 
     void onStartup(@Observes StartupEvent event) {
+        OrgJobs.run("startup:RagSourceIngestionService.onStartup", () -> onStartupBound(event));
+    }
+
+    private void onStartupBound(StartupEvent event) {
         repairUnarmedSchedules();
         // Off the startup thread: a retry talks to the vector store, which must not
         // hold up the boot. Its failures are logged by the sweep itself.
@@ -1304,6 +1309,10 @@ public class RagSourceIngestionService {
     @Scheduled(every = "${eddi.rag.ingestion.cleanup-sweep-interval:15m}", delayed = "10m", identity = "rag-pending-cleanup-sweep",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweepPendingCleanups() {
+        OrgJobs.run("job:RagSourceIngestionService.sweepPendingCleanups", () -> sweepPendingCleanupsBound());
+    }
+
+    private void sweepPendingCleanupsBound() {
         try {
             retryAllPendingCleanups();
         } catch (RuntimeException e) {

@@ -30,10 +30,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -75,6 +79,68 @@ class GoogleDriveChangeFeedPipelineTest {
          * No row can be claimed: queued work stays queued, as behind a long backlog.
          */
         boolean claimsBlocked;
+        /** Completing a queued row fails, as when the node is lost right there. */
+        boolean completionFails;
+        /** The fenced clear finds the run no longer owning the source. */
+        boolean clearRefused;
+        /** The next absence reconciliation fails, as a database briefly would. */
+        boolean reconciliationFails;
+        /** Another run has taken the source over. */
+        boolean superseded;
+        /** The source is taken over while the missing documents are counted. */
+        boolean supersededWhileCounting;
+        /** The source is taken over right after the listing's cursor is stored. */
+        boolean supersededAtCursorSave;
+        int withdrawals;
+        /** Every document a deletion was ever queued for. */
+        final Set<String> deletionsQueued = new HashSet<>();
+
+        @Override
+        public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
+                                               String runId) {
+            boolean saved = super.saveCursor(sourceId, partitionId, cursor, listingStartedAt, runId);
+            superseded |= supersededAtCursorSave;
+            return saved;
+        }
+
+        @Override
+        public synchronized int cancelUnlistedWork(String sourceId, String runId) {
+            withdrawals++;
+            return super.cancelUnlistedWork(sourceId, runId);
+        }
+
+        @Override
+        public synchronized List<DocumentState> bumpAndFindMissing(String sourceId, String runId, int threshold) {
+            if (reconciliationFails) {
+                reconciliationFails = false;
+                throw new IngestionStateStoreException("the database went away", new RuntimeException());
+            }
+            if (supersededWhileCounting) {
+                // A successor restamped the rows: the old run's count matches nothing.
+                superseded = true;
+                return List.of();
+            }
+            return super.bumpAndFindMissing(sourceId, runId, threshold);
+        }
+
+        @Override
+        public synchronized Optional<IngestionRun> activeRun(String sourceId) {
+            return superseded ? Optional.empty() : super.activeRun(sourceId);
+        }
+
+        @Override
+        public synchronized boolean completeWork(String sourceId, String documentId, String claimer,
+                                                 long workVersion) {
+            if (completionFails) {
+                throw new IngestionStateStoreException("the database went away", new RuntimeException());
+            }
+            return super.completeWork(sourceId, documentId, claimer, workVersion);
+        }
+
+        @Override
+        public synchronized boolean clearCursorsOwnedBy(String sourceId, String runId) {
+            return !clearRefused && super.clearCursorsOwnedBy(sourceId, runId);
+        }
 
         @Override
         public synchronized List<WorkClaim> claimWork(String sourceId, String claimer, int limit, Instant now,
@@ -85,6 +151,8 @@ class GoogleDriveChangeFeedPipelineTest {
         @Override
         public synchronized List<EnqueueOutcome> enqueueWork(String sourceId, String runId,
                                                              List<WorkRequest> requests, Instant now) {
+            requests.stream().filter(request -> IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken()))
+                    .forEach(request -> deletionsQueued.add(request.documentId()));
             if (enqueueFails) {
                 throw new IngestionStateStoreException("the database went away", new RuntimeException());
             }
@@ -490,6 +558,255 @@ class GoogleDriveChangeFeedPipelineTest {
 
         run();
         assertTrue(live("b1"), "which ingests what the folder brought in: " + lastRun());
+    }
+
+    /**
+     * A Google Doc renamed with its text unchanged: it is queued, and the drain
+     * finds only its citation to refresh — which fails.
+     */
+    private void renameADocWhoseCitationUpdateFails() {
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 1,
+                Map.of("text/markdown", "Twenty-five days a year.".getBytes(StandardCharsets.UTF_8)));
+        run();
+        assertTrue(cursor().isPresent());
+        drive.nativeFile("d1", "Leave policy (renamed)", FakeDrive.DOC, "fSales", 2,
+                Map.of("text/markdown", "Twenty-five days a year.".getBytes(StandardCharsets.UTF_8)));
+        embeddingStore.failNextMetadataUpdate();
+    }
+
+    @Test
+    @DisplayName("a drained citation failure drops the cursors before the row is completed")
+    void citationFailureDropsTheCursorsBeforeTheRowCompletes() {
+        renameADocWhoseCitationUpdateFails();
+        stateStore.completionFails = true;
+
+        run();
+
+        assertEquals("FAILED", lastRun().status().name());
+        assertTrue(cursor().isEmpty(), "the next listing is owed although the run never got further");
+    }
+
+    @Test
+    @DisplayName("a run that lost its source clears no cursors and leaves the citation work queued")
+    void staleRunKeepsTheWorkAndTheCursors() {
+        renameADocWhoseCitationUpdateFails();
+        stateStore.clearRefused = true;
+
+        run();
+
+        assertTrue(cursor().isPresent());
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a listing whose reconciliation failed stays owed: the next run lists again and removes what is gone")
+    void aListingStaysOwedUntilItIsReconciled() {
+        backfill();
+        // Gone without the feed saying so, as when its token expired.
+        drive.expiredTokens.add(drive.currentToken());
+        drive.trash("s1");
+        stateStore.reconciliationFails = true;
+        run();
+        assertEquals("FAILED", lastRun().status().name());
+        assertTrue(live("s1"));
+
+        run();
+
+        assertFalse(live("s1"), "the next run listed again: " + lastRun().changeFeed());
+    }
+
+    @Test
+    @DisplayName("a removal that failed keeps the listing owed, and the next run removes the document")
+    void aFailedRemovalKeepsTheListingOwed() {
+        backfill();
+        drive.expiredTokens.add(drive.currentToken());
+        drive.trash("s1");
+        embeddingStore.withFailingRemoval();
+        run();
+        assertTrue(live("s1"), "the removal failed");
+        embeddingStore.withWorkingRemoval();
+
+        run();
+
+        assertFalse(live("s1"), "the next run listed again: " + lastRun().changeFeed());
+    }
+
+    @Test
+    @DisplayName("a document missed once keeps the listing owed until the missed-run threshold removes it")
+    void aMissBelowTheThresholdKeepsTheListingOwed() {
+        source.getSettings().setTombstoneAfterMissedRuns(2);
+        backfill();
+        drive.expiredTokens.add(drive.currentToken());
+        drive.trash("s1");
+        run();
+        assertTrue(live("s1"), "missed once");
+
+        run();
+
+        assertFalse(live("s1"), "listed again and missed twice: " + lastRun().changeFeed());
+        run();
+        assertEquals("APPLIED", lastRun().changeFeed(), "then the feed alone again");
+    }
+
+    @Test
+    @DisplayName("a run that lost its source before removing the superseded chunks leaves the work queued")
+    void aRunThatLostItsSourceMidDocumentKeepsTheWork() {
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 1,
+                Map.of("text/markdown", "Twenty-five days a year.".getBytes(StandardCharsets.UTF_8)));
+        run();
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 2,
+                Map.of("text/markdown", "Thirty days a year.".getBytes(StandardCharsets.UTF_8)));
+        embeddingStore.afterNextAdd(() -> stateStore.superseded = true);
+
+        run();
+
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a refused removal of a file that no longer has text leaves its work queued")
+    void aRefusedRemovalKeepsTheWork() {
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 1,
+                Map.of("text/markdown", "Twenty-five days a year.".getBytes(StandardCharsets.UTF_8)));
+        run();
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 2,
+                Map.of("text/markdown", new byte[0]));
+        embeddingStore.withRefusedRemoval();
+
+        run();
+
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), String.valueOf(lastRun()));
+    }
+
+    @Test
+    @DisplayName("a run superseded while counting does not record the changed scope as applied")
+    void aSupersededRunDoesNotApplyTheScope() {
+        backfill();
+        String applied = stateStore.scopeSignature(key()).orElseThrow();
+        config.setFolders(List.of(DriveFolder.ofPath("Sales")));
+        stateStore.supersededWhileCounting = true;
+
+        run();
+
+        assertEquals(applied, stateStore.scopeSignature(key()).orElseThrow());
+    }
+
+    @Test
+    @DisplayName("a run superseded before its reconciliation withdraws no queued work")
+    void aSupersededRunWithdrawsNothing() {
+        stateStore.supersededAtCursorSave = true;
+
+        run();
+
+        assertEquals(0, stateStore.withdrawals);
+    }
+
+    @Test
+    @DisplayName("a folder reached directly and through a shortcut stays indexed when it leaves the roots")
+    void aShortcutKeepsADirectlyListedFolderReachable() {
+        drive.folder("fBoth", "Both", "fSales")
+                .file("b1", "both.txt", "text/plain", "fBoth", "Reached by two paths.")
+                .shortcut("sc1", "Both", "fLegal", "fBoth", "application/vnd.google-apps.folder");
+        run();
+        assertTrue(live("b1"));
+
+        drive.move("fBoth", "fHR");
+        run();
+
+        assertTrue(live("b1"), "the shortcut still reaches it: " + lastRun().changeFeed());
+    }
+
+    @Test
+    @DisplayName("a shortcut met by the feed's own folder listing protects what it reaches")
+    void aShortcutFoundByASubtreeListingIsRemembered() {
+        drive.folder("fTarget", "Target", "fHR")
+                .file("t1", "target.txt", "text/plain", "fTarget", "Reached through a shortcut.")
+                .folder("fNew", "New", "fHR")
+                .shortcut("sc1", "Target", "fNew", "fTarget", "application/vnd.google-apps.folder");
+        backfill();
+        drive.move("fNew", "fSales");
+        run();
+        assertTrue(live("t1"), "brought in through the shortcut");
+
+        drive.edit("t1", "Edited, and still reached through the shortcut.");
+        run();
+
+        assertTrue(live("t1"), String.valueOf(lastRun().changeFeed()));
+    }
+
+    @Test
+    @DisplayName("a folder moved out of another before that one leaves the scope queues no deletion")
+    void aFolderMovedOutFirstIsNotDeletedWithItsOldParent() {
+        drive.folder("fA", "A", "fSales")
+                .folder("fB", "B", "fA")
+                .file("b1", "b.txt", "text/plain", "fB", "A document two folders down.");
+        run();
+        drive.move("fB", "fSales");
+        drive.move("fA", "fHR");
+
+        run();
+
+        assertTrue(live("b1"));
+        assertFalse(stateStore.deletionsQueued.contains("b1"), "never queued, so no partial listing can apply it");
+    }
+
+    @Test
+    @DisplayName("two nested folder moves read before a run keep both in the chain of a file edited on the next page")
+    void nestedFolderMovesKeepBothInTheChain() {
+        drive.folder("fA", "A", "fSales")
+                .folder("fB", "B", "fA")
+                .folder("fD", "D", "fA")
+                .file("x1", "x.txt", "text/plain", "fB", "A document two folders down.");
+        run();
+        // The two folder moves fill one page; the edit is on the next.
+        drive.changePageSize = 2;
+        drive.move("fB", "fD").move("fA", "fLegal").edit("x1", "The document, corrected.");
+
+        run();
+
+        assertEquals("/fLegal/fA/fD/fB/", stateStore.lookup(key(), "x1").orElseThrow().folderChain());
+        assertEquals("/fLegal/fA/fD/fB/",
+                embeddingStore.segmentsOf("x1").get(0).metadata().getString("folderIds"));
+    }
+
+    @Test
+    @DisplayName("a file too large to queue records its folder chain, so its folder leaving the scope removes it")
+    void inlineFileIsFoundByItsFolder() {
+        // The name goes into the payload twice over, which puts it past the work
+        // table's limit.
+        drive.file("big", "n".repeat(20_000) + ".txt", "text/plain", "fArchive", "A file with a very long name.");
+        run();
+        assertTrue(live("big"));
+        assertEquals("/fSales/fArchive/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
+
+        // Moved with the same bytes: processed inline again, and the chain follows.
+        drive.move("big", "fLegal");
+        run();
+        assertEquals("/fLegal/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
+
+        drive.folder("fBox", "Box", "fLegal").move("big", "fBox");
+        run();
+        drive.move("fBox", "fHR");
+        run();
+
+        assertFalse(live("big"), "its folder left the scope: " + lastRun());
+    }
+
+    @Test
+    @DisplayName("a file too large to queue, fetched again and found unchanged, records its new folder chain")
+    void inlineUnchangedFileRecordsItsNewChain() {
+        var export = Map.of("text/markdown", "The same text.".getBytes(StandardCharsets.UTF_8));
+        String name = "n".repeat(20_000);
+        drive.nativeFile("big", name, FakeDrive.DOC, "fArchive", 4, export);
+        run();
+        assertEquals("/fSales/fArchive/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
+
+        // A new version and folder with the same export: fetched, and judged unchanged.
+        drive.nativeFile("big", name, FakeDrive.DOC, "fLegal", 5, export);
+        IngestionReport moved = run();
+
+        assertEquals(0, moved.documentsIngested(), String.valueOf(moved));
+        assertEquals("/fLegal/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
     }
 
     @Test

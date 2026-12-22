@@ -1784,6 +1784,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (response == null || response.getStatus() != 200) {
             throw refusedUpdate(storeClass, localId, response);
         }
+        // Only for a write the store took: a refused snippet update costs that snippet
+        // alone and the import goes on. Without the version: one merge can update a
+        // resource twice, and that is still one document to repair.
+        transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri + localId));
         int newVersion = localVersion + 1;
         if (tracked != null) {
             tracked.latestImportedVersion = newVersion;
@@ -2050,6 +2054,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             IResourceId resourceId = store.create(document);
             transaction.recordCreated(storeClass, resourceId);
             URI createdUri = RestUtilities.createURI(resourceUri, resourceId.getId(), IRestVersionInfo.versionQueryParam, resourceId.getVersion());
+            // After the create, so that the warning names the document to repair.
+            transaction.addFindings(redactedPlaceholders(document, Set.of(), createdUri.toString()));
 
             // Create the DocumentDescriptor that the DocumentDescriptorFilter would
             // normally create on a 201 response. Since we bypass the REST layer,
@@ -3127,6 +3133,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         Response createResp = restSnippetStore.createSnippet(snippet);
                         checkIfCreatedResponse(createResp);
                         recordCreatedSnippet(createResp, snippetName, transaction);
+                        // checkIfCreatedResponse only logs, so a refused create gets here.
+                        if (createResp.getStatus() == Response.Status.CREATED.getStatusCode()) {
+                            String createdSnippet = createResp.getHeaderString("X-Resource-URI");
+                            transaction.addFindings(redactedPlaceholders(snippet, Set.of(),
+                                    createdSnippet != null ? createdSnippet : snippetName));
+                        }
                         // Two archive files may carry one name: the second must meet the
                         // snippet just created, not create a duplicate of it.
                         rememberCreatedSnippet(existingSnippetsByName, snippetName, createResp);
@@ -3436,6 +3448,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // and a 201 saying it all landed. Consuming the match sends the second one
             // down the create path instead, where nothing existing is touched.
             String matchedId = existingByName.remove(schedule.getName());
+            // $.id is assigned here (or by the store), whatever the archive carried; an
+            // export scrubs a schedule's UUID id to the placeholder, which is harmless.
             ScheduleConfiguration overwritten = matchedId != null ? readScheduleForRollback(matchedId) : null;
             if (matchedId != null && overwritten != null) {
                 final String existingId = matchedId;
@@ -3451,6 +3465,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     transaction.recordCompensation(() -> deleteScheduleQuietly(createdId));
                 }
             }
+            // After the write. Schedule names are not unique, so the archive file and
+            // the id the schedule has here are named as well.
+            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"),
+                    schedule.getName() + ", " + scheduleFilePath.getFileName() + ", " + schedule.getId()));
             imported++;
         }
 
@@ -3752,7 +3770,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         /**
          * What the stores' save-time checks find in the documents this import writes
          * (they only log inside {@link LenientConfigWrite}), and the vault references
-         * this instance lacks — collected here, before each write, for the 201 body.
+         * this instance lacks, and the export placeholders in what was written, for the
+         * 201 body.
          */
         private final List<String> findings = new ArrayList<>();
 
@@ -4513,6 +4532,31 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     .stream().map(problem -> "imported LLM configuration: " + problem).toList();
         } catch (Exception e) {
             LOGGER.debugf("Could not check vault references of an imported LLM config: %s", LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /**
+     * Where an imported document carries the export placeholder
+     * {@code ${vault:REDACTED}} ({@link ImportRedactedPlaceholders}) &mdash; told
+     * to every caller, for every config type: the placeholder is in the archive the
+     * caller sent and names no secret of this instance. Each finding is labelled
+     * with the document it is in: the transaction keeps one finding per message, so
+     * two documents carrying the placeholder at the same path (two HTTP-call
+     * configurations with one {@code request.path}) need different messages, or the
+     * second would be dropped as a repeat of the first.
+     */
+    private List<String> redactedPlaceholders(Object document, Set<String> ignoredPaths, String identity) {
+        if (document == null) {
+            return List.of();
+        }
+        try {
+            return ImportRedactedPlaceholders.labelled(ImportRedactedPlaceholders.findIn(document, ignoredPaths), identity);
+        } catch (Exception e) {
+            // Not silent: a document that could not be checked is exactly the case the
+            // check exists for.
+            LOGGER.warnf("Could not check an imported %s for export placeholders (${vault:REDACTED}): %s",
+                    document.getClass().getSimpleName(), LogSanitizer.sanitize(e.getMessage()));
             return List.of();
         }
     }

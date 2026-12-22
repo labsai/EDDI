@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMem
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.annotation.security.RolesAllowed;
@@ -26,10 +27,13 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -139,6 +143,56 @@ class RestAttachmentUploadTest {
             assertEquals("conv-1", body.get("conversationId"));
             assertEquals(true, body.get("forwardableInline"));
 
+            Files.deleteIfExists(tempFile);
+        }
+
+        @Test
+        void anUploadedPdfHasItsPageCountRecorded() throws Exception {
+            // WP-4.4a: the card rule compares the recorded count with
+            // large.thresholdPages; without it only the size decides.
+            byte[] pdf;
+            try (PDDocument document = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                for (int i = 0; i < 3; i++) {
+                    document.addPage(new PDPage());
+                }
+                document.save(out);
+                pdf = out.toByteArray();
+            }
+            var attachment = new Attachment("ref-pdf", "report.pdf", "application/pdf", pdf.length, "conv-1");
+            when(attachmentStore.store(any(byte[].class), eq("application/pdf"), eq("report.pdf"), eq("conv-1"), isNull(), any()))
+                    .thenReturn(attachment);
+            endpoint.pageCounter = new AttachmentTextExtractor(10_000);
+            Path tempFile = Files.createTempFile("test-upload", ".pdf");
+            Files.write(tempFile, pdf);
+            FileUpload file = mock(FileUpload.class);
+            when(file.fileName()).thenReturn("report.pdf");
+            when(file.contentType()).thenReturn("application/pdf");
+            when(file.uploadedFile()).thenReturn(tempFile);
+
+            Response response = captureAsync(ar -> endpoint.uploadAttachment("conv-1", file, null, ar));
+
+            assertEquals(201, response.getStatus());
+            verify(attachmentStore).setPageCount("ref-pdf", 3);
+            Files.deleteIfExists(tempFile);
+        }
+
+        @Test
+        void anUnreadablePdfIsStoredWithoutAPageCount() throws Exception {
+            var attachment = new Attachment("ref-bad", "broken.pdf", "application/pdf", 9, "conv-1");
+            when(attachmentStore.store(any(byte[].class), eq("application/pdf"), eq("broken.pdf"), eq("conv-1"), isNull(), any()))
+                    .thenReturn(attachment);
+            endpoint.pageCounter = new AttachmentTextExtractor(10_000);
+            Path tempFile = Files.createTempFile("test-upload", ".pdf");
+            Files.write(tempFile, "not a pdf".getBytes(StandardCharsets.UTF_8));
+            FileUpload file = mock(FileUpload.class);
+            when(file.fileName()).thenReturn("broken.pdf");
+            when(file.contentType()).thenReturn("application/pdf");
+            when(file.uploadedFile()).thenReturn(tempFile);
+
+            Response response = captureAsync(ar -> endpoint.uploadAttachment("conv-1", file, null, ar));
+
+            assertEquals(201, response.getStatus());
+            verify(attachmentStore, never()).setPageCount(any(), anyInt());
             Files.deleteIfExists(tempFile);
         }
 

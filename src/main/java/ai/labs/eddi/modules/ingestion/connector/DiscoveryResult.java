@@ -36,13 +36,25 @@ import java.util.Objects;
  * @param changeFeed
  *            what the discovery did with the source's change feed, for the run
  *            history; null for a connector without one
+ * @param settledCursor
+ *            what to store once the deletions this discovery implies have been
+ *            reconciled, for a connector whose {@code nextCursor} still owes
+ *            that; null when {@code nextCursor} is final
  */
 public record DiscoveryResult(StopReason stopReason, Coverage coverage, String incompleteReason, String nextCursor,
-        String summary, String scopeSignature, ChangeFeed changeFeed) {
+        String summary, String scopeSignature, ChangeFeed changeFeed, String settledCursor) {
 
     public DiscoveryResult {
         Objects.requireNonNull(stopReason, "stopReason");
         Objects.requireNonNull(coverage, "coverage");
+    }
+
+    /**
+     * A change-feed discovery whose {@code nextCursor} is final as it stands.
+     */
+    public DiscoveryResult(StopReason stopReason, Coverage coverage, String incompleteReason, String nextCursor,
+            String summary, String scopeSignature, ChangeFeed changeFeed) {
+        this(stopReason, coverage, incompleteReason, nextCursor, summary, scopeSignature, changeFeed, null);
     }
 
     /** A discovery of a source without a change feed. */

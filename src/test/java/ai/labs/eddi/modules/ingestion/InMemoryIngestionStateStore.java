@@ -420,6 +420,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+        IngestionRun run = runId == null ? null : runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        clearCursor(sourceId, partitionId);
+        return true;
+    }
+
+    @Override
     public synchronized void clearCursor(String sourceId, String partitionId) {
         Map<String, PartitionCursor> forSource = cursors.get(sourceId);
         if (forSource != null) {
@@ -430,6 +440,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     @Override
     public synchronized void clearCursors(String sourceId) {
         cursors.remove(sourceId);
+    }
+
+    @Override
+    public synchronized boolean clearCursorsOwnedBy(String sourceId, String runId) {
+        IngestionRun run = runId == null ? null : runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        cursors.remove(sourceId);
+        return true;
     }
 
     @Override
@@ -499,6 +519,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             documents.remove(documentKey);
             fencingRunIds.remove(documentKey);
             fencingGenerations.remove(documentKey);
+            folderChains.remove(documentKey);
         }
         long claimGeneration = runGenerations.getOrDefault(claimId, 0L);
         runs.values().removeIf(run -> run.sourceId().equals(sourceId)
@@ -510,6 +531,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         // A cursor vouches for the state just purged: kept, the next run would resume a
         // change feed over an empty source and never list what came before it.
         cursors.remove(sourceId);
+        changeCursors.remove(sourceId);
         return PurgeOutcome.PURGED;
     }
 
@@ -843,18 +865,18 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         if (requests.size() > MAX_ENQUEUE_BATCH) {
             throw new IllegalArgumentException("At most " + MAX_ENQUEUE_BATCH + " documents are queued at a time");
         }
-        enqueued.addAll(requests);
-        List<EnqueueOutcome> outcomes = new ArrayList<>();
+        // Every payload, before the collapse drops any: as both database stores do.
         for (WorkRequest request : requests) {
-            outcomes.add(enqueueOne(sourceId, runId, request, now));
+            if (request.payload() != null && request.payload().length() > MAX_PAYLOAD_LENGTH) {
+                throw new IllegalArgumentException("A work payload is limited to " + MAX_PAYLOAD_LENGTH + " characters");
+            }
         }
-        return outcomes;
+        enqueued.addAll(requests);
+        return IngestionWorkQueue.lastPerDocument(requests,
+                latest -> latest.stream().map(request -> enqueueOne(sourceId, runId, request, now)).toList());
     }
 
     private EnqueueOutcome enqueueOne(String sourceId, String runId, WorkRequest request, Instant now) {
-        if (request.payload() != null && request.payload().length() > MAX_PAYLOAD_LENGTH) {
-            throw new IllegalArgumentException("A work payload is limited to " + MAX_PAYLOAD_LENGTH + " characters");
-        }
         String documentKey = key(sourceId, request.documentId());
         DocumentState existing = documents.get(documentKey);
         if (existing == null) {
@@ -922,7 +944,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 due.add(row);
             }
         }
-        due.sort(Comparator.comparing((Work row) -> row.notBefore, Comparator.nullsFirst(Comparator.naturalOrder()))
+        due.sort(Comparator.comparing((Work row) -> !DELETE_TOKEN.equals(row.token))
+                .thenComparing(row -> row.notBefore, Comparator.nullsFirst(Comparator.naturalOrder()))
                 .thenComparing(row -> row.documentId));
         List<WorkClaim> claims = new ArrayList<>();
         for (Work row : due) {
@@ -1022,6 +1045,24 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             }
         }
         return deferred;
+    }
+
+    @Override
+    public synchronized boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
+        String documentKey = key(sourceId, documentId);
+        Work row = work.get(documentKey);
+        if (row == null || !owns(documentKey, runId) || !DELETE_TOKEN.equals(row.token)
+                || (row.state != WorkState.PENDING && row.state != WorkState.CLAIMED && row.state != WorkState.POISON)) {
+            return false;
+        }
+        row.state = null;
+        row.payload = null;
+        row.notBefore = null;
+        row.attempts = 0;
+        row.lastError = null;
+        row.claimedBy = null;
+        row.claimUntil = null;
+        return true;
     }
 
     @Override

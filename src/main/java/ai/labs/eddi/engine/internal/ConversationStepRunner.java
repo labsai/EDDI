@@ -1130,6 +1130,14 @@ class ConversationStepRunner {
                                 }
                                 settleCancelledTurn(conversationId);
                                 tearDownSubAgentsIfEnded(conversationId, conversationMemory);
+                                // An end (or a delete) won: its caller is told the turn is not
+                                // stored (410 conversation_ended), never answered with the
+                                // output this turn discarded. A plain cancel keeps its answer.
+                                if (conversationEndedOrGone(conversationId)) {
+                                    conversationService.forgetUnpersistedTurn(conversationId);
+                                    notStored = reportTurnNotStored(loggingContext, conversationMemory, TurnNotStored.Reason.CONVERSATION_ENDED,
+                                            "the conversation was ended while the turn ran");
+                                }
                                 return;
                             }
                             boolean awaitingHuman = conversationMemory.getConversationState() == ConversationState.AWAITING_HUMAN;
@@ -1886,10 +1894,36 @@ class ConversationStepRunner {
         }
     }
 
+    /**
+     * Whether the store confirms that the conversation was ended or no longer
+     * exists. Gone is judged as the queued-say guard judges it: no state and no
+     * revision in one read, which a store that cannot answer both at once never
+     * claims. A state that cannot be read is neither: that turn is answered as
+     * before rather than told something the store did not say.
+     */
+    boolean conversationEndedOrGone(String conversationId) {
+        try {
+            IConversationMemoryStore.StateAndRevision stored = conversationMemoryStore.getStateAndRevision(conversationId);
+            if (stored != null) {
+                return stored.state() == ConversationState.ENDED || (stored.state() == null && stored.revision() == null);
+            }
+            return conversationMemoryStore.getConversationState(conversationId) == ConversationState.ENDED;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the state of conversation %s after its turn was cancelled: %s", sanitize(conversationId),
+                    e.getMessage());
+            return false;
+        }
+    }
+
     void settleCancelledTurn(String conversationId) {
         try {
             ConversationState runningState = conversationMemoryStore.getConversationState(conversationId);
-            if ((runningState == ConversationState.READY || runningState == ConversationState.IN_PROGRESS)
+            // ERROR is the state a say turn runs in after a failed turn (the say path
+            // never persists IN_PROGRESS). Leaving it stood told a client that verifies
+            // its Stop nothing: the conversation read the same before and after the
+            // cancel, so the stop could not be confirmed until its re-reads ran out.
+            if ((runningState == ConversationState.READY || runningState == ConversationState.IN_PROGRESS
+                    || runningState == ConversationState.ERROR)
                     && conversationMemoryStore.compareAndSetState(conversationId,
                             runningState, ConversationState.EXECUTION_INTERRUPTED)) {
                 cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);

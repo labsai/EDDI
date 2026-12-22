@@ -2097,18 +2097,16 @@
     "loadError": "シークレットを読み込めませんでした",
     "allAgents": "すべてのエージェント",
     "allowedAgents": "許可されたエージェント",
-    "allowedAgentsHint": "すべてのエージェントの場合は空のままにします。エージェント ID を追加すると、どのエージェントがこのシークレットを使用しているかを追跡できます。",
+    "allowedAgentsHint": "すべてのエージェントに許可する場合は空のままにします。エージェント ID を指定すると、そのエージェントだけがこのシークレットを使用できます。既定の強制モードでは、それ以外のエージェントは拒否されます。",
     "allowedAgentsLabel": "許可されたエージェント（任意）",
     "allowedAgentsPlaceholder": "エージェント ID を入力して Enter を押します（空 = すべてのエージェント）",
     "deleteKey": "{{key}} を削除",
-    "hideValue": "値を非表示",
     "newValuePlaceholder": "新しいシークレット値…",
     "rotate": "ローテーション",
     "rotateDesc": "新しい値を入力します。既存の参照は、更新された値に引き続き解決されます。",
     "rotateKey": "{{key}} をローテーション",
     "rotateSuccess": "シークレット「{{key}}」をローテーションしました",
     "rotateTitle": "「{{key}}」をローテーション",
-    "showValue": "値を表示",
     "title": "シークレット保管庫",
     "description": "Vault 内の暗号化された Secrets を管理。値は公開されません。",
     "tenantId": "テナントID",
@@ -2134,7 +2132,7 @@
     "copyRef": "ボルトの参照をコピー",
     "refCopied": "コピーしました: {{ref}}",
     "lastRotated": "最終ローテーション",
-    "scopeExplanation": "シークレットはテナントごとにスコープされ、全体で共有されます。設定には ${vault:keyName} で参照します。",
+    "scopeExplanation": "シークレットはテナントごとにスコープされます。設定には ${vault:keyName} で参照します。各シークレットには、使用できるエージェント（許可されたエージェント）と送信先として許可されたホストが指定されます。既定の強制モードでは、リストにないエージェントは拒否されます。",
     "creatingFor": "テナント「{{tenant}}」に保存 — すべてのエージェントが利用可能",
     "vaultNotConfigured": "シークレットボルトが未設定です",
     "viewDocs": "ドキュメントを表示",
@@ -2770,6 +2768,7 @@
       "stopReason": "終了の仕方",
       "changeFeed": "変更フィード",
       "feedStarted": "ソース全体を一覧し、一覧の前の時点から変更の読み取りを開始しました",
+      "feedNotStarted": "ソース全体を一覧取得しましたが、変更を読み取るための開始点を取得できませんでした。次回の実行で再試行します",
       "feedApplied": "前回の実行以降の変更のみを読み取りました（フィード内 {{changes}} 件）。一覧は行っていません",
       "feedAppliedThenListed": "変更を読み取り（フィード内 {{changes}} 件）、続けてソース全体を一覧しました。一覧が未完了だったか、定期一覧の時期でした",
       "feedReset": "変更カーソルの期限が切れたか、スコープと一致しなくなったため、新しい開始点からソース全体を一覧しました",
@@ -3970,7 +3969,13 @@
       "incident_other": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}",
       "loadMore": "さらに読み込む",
       "incident_one": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}",
-      "emptyStatus": "このデプロイではエージェントのステータスがまだ算出されていないため、ステータスフィルターに一致するエージェントはありません。"
+      "emptyStatus": "このデプロイではエージェントのステータスがまだ算出されていないため、ステータスフィルターに一致するエージェントはありません。",
+      "subtitle": "どのエージェントが役目を果たしていて、どれを先に見るべきか。",
+      "loadError": "エージェントのヘルスを読み込めませんでした。",
+      "noAgents": "表示するエージェントはまだありません",
+      "noAgentsHint": "閲覧できるエージェントはここに表示され、利用されるにつれてヘルスが埋まっていきます。",
+      "emptyFiltered": "別のステータスを選ぶか、フィルターを解除してすべてのエージェントを表示してください。",
+      "statusesUncalculated": "このデプロイではまだステータスが計算されていません。"
     },
     "measures": {
       "agentFailureRate": "エージェント起因の失敗",
@@ -3995,7 +4000,8 @@
       "distinctUsers": "ユニークユーザー",
       "returningUserShare": "リピーター",
       "turnsPerSession": "セッションあたりのターン数",
-      "apdexWithT": "応答時間（Apdex、T = {{t}}）"
+      "apdexWithT": "応答時間（Apdex、T = {{t}}）",
+      "apdexNoT": "応答時間（Apdex）"
     },
     "sections": {
       "reliability": "信頼性",
@@ -4072,7 +4078,9 @@
     },
     "markers": {
       "title": "この期間の変更"
-    }
+    },
+    "loadError": "エージェントのヘルスを読み込めませんでした。",
+    "noTrendSection": "このセクションに少なくとも2日分のデータがそろうと傾向が表示されます。"
   },
   "hitl": {
     "loadingApprovalDetails": "承認の詳細を読み込んでいます…",
@@ -4225,6 +4233,20 @@
       "EXECUTION_INTERRUPTED": "中断",
       "ERROR": "エラー",
       "AWAITING_HUMAN": "人の対応待ち"
+    },
+    "health": {
+      "title": "エージェントのヘルス",
+      "window": "過去7日間",
+      "all": "すべてのエージェント",
+      "error": "エージェントのヘルスを読み込めませんでした。",
+      "empty": "評価するエージェントはまだありません。エージェントが利用されるとヘルスが表示されます。",
+      "unrated": "このデプロイではまだステータスが計算されていません。",
+      "allClear": "今は対応が必要なエージェントはありません。",
+      "needsLook": "確認が必要",
+      "allClearPartial": "これまでに評価したエージェントに、対応が必要なものはありません。評価されていないエージェントがほかにもあります。",
+      "alertsIncomplete": "未対応のヘルスアラートの一部を読み込めなかったため、件数が実際より少ない可能性があります。",
+      "openAlerts_one": "未対応のヘルスアラート {{count}} 件",
+      "openAlerts_other": "未対応のヘルスアラート {{count}} 件"
     }
   },
   "gdpr": {
@@ -5138,6 +5160,10 @@
     "certificateThumbprintHeader": "サムプリントヘッダー",
     "thumbprintS256": "x5t#S256 — SHA-256（Entra の既定）",
     "thumbprintSha1": "x5t — SHA-1 サムプリント",
+    "clientAssertionAlgorithm": "署名アルゴリズム",
+    "assertionAlgRs256": "RS256 — PKCS#1 v1.5（既定）",
+    "assertionAlgPs256": "PS256 — RSASSA-PSS",
+    "clientAssertionAlgorithmHint": "クライアントアサーションの署名方法です。どちらも同じ RSA 鍵を使います。ID プロバイダーが要求する場合は PS256 を選択してください。",
     "serviceAccountEmail": "サービスアカウント（発行者）",
     "serviceAccountEmailHint": "例: agent@project.iam.gserviceaccount.com。秘密鍵が JSON 鍵ファイルの場合は、ファイル自体がアカウントを示すため省略できます。",
     "audience": "アサーションのオーディエンス（任意）",
@@ -6204,6 +6230,12 @@
       "targetAddressNotReceived": "ターゲットアドレスは、メールボックスが受信できるよう、エイリアスのいずれかかメールボックスアドレスのプラスアドレスである必要があります。",
       "targetAddressDuplicate": "各ターゲットアドレスが指せるターゲットは 1 つだけです。",
       "targetAllowedSendersInvalid": "ターゲットの各許可送信者は user@domain、*@domain、*@*.domain のいずれかである必要があります。",
+      "consultableUnknown": "相談先は、この連携の別のターゲットの名前でなければなりません。",
+      "consultableSelf": "ターゲットは自分自身のエージェントに相談できません。",
+      "consultableNotAgent": "相談する・されるのはエージェントターゲットだけです。グループディスカッションは自分のメンバーに相談します。",
+      "consultableTooMany": "1つのターゲットが相談できるのは最大 {{max}} 個の他のターゲットです。",
+      "consultableDuplicate": "相談先は1回だけ指定できます。",
+      "consultableObserver": "オブザーバーには相談できません。相談できるのはアドレス指定可能なターゲットだけです。",
       "smimeConnectionRequired": "署名 'required' には署名接続が必要です。ないと、すべての送信メールが保留されます。",
       "smimeConnectionInvalid": "接続名に使えるのは英字、数字、'.'、'_'、'-' だけです。"
     },
@@ -6218,6 +6250,8 @@
       "ruleCallsRefused": "保存しました。承認ポリシーのあるターゲットにルール駆動の HTTP または MCP 呼び出しがあります。読み取り専用ツールに含まれていない限り、メールのターンはそれらを拒否します。",
       "readOnlyEverything": "保存しましたが、承認ポリシーのあるターゲットの読み取り専用ツールのパターンがすべてのツールに一致します（* など）。メールのターンのツール呼び出しはメールゲートの承認を待ちません。代わりに読み取り専用のツールを個別に指定してください。エージェント自身のツール承認は引き続き適用されます。",
       "mailboxNotLinked": "保存しましたが、メールボックスはまだ専用メールボックス接続に連携されていないため読み取れません。管理者が「接続 → メールボックスの許可」で連携します。",
+      "consultNotEnabled": "保存しましたが、相談先を指定したターゲットのエージェントが委任できません。組み込みツールを有効にし、エージェントの組み込みツールのホワイトリストに converse_with_agent を追加してください。",
+      "consultOwnerCannotUse": "保存しましたが、連携の所有者が相談先ターゲットのエージェントを利用できないため、その相談は拒否されます。メールでは管理者ロールやチーム共有は数えられません。エージェントを所有者に直接共有してください。",
       "smimeNoCertificate": "保存しましたが、メールは署名なしで送信されます。S/MIME 署名がオンなのに SMIME_SIGNING 接続が指定されていません。S/MIME 署名で追加するか、署名をオフにしてください。",
       "smimeCertificateUnusable": "保存しましたが、S/MIME 証明書はこのメールボックスのメールに署名できません（アドレス違い、鍵用途の不足、期限切れ、またはチェーンが不完全）。そのためメールは署名なしで送信されます。",
       "smimeCertificateExpiring": "保存しました。S/MIME 証明書は 30 日以内に期限切れになります。更新して SMIME_SIGNING 接続を更新してください。",
@@ -6309,6 +6343,8 @@
     },
     "mailboxLinked": "このメールボックスは接続に連携済みです。",
     "mailboxNotLinked": "このメールボックスはまだ接続に連携されていないため読み取れません。「接続 → メールボックスの許可」で連携してください。",
+    "targetConsultable": "相談できる相手",
+    "targetConsultableHint": "他のエージェントターゲットの名前。このエージェントが答えるメールがそのいずれかも名指ししたとき（@legal）、エージェントはそのターゲットに相談し、スレッドには自分で返信します。相談されたエージェントが見るのは質問だけで、送信者の記憶は見えず、メールチャネルは相談先の会話から返信を送りません。エージェントの組み込みツールに converse_with_agent が必要です。",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM はあなたのドメインで署名しています",
@@ -6652,7 +6688,15 @@
       "lt": "より小さい",
       "lte": "以下",
       "contains": "含む"
-    }
+    },
+    "sourceHealthShort": "エージェントのヘルス",
+    "sourceHealth": "エージェントのヘルスが悪化する",
+    "healthTrigger": {
+      "STATUS_CHANGE": "ステータスが悪化する",
+      "BURN_RATE": "失敗がエラーバジェットを消費している",
+      "CRITICAL_TREND": "重要な指標が有意に悪化する"
+    },
+    "healthStatusesHint": "次への変化を通知（未選択時：両方）"
   },
   "groupLearning": {
     "betToggle": "ベットとして登録",

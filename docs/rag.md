@@ -1567,8 +1567,9 @@ at Google's end.
   last completed reconciliation applied, the documents the complete listing did not see are removed at
   once rather than after `tombstoneAfterMissedRuns` runs: taking a folder out of the scope is a
   configuration change, not an outage. A folder put into the scope is simply read. A run whose listing
-  stops early — Drive's own rate limit, out of time, at `maxFiles` — removes nothing and leaves the
-  change pending, and so does a removal the vector store refuses. The embedding provider's throttle
+  stops early — Drive's own rate limit, out of time, at `maxFiles` — removes no document merely for
+  not having seen it and leaves the change pending, and so does a removal the vector store refuses.
+  Deletions already queued, those the scope change queued itself included, are still applied. The embedding provider's throttle
   does not stop a Drive listing, only the embedding after it (see [the work table](#the-work-table)),
   so it does not hold the removal back. A rename is not a change; resolving a path to a different
   folder is. A source whose state predates the signature records one on its first run without
@@ -1791,7 +1792,9 @@ So a Drive source reads Drive's change feed between full listings:
    excluded pattern is queued as a **deletion** — only if the source holds anything for it; a file it
    never had is ignored. The drain removes a deletion's vectors, then tombstones it; a deletion whose
    removal fails is retried like any failed document, never dropped, and a later complete listing does
-   not withdraw it. A row already gone, with nothing queued, gets no second deletion.
+   not withdraw it. A row already gone, with nothing queued, gets no second deletion. The drain takes
+   queued deletions before anything else, and applies them even when a cost ceiling, the segment budget
+   or a throttle has stopped the run's embedding.
 4. **In scope or not is decided as retrieval decides it.** A changed file's folder chain is judged by
    the same predicate the [retrieval-time scope filter](#scoping-by-folder) applies to chunks, so an
    excluded subtree is excluded at any depth. The chain is the one the file was last listed under while
@@ -1810,8 +1813,9 @@ So a Drive source reads Drive's change feed between full listings:
    judged unchanged: a file trashed and restored before the drain reached the deletion gets ingest
    work that replaces it.
 7. **Shortcuts are left to the listing.** A folder the listing reached through a shortcut lies in the
-   scope only by the path the listing took. The listing records the shortcut targets it followed (up to
-   100 in the cursor; beyond that every run lists in full), and any change whose chain passes through
+   scope only by the path the listing took. The listing records every shortcut target it met, also one it
+   had already reached directly, as do the feed's own folder listings (up to 100 in the cursor; beyond
+   that every run lists in full), and any change whose chain passes through
    one, to a target itself or to a folder above one, is not decided by the feed: it owes a full
    listing. So does a change to a shortcut to a folder.
 8. **The cursor moves only past queued work.** After every page, the queue is written first and the
@@ -1844,11 +1848,17 @@ stored token (a `400`, `404` or `410` on `changes.list` is taken to mean that; w
 for an expired token is not documented) is the source listed from a new start token taken first; the
 changes between the old cursor and the new token are then not read, and only a completed listing
 reconciles them. A listing is an ordinary one: only when it completes does it count misses or
-reconcile; a partial one removes nothing.
+reconcile. A partial one removes nothing for being unseen and withdraws no queued work; deletions
+already queued are still applied, as long as the run has time left and still owns its source.
+
+A listing counts as done only once its reconciliation has run to the end. Until then — the run was
+interrupted, a removal failed, or a document has been missed fewer than `tombstoneAfterMissedRuns`
+times — the next run lists in full again.
 
 **What each run says.** The run history records what a run did with the feed (`changeFeed`) and how
 many entries it read (`changesSeen`): `STARTED` (listed in full and took the token), `APPLIED` (changes
-only), `APPLIED_THEN_LISTED`, `RESET` (the token was unusable, or the store was rebuilt; listed in full
+only), `NOT_STARTED` (listed in full, but the new token the run needed could not be taken; the next run
+tries again), `APPLIED_THEN_LISTED`, `RESET` (the token was unusable, or the store was rebuilt; listed in full
 from a new one) or `STOPPED` (read on next run). The Manager shows it in the run's details.
 
 `changeFeed: false` lists in full on every run, as before the feed. A preview never reads the feed:
@@ -1859,19 +1869,27 @@ it. A full listing is not resumable: one that does not fit in a run's time budge
 next, from the same roots in the same order, so the part of the scope it never reaches is never
 ingested and nothing is ever reconciled — while the feed keeps applying every change in between, and
 every run lists again. A source too large to list within `timeBudgetMinutes` needs a larger budget, or
-narrower folders, until the listing frontier (§5.1 of the large-scale ingestion plan) exists. Deletions are
-drained in due order with the rest of the queue: one the drain claims while the embedding provider's
-cooldown runs is applied all the same, but one behind a long ingest backlog, or after a throttle
-stopped the drain, waits for the continuation.
+narrower folders, until the listing frontier (§5.1 of the large-scale ingestion plan) exists. Queued
+deletions are claimed before any other work, and are still applied after the segment budget, the cost
+ceiling, a throttle or a provider cooldown has stopped the run's embedding. They wait for a later run
+only when the vector store or a credential refuses, the run is interrupted or loses its source, its
+time budget is over, or a deletion that failed is in backoff.
 
-**Upgrading.** Upgrade every node before the feed runs: a node of an earlier build decodes a queued
-deletion (`{"a":"delete"}`) as an upsert, and its complete listings withdraw queued deletions.
+**Upgrading.** Upgrade every node before any SharePoint or Google Drive run executes the new
+version's work — SharePoint runs queue deletions too, whether or not a Drive source exists. A
+node of an earlier build decodes a queued deletion (`{"a":"delete"}`) as an upsert, and its complete
+listings withdraw queued deletions.
+
+On PostgreSQL the first start adds columns, without rewriting a table on PostgreSQL 11 or newer, and
+builds two indexes on `rag_ingestion_documents`. A plain index build blocks writes to that table
+while it scans it; on a large installation, start the first upgraded node while no ingestion is
+running.
 
 #### When it fails
 
 | What happened | What the run does |
 | --- | --- |
-| `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial (outcome `THROTTLED`); nothing is concluded deleted, and the drain does not start: what the listing queued waits for the continuation, armed for when Drive takes calls again |
+| `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial (outcome `THROTTLED`); nothing is concluded deleted, and the drain ingests nothing: queued deletions are applied, the rest waits for the continuation, armed for when Drive takes calls again |
 | A listing or an access check (`drives.get`, `files.get`) answers `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
 | A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
 | A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |

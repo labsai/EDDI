@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreException;
@@ -229,10 +230,6 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             // what each run did with the feed.
             "ALTER TABLE rag_ingestion_sources ADD COLUMN IF NOT EXISTS change_cursor TEXT",
             "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS folder_chain TEXT",
-            // The chain as an array, derived by the database itself so every row —
-            // existing ones included — has it; what the GIN index below serves.
-            "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS folder_ids TEXT[] "
-                    + "GENERATED ALWAYS AS (string_to_array(btrim(folder_chain, '/'), '/')) STORED",
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS change_feed VARCHAR(32)",
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS changes_seen INTEGER NOT NULL DEFAULT 0"};
 
@@ -245,11 +242,23 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             + "WHERE work_state IN ('PENDING', 'CLAIMED')";
 
     /**
+     * The same, for queued deletions alone, which are claimed first. The token is a
+     * literal here and in the claim, so the planner can match the index predicate.
+     */
+    private static final String IS_DELETION = "work_token = '" + DELETE_TOKEN + "'";
+
+    private static final String CREATE_WORK_DELETE_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_work_delete "
+            + "ON rag_ingestion_documents (source_id, not_before, document_id) "
+            + "WHERE work_state IN ('PENDING', 'CLAIMED') AND " + IS_DELETION;
+
+    /**
      * The documents under a folder, for a change feed's folder entry: containment
      * on the chain's ids rather than a pattern scan of every row of the source.
      */
-    private static final String CREATE_FOLDER_IDS_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_folder_ids "
-            + "ON rag_ingestion_documents USING GIN (folder_ids)";
+    private static final String FOLDER_IDS = "string_to_array(btrim(folder_chain, '/'), '/')";
+
+    private static final String CREATE_FOLDER_IDS_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_folder_chain "
+            + "ON rag_ingestion_documents USING GIN ((" + FOLDER_IDS + ")) WHERE folder_chain IS NOT NULL";
 
     /** The index this replaces, without the claim's tiebreak column. */
     private static final String DROP_OLD_WORK_DUE_INDEX = "DROP INDEX IF EXISTS idx_ingestion_work_due";
@@ -297,6 +306,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 statement.execute(CREATE_PENDING_CLEANUPS_SWEEP_INDEX);
                 statement.execute(DROP_OLD_WORK_DUE_INDEX);
                 statement.execute(CREATE_WORK_DUE_INDEX);
+                statement.execute(CREATE_WORK_DELETE_INDEX);
                 statement.execute(CREATE_FOLDER_IDS_INDEX);
             });
             schemaInitialized = true;
@@ -701,6 +711,47 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        // The run row is taken FOR SHARE first, so a reap either waits for the delete
+        // or has already made the run not RUNNING, and then nothing is deleted.
+        String fence = "SELECT 1 FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE";
+        String delete = "DELETE FROM rag_ingestion_cursors WHERE source_id = ? AND partition_id = ?";
+        try (Connection connection = connection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                boolean owned;
+                try (PreparedStatement statement = connection.prepareStatement(fence)) {
+                    statement.setString(1, runId);
+                    statement.setString(2, sourceId);
+                    try (ResultSet rows = statement.executeQuery()) {
+                        owned = rows.next();
+                    }
+                }
+                if (owned) {
+                    try (PreparedStatement statement = connection.prepareStatement(delete)) {
+                        statement.setString(1, sourceId);
+                        statement.setString(2, partitionId);
+                        statement.executeUpdate();
+                    }
+                }
+                connection.commit();
+                return owned;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a cursor", e);
+        }
+    }
+
+    @Override
     public void clearCursor(String sourceId, String partitionId) {
         String sql = "DELETE FROM rag_ingestion_cursors WHERE source_id = ? AND partition_id = ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -718,6 +769,47 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, sourceId);
             statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a source's cursors", e);
+        }
+    }
+
+    @Override
+    public boolean clearCursorsOwnedBy(String sourceId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        // The fence saveCursor applies, in one transaction: the run row is taken FOR
+        // SHARE first, so a reap either waits for the delete or has already made the
+        // run not RUNNING, and then nothing is deleted.
+        String fence = "SELECT 1 FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE";
+        String delete = "DELETE FROM rag_ingestion_cursors WHERE source_id = ?";
+        try (Connection connection = connection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                boolean owned;
+                try (PreparedStatement statement = connection.prepareStatement(fence)) {
+                    statement.setString(1, runId);
+                    statement.setString(2, sourceId);
+                    try (ResultSet rows = statement.executeQuery()) {
+                        owned = rows.next();
+                    }
+                }
+                if (owned) {
+                    try (PreparedStatement statement = connection.prepareStatement(delete)) {
+                        statement.setString(1, sourceId);
+                        statement.executeUpdate();
+                    }
+                }
+                connection.commit();
+                return owned;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to clear a source's cursors", e);
         }
@@ -789,16 +881,16 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         if (folderId == null || folderId.isEmpty()) {
             return members;
         }
-        // Containment on the generated id array, which the GIN index serves; ids are
+        // Containment on the id array, which the expression index serves; ids are
         // compared whole, so no pattern escaping is needed.
         String sql = """
                 SELECT document_id, folder_chain, work_state, work_token FROM rag_ingestion_documents
-                 WHERE folder_ids @> ARRAY[?]::text[] AND source_id = ?
+                 WHERE folder_chain IS NOT NULL AND %s @> ARRAY[?]::text[] AND source_id = ?
                    AND (tombstoned = FALSE OR work_state IN ('PENDING', 'CLAIMED', 'POISON'))
                    AND document_id > ?
                  ORDER BY document_id
                  LIMIT ?
-                """;
+                """.formatted(FOLDER_IDS);
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, folderId);
             statement.setString(2, sourceId);
@@ -1511,6 +1603,12 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                         + " characters");
             }
         }
+        return IngestionWorkQueue.lastPerDocument(requests, latest -> enqueueDistinct(sourceId, runId, latest, now));
+    }
+
+    /** {@link #enqueueWork} for requests that name each document once. */
+    private List<EnqueueOutcome> enqueueDistinct(String sourceId, String runId, List<WorkRequest> requests,
+                                                 Instant now) {
         // Re-arm: a row this run owns without equal work gets the new version,
         // due now, with its attempts and error reset. The run stamp counts as
         // seeing it; the content hash and the tombstone are not touched. Equal work
@@ -1631,6 +1729,19 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         if (limit <= 0) {
             return List.of();
         }
+        // Deletions first, whenever they were queued: they cost no embedding, so one
+        // must not wait behind upserts a budget stop keeps releasing.
+        List<WorkClaim> claims = new ArrayList<>(
+                claimDue(sourceId, claimer, limit, now, claimUntil, " AND " + IS_DELETION));
+        if (claims.size() < limit) {
+            claims.addAll(claimDue(sourceId, claimer, limit - claims.size(), now, claimUntil, ""));
+        }
+        return claims;
+    }
+
+    /** One claim of up to {@code limit} due rows that also meet {@code only}. */
+    private List<WorkClaim> claimDue(String sourceId, String claimer, int limit, Instant now, Instant claimUntil,
+                                     String only) {
         // One statement: the inner SELECT locks the rows it picks and skips any a
         // concurrent claimer has locked, and FOR UPDATE re-checks the condition on
         // a row another claimer committed in the meantime. Two claimers on two
@@ -1641,14 +1752,15 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                    SET work_state = 'CLAIMED', claimed_by = ?, claim_until = ?
                   FROM (SELECT source_id, document_id FROM rag_ingestion_documents
                          WHERE source_id = ? AND fencing_run_id = ?
+                           AND work_state IN ('PENDING', 'CLAIMED')
                            AND ((work_state = 'PENDING' AND not_before <= ?)
-                                OR (work_state = 'CLAIMED' AND (claim_until <= ? OR claimed_by <> ?)))
+                                OR (work_state = 'CLAIMED' AND (claim_until <= ? OR claimed_by <> ?)))%s
                          ORDER BY not_before, document_id
                          LIMIT ?
                          FOR UPDATE SKIP LOCKED) due
                  WHERE d.source_id = due.source_id AND d.document_id = due.document_id
                 RETURNING d.document_id, d.work_version, d.work_token, d.work_payload, d.attempts, d.not_before
-                """;
+                """.formatted(only);
         Timestamp at = Timestamp.from(now);
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, claimer);
@@ -1787,6 +1899,26 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to defer queued documents", e);
+        }
+    }
+
+    @Override
+    public boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET work_state = NULL, work_payload = NULL, not_before = NULL, attempts = 0, last_error = NULL,
+                       claimed_by = NULL, claim_until = NULL
+                 WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
+                   AND work_state IN ('PENDING', 'CLAIMED', 'POISON') AND work_token = ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, documentId);
+            statement.setString(3, runId);
+            statement.setString(4, DELETE_TOKEN);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to withdraw a queued deletion", e);
         }
     }
 

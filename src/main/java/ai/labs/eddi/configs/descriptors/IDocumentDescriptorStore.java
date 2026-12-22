@@ -15,6 +15,7 @@ import ai.labs.eddi.utils.RestUtilities;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Persistence store for document descriptors — display name, ownership, sharing
@@ -108,6 +110,18 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
      * {@code resource}'s, as {@link #updateDescriptor} records it.
      */
     void recordChange(URI resource, ChangeKind kind);
+
+    /**
+     * Rewrites, in place, without a version and without a change-log row, every
+     * descriptor row — current and history, soft-deleted included — in which one of
+     * the given fields holds one of its values; {@code rewrite} returns the new
+     * descriptor, or {@code null} to leave a row alone. For GDPR erasure, which
+     * must reach every row naming a person.
+     *
+     * @return how many rows were rewritten
+     */
+    long rewriteMatching(Map<String, ? extends Collection<String>> fieldValues, UnaryOperator<DocumentDescriptor> rewrite)
+            throws IResourceStore.ResourceStoreException;
 
     /** How often {@link #advanceDescriptor} re-reads after a concurrent move. */
     int ADVANCE_ATTEMPTS = 5;

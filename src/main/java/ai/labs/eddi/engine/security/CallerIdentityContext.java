@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.security.spaces.CallerSpaces;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
 import io.quarkus.security.credential.TokenCredential;
@@ -571,9 +572,14 @@ public class CallerIdentityContext {
      * is deliberately unauthenticated cannot observe a caller left on a pooled
      * thread by whatever ran there before. The previous binding is restored rather
      * than cleared, so a nested wrapper does not wipe the outer one.
+     * <p>
+     * The org binding travels with the identity (plan §6.3): the wrapper captures
+     * the creating thread's org and restores it where the work runs, through
+     * {@link OrgPropagation}. Run inline on the creating thread, that is a no-op.
+     * Every identity wrapper carries it, for the reason {@link #propagate} gives.
      */
     public <T> Callable<T> withIdentity(CallerIdentity identity, Callable<T> work) {
-        return () -> {
+        return OrgPropagation.wrap(() -> {
             final CallerIdentity previous = current();
             bind(identity);
             try {
@@ -581,12 +587,12 @@ public class CallerIdentityContext {
             } finally {
                 bind(previous);
             }
-        };
+        });
     }
 
     /** {@link #withIdentity(CallerIdentity, Callable)} for a {@link Runnable}. */
     public Runnable withIdentity(CallerIdentity identity, Runnable work) {
-        return () -> {
+        return OrgPropagation.wrap(() -> {
             final CallerIdentity previous = current();
             bind(identity);
             try {
@@ -594,7 +600,7 @@ public class CallerIdentityContext {
             } finally {
                 bind(previous);
             }
-        };
+        });
     }
 
     /**
@@ -606,7 +612,7 @@ public class CallerIdentityContext {
      * so same-named overloads are ambiguous at every call site.
      */
     public <T> Supplier<T> withIdentitySupplying(CallerIdentity identity, Supplier<T> work) {
-        return () -> {
+        return OrgPropagation.wrapSupplier(() -> {
             final CallerIdentity previous = current();
             bind(identity);
             try {
@@ -614,6 +620,6 @@ public class CallerIdentityContext {
             } finally {
                 bind(previous);
             }
-        };
+        });
     }
 }

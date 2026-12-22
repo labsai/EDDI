@@ -279,6 +279,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     reader.scopeChanged(cursor.roots(), cursor.excluded());
                 }
                 DriveChangeFeed.Outcome outcome = reader.drain(cursor);
+                // With the targets the reader's own subtree listings found.
+                cursor = cursor.knowing(reader.shortcutTargets());
                 changes = outcome.changes();
                 switch (outcome.kind()) {
                     case STOPPED -> {
@@ -365,6 +367,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
         Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
         String nextCursor = null;
+        String settledCursor = null;
         if (feed && baseline != null) {
             // A complete listing settles what is owed and restarts the clock of the
             // periodic one; an incomplete one leaves it owed, and the next run reads the
@@ -376,14 +379,22 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             if (!listed && cursor != null) {
                 targets.addAll(cursor.shortcutTargets());
             }
-            nextCursor = new FeedCursor(baseline, drive.getSharedDriveId(), signature,
+            FeedCursor reached = new FeedCursor(baseline, drive.getSharedDriveId(), signature,
                     listed ? listingStarted : cursor == null ? null : cursor.listedAt(), !listed, filters,
                     scope.roots().stream().map(DriveScope.Root::id).toList(), List.copyOf(scope.excluded()),
-                    List.copyOf(targets), !listed && cursor != null && cursor.shortcutsOverflow()).serialize();
+                    List.copyOf(targets), !listed && cursor != null && cursor.shortcutsOverflow());
+            // A listing is only done once what it did not find has been dealt with: it is
+            // stored as still owed, and as complete after the reconciliation.
+            nextCursor = reached.at(baseline, true).serialize();
+            settledCursor = listed ? reached.serialize() : null;
         }
         return new DiscoveryResult(stopReason, coverage, coverage == Coverage.PARTIAL ? incompleteReason : null,
                 nextCursor, listing.summary(visited.size(), api.requests(), outOfScope.size(), scope.warnings()), signature,
-                feed ? new ChangeFeed(feedStatus, changes) : null);
+                // Without a token nothing was started or reset. Still a status, never
+                // null: the pipeline reads "a cursor served and no status" as a run that
+                // saw only what came after the cursor.
+                feed ? new ChangeFeed(baseline != null ? feedStatus : ChangeFeed.Status.NOT_STARTED, changes) : null,
+                settledCursor);
     }
 
     /**
@@ -1542,10 +1553,11 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     }
                     // A shortcut back to a folder already listed is how Drive makes a
                     // cycle; the visited set is what stops the listing going round it.
+                    // Recorded for the change feed, also when the walk already reached the
+                    // target directly: what lies below it is in the scope by this path too,
+                    // which the feed cannot see.
+                    shortcutTargets.add(target);
                     if (visited.add(target)) {
-                        // Recorded for the change feed: what lies below it is in the scope by
-                        // the path this walk took, which the feed cannot see.
-                        shortcutTargets.add(target);
                         String chain;
                         try {
                             chain = realChain(scope, target);

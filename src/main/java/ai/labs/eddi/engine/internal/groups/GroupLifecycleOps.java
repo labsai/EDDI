@@ -26,6 +26,8 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupCostCeilingExceededException;
@@ -355,6 +357,10 @@ public class GroupLifecycleOps {
         }
         try {
             GroupConversation gc = conversationStore.read(groupConversationId);
+            // A document written by a newer version is refused BEFORE the claim: a refusal
+            // after it would rely on a write handing the discussion back, and a failed
+            // write would strand it IN_PROGRESS with no leg running.
+            GroupConversationSchemaMigrations.prepareForResume(gc);
 
             // Atomic state transition: COMPLETED → IN_PROGRESS
             if (!conversationStore.compareAndSetState(groupConversationId, GroupConversationState.COMPLETED, GroupConversationState.IN_PROGRESS)) {
@@ -370,6 +376,10 @@ public class GroupLifecycleOps {
             try {
                 // Re-read after CAS to get the freshest transcript
                 gc = conversationStore.read(groupConversationId);
+                // A document written by a newer version is refused, as a resume refuses it
+                // (this follow-up's write would drop fields this version does not know);
+                // the failure path below hands the discussion back as COMPLETED.
+                gc = GroupConversationSchemaMigrations.prepareForResume(gc);
                 // A follow-up from a tainted turn taints the discussion (email plan v3
                 // §5.3), persisted with the follow-up below.
                 gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));
@@ -427,6 +437,11 @@ public class GroupLifecycleOps {
                 context.put("groupTranscript", new Context(Context.ContextType.object, followUpTranscript));
                 context.put("groupId", new Context(Context.ContextType.string, gc.getGroupId()));
                 context.put("groupConversationId", new Context(Context.ContextType.string, gc.getId()));
+                // As a phase turn: the files other members shared since this member's
+                // last turn, and the hop state they arrived with.
+                List<AttachmentSelector> pendingMarks = new ArrayList<>();
+                groupConversationService.deliverMemberShares(gc, privateConvId, context, pendingMarks);
+                GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
                 inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
 
                 CompletableFuture<String> responseFuture = new CompletableFuture<>();
@@ -435,6 +450,9 @@ public class GroupLifecycleOps {
                 // The member's pipeline failed (conversation ERROR, no output): the
                 // follow-up failed — reported as such, never recorded as an answer.
                 final boolean[] memberErrored = {false};
+                // The turn was dropped without consuming the question (the member was busy
+                // or paused): there is no answer, and the shared files are still owed.
+                final boolean[] memberSkipped = {false};
                 // As a phase turn (MemberTurnExecutor.executeAgentTurn): the member carries
                 // the chatting user's credentials only when an author saved the group.
                 boolean withhold = !groupConversationService.releasesCallerTokensOutsideLeg(gc);
@@ -442,22 +460,41 @@ public class GroupLifecycleOps {
                 final String memberConversationId = privateConvId;
                 try {
                     CallerIdentityContext.withCredentialsWithheldIf(withhold, () -> {
-                        conversationService.say(DEFAULT_ENV, memberAgentId, memberConversationId, true, true, null, inputData, false, snapshot -> {
-                            // The same bookkeeping as a phase turn (MemberTurnExecutor): the
-                            // tracking propagation is the only writer of createdAgentIds,
-                            // which close/delete cleanup undeploys from, and the cost harvest
-                            // keeps totalCost — and so the ceiling — honest.
-                            propagateDynamicAgentTracking(snapshot, followUpGc);
-                            GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
-                            // F6: the follow-up's spend goes to the team like a phase turn's.
-                            groupConversationService.chargeTeamBudget(followUpGc);
-                            String response = groupConversationService.extractResponse(snapshot);
-                            if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
-                                memberErrored[0] = true;
-                                response = null;
-                            }
-                            responseFuture.complete(response);
-                        });
+                        conversationService.say(DEFAULT_ENV, memberAgentId, memberConversationId, true, true, null, inputData, false,
+                                new ConversationResponseHandler() {
+                                    @Override
+                                    public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                                        // The turn was processed: only now are the shared files delivered.
+                                        GroupAttachmentBinder.markMemberSharesDelivered(followUpGc, memberConversationId, pendingMarks);
+                                        book(snapshot);
+                                        String response = groupConversationService.extractResponse(snapshot);
+                                        if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
+                                            memberErrored[0] = true;
+                                            response = null;
+                                        }
+                                        responseFuture.complete(response);
+                                    }
+
+                                    @Override
+                                    public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                                        // The snapshot is the persisted state: its output is an earlier
+                                        // turn's, never an answer to this question.
+                                        book(snapshot);
+                                        memberSkipped[0] = true;
+                                        responseFuture.complete(null);
+                                    }
+
+                                    // The same bookkeeping as a phase turn (MemberTurnExecutor): the
+                                    // tracking propagation is the only writer of createdAgentIds,
+                                    // which close/delete cleanup undeploys from, and the cost harvest
+                                    // keeps totalCost — and so the ceiling — honest.
+                                    private void book(SimpleConversationMemorySnapshot snapshot) {
+                                        propagateDynamicAgentTracking(snapshot, followUpGc);
+                                        GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
+                                        // F6: the follow-up's spend goes to the team like a phase turn's.
+                                        groupConversationService.chargeTeamBudget(followUpGc);
+                                    }
+                                });
                         return null;
                     });
                 } catch (Exception e) {
@@ -502,6 +539,11 @@ public class GroupLifecycleOps {
                 if (memberErrored[0]) {
                     throw new GroupExecutionException(
                             "Follow-up failed for agent '%s': its conversation ended in ERROR without an answer".formatted(resolvedAgentId));
+                }
+                if (memberSkipped[0]) {
+                    throw new GroupExecutionException(
+                            "Follow-up was not processed by agent '%s': its conversation was busy or paused. Try again later."
+                                    .formatted(resolvedAgentId));
                 }
 
                 // Record the agent's response on the transcript, signed if the agent signs,
@@ -596,6 +638,9 @@ public class GroupLifecycleOps {
         }
         try {
             GroupConversation gc = conversationStore.read(groupConversationId);
+            // Refused before the claim, as a follow-up is: see followUpWithMember. The
+            // handback below stays for a document replaced by a newer version in between.
+            GroupConversationSchemaMigrations.prepareForResume(gc);
 
             // Atomic state transition: COMPLETED → IN_PROGRESS
             if (!conversationStore.compareAndSetState(groupConversationId, GroupConversationState.COMPLETED, GroupConversationState.IN_PROGRESS)) {
@@ -615,6 +660,22 @@ public class GroupLifecycleOps {
                             GroupConversationState.COMPLETED);
                 } catch (Exception recoveryEx) {
                     LOGGER.warnf("Failed to restore COMPLETED state after a failed re-read for %s: %s",
+                            LogSanitizer.sanitize(groupConversationId), recoveryEx.getMessage());
+                }
+                throw e;
+            }
+            // A document written by a newer version is refused, as a resume refuses it:
+            // this
+            // round's write would drop the fields this version does not know. The CAS above
+            // is handed back, so the discussion stays COMPLETED and a newer node can go on.
+            try {
+                gc = GroupConversationSchemaMigrations.prepareForResume(gc);
+            } catch (GroupDiscussionException e) {
+                try {
+                    conversationStore.compareAndSetState(groupConversationId, GroupConversationState.IN_PROGRESS,
+                            GroupConversationState.COMPLETED);
+                } catch (Exception recoveryEx) {
+                    LOGGER.warnf("Failed to restore COMPLETED state after a schema refusal for %s: %s",
                             LogSanitizer.sanitize(groupConversationId), recoveryEx.getMessage());
                 }
                 throw e;

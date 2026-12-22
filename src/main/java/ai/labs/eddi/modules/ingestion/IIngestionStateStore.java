@@ -367,12 +367,33 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
     void clearCursor(String sourceId, String partitionId);
 
     /**
+     * {@link #clearCursor} for a run: fenced on {@code runId} as
+     * {@link #saveCursor} is, so a run reaped meanwhile cannot drop what its
+     * successor checkpointed.
+     *
+     * @return whether the run still owned the source
+     */
+    boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId);
+
+    /**
      * Forgets every cursor of a source — an operator reset, or anything that makes
      * the stored document state untrustworthy. Not fenced, like
      * {@link #clearCursor}. {@link #invalidateContent} and {@link #purgeSource}
      * clear the cursors themselves.
      */
     void clearCursors(String sourceId);
+
+    /**
+     * Forgets every cursor of a source, fenced on {@code runId} as
+     * {@link #saveCursor} is: only while that run still owns the source. A run that
+     * resets the cursors after a failed removal checks its ownership first, but a
+     * reap between that check and the clear would otherwise discard the progress
+     * its successor checkpointed meanwhile.
+     *
+     * @return whether the run still owned the source, so the cursors (if any) are
+     *         gone; false when it did not, and nothing was cleared
+     */
+    boolean clearCursorsOwnedBy(String sourceId, String runId);
 
     /**
      * What a source has spent on embedding in one calendar month (UTC), in USD.

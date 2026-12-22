@@ -2097,18 +2097,16 @@
     "loadError": "Secrets konnten nicht geladen werden",
     "allAgents": "Alle Agenten",
     "allowedAgents": "Zugelassene Agenten",
-    "allowedAgentsHint": "Leer lassen für alle Agenten. Das Hinzufügen von Agenten-IDs hilft nachzuvollziehen, welche Agenten dieses Secret verwenden.",
+    "allowedAgentsHint": "Leer lassen, um es allen Agenten zu erlauben. Mit Agenten-IDs dürfen nur diese Agenten das Secret verwenden; im Standard-Durchsetzungsmodus wird es allen anderen verweigert.",
     "allowedAgentsLabel": "Zugelassene Agenten (optional)",
     "allowedAgentsPlaceholder": "Agenten-ID eingeben und Enter drücken (leer = alle Agenten)",
     "deleteKey": "{{key}} löschen",
-    "hideValue": "Wert ausblenden",
     "newValuePlaceholder": "Neuer Secret-Wert…",
     "rotate": "Rotieren",
     "rotateDesc": "Geben Sie den neuen Wert ein. Die vorhandenen Referenzen werden weiterhin zum aktualisierten Wert aufgelöst.",
     "rotateKey": "{{key}} rotieren",
     "rotateSuccess": "Secret \"{{key}}\" rotiert",
     "rotateTitle": "\"{{key}}\" rotieren",
-    "showValue": "Wert anzeigen",
     "title": "Geheimnistresor",
     "description": "Verschlüsselte Secrets im Vault verwalten. Werte werden nie offengelegt.",
     "tenantId": "Mandanten-ID",
@@ -2134,7 +2132,7 @@
     "copyRef": "Tresor-Referenz kopieren",
     "refCopied": "Kopiert: {{ref}}",
     "lastRotated": "Zuletzt rotiert",
-    "scopeExplanation": "Geheimnisse gelten pro Mandant und werden von allen Agenten geteilt. Referenzieren Sie sie in Konfigurationen mit ${vault:keyName}. Der Zugriff wird durch die Konfigurationsautorenschaft gesteuert.",
+    "scopeExplanation": "Secrets gelten pro Mandant. Referenzieren Sie sie in Konfigurationen mit ${vault:keyName}. Jedes Secret nennt die Agenten, die es verwenden dürfen (Erlaubte Agenten), und die Hosts, an die es gesendet werden darf; im Standard-Durchsetzungsmodus wird es einem Agenten außerhalb dieser Liste verweigert.",
     "creatingFor": "Speicherung im Mandanten \"{{tenant}}\" — für alle Agenten verfügbar",
     "vaultNotConfigured": "Geheimnistresor ist nicht konfiguriert",
     "viewDocs": "Dokumentation anzeigen",
@@ -2770,6 +2768,7 @@
       "stopReason": "Wie er endete",
       "changeFeed": "Änderungsfeed",
       "feedStarted": "Die ganze Quelle wurde aufgelistet, und ihre Änderungen werden ab einem Zeitpunkt vor der Auflistung gelesen",
+      "feedNotStarted": "Die gesamte Quelle wurde aufgelistet, aber es konnte kein Ausgangspunkt zum Lesen ihrer Änderungen festgelegt werden; der nächste Lauf versucht es erneut",
       "feedApplied": "Nur die Änderungen seit dem letzten Lauf gelesen ({{changes}} im Feed); nichts wurde aufgelistet",
       "feedAppliedThenListed": "Die Änderungen gelesen ({{changes}} im Feed) und dann die ganze Quelle aufgelistet: eine Auflistung stand noch aus oder die regelmäßige war fällig",
       "feedReset": "Der Änderungscursor war abgelaufen oder passte nicht mehr zum Umfang, daher wurde die ganze Quelle von einem neuen Startpunkt aus aufgelistet",
@@ -3970,7 +3969,13 @@
       "incident_one": "{{failureClass}}: {{count}} Agent, {{from}} bis {{to}}",
       "incident_other": "{{failureClass}}: {{count}} Agents, {{from}} bis {{to}}",
       "loadMore": "Mehr laden",
-      "emptyStatus": "Agent-Status werden in dieser Installation noch nicht berechnet, daher passt kein Agent zu einem Statusfilter."
+      "emptyStatus": "Agent-Status werden in dieser Installation noch nicht berechnet, daher passt kein Agent zu einem Statusfilter.",
+      "subtitle": "Welche Agenten ihre Arbeit tun und welche Sie zuerst brauchen.",
+      "loadError": "Die Gesundheit der Agenten konnte nicht geladen werden.",
+      "noAgents": "Noch keine Agenten zum Anzeigen",
+      "noAgentsHint": "Ein Agent erscheint hier, sobald Sie ihn sehen dürfen; seine Gesundheit füllt sich, wenn Menschen mit ihm sprechen.",
+      "emptyFiltered": "Wählen Sie einen anderen Status oder heben Sie den Filter auf, um alle Agenten zu sehen.",
+      "statusesUncalculated": "Status werden auf dieser Installation noch nicht berechnet."
     },
     "measures": {
       "agentFailureRate": "Vom Agent verursachte Fehler",
@@ -3995,7 +4000,8 @@
       "distinctUsers": "Verschiedene Nutzer",
       "returningUserShare": "Wiederkehrende Nutzer",
       "turnsPerSession": "Turns pro Sitzung",
-      "apdexWithT": "Antwortzeit (Apdex, T = {{t}})"
+      "apdexWithT": "Antwortzeit (Apdex, T = {{t}})",
+      "apdexNoT": "Antwortzeit (Apdex)"
     },
     "sections": {
       "reliability": "Zuverlässigkeit",
@@ -4072,7 +4078,9 @@
     },
     "markers": {
       "title": "Änderungen in diesem Zeitraum"
-    }
+    },
+    "loadError": "Die Gesundheit des Agenten konnte nicht geladen werden.",
+    "noTrendSection": "Trends erscheinen, sobald dieser Bereich an mindestens zwei Tagen Daten hat."
   },
   "hitl": {
     "loadingApprovalDetails": "Freigabedetails werden geladen …",
@@ -4225,6 +4233,20 @@
       "EXECUTION_INTERRUPTED": "Unterbrochen",
       "ERROR": "Fehler",
       "AWAITING_HUMAN": "Wartet auf Mensch"
+    },
+    "health": {
+      "title": "Agent-Gesundheit",
+      "window": "letzte 7 Tage",
+      "all": "Alle Agenten",
+      "error": "Die Agent-Gesundheit konnte nicht geladen werden.",
+      "empty": "Noch keine Agenten zu bewerten. Die Gesundheit füllt sich, sobald Menschen mit Ihren Agenten sprechen.",
+      "unrated": "Status werden auf dieser Installation noch nicht berechnet.",
+      "allClear": "Gerade braucht kein Agent Aufmerksamkeit.",
+      "needsLook": "Bitte ansehen",
+      "allClearPartial": "Keiner der bisher bewerteten Agenten braucht Aufmerksamkeit. Weitere Agenten wurden nicht bewertet.",
+      "alertsIncomplete": "Einige offene Gesundheitsalarme konnten nicht geladen werden, die Anzahl kann daher zu niedrig sein.",
+      "openAlerts_one": "{{count}} offener Gesundheitsalarm",
+      "openAlerts_other": "{{count}} offene Gesundheitsalarme"
     }
   },
   "gdpr": {
@@ -5138,6 +5160,10 @@
     "certificateThumbprintHeader": "Fingerabdruck-Header",
     "thumbprintS256": "x5t#S256 — SHA-256 (Entra-Standard)",
     "thumbprintSha1": "x5t — SHA-1-Fingerabdruck",
+    "clientAssertionAlgorithm": "Signaturalgorithmus",
+    "assertionAlgRs256": "RS256 — PKCS#1 v1.5 (Standard)",
+    "assertionAlgPs256": "PS256 — RSASSA-PSS",
+    "clientAssertionAlgorithmHint": "Wie die Client-Assertion signiert wird. Beide verwenden denselben RSA-Schlüssel. Wählen Sie PS256, wenn der Identitätsanbieter es verlangt.",
     "serviceAccountEmail": "Dienstkonto (Aussteller)",
     "serviceAccountEmailHint": "z. B. agent@project.iam.gserviceaccount.com. Optional, wenn der private Schlüssel eine JSON-Schlüsseldatei ist, die ihr eigenes Konto nennt.",
     "audience": "Assertion-Zielgruppe (optional)",
@@ -6204,6 +6230,12 @@
       "targetAddressNotReceived": "Eine Zieladresse muss einer der Aliase oder eine Plus-Adresse der Postfachadresse sein, damit das Postfach sie empfängt.",
       "targetAddressDuplicate": "Jede Zieladresse kann nur ein Ziel adressieren.",
       "targetAllowedSendersInvalid": "Jeder erlaubte Absender eines Ziels muss user@domain, *@domain oder *@*.domain sein.",
+      "consultableUnknown": "Jedes Ziel, das ein Ziel konsultieren darf, muss der Name eines anderen Ziels dieser Integration sein.",
+      "consultableSelf": "Ein Ziel kann seinen eigenen Agenten nicht konsultieren.",
+      "consultableNotAgent": "Nur Agenten-Ziele können konsultieren oder konsultiert werden; eine Gruppendiskussion konsultiert ihre eigenen Mitglieder.",
+      "consultableTooMany": "Ein Ziel kann höchstens {{max}} andere Ziele konsultieren.",
+      "consultableDuplicate": "Jedes Ziel, das ein Ziel konsultieren darf, kann nur einmal aufgeführt werden.",
+      "consultableObserver": "Ein Beobachter kann nicht konsultiert werden; nur ein adressierbares Ziel.",
       "smimeConnectionRequired": "Signierung „required“ braucht eine Signaturverbindung: ohne sie würde jede ausgehende Mail zurückgehalten.",
       "smimeConnectionInvalid": "Ein Verbindungsname enthält nur Buchstaben, Ziffern, '.', '_' und '-'."
     },
@@ -6218,6 +6250,8 @@
       "ruleCallsRefused": "Gespeichert. Ein Ziel mit Freigaberichtlinie hat regelgesteuerte HTTP- oder MCP-Aufrufe: Ein Mail-Turn verweigert sie, sofern „Nur lesende Tools“ sie nicht nennt.",
       "readOnlyEverything": "Gespeichert, aber ein Muster unter „Nur lesende Tools“ eines Ziels mit Freigaberichtlinie passt auf jedes Tool (etwa *): Kein Tool-Aufruf eines Mail-Turns wartet auf die Freigabe des E-Mail-Gates. Nennen Sie stattdessen die nur lesenden Tools. Die eigenen Tool-Freigaben des Agenten gelten weiterhin.",
       "mailboxNotLinked": "Gespeichert, aber das Postfach ist noch nicht mit seiner Verbindung für dedizierte Postfächer verknüpft und kann daher nicht gelesen werden. Ein Administrator verknüpft es unter Verbindungen → Postfach-Berechtigungen.",
+      "consultNotEnabled": "Gespeichert, aber ein Ziel nennt Ziele, die es konsultieren darf, während sein Agent nicht delegieren kann: Schalten Sie die eingebauten Werkzeuge ein und nehmen Sie converse_with_agent in die Whitelist der eingebauten Werkzeuge des Agenten auf.",
+      "consultOwnerCannotUse": "Gespeichert, aber der Eigentümer der Integration darf den Agenten eines konsultierbaren Ziels nicht nutzen, daher wird diese Konsultation abgelehnt. Eine Admin-Rolle oder eine Team-Freigabe zählt für Mail nicht; geben Sie den Agenten direkt für den Eigentümer frei.",
       "smimeNoCertificate": "Gespeichert, aber Mail geht unsigniert hinaus: S/MIME-Signierung ist an, und keine SMIME_SIGNING-Verbindung ist angegeben. Fügen Sie unter S/MIME-Signierung eine hinzu oder schalten Sie die Signierung aus.",
       "smimeCertificateUnusable": "Gespeichert, aber das S/MIME-Zertifikat kann die Mail dieses Postfachs nicht signieren (falsche Adresse, fehlende Schlüsselverwendung, abgelaufen oder unvollständige Kette), daher geht Mail unsigniert hinaus.",
       "smimeCertificateExpiring": "Gespeichert. Das S/MIME-Zertifikat läuft innerhalb von 30 Tagen ab: erneuern Sie es und aktualisieren Sie die SMIME_SIGNING-Verbindung.",
@@ -6309,6 +6343,8 @@
     },
     "mailboxLinked": "Dieses Postfach ist mit der Verbindung verknüpft.",
     "mailboxNotLinked": "Dieses Postfach ist noch nicht mit der Verbindung verknüpft und kann daher nicht gelesen werden. Verknüpfen Sie es unter Verbindungen → Postfach-Berechtigungen.",
+    "targetConsultable": "Darf konsultieren",
+    "targetConsultableHint": "Namen anderer Agenten-Ziele. Nennt eine Mail, die dieser Agent beantwortet, zusätzlich eines davon (@legal), darf der Agent es fragen und beantwortet den Thread selbst. Der konsultierte Agent sieht nur die Frage, kein Gedächtnis des Absenders, und die E-Mail-Schnittstelle sendet aus seiner Konversation keine Antwort. Der Agent braucht converse_with_agent in seinen eingebauten Werkzeugen.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM signiert für Ihre Domain",
@@ -6652,7 +6688,15 @@
       "lt": "ist kleiner als",
       "lte": "ist höchstens",
       "contains": "enthält"
-    }
+    },
+    "sourceHealthShort": "Agent-Gesundheit",
+    "sourceHealth": "Die Gesundheit eines Agenten verschlechtert sich",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Sein Status verschlechtert sich",
+      "BURN_RATE": "Fehler verbrauchen das Fehlerbudget",
+      "CRITICAL_TREND": "Eine kritische Kennzahl verschlechtert sich deutlich"
+    },
+    "healthStatusesHint": "Statuswechsel melden nach (keiner gewählt: beide)"
   },
   "groupLearning": {
     "betToggle": "Als Wette anlegen",

@@ -286,6 +286,29 @@ class FollowUpToolsTest {
     }
 
     @Test
+    void aConsultedAgentCannotBookACheckBackIntoItsOwnConversation_onlyAFreshOne() throws Exception {
+        var consulted = new FollowUpTools(
+                new FollowUpTools.Booker("agent-1", "email-consult:int1:0123abcd", "conv-1", false, List.of(), null, true), null, store, CLOCK);
+
+        assertFalse(parse(consulted.scheduleFollowup(SOON, "again", null)).get("booked").asBoolean(), "its conversation ends once it has answered");
+        assertTrue(stored.isEmpty(), "a refused booking stores nothing");
+        assertTrue(parse(consulted.scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
+        assertEquals(1, stored.size());
+        assertEquals("new", stored.get(0).getConversationStrategy());
+        assertNull(stored.get(0).getPersistentConversationId());
+    }
+
+    @Test
+    void aDelegateThatStaysOpenBooksIntoItsOwnConversation_alsoAsTheConsultIdentity() throws Exception {
+        var delegate = new FollowUpTools(new FollowUpTools.Booker("agent-1", "email-consult:int1:0123abcd", "conv-1", false, List.of()), null, store,
+                CLOCK);
+
+        assertTrue(parse(delegate.scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+        assertEquals("persistent", stored.get(0).getConversationStrategy());
+        assertEquals("conv-1", stored.get(0).getPersistentConversationId());
+    }
+
+    @Test
     void theHorizonIsEnforcedAndNeverBeyondNinetyDays() throws Exception {
         assertTrue(parse(tools().scheduleFollowup("2026-12-04T12:00:00Z", "m", null)).get("booked").asBoolean(), "30 days is the default limit");
         assertFalse(parse(tools().scheduleFollowup("2026-12-04T12:00:01Z", "m", null)).get("booked").asBoolean());

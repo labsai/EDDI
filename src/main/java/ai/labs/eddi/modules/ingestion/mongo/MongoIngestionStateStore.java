@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.mongo;
 
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.utils.LogSanitizer;
 import org.jboss.logging.Logger;
@@ -37,10 +38,8 @@ import org.bson.conversions.Bson;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -242,6 +241,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Indexes.ascending(FIELD_SOURCE_ID, FIELD_WORK_STATE, FIELD_NOT_BEFORE, FIELD_DOCUMENT_ID),
                 new IndexOptions().name("idx_ingestion_work_due_v2").background(true)
                         .partialFilterExpression(Filters.exists(FIELD_WORK_STATE, true)));
+        // Queued deletions are claimed first; without this, a source with none would
+        // have its whole due queue read to find that out.
+        this.documents.createIndex(
+                Indexes.ascending(FIELD_SOURCE_ID, FIELD_WORK_TOKEN, FIELD_NOT_BEFORE, FIELD_DOCUMENT_ID),
+                new IndexOptions().name("idx_ingestion_work_delete").background(true)
+                        .partialFilterExpression(Filters.eq(FIELD_WORK_TOKEN, DELETE_TOKEN)));
         this.runs.createIndex(Indexes.ascending(FIELD_RUN_ID),
                 new IndexOptions().name("idx_ingestion_run").unique(true).background(true));
         this.runs.createIndex(Indexes.descending(FIELD_SOURCE_ID, FIELD_STARTED_AT),
@@ -952,6 +957,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        return translating("clear a cursor", () -> sources.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId)),
+                Updates.combine(Updates.pull(FIELD_CURSORS, Filters.eq(FIELD_PARTITION_ID, partitionId)),
+                        Updates.set(FIELD_REVISION, newToken())))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
     public void clearCursor(String sourceId, String partitionId) {
         translating("clear a cursor", () -> sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId),
                 Updates.combine(Updates.pull(FIELD_CURSORS, Filters.eq(FIELD_PARTITION_ID, partitionId)),
@@ -962,6 +979,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     public void clearCursors(String sourceId) {
         translating("clear a source's cursors", () -> sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId),
                 Updates.combine(Updates.unset(FIELD_CURSORS), Updates.set(FIELD_REVISION, newToken()))));
+    }
+
+    @Override
+    public boolean clearCursorsOwnedBy(String sourceId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        // The fence saveCursor applies: the run that owns the source row.
+        return translating("clear a source's cursors", () -> sources.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId)),
+                Updates.combine(Updates.unset(FIELD_CURSORS), Updates.set(FIELD_REVISION, newToken())))
+                .getMatchedCount() > 0);
     }
 
     @Override
@@ -1265,6 +1294,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         if (requests.isEmpty()) {
             return List.of();
         }
+        return IngestionWorkQueue.lastPerDocument(requests, latest -> enqueueDistinct(sourceId, runId, latest, now));
+    }
+
+    /** {@link #enqueueWork} for requests that name each document once. */
+    private List<EnqueueOutcome> enqueueDistinct(String sourceId, String runId, List<WorkRequest> requests,
+                                                 Instant now) {
         return translating("queue documents", () -> {
             // One read of the page's rows decides each document; one unordered bulk
             // write applies it. The decision is safe to take outside the write: only the
@@ -1279,17 +1314,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             EnqueueOutcome[] outcomes = new EnqueueOutcome[requests.size()];
             List<WriteModel<Document>> writes = new ArrayList<>();
             List<Integer> writeIndex = new ArrayList<>();
-            Set<String> inserting = new HashSet<>();
             for (int i = 0; i < requests.size(); i++) {
                 WorkRequest request = requests.get(i);
                 String documentId = request.documentId();
                 Document row = existing.get(documentId);
                 if (row == null) {
-                    if (!inserting.add(documentId)) {
-                        // Listed twice on one page: the first insert queued it.
-                        outcomes[i] = EnqueueOutcome.ALREADY_QUEUED;
-                        continue;
-                    }
                     writes.add(new InsertOneModel<>(newWorkRow(sourceId, runId, request, now)));
                     outcomes[i] = EnqueueOutcome.QUEUED;
                 } else if (!runId.equals(row.getString(FIELD_FENCING_RUN_ID))) {
@@ -1416,13 +1445,19 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         var options = new FindOneAndUpdateOptions()
                 .sort(Sorts.ascending(FIELD_NOT_BEFORE, FIELD_DOCUMENT_ID))
                 .returnDocument(ReturnDocument.AFTER);
+        // Deletions first, whenever they were queued: they cost no embedding, so one
+        // must not wait behind upserts a budget stop keeps releasing.
+        Bson dueDeletion = Filters.and(due, Filters.eq(FIELD_WORK_TOKEN, DELETE_TOKEN));
         return translating("claim queued documents", () -> {
             List<WorkClaim> claims = new ArrayList<>();
-            Document claimed;
-            while (claims.size() < limit && (claimed = documents.findOneAndUpdate(due, claim, options)) != null) {
-                claims.add(new WorkClaim(claimed.getString(FIELD_DOCUMENT_ID), longOrZero(claimed, FIELD_WORK_VERSION),
-                        claimed.getString(FIELD_WORK_TOKEN), claimed.getString(FIELD_WORK_PAYLOAD),
-                        intOrZero(claimed, FIELD_ATTEMPTS)));
+            for (Bson filter : List.of(dueDeletion, due)) {
+                Document claimed;
+                while (claims.size() < limit
+                        && (claimed = documents.findOneAndUpdate(filter, claim, options)) != null) {
+                    claims.add(new WorkClaim(claimed.getString(FIELD_DOCUMENT_ID),
+                            longOrZero(claimed, FIELD_WORK_VERSION), claimed.getString(FIELD_WORK_TOKEN),
+                            claimed.getString(FIELD_WORK_PAYLOAD), intOrZero(claimed, FIELD_ATTEMPTS)));
+                }
             }
             return claims;
         });
@@ -1516,6 +1551,24 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Filters.ne(FIELD_WORK_TOKEN, DELETE_TOKEN)),
                 Updates.set(FIELD_NOT_BEFORE, until))
                 .getModifiedCount());
+    }
+
+    @Override
+    public boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
+        return translating("withdraw a queued deletion", () -> documents.updateOne(
+                Filters.and(ownedDocument(sourceId, documentId, runId),
+                        Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
+                                WorkState.POISON.name()),
+                        Filters.eq(FIELD_WORK_TOKEN, DELETE_TOKEN)),
+                Updates.combine(
+                        Updates.unset(FIELD_WORK_STATE),
+                        Updates.unset(FIELD_WORK_PAYLOAD),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount() > 0);
     }
 
     @Override

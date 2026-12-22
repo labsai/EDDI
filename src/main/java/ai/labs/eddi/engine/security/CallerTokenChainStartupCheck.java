@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.groups.IRestAgentGroupStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.utils.RestUtilities;
 import io.quarkus.runtime.StartupEvent;
@@ -82,6 +83,10 @@ public class CallerTokenChainStartupCheck {
 
     // CDI requires the @Observes parameter for event discovery; not read directly
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:CallerTokenChainStartupCheck.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         if (!chainPolicy.isActive()) {
             return;
         }

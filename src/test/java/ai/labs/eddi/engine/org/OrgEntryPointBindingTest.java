@@ -51,9 +51,16 @@ class OrgEntryPointBindingTest {
     private static final Pattern MCP_IMPORT = Pattern
             .compile("import io\\.quarkiverse\\.mcp\\.server\\.(\\*|Tool|Resource|ResourceTemplate|Prompt);");
     private static final Pattern SCHEDULED = Pattern.compile("(?m)^\\s+@(io\\.quarkus\\.scheduler\\.)?Scheduled\\b");
-    private static final Pattern METHOD_PLATFORM = Pattern.compile("(?m)^[ \\t]+@(ai\\.labs\\.eddi\\.engine\\.org\\.)?PlatformPlane\\b");
+    /** A {@code StartupEvent} observer's parameter list, up to its body's brace. */
+    private static final Pattern STARTUP_OBSERVER = Pattern
+            .compile(
+                    "@Observes(\\([^)]*\\))?\\s*(@Priority\\((?:[^()]|\\([^()]*\\))*\\)\\s*)?(final\\s+)?(\\w+\\.)*StartupEvent\\s+\\w+(\\s*,(?:[^()]|\\([^()]*\\))*)?\\)"
+                            + "(\\s*throws[^{]*)?\\s*\\{");
+    /**
+     * The brace that opens a method body ends its line; one in "${config}" does
+     * not.
+     */
     private static final Pattern METHOD_BODY = Pattern.compile("(?m)\\{\\s*$");
-    private static final Pattern MEMBER_END = Pattern.compile("(?m)[;{}]\\s*$");
     private static final Pattern PLATFORM = Pattern.compile("(?m)^@PlatformPlane\\(\"([^\"]+)\"\\)\\s*$");
     private static final Pattern ORG_BOUND = Pattern.compile("(?m)^@OrgBound\\s*$");
     /** The end of whatever precedes a class's own annotations. */
@@ -164,74 +171,76 @@ class OrgEntryPointBindingTest {
     }
 
     /**
-     * A {@code @Scheduled} method of an {@link OrgBound} class is intercepted like
-     * any other, but it runs on a scheduler thread with no request to resolve an
-     * org from. It must say {@link PlatformPlane} so the interceptor lets it run
-     * unbound; it binds per item itself (plan §7.4).
+     * A scheduler thread has no request to resolve an org from, so a job on an
+     * {@link OrgBound} class would fail closed in multi mode, and so would every
+     * non-private helper it calls on itself, since ArC intercepts self-invocation.
+     * Jobs live in their own bean and bind through {@link OrgJobs} (plan §7.4).
      */
     @Test
-    void everyScheduledMethodOfAnOrgBoundClassIsPlatformPlane() throws IOException {
-        List<String> unmarked = new ArrayList<>();
-        int scheduled = unmarkedScheduled(sources(), unmarked);
-        assertTrue(scheduled >= 3, "the scan found only " + scheduled + " @Scheduled methods on @OrgBound classes; the pattern is probably broken");
-        assertTrue(unmarked.isEmpty(), "Mark each @Scheduled method of an @OrgBound class with @PlatformPlane(\"why\"): " + unmarked);
+    void anOrgBoundClassHasNoScheduledMethod() throws IOException {
+        List<String> scheduledOnOrgBound = new ArrayList<>();
+        for (Source s : sources()) {
+            if (isOrgBound(s) && SCHEDULED.matcher(s.text()).find()) {
+                scheduledOnOrgBound.add(s.name());
+            }
+        }
+        assertTrue(scheduledOnOrgBound.isEmpty(), "Move the @Scheduled methods of these @OrgBound classes to a job bean that binds "
+                + "through OrgJobs: " + scheduledOnOrgBound);
     }
 
     /**
-     * A method-level {@link PlatformPlane} makes {@link OrgBoundInterceptor} run
-     * the method unbound. That is meant for {@code @Scheduled} jobs only; on a REST
-     * or MCP method it would quietly take a request out of its org.
+     * Every background entry point binds through {@link OrgJobs} as its first
+     * statement (plan §7.4). Checked per method, not per file: a file that calls
+     * {@code OrgJobs} somewhere says nothing about its other jobs.
      */
     @Test
-    void aMethodLevelPlatformPlaneSitsOnAScheduledMethodOnly() throws IOException {
-        List<String> misplaced = new ArrayList<>();
-        int found = misplacedPlatformPlane(sources(), misplaced);
-        assertTrue(found >= 3, "the scan found only " + found + " method-level @PlatformPlane; the pattern is probably broken");
-        assertTrue(misplaced.isEmpty(), "A method-level @PlatformPlane is for @Scheduled jobs only. A request method stays in its "
-                + "class's plane; move a platform-plane endpoint to a @PlatformPlane class: " + misplaced);
-    }
-
-    /**
-     * Adds the {@code @Scheduled} methods lacking the marker; returns how many it
-     * saw.
-     */
-    private static int unmarkedScheduled(List<Source> sources, List<String> unmarked) {
+    void everyScheduledJobAndStartupObserverBindsThroughOrgJobsFirst() throws IOException {
+        List<String> unbound = new ArrayList<>();
         int scheduled = 0;
-        for (Source s : sources) {
-            if (!isOrgBound(s)) {
-                continue;
-            }
-            Matcher m = SCHEDULED.matcher(s.text());
-            while (m.find()) {
+        int startup = 0;
+        for (Source s : sources()) {
+            Matcher job = SCHEDULED.matcher(s.text());
+            while (job.find()) {
                 scheduled++;
-                if (!METHOD_PLATFORM.matcher(annotationsAround(s.text(), m)).find()) {
-                    unmarked.add(s.name() + " at offset " + m.start());
+                Matcher body = METHOD_BODY.matcher(s.text());
+                if (!body.find(job.end()) || !bindsFirst(s.text(), body.end())) {
+                    unbound.add(s.name() + " (@Scheduled at offset " + job.start() + ")");
+                }
+            }
+            Matcher observer = STARTUP_OBSERVER.matcher(s.text());
+            while (observer.find()) {
+                startup++;
+                if (!bindsFirst(s.text(), observer.end())) {
+                    unbound.add(s.name() + " (StartupEvent observer at offset " + observer.start() + ")");
                 }
             }
         }
-        return scheduled;
+        // the counts after the merge with main: a pattern that stops seeing some of
+        // them fails
+        // here
+        assertTrue(scheduled >= 32, "the scan found only " + scheduled + " @Scheduled methods; the pattern is probably broken");
+        assertTrue(startup >= 37, "the scan found only " + startup + " StartupEvent observers; the pattern is probably broken");
+        assertTrue(unbound.isEmpty(), "Start each @Scheduled method and StartupEvent observer with OrgJobs.run(\"job:…\" or "
+                + "\"startup:…\", …): a background thread has no request to bind an org from (plan §7.4): " + unbound);
     }
 
     /**
-     * Adds the method-level markers off a scheduled method; returns how many it
-     * saw.
+     * Whether the first statement after {@code bodyStart} enters {@link OrgJobs}.
      */
-    private static int misplacedPlatformPlane(List<Source> sources, List<String> misplaced) {
-        int found = 0;
-        for (Source s : sources) {
-            Matcher m = METHOD_PLATFORM.matcher(s.text());
-            while (m.find()) {
-                found++;
-                if (!SCHEDULED.matcher(annotationsAround(s.text(), m)).find()) {
-                    misplaced.add(s.name() + " at offset " + m.start());
-                }
-            }
-        }
-        return found;
+    private static boolean bindsFirst(String text, int bodyStart) {
+        String rest = text.substring(bodyStart).stripLeading();
+        return rest.startsWith("OrgJobs.run(") || rest.startsWith("OrgJobs.call(") || rest.startsWith("return OrgJobs.call(");
     }
 
     private static final String HEAD = "package x;\n\nimport a.B;\n\n";
 
+    @Test
+    void theStartupObserverScanMatchesSingleAndMultiParameterObservers() {
+        assertTrue(STARTUP_OBSERVER.matcher("void on(@Observes StartupEvent event) {").find());
+        assertTrue(STARTUP_OBSERVER.matcher("void on(@Observes @Priority(10) StartupEvent event, Instance<Foo> foos) {").find());
+        assertTrue(STARTUP_OBSERVER.matcher("void on(@Observes StartupEvent event, @Named(\"x\") Foo foo, Bar bar) throws Exception {").find());
+        assertTrue(!STARTUP_OBSERVER.matcher("void on(@Observes ShutdownEvent event) {").find());
+    }
     @Test
     void aMethodLevelLookAlikeDoesNotClassifyAClass() {
         Source methodOnly = new Source("RestFoo", HEAD + "@Path(\"/foo\")\npublic class RestFoo implements IRestFoo {\n\n@OrgBound\n"
@@ -240,40 +249,6 @@ class OrgEntryPointBindingTest {
         assertTrue(!PLATFORM.matcher(classHeader(methodOnly)).find(), "a @PlatformPlane on a method must not classify the class");
         Source classLevel = new Source("RestBar", HEAD + "/** doc. */\n@Path(\"/bar\")\n@OrgBound\npublic class RestBar implements IRestBar {\n}\n");
         assertTrue(isOrgBound(classLevel));
-    }
-
-    @Test
-    void aMarkerSyntaxPlatformPlaneOnANonScheduledMethodIsMisplaced() {
-        Source marker = new Source("RestFoo", HEAD + "@OrgBound\npublic class RestFoo {\n\n    @PlatformPlane\n    public void a() {\n    }\n}\n");
-        List<String> misplaced = new ArrayList<>();
-        assertEquals(1, misplacedPlatformPlane(List.of(marker), misplaced));
-        assertEquals(1, misplaced.size(), "marker syntax (no parentheses) must be recognised: " + misplaced);
-    }
-
-    @Test
-    void aMarkerSyntaxPlatformPlaneOnAScheduledMethodIsAccepted() {
-        Source ok = new Source("RestFoo",
-                HEAD + "@OrgBound\npublic class RestFoo {\n\n    @Scheduled(every = \"1m\")\n    @PlatformPlane\n    void job() {\n    }\n}\n");
-        List<String> unmarked = new ArrayList<>();
-        assertEquals(1, unmarkedScheduled(List.of(ok), unmarked));
-        assertTrue(unmarked.isEmpty(), unmarked.toString());
-    }
-
-    /**
-     * The annotations of the member whose annotation {@code at} matched: from the
-     * end of the previous member to the start of this one's body.
-     */
-    private static String annotationsAround(String text, Matcher at) {
-        // members end, and bodies start, with a ';', '{' or '}' that ends its line; a
-        // brace inside "${config}" does not
-        int from = 0;
-        Matcher end = MEMBER_END.matcher(text).region(0, at.start());
-        while (end.find()) {
-            from = end.end();
-        }
-        Matcher body = METHOD_BODY.matcher(text);
-        int to = body.find(at.end()) ? body.start() : text.length();
-        return text.substring(from, to);
     }
 
     /** Code that runs outside resource methods (plan Appendix A.12). */
