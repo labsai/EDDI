@@ -6230,7 +6230,8 @@
       "consultableDuplicate": "Jedes Ziel, das ein Ziel konsultieren darf, kann nur einmal aufgeführt werden.",
       "consultableObserver": "Ein Beobachter kann nicht konsultiert werden; nur ein adressierbares Ziel.",
       "smimeConnectionRequired": "Signierung „required“ braucht eine Signaturverbindung: ohne sie würde jede ausgehende Mail zurückgehalten.",
-      "smimeConnectionInvalid": "Ein Verbindungsname enthält nur Buchstaben, Ziffern, '.', '_' und '-'."
+      "smimeConnectionInvalid": "Ein Verbindungsname enthält nur Buchstaben, Ziffern, '.', '_' und '-'.",
+      "smimeNeedsSmtpHost": "Die Signatur gilt für Mail, die über das SMTP-Relay gesendet wird: Tragen Sie einen SMTP-Host ein oder schalten Sie das Signieren aus."
     },
     "warning": {
       "openTrigger": "Gespeichert, aber jeder im Internet kann diesen Agenten auslösen: Es gibt keine Absender-Allowlist, und nicht authentifizierte E-Mails werden verarbeitet.",
@@ -6251,6 +6252,8 @@
       "smimeUntrustedChain": "Gespeichert, aber das S/MIME-Zertifikat führt zu keiner öffentlich vertrauenswürdigen Stammzertifizierungsstelle, daher zeigen die Mailprogramme der Empfänger die Signatur als nicht vertrauenswürdig an.",
       "replyReviewNoInternalDomains": "Gespeichert. Die Antwortprüfung gilt für externe Antworten, aber keine interne Domain ist eingetragen: Jede Antwort wartet auf Prüfung.",
       "anonymousTools": "Gespeichert. Nicht authentifizierte Mails werden verarbeitet: sie laufen anonym mit allen Tools des Ziel-Agenten. Nicht authentifizierte, aus der Prüfung freigegebene Mails nie – sie sind auf schreibgeschützte Tools beschränkt.",
+      "addressedNeedsSignedTo": "Gespeichert, aber „Nur E-Mails, die {{productName}} adressieren“ liest nur das An, das der Mailanbieter des Absenders signiert. Eine erste E-Mail an das Postfach von einem Absender, dessen Anbieter das An nicht signiert, wird als nicht adressiert vermerkt und bleibt unbeantwortet.",
+      "guardedPathForeignHost": "Gespeichert, aber ein Agent, den diese Integration anspricht, hat einen HTTP-Aufruf, der auf dem Host eines anderen Systems in einen Pfad schreibt, den der E-Mail-Eskalationsschutz schützt. Einem durch eine E-Mail gestarteten Turn wird dieser Aufruf bei der Ausführung verweigert.",
       "replyAudienceThread": "Gespeichert. Antworten gehen in Kopie an die erlaubten Empfänger des Threads: Was der Agent nachschlägt, erreicht auch sie, und diese Integration speichert kein Langzeitgedächtnis pro Person."
     },
     "defaultTargetHint": "Das Standardziel erhält jede E-Mail, deren Plus-Tag (invoices+urgent@…) oder Betreff zu keinem Trigger eines anderen Ziels passt. Weitere Ziele können Sie nach dem Erstellen hinzufügen.",
@@ -6266,6 +6269,7 @@
     "repliesSection": "Antworten",
     "smtpHost": "SMTP-Host",
     "smtpHostHint": "Pflichtfeld. Die Allowlist der Verbindung muss auch smtp://<host>:587 oder smtps://<host> enthalten; dieselben Zugangsdaten melden sich an.",
+    "smtpHostHintOptional": "Die Allowlist der Verbindung muss auch smtp://<host>:587 oder smtps://<host> enthalten; dieselben Zugangsdaten melden sich an.",
     "smtpPort": "SMTP-Port",
     "fromName": "Absendername",
     "fromNameHint": "Wird bei jeder Antwort neben der Postfachadresse angezeigt.",
@@ -6305,7 +6309,7 @@
     "actWhen": "Reagieren auf",
     "actWhenAddressed": "Nur E-Mails, die {{productName}} adressieren",
     "actWhenAlways": "Jede E-Mail",
-    "actWhenHint": "Adressiert: eine Antwort auf eine E-Mail von {{productName}}, eine Erwähnung eines Ziels (@finance) im eigenen Text des Absenders oder das Postfach neu in An. Alles andere — das Postfach nur in Cc eines fremden Threads — wird als nicht adressiert vermerkt und löst nichts aus. Ein Rauschfilter: Wer einen Agenten auslösen darf, entscheiden weiterhin die Absender-Einstellungen.",
+    "actWhenHint": "Adressiert: eine Antwort auf eine E-Mail von {{productName}}, eine Erwähnung eines Ziels (@finance) im eigenen Text des Absenders oder das Postfach neu in An. Alles andere — das Postfach nur in Cc eines fremden Threads — wird als nicht adressiert vermerkt und löst nichts aus. Ein Rauschfilter: Wer einen Agenten auslösen darf, entscheiden weiterhin die Absender-Einstellungen. Es zählt nur das An, das der Mailanbieter des Absenders signiert: Signiert ein Anbieter das An nicht, gilt eine erste E-Mail an das Postfach als nicht adressiert und bleibt unbeantwortet.",
     "aliases": "Aliase",
     "aliasesHint": "Weitere Adressen, die in dieses Postfach zustellen (ein Alias, ein Verteiler), kommagetrennt, höchstens 20. Sie gelten als eigene Adressen des Postfachs: E-Mails an sie adressieren es, E-Mails von ihnen werden ignoriert.",
     "targetMentions": "Erwähnungen",
@@ -6372,6 +6376,7 @@
       "sendFailed": "Die Testmail konnte nicht gesendet werden.",
       "sentSigned": "(S/MIME-signiert gesendet)",
       "sentUnsigned": "(unsigniert gesendet)",
+      "earlierSettings": "Dieser Test wurde vor dem letzten Speichern oder Neuladen der Seite gestartet: Er zeigt die damals gespeicherten Einstellungen, die von den hier angezeigten abweichen können.",
       "title": "Selbsttest der Versandgesundheit"
     },
     "sendingSection": "Versand (SMTP)",

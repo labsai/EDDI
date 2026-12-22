@@ -166,6 +166,14 @@ public class AttachmentForwarder {
     DocumentSettings documentSettings;
 
     /**
+     * The modality bridge: descriptions and transcripts for a medium the model
+     * cannot take ({@code documents.bridge}). Field-injected like the two above;
+     * {@code null} there means no bridge.
+     */
+    @Inject
+    DocumentModalityBridge modalityBridge;
+
+    /**
      * Resolves the host of an attachment URL for the address check. Replaceable
      * only so unit tests need no DNS.
      */
@@ -357,7 +365,8 @@ public class AttachmentForwarder {
                 maxAudioPerUnit(documents)).withAudioTokenCap(audioTokenCap(documents), audioTokensPerSecond(),
                         documents != null && documents.audio() != null ? documents.audio().maxDurationSeconds() : 0),
                 capabilityService.supportsVision(provider, model, visionOverride),
-                capabilityService.supportsAudio(provider, model, audioOverride), record);
+                capabilityService.supportsAudio(provider, model, audioOverride), record,
+                modalityBridge != null && documents != null ? modalityBridge.open(memory, documents.bridge(), record) : null);
 
         Set<String> carded = new HashSet<>();
         for (Attachment att : attachments) {
@@ -980,7 +989,8 @@ public class AttachmentForwarder {
      * file of the request through the running byte total), whether the model sees
      * images, and whether this pass records errors and meters.
      */
-    private record BlocksRequest(EffectiveDocumentsConfig documents, ForwardBudget budget, boolean vision, boolean audio, boolean record) {
+    private record BlocksRequest(EffectiveDocumentsConfig documents, ForwardBudget budget, boolean vision, boolean audio, boolean record,
+            DocumentModalityBridge.Session bridge) {
     }
 
     /**
@@ -1186,7 +1196,10 @@ public class AttachmentForwarder {
         EffectiveDocumentsConfig.Audio audio = DocumentForwardPlanner.withAudio(documents) ? documents.audio() : null;
         // Tables are text: detected for every model; only their renderings need vision.
         EffectiveDocumentsConfig.Tables tables = documents != null ? documents.tables() : null;
-        if (images != null && !capabilities.vision()) {
+        // An image bridge describes figures for a model that cannot see them, so its
+        // renderings are still wanted; without one they would be a placeholder.
+        boolean imageBridge = documents != null && documents.bridge() != null && documents.bridge().images() != null;
+        if (images != null && !capabilities.vision() && !imageBridge) {
             // A model that cannot see images gets no renderings: rendering would cost a
             // page program's run for a placeholder.
             images = new EffectiveDocumentsConfig.Images(images.mode(), EffectiveDocumentsConfig.PageRender.NEVER, images.maxPerUnit(),
@@ -1208,7 +1221,8 @@ public class AttachmentForwarder {
         errors.addAll(read.errors());
         var assembler = new DocumentContentAssembler(blocks.record() ? meterRegistry : null, tables, read.tableRefs().keySet());
         List<Content> produced = assembler.assemble(read.blocks(), new UnitHeader(name, selector.unit(), range.from(), range.to(), reason),
-                capabilities, blocks.budget(), id -> loadImage(read, id, conversationId));
+                capabilities, blocks.budget(), id -> loadImage(read, id, conversationId),
+                blocks.bridge() != null ? blocks.bridge().forPart(ref, conversationId) : null);
         StringBuilder text = new StringBuilder();
         for (Content content : produced) {
             if (content instanceof TextContent t) {

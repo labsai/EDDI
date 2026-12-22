@@ -138,13 +138,14 @@ export const EMAIL_MAX_TEMPLATE_CHARS = 4000;
 export const EMAIL_MAX_OWNER_ADDRESSES = 5;
 
 /**
- * A fresh email platformConfig: trigger mode, the fixed keys and `actWhen:
- * addressed` — a new mailbox stays quiet on threads it is only copied on. The
- * backend default stays `always`, so an existing integration never changes;
- * every other key is at its backend default.
+ * A fresh email platformConfig: trigger mode and the fixed keys; every other key
+ * is at its backend default. `actWhen` is not preselected: `addressed` counts
+ * only the `To` a sender's DKIM signature covers, so with a provider that does
+ * not sign `To` a first mail to the mailbox would be refused unanswered. The
+ * author chooses it knowingly, under the hint that says so.
  */
 export function initialEmailPlatformConfig(): Record<string, string> {
-  return { mode: "trigger", actWhen: "addressed", ...EMAIL_FIXED_KEYS };
+  return { mode: "trigger", ...EMAIL_FIXED_KEYS };
 }
 
 /**
@@ -420,15 +421,34 @@ export interface EmailControlLike {
 }
 
 /** Problem codes of an `emailControl`; mirrors the backend's save-time rules. */
-export type EmailControlProblem = "smimeConnectionRequired" | "smimeConnectionInvalid";
+export type EmailControlProblem = "smimeConnectionRequired" | "smimeConnectionInvalid" | "smimeNeedsSmtpHost";
 
 const CONNECTION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-export function emailControlProblems(control: EmailControlLike | null | undefined): EmailControlProblem[] {
+/** The bare name of a name or `${connection:name}`, as the backend reads the field. */
+function bareConnectionName(value: string): string {
+  const name = value.trim();
+  const open = "${connection:";
+  return name.startsWith(open) && name.endsWith("}") ? name.slice(open.length, -1).trim() : name;
+}
+
+/**
+ * @param smtpHost the integration's SMTP host, when the caller knows it: a signing
+ *   connection needs one (signing applies to mail sent through the relay), in
+ *   trigger mode as well, where the host is otherwise optional.
+ */
+export function emailControlProblems(
+  control: EmailControlLike | null | undefined,
+  smtpHost?: string,
+): EmailControlProblem[] {
   const problems: EmailControlProblem[] = [];
   const connection = (control?.smime?.connection ?? "").trim();
-  if (connection && !CONNECTION_NAME_RE.test(connection)) problems.push("smimeConnectionInvalid");
+  const valid = connection !== "" && CONNECTION_NAME_RE.test(bareConnectionName(connection));
+  if (connection && !valid) problems.push("smimeConnectionInvalid");
   if (smimeSign(control) === "required" && !connection) problems.push("smimeConnectionRequired");
+  if (valid && smimeSign(control) !== false && smtpHost !== undefined && smtpHost.trim() === "") {
+    problems.push("smimeNeedsSmtpHost");
+  }
   return problems;
 }
 

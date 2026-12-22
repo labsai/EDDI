@@ -582,6 +582,33 @@ public interface AttachmentStoreContract {
     }
 
     @Test
+    default void aBridgeDescriptionAGranteeCausesIsTheRootOwnersAndUsesNoQuota() throws Exception {
+        // WP-8.2: the modality bridge stores a description or transcript as a
+        // DESCRIPTION view of the root, from whichever conversation read the file
+        String root = upload(OWNER, "1234567890").storageRef(); // 10 bytes
+        store().grantAccess(root, GRANTEE);
+        setQuotas(0, 10, 0, 0); // the owner's conversation is full
+
+        String key = "description:image:i-1:0123456789abcdef";
+        Attachment description = derive(root, Derivation.Kind.DESCRIPTION, key,
+                text("{\"version\":1,\"key\":\"" + key + "\",\"text\":\"A bar chart.\"}"), "application/json", GRANTEE);
+
+        assertEquals(OWNER, description.conversationId(), "the root owner's, not the grantee's");
+        assertEquals(store().ownerOf(root, OWNER), store().ownerOf(description.storageRef(), GRANTEE));
+        assertEquals(description.storageRef(), store().findDerived(root, Derivation.Kind.DESCRIPTION, key, GRANTEE).orElseThrow().storageRef(),
+                "found again by its key, from the grantee");
+        assertEquals(description.storageRef(), store().findDerived(root, Derivation.Kind.DESCRIPTION, key, OWNER).orElseThrow().storageRef(),
+                "and from the owner");
+        assertEquals(Derivation.Kind.DESCRIPTION, store().getDerivation(description.storageRef(), OWNER).orElseThrow().kind());
+        assertEquals(0, store().deleteByConversation(GRANTEE));
+        assertTrue(store().findDerived(root, Derivation.Kind.DESCRIPTION, key, OWNER).isPresent(), "it does not die with the grantee");
+
+        setQuotas(0, 11, 0, 0); // one byte left beside the upload, however long the description is
+        upload(OWNER, "a");
+        assertThrows(AttachmentQuotaExceededException.class, () -> upload(OWNER, "b"));
+    }
+
+    @Test
     default void theSameBytesAreSharedWithinAnOwnersRootOnlyNeverAcrossOwners() throws Exception {
         String mine = upload(OWNER, "same pdf").storageRef();
         String theirs = upload(OTHER_OWNER, "same pdf").storageRef();

@@ -201,10 +201,13 @@ class OAuthTokenServiceMailboxRecheckTest {
             return MailboxAccountCheck.Outcome.MISMATCH;
         });
 
-        assertThrows(ConnectionException.class, () -> service().accessToken(connection(), PRINCIPAL));
+        ConnectionException refused = assertThrows(ConnectionException.class, () -> service().accessToken(connection(), PRINCIPAL));
 
         ConnectionGrant kept = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
         assertEquals("iv-relinked", kept.getAccessTokenIv(), "only the refreshed row may be deleted, never its replacement");
+        // Nothing was deleted and the mailbox is linked: not reported as unlinked.
+        assertNotEquals(ConnectionException.Reason.NOT_CONNECTED, refused.getReason());
+        assertFalse(refused.getMessage().contains("was deleted"), refused.getMessage());
     }
 
     @Test

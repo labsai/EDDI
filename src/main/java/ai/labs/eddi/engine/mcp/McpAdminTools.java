@@ -1948,6 +1948,32 @@ public class McpAdminTools {
      * The body of a response: read when it came over the loopback client, as built
      * when it did not.
      */
+    /**
+     * The text of a conflict answer (the store answers a 409 as
+     * {@code text/plain}), read once as text: through the loopback client the
+     * entity is a stream, and the Map-first read of {@link #entityOf} cannot take
+     * plain text. {@code null} when there is none.
+     */
+    private static String conflictTextOf(Response response) {
+        try {
+            if (response.hasEntity()) {
+                String text = response.readEntity(String.class);
+                if (text != null && !text.isBlank()) {
+                    return text;
+                }
+            }
+        } catch (RuntimeException e) {
+            // A server-built response (in-process, or a test): its entity is the object.
+            try {
+                Object entity = response.getEntity();
+                return entity == null ? null : entity.toString();
+            } catch (RuntimeException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private static Object entityOf(Response response) {
         try {
             if (response.hasEntity()) {
@@ -2037,8 +2063,10 @@ public class McpAdminTools {
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "decide_held_email", description = "Decide one mail an email integration held for review. decision: 'discard' drops it; "
             + "'runOnce' runs it at the next poll (it still meets the target's approvalPolicy); 'runAndAllow' also adds the exact sender "
-            + "address to the allowlist (a new version of the integration, audited, the note as reason) and needs edit access and an "
-            + "aligned DKIM pass (runAndAllowOffered in list_held_email). A mail released without an aligned pass runs anonymously, with the "
+            + "address to the allowlist (a new version of the integration, audited, the note as reason; allowlistVersion in the result) "
+            + "unless the allowlist is empty or already admits the sender, when it writes nothing and only releases the mail, with a "
+            + "warning. It needs edit access and an aligned DKIM pass (runAndAllowOffered in list_held_email). A conflict means nothing was "
+            + "released; its message says whether the allowlist was written. A mail released without an aligned pass runs anonymously, with the "
             + "target's readOnlyTools only, and never causes any outgoing mail. Audited. Never callable from a conversation an email "
             + "started.")
     public String decideHeldEmail(
@@ -2055,8 +2083,23 @@ public class McpAdminTools {
         if (decision == null || decision.isBlank())
             return errorJson("decision is required: discard, runOnce or runAndAllow");
         try {
-            Response response = getRestStore(IRestChannelIntegrationStore.class).decideHeldEmail(integrationId, rowId.trim(),
-                    new EmailHeldMailView.DecisionRequest(decision.trim(), note));
+            Response response;
+            try {
+                response = getRestStore(IRestChannelIntegrationStore.class).decideHeldEmail(integrationId, rowId.trim(),
+                        new EmailHeldMailView.DecisionRequest(decision.trim(), note));
+            } catch (WebApplicationException refused) {
+                if (refused.getResponse() == null || refused.getResponse().getStatus() != Response.Status.CONFLICT.getStatusCode()) {
+                    throw refused;
+                }
+                // A conflict is a decision answer, not a failure: nothing was released, and the
+                // message says whether the allowlist was written (a runAndAllow whose release
+                // was
+                // lost to another decision has changed the sender list), so the caller must be
+                // told.
+                String detail = conflictTextOf(refused.getResponse());
+                return errorJson("CONFLICT: nothing was released. " + (detail == null ? "The integration or the mail changed meanwhile." : detail)
+                        + " Read list_email_senders and list_held_email again before retrying.", "CONFLICT", null);
+            }
             var result = new LinkedHashMap<String, Object>();
             result.put("integrationId", integrationId);
             result.put("status", response.getStatus());

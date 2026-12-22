@@ -129,7 +129,7 @@ export function EmailPlatformFields({
   const smimeConnection = emailControl?.smime?.connection ?? "";
   const setSmime = (patch: { sign?: true | false | "required"; connection?: string }) =>
     onEmailControlChange?.(withSmime(emailControl, { sign, connection: smimeConnection, ...patch }));
-  const controlProblems = new Set(emailControlProblems(emailControl));
+  const controlProblems = new Set(emailControlProblems(emailControl, pc.smtpHost ?? ""));
   const controlProblemFor = (...codes: EmailControlProblem[]) => {
     const code = codes.find((c) => controlProblems.has(c));
     return code ? (
@@ -401,7 +401,7 @@ export function EmailPlatformFields({
             <p className={hintClass}>
               {t(
                 "emailChannel.actWhenHint",
-                "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings.",
+                "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings. Only the To a sender's mail provider signs counts: where a provider does not sign To, a first mail to the mailbox is not addressed and gets no answer.",
               )}
             </p>
           </div>
@@ -441,7 +441,9 @@ export function EmailPlatformFields({
             <label htmlFor={`${uid}-smtp-host`} className={labelClass}>{t("emailChannel.smtpHost", "SMTP host")}</label>
             <Input id={`${uid}-smtp-host`} data-testid="email-smtp-host" value={pc.smtpHost ?? ""} onChange={(e) => set("smtpHost", e.target.value)} placeholder="smtp.office365.com" />
             <p className={hintClass}>
-              {t("emailChannel.smtpHostHint", "Required. The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.")}
+              {conversation
+                ? t("emailChannel.smtpHostHint", "Required. The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.")
+                : t("emailChannel.smtpHostHintOptional", "The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.")}
             </p>
             {problemFor("smtpHostRequired", "smtpHostIpLiteral", "smtpHostInvalid")}
           </div>
@@ -505,7 +507,7 @@ export function EmailPlatformFields({
                 <p className={hintClass}>
                   {t("emailChannel.smimeConnectionHint", "The name of an SMIME_SIGNING connection holding a certificate issued to the mailbox address; its allowlist must contain the SMTP origin.")}
                 </p>
-                {controlProblemFor("smimeConnectionRequired", "smimeConnectionInvalid")}
+                {controlProblemFor("smimeConnectionRequired", "smimeConnectionInvalid", "smimeNeedsSmtpHost")}
               </div>
             </div>
           </div>
