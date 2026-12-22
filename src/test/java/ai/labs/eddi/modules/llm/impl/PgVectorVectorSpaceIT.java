@@ -124,6 +124,26 @@ class PgVectorVectorSpaceIT {
         }
     }
 
+    /** Ends every other connection to the database, as a server restart does. */
+    private static void dropConnections() throws SQLException {
+        try (Connection c = admin(); Statement s = c.createStatement()) {
+            s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'eddi_vectors' AND pid <> pg_backend_pid()");
+        }
+    }
+
+    @Test
+    @DisplayName("the first request after the server dropped its connections succeeds")
+    void survivesDroppedConnections() throws SQLException {
+        var store = factory.getOrCreateForIngestion("kb-dropped", kb("dropped", "m", 3, null), SecretAccess.outsideAgentGrants("test"));
+        addRow(store, "kb-dropped", 1f, 0f, 0f);
+
+        for (int restart = 0; restart < 2; restart++) {
+            dropConnections();
+            var found = store.search(EmbeddingSearchRequest.builder().queryEmbedding(Embedding.from(new float[]{1f, 0f, 0f})).maxResults(5).build());
+            assertEquals(1, found.matches().size());
+        }
+    }
+
     private static void addRow(EmbeddingStore<TextSegment> store, String kbId, float... vector) {
         store.add(Embedding.from(vector), TextSegment.from("text of " + kbId, new Metadata(new HashMap<>(Map.of("kbId", kbId)))));
     }
