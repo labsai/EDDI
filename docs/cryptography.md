@@ -53,13 +53,13 @@ Two attacks follow from that, and a third, classical one has been reported:
 | Content hashes, cache keys, idempotency and dedup keys | `SHA-256` | `MessageDigest` call sites across the codebase | ✅ Not used for secrecy |
 | Google Drive ingestion: change detection against the checksum Drive reports for a file | `MD5` (the algorithm of Drive's `md5Checksum`, chosen by Google), over the downloaded bytes, compared with the listed value | `modules/ingestion/drive/GoogleDriveSourceConnector` | ✅ Not used for secrecy or integrity against an attacker: it only tells whether a file changed since it was listed |
 | HITL plan binding — the `planHash` a decision must match (integrity of what an approval lets run, not secrecy) | `SHA-256` over a canonical JSON document; a tool-call plan includes a 128-bit per-pause nonce from `SecureRandom`, never served, so the published hash is no guessing oracle over the raw arguments | `engine/hitl/HitlPlanHash` | ✅ |
-| NATS client TLS context | `SSLContext` `TLS` with the configured NATS key and trust stores, or the JDK defaults when none are set | `engine/cluster/NatsConnectionManager` | ⚠️ The JDK's default named groups, so `X25519MLKEM768` in the production image; not verified against a NATS server (see [TLS key exchange](#tls-key-exchange)) |
+| NATS client TLS context | `SSLContext` `TLS` with the configured NATS key and trust stores, or the JDK defaults when none are set | `engine/cluster/NatsConnectionManager` | ⚠️ The JDK's default named groups, so `X25519MLKEM768` in the production image; verified against NATS 2.12; NATS 2.11 has no hybrid group (see [TLS key exchange](#tls-key-exchange)) |
 | OIDC / JWT verification | RS256, ES256 and similar, as chosen by the issuer (for example Keycloak). `quarkus.oidc.token.signature-algorithm` restricts it to one algorithm; the key size stays the issuer's choice ([Security](security.md#token-signature-algorithm)) | `quarkus-oidc` configuration | ❌ Classical signature, decided by the identity provider rather than by EDDI |
 | OAuth JWT assertions a connection signs (`oauth.privateKey`: the `jwt-bearer` grant and `private_key_jwt`) | RS256 (`Signature` `SHA256withRSA`, keys from `KeyFactory` `RSA`), or — for a `private_key_jwt` client assertion whose connection sets `oauth.clientAssertionAlgorithm` to `PS256` — RSASSA-PSS (`Signature` `RSASSA-PSS`, SHA-256, MGF1 with SHA-256, 32-byte salt). RSA of at least 2048 bits, raised by `eddi.connections.jwt.min-rsa-bits`; below 3072 bits a WARN once per connection ([Configuration](configuration-reference.md)). See [OAuth client assertions](#oauth-client-assertions) | `connections/oauth/SigningKey`, `connections/oauth/JwtAssertions` | ❌ Classical signature, with an algorithm the token endpoint dictates and a key the operator supplies |
 | Inbound TLS (HTTP server) | At the reverse proxy (recommended), or JDK JSSE through Vert.x | The proxy's configuration, or `quarkus.http.ssl*` | ⚠️ Whatever the proxy offers. When EDDI terminates TLS itself: the JDK's default named groups, so hybrid `X25519MLKEM768` from the production image's JDK (verified with `openssl s_client`; see [TLS key exchange](#tls-key-exchange)) |
-| Outbound TLS (LLM providers, HTTP calls, MCP, A2A, Slack, agent sync) | JDK JSSE (`java.net.http.HttpClient`) and Vert.x | — | ✅ Hybrid `X25519MLKEM768` from the production image's JDK, verified for `java.net.http.HttpClient`; falls back to a classical group when the server has no hybrid one. Classical on a JDK without the group. The Vert.x client is not verified |
+| Outbound TLS (LLM providers, HTTP calls, MCP, A2A, Slack, agent sync) | JDK JSSE (`java.net.http.HttpClient`) and Vert.x | — | ✅ Hybrid `X25519MLKEM768` from the production image's JDK, verified for `java.net.http.HttpClient`; falls back to a classical group when the server has no hybrid one. Classical on a JDK without the group. The Vert.x client on the JDK engine behaves the same |
 | Mail (IMAP, SMTP) | JDK JSSE `SSLSocket`, TLS 1.3 and 1.2 (`eddi.email.tls13-only` for 1.3 only) | `engine/net/SafeSocketConnector` | ✅ Hybrid `X25519MLKEM768` from the production image's JDK, verified against Gmail; classical where the server has no hybrid group, and always with TLS 1.2 |
-| Database and NATS TLS | MongoDB, PostgreSQL and NATS drivers on JDK JSSE | Connection strings | ⚠️ The JDK's default named groups, so the production image offers `X25519MLKEM768`; not verified per driver or against a managed database |
+| Database and NATS TLS | MongoDB, PostgreSQL and NATS drivers on JDK JSSE | Connection strings | ⚠️ All three drivers offer `X25519MLKEM768` from the production image, verified per driver. Whether it is used is the server's choice, and common server defaults do not have it (see [TLS key exchange](#tls-key-exchange)). Managed databases are not verified |
 
 All algorithms come from the JDK's own providers: EDDI never registers BouncyCastle as a JCA provider and never names it in a `getInstance` call. BouncyCastle is on the classpath in two roles. It arrives transitively through the NATS client. And `bcprov`, `bcpkix`, `bcutil` and `bcjmail` are declared directly in `pom.xml` for S/MIME, as a library for reading PEM and PKCS#12 material and building and verifying the CMS and S/MIME structures; the signature and digest calls under them still run on the JDK providers. The one exception is the decryption of an encrypted PKCS#8 PEM key, which uses a private `BouncyCastleProvider` instance that is not registered.
 
@@ -107,7 +107,19 @@ EDDI runs on JDK 25. Which TLS key-exchange groups it offers depends on the JDK 
 | the same | `outlook.office365.com:993` | `secp384r1` under the strict profile: this server offers no hybrid group |
 | The HTTP server, when EDDI terminates TLS itself (`quarkus.http.ssl*`), probed with `openssl s_client` (OpenSSL 3.5.5) against the 6.7.1 image, which has the same JDK | — | `X25519MLKEM768` by default. With the strict profile: `X25519MLKEM768` or `SecP384r1MLKEM1024`, and a client offering only X25519 is refused |
 
-**Not verified:** the MongoDB, PostgreSQL and NATS drivers and the Vert.x HTTP client. They use JSSE and should inherit the same defaults unless they set named groups themselves, but no handshake has been captured for them.
+**Database, NATS and Vert.x clients**, captured the same way on 2026-12-22 with the driver versions EDDI ships (MongoDB driver 5.14.0, pgjdbc 42.7.15, jnats 2.27.0, Vert.x 5.2.3). Every one of them offers the JDK's list unchanged, `X25519MLKEM768` first, and follows `jdk.tls.namedGroups`. What is negotiated depends on the server:
+
+| Client in EDDI | Server | Default groups | Strict profile |
+|---|---|---|---|
+| MongoDB driver, sync and reactive | A TLS proxy on OpenSSL 3.5 in front of MongoDB 7 | `X25519MLKEM768` | `X25519MLKEM768` |
+| MongoDB driver, sync | MongoDB 7 itself (the `mongo:7` image, OpenSSL 3.0) | `x25519` | `secp384r1` |
+| PostgreSQL driver | PostgreSQL 18 with `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'` | `X25519MLKEM768` | `X25519MLKEM768` |
+| PostgreSQL driver | PostgreSQL 18 with its default `ssl_groups` (`X25519:prime256v1`) | `x25519` | **Handshake refused** |
+| NATS client | NATS 2.12 | `X25519MLKEM768` | `X25519MLKEM768` |
+| NATS client | NATS 2.11, which EDDI's compose files pin and which has no hybrid group | `x25519` | `secp384r1` |
+| Vert.x HTTP client (JDK engine) | An HTTPS test server on OpenSSL 3.5 | `X25519MLKEM768` | `X25519MLKEM768` |
+
+So EDDI's side is ready, and the server decides. To get hybrid key exchange to the datastore, use PostgreSQL 18 built with OpenSSL 3.5 and set `ssl_groups`, NATS 2.12, or a TLS proxy with OpenSSL 3.5 in front of MongoDB. PostgreSQL before 18 has no `ssl_groups`; its `ssl_ecdh_curve` names a single curve, `prime256v1` by default (read from PostgreSQL 16), so the strict profile shares no group with it either; `secp384r1` should fix that but was not tested. Managed services (Atlas, RDS and similar) were not tested.
 
 **At startup** EDDI logs the effective list, for example:
 
@@ -128,7 +140,7 @@ The JSSE system property `jdk.tls.namedGroups` **replaces** the default list, fo
   X25519MLKEM768,SecP384r1MLKEM1024,secp384r1,secp521r1,ffdhe3072,ffdhe4096
   ```
 
-  The image's JSSE accepts `SecP384r1MLKEM1024` (it stays in the effective list; an unknown name is dropped). Every LLM provider and mail host in the table above connected with it. A peer that offers neither hybrid group nor P-384 or P-521 will fail the handshake: check the endpoints you depend on (managed databases, NATS, MCP servers) before using it in production.
+  The image's JSSE accepts `SecP384r1MLKEM1024` (it stays in the effective list; an unknown name is dropped). Every LLM provider and mail host in the table above connected with it. A peer that offers neither hybrid group nor P-384 or P-521 will fail the handshake. **PostgreSQL with its default settings is such a peer** (see the table above): set `ssl_groups` (PostgreSQL 18) or `ssl_ecdh_curve = 'secp384r1'` (before 18) on the server first, or EDDI cannot open a TLS connection to its database. Check the other endpoints you depend on (managed databases, MCP servers) before using it in production.
 
 **Keep `X25519MLKEM768` first in any list.** Two traps, both silent apart from EDDI's startup WARN:
 
