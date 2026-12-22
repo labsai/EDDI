@@ -420,6 +420,29 @@ final class McpToolUtils {
     private static final ObjectMapper LOOPBACK_BODY_READER = new ObjectMapper();
 
     /**
+     * Whether {@code e}, or anything in its cause chain, says the requested
+     * resource does not exist: a store's
+     * {@link IResourceStore.ResourceNotFoundException} or a JAX-RS 404. Walks the
+     * chain because an in-process REST store call wraps a checked exception it did
+     * not declare in {@code ArcUndeclaredThrowableException}.
+     */
+    static boolean isNotFound(Throwable e) {
+        for (Throwable current = e; current != null; current = current.getCause()) {
+            if (current instanceof IResourceStore.ResourceNotFoundException) {
+                return true;
+            }
+            if (current instanceof ClientErrorException clientError && clientError.getResponse() != null
+                    && clientError.getResponse().getStatus() == 404) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    /**
      * The {@code errorCode} of a caller-facing failure whose HTTP status says more
      * than "bad request": a JAX-RS 403, 404 or 409 (an in-process REST store's
      * {@code NotFoundException} for a missing resource, say) keeps its status as
