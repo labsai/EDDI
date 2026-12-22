@@ -614,6 +614,7 @@ public class IngestionPipeline {
                 // After the reconciliation, which judges the listing alone: whatever the
                 // drain then meets — a throttle, the deadline — says nothing about which
                 // documents exist.
+                collector.retryWithdrawals();
                 drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
                 sourceRun = afterDrain(sourceRun, collector);
                 armContinuation(ragConfigId, source, sourceKey, collector);
@@ -1088,9 +1089,14 @@ public class IngestionPipeline {
                 removalFailed = true;
             }
         }
-        stateStore.markTombstoned(sourceKey, sweptOrphans ? withMarker(removedIds) : removedIds);
-        if (removalFailed) {
-            forgetCursorsForRetry(source, sourceKey, runId, collector);
+        try {
+            stateStore.markTombstoned(sourceKey, sweptOrphans ? withMarker(removedIds) : removedIds);
+        } finally {
+            // Also when the tombstones could not be written and the run fails: the final
+            // cursor is already saved, and an incremental run would not retry the removal.
+            if (removalFailed) {
+                forgetCursorsForRetry(source, sourceKey, runId, collector);
+            }
         }
         if (allRemoved) {
             // Only once every document the new scope dropped has really gone: a
@@ -2304,9 +2310,11 @@ public class IngestionPipeline {
                     if (collector.isCancelled() || !clock.get().isBefore(collector.deadline)) {
                         break;
                     }
-                    if (!processed.add(claim.documentId())) {
-                        // Back within the same run (its backoff was short): the next run
-                        // tries it, so no document is attempted twice in one.
+                    if (collector.notWithdrawn.contains(claim.documentId()) || !processed.add(claim.documentId())) {
+                        // Deleted by the listing, but its queued work could not be withdrawn:
+                        // indexing it now would publish it again. Or back within the same run
+                        // (its backoff was short): the next run tries it, so no document is
+                        // attempted twice in one.
                         stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
                                 collector.deadline);
                         continue;
@@ -2416,8 +2424,9 @@ public class IngestionPipeline {
      * it when nothing is left. After a cost-ceiling stop, armed for the start of
      * the next UTC month, when the monthly ceilings admit work again. Not after a
      * stop at the segment budget: that is the source's limit per run, and the next
-     * scheduled or manual run takes the rest. Best effort — the work stays queued
-     * either way.
+     * scheduled or manual run takes the rest. Nor while a deleted document's queued
+     * work could not be withdrawn, which only a listing settles. Best effort — the
+     * work stays queued either way.
      */
     private void armContinuation(String ragConfigId, IngestionSource source, String sourceKey,
                                  Collector collector) {
@@ -2425,6 +2434,12 @@ public class IngestionPipeline {
             return;
         }
         try {
+            if (!collector.notWithdrawn.isEmpty()) {
+                // A continuation lists nothing, so it would index the deleted documents
+                // still queued. The next listing replays their deletions first.
+                continuations.disarm(ragConfigId, source.effectiveId());
+                return;
+            }
             Instant now = clock.get();
             WorkCounts counts = stateStore.workCounts(sourceKey, now);
             if (counts.outstanding() > 0 && collector.costCeiling != null && collector.storeRefused == null
@@ -2850,6 +2865,11 @@ public class IngestionPipeline {
          * segment budget; holding the cursor for that one would hold it for ever.
          */
         private int unsettled;
+        /**
+         * Documents the listing reported deleted whose queued work could not be
+         * withdrawn: the drain leaves them alone.
+         */
+        private final Set<String> notWithdrawn = new HashSet<>();
         private boolean replaceUnsupported;
         /**
          * Set by {@code embed} when the superseded chunks could not be removed because
@@ -3637,6 +3657,8 @@ public class IngestionPipeline {
             if (payload == null) {
                 return false;
             }
+            // Listed again after its deletion: this version is the one to index.
+            notWithdrawn.remove(item.documentId());
             pendingWork.add(new WorkRequest(item.documentId(), queueToken(item), payload));
             if (pendingWork.size() >= IngestionWorkQueue.MAX_ENQUEUE_BATCH) {
                 flushQueue();
@@ -4046,6 +4068,25 @@ public class IngestionPipeline {
         }
 
         /**
+         * Tries once more to withdraw the queued work of the documents the listing
+         * reported deleted, before the drain could index them again. The cursor stays
+         * held either way, so the deletions are replayed.
+         */
+        void retryWithdrawals() {
+            notWithdrawn.removeIf(documentId -> {
+                try {
+                    stateStore.cancelWork(sourceKey, documentId, runId);
+                    return true;
+                } catch (RuntimeException e) {
+                    LOGGER.warnf(e, "Could not withdraw the queued work of deleted document '%s' of source '%s'; it is "
+                            + "not processed until a listing replays the deletion",
+                            LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
+                    return false;
+                }
+            });
+        }
+
+        /**
          * A document a change feed reports deleted: its chunks go now, without waiting
          * for missed runs. Vectors first, tombstone afterwards, as in
          * {@link #reconcileDeletions}.
@@ -4064,7 +4105,9 @@ public class IngestionPipeline {
             // queued, must not run after it: the drain would fetch and index the
             // document again once the cursor has passed its deletion. Withdrawn before
             // the vectors go. A failure holds the cursor, so the next listing replays the
-            // page, deletion included, and withdraws the work then. The chunks still go now
+            // page, deletion included, and withdraws the work then; until it is withdrawn
+            // the drain
+            // leaves the document alone. The chunks still go now
             // rather than staying retrievable until that listing, unless the row cannot be
             // cleared either (below).
             pendingWork.removeIf(request -> request.documentId().equals(documentId));
@@ -4073,6 +4116,9 @@ public class IngestionPipeline {
                 stateStore.cancelWork(sourceKey, documentId, runId);
             } catch (RuntimeException e) {
                 withdrawn = false;
+                if (!draining) {
+                    notWithdrawn.add(documentId);
+                }
                 failed++;
                 inconclusive++;
                 unsettled++;
@@ -4105,7 +4151,17 @@ public class IngestionPipeline {
                 return;
             }
             try {
-                store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                EmbeddingStore<TextSegment> store = store();
+                // The calls above can wait: a claim reaped meanwhile would let this delete
+                // match the vectors the successor published for the same document.
+                if (!stillOwnsRun(true)) {
+                    if (cleared != null) {
+                        restoreContentVersion(documentId, cleared);
+                    }
+                    unsettled++;
+                    return;
+                }
+                store.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             } catch (UnsupportedFeatureException e) {
                 // Nothing was removed: the row goes back to describing the chunks that stay.
