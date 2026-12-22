@@ -96,12 +96,15 @@ class DocumentToolsProviderGateTest {
         ToolContribution contribution = provider(DocumentSettings.none())
                 .contribute(new ToolAssemblyContext(memory, task("ON_DEMAND"), null, null, "user-1", "agent-a", null));
 
-        assertEquals(List.of("describeDocument", "exportTable", "readDocumentUnit"),
+        assertEquals(List.of("describeDocument", "exportTable", "readDocumentUnit", "searchDocument"),
                 contribution.specs().stream().map(ToolSpecification::name).sorted().toList());
-        assertEquals(Map.of("describeDocument", "builtin", "exportTable", "builtin", "readDocumentUnit", "builtin"),
+        assertEquals(Map.of("describeDocument", "builtin", "exportTable", "builtin", "readDocumentUnit", "builtin", "searchDocument", "builtin"),
                 contribution.toolSources());
         ToolSpecification read = contribution.specs().stream().filter(s -> s.name().equals("readDocumentUnit")).findFirst().orElseThrow();
         assertEquals(List.of("file", "unit"), new ArrayList<>(read.parameters().properties().keySet()));
+        ToolSpecification search = contribution.specs().stream().filter(s -> s.name().equals("searchDocument")).findFirst().orElseThrow();
+        assertEquals(List.of("file", "query", "maxResults"), new ArrayList<>(search.parameters().properties().keySet()));
+        assertEquals(List.of("file", "query"), search.parameters().required(), "maxResults is optional");
         verifyNoInteractions(store, structure);
     }
 
@@ -171,7 +174,7 @@ class DocumentToolsProviderGateTest {
         ToolContribution contribution = provider(DocumentSettings.none())
                 .contribute(new ToolAssemblyContext(memory, withImages, null, null, "user-1", "agent-a", null));
 
-        assertEquals(List.of("describeDocument", "exportTable", "extractDocumentImages", "readDocumentUnit"),
+        assertEquals(List.of("describeDocument", "exportTable", "extractDocumentImages", "readDocumentUnit", "searchDocument"),
                 contribution.specs().stream().map(ToolSpecification::name).sorted().toList());
         assertEquals("builtin", contribution.toolSources().get("extractDocumentImages"));
         List<Object> tools = assemble(provider(DocumentSettings.none()), withImages);

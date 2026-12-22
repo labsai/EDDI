@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.channels;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
+import ai.labs.eddi.configs.channels.ChannelIntegrationsChanged;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
@@ -27,6 +28,7 @@ import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretReference;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -1525,14 +1527,36 @@ public class ChannelTargetRouter {
     @PostConstruct
     void registerSecretInvalidation() {
         secretResolver.registerInvalidationListener(reference -> {
-            synchronized (cacheStateLock) {
-                invalidationGeneration.incrementAndGet();
-                lastRefreshTime = 0;
-            }
+            markStale();
             weakWebhookSecretWarned.clear();
             unusableCredentialWarned.clear();
             LOGGER.info("Channel integration cache marked stale after a vault secret change");
         });
+    }
+
+    /**
+     * Mark the maps stale the moment a channel integration is saved or deleted on
+     * this node, so the next lookup reads the stored integrations. Without it an
+     * edit — a new {@code hitlApprovalChannel}, say — took effect only after the
+     * {@link #REFRESH_INTERVAL_MS} poll: an approval card paused a few seconds
+     * after the save went to the old channel, or was not posted at all. Other nodes
+     * of a cluster still pick the change up at their next refresh.
+     */
+    void onIntegrationsChanged(@Observes ChannelIntegrationsChanged event) {
+        markStale();
+        LOGGER.debugf("Channel integration cache marked stale after a change to integration %s",
+                event == null ? null : sanitize(event.id()));
+    }
+
+    /**
+     * Zero the refresh timestamp and count the invalidation, under the lock the
+     * refresh stamps with (see {@link #refreshIfNeeded}).
+     */
+    private void markStale() {
+        synchronized (cacheStateLock) {
+            invalidationGeneration.incrementAndGet();
+            lastRefreshTime = 0;
+        }
     }
 
     private void refreshIfNeeded() {

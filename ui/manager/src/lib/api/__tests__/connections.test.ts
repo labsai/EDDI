@@ -58,6 +58,14 @@ describe("toStoredConnection — the document sent, built from the type", () => 
     baseUrlAllowlist: ["https://api.example.com"],
   };
 
+  it("drops an illegal token timeout a non-OAuth type cannot show, and keeps a legal one", () => {
+    expect(toStoredConnection({ ...base, timeoutMs: 600000 }).timeoutMs).toBeNull();
+    expect(toStoredConnection({ ...base, timeoutMs: 8000 }).timeoutMs).toBe(8000);
+    expect(
+      toStoredConnection({ ...base, authType: "OAUTH2_CLIENT_CREDENTIALS", timeoutMs: 600000 }).timeoutMs,
+    ).toBe(600000);
+  });
+
   it("keeps only the STATIC fields when the type is STATIC", () => {
     // The failure this prevents: switching BASIC → STATIC used to carry the
     // username and a `${vault:…}` passwordRef into a document whose flow reads

@@ -28,6 +28,7 @@ import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.internal.JsonSchemaElementUtils;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
@@ -336,7 +337,9 @@ public class RestMcpCallsStore implements IRestMcpCallsStore {
                 toolInfo.put("name", spec.name());
                 toolInfo.put("description", spec.description());
                 if (spec.parameters() != null) {
-                    toolInfo.put("parameters", spec.parameters());
+                    // As a JSON-schema map: a JsonObjectSchema handed to Jackson serialises
+                    // to {} (it has no bean getters), which lost every argument schema.
+                    toolInfo.put("parameters", JsonSchemaElementUtils.toMap(spec.parameters()));
                 }
                 tools.add(toolInfo);
             }

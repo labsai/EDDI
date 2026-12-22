@@ -984,6 +984,57 @@ public class AgentGroupConfiguration {
     }
 
     /**
+     * Whether members may hand files of their own conversations to the discussion
+     * with the {@code shareWithGroup} tool (WP 3.4). See {@link AttachmentConfig}.
+     * <p>
+     * <b>A switch, not a defaults block:</b> {@code null} means the tool is never
+     * assembled, and so does a block whose {@code allowMemberSharing} is not
+     * {@code true}.
+     *
+     * @since 6.7.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private AttachmentConfig attachmentConfig;
+
+    public AttachmentConfig getAttachmentConfig() {
+        return attachmentConfig;
+    }
+
+    public void setAttachmentConfig(AttachmentConfig attachmentConfig) {
+        this.attachmentConfig = attachmentConfig;
+    }
+
+    /**
+     * The {@code attachmentConfig} block (WP 3.4): members sharing files with the
+     * discussion. Boxed and nullable like {@link DocumentSplitConfig}, so a group
+     * that sets nothing saves byte-identical.
+     * <p>
+     * {@code null}: the {@code shareWithGroup} tool is never assembled. Non-null
+     * with {@code allowMemberSharing != true}: still not assembled. Even then the
+     * member agent's own {@code documents.sharing.delegation} must be on — the
+     * stricter of the two wins.
+     *
+     * @param allowMemberSharing
+     *            {@code true} offers members the tool; anything else does not
+     * @param maxSharedPerDiscussion
+     *            how many files members may share with one discussion in total
+     *            (default 20, at least 1, at most
+     *            {@code eddi.documents.sharing.max-shared-per-discussion})
+     * @since 6.7.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record AttachmentConfig(Boolean allowMemberSharing, Integer maxSharedPerDiscussion) {
+
+        /** The cap when {@code maxSharedPerDiscussion} is unset. */
+        public static final int DEFAULT_MAX_SHARED_PER_DISCUSSION = 20;
+
+        /** Whether the block turns member sharing on. */
+        public boolean sharingAllowed() {
+            return Boolean.TRUE.equals(allowMemberSharing);
+        }
+    }
+
+    /**
      * A member of the group. Members can be individual agents, nested groups, or
      * humans (I6).
      * <p>

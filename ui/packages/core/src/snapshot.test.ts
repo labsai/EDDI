@@ -3,7 +3,7 @@
    ────────────────────────────────────────────── */
 
 import { describe, it, expect } from "vitest";
-import { outputsCarryStepIndexes, stepsToMessages } from "./snapshot";
+import { outputsCarryStepIndexes, stepTimestamp, stepsToMessages } from "./snapshot";
 
 /**
  * Fixtures below use the shape the backend actually sends —
@@ -31,6 +31,27 @@ describe("outputsCarryStepIndexes", () => {
     expect(outputsCarryStepIndexes([{}, {}], [{}, {}, {}])).toBe(false);
     expect(outputsCarryStepIndexes([], [{}])).toBe(false);
     expect(outputsCarryStepIndexes(null, null)).toBe(false);
+  });
+});
+
+describe("stepTimestamp", () => {
+  // The backend sends epoch milliseconds; a restored transcript showed every
+  // message at the time of the read instead.
+  it("reads epoch milliseconds and ISO strings, else falls back to the read time", () => {
+    expect(stepTimestamp({ timestamp: 1797671837853 }, 5)).toBe(1797671837853);
+    expect(stepTimestamp({ timestamp: "1797671837853" }, 5)).toBe(1797671837853);
+    expect(stepTimestamp({ timestamp: "2026-07-21T10:00:00Z" }, 5)).toBe(Date.parse("2026-07-21T10:00:00Z"));
+    expect(stepTimestamp({ timestamp: "garbage" }, 5)).toBe(5);
+    expect(stepTimestamp({}, 5)).toBe(5);
+    expect(stepTimestamp(undefined, 5)).toBe(5);
+  });
+
+  it("stamps restored messages with their step's time", () => {
+    const msgs = stepsToMessages([
+      { conversationStep: [{ key: "input:initial", value: "early" }], timestamp: 1000 },
+      { conversationStep: [{ key: "input:initial", value: "late" }, { key: "output:text", value: [{ type: "text", text: "reply" }] }], timestamp: 2000 },
+    ]);
+    expect(msgs.map((m) => m.timestamp)).toEqual([1000, 2000, 2000]);
   });
 });
 

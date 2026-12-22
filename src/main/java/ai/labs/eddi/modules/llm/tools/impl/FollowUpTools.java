@@ -180,7 +180,7 @@ public class FollowUpTools {
 
     /** What the booking is made for: the identity of the conversation asking. */
     public record Booker(String agentId, String userId, String conversationId, boolean inGroupDiscussion, List<String> creatorTeams,
-            Map<String, Object> emailApprovalGate) {
+            Map<String, Object> emailApprovalGate, boolean closesOnAnswer) {
         public Booker {
             creatorTeams = creatorTeams == null ? List.of() : List.copyOf(creatorTeams);
             emailApprovalGate = emailApprovalGate == null || emailApprovalGate.isEmpty() ? null : new LinkedHashMap<>(emailApprovalGate);
@@ -189,6 +189,12 @@ public class FollowUpTools {
         /** A booker whose turn has no email gate. */
         public Booker(String agentId, String userId, String conversationId, boolean inGroupDiscussion, List<String> creatorTeams) {
             this(agentId, userId, conversationId, inGroupDiscussion, creatorTeams, null);
+        }
+
+        /** A booker whose conversation stays open after it has answered. */
+        public Booker(String agentId, String userId, String conversationId, boolean inGroupDiscussion, List<String> creatorTeams,
+                Map<String, Object> emailApprovalGate) {
+            this(agentId, userId, conversationId, inGroupDiscussion, creatorTeams, emailApprovalGate, false);
         }
     }
 
@@ -225,7 +231,10 @@ public class FollowUpTools {
         if (!ownConversation && !"agent".equalsIgnoreCase(target.strip())) {
             return refused("target must be 'conversation' or 'agent'.");
         }
-        if (ownConversation && (booker.inGroupDiscussion() || isBlank(booker.conversationId()))) {
+        // A consultation is ended once it has answered, so a check-back booked into its
+        // conversation could only land in a replacement without the context it
+        // promised.
+        if (ownConversation && (booker.inGroupDiscussion() || isBlank(booker.conversationId()) || booker.closesOnAnswer())) {
             return refused("This conversation cannot be continued by a check-back; use target 'agent' to start a fresh conversation.");
         }
         if (isBlank(booker.agentId()) || isBlank(booker.userId())) {

@@ -2117,18 +2117,16 @@
     "loadError": "Não foi possível carregar os secrets",
     "allAgents": "Todos os agentes",
     "allowedAgents": "Agentes permitidos",
-    "allowedAgentsHint": "Deixe vazio para todos os agentes. Adicionar IDs de agentes ajuda a rastrear quais agentes usam este secret.",
+    "allowedAgentsHint": "Deixe vazio para permitir todos os agentes. Com IDs de agentes, apenas esses agentes podem usar este secret; no modo de aplicação padrão, todos os outros têm o acesso recusado.",
     "allowedAgentsLabel": "Agentes permitidos (opcional)",
     "allowedAgentsPlaceholder": "Digite o ID do agente e pressione Enter (vazio = todos os agentes)",
     "deleteKey": "Excluir {{key}}",
-    "hideValue": "Ocultar valor",
     "newValuePlaceholder": "Novo valor do secret…",
     "rotate": "Rotacionar",
     "rotateDesc": "Insira o novo valor. As referências existentes continuarão a resolver para o valor atualizado.",
     "rotateKey": "Rotacionar {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" rotacionado",
     "rotateTitle": "Rotacionar \"{{key}}\"",
-    "showValue": "Mostrar valor",
     "title": "Cofre de segredos",
     "description": "Gerenciar secrets criptografados no vault. Os valores nunca são expostos.",
     "tenantId": "ID do inquilino",
@@ -2154,7 +2152,7 @@
     "copyRef": "Copiar referência do cofre",
     "refCopied": "Copiado: {{ref}}",
     "lastRotated": "Última rotação",
-    "scopeExplanation": "Segredos com escopo por locatário e partilhados. Referenciar como ${vault:keyName}.",
+    "scopeExplanation": "Os secrets são limitados por tenant. Referencie-os nas configurações com ${vault:keyName}. Cada secret indica os agentes que podem usá-lo (Agentes permitidos) e os hosts para os quais pode ser enviado; no modo de aplicação padrão, um agente fora da lista tem o acesso recusado.",
     "creatingFor": "Armazenando no locatário \"{{tenant}}\" — disponível para todos os agentes",
     "vaultNotConfigured": "Cofre de segredos não configurado",
     "viewDocs": "Ver documentação",
@@ -3998,7 +3996,13 @@
       "incident_many": "{{failureClass}}: {{count}} de agentes, de {{from}} a {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agentes, de {{from}} a {{to}}",
       "loadMore": "Carregar mais",
-      "emptyStatus": "Os estados dos agentes ainda não são calculados nesta implantação, por isso nenhum agente corresponde a um filtro de estado."
+      "emptyStatus": "Os estados dos agentes ainda não são calculados nesta implantação, por isso nenhum agente corresponde a um filtro de estado.",
+      "subtitle": "Que agentes estão a fazer o seu trabalho e quais precisam de si primeiro.",
+      "loadError": "Não foi possível carregar a saúde dos agentes.",
+      "noAgents": "Ainda não há agentes para mostrar",
+      "noAgentsHint": "Um agente aparece aqui quando o pode ver; a sua saúde preenche-se à medida que as pessoas falam com ele.",
+      "emptyFiltered": "Escolha outro estado ou limpe o filtro para ver todos os agentes.",
+      "statusesUncalculated": "Os estados ainda não são calculados nesta instalação."
     },
     "measures": {
       "agentFailureRate": "Falhas causadas pelo agente",
@@ -4023,7 +4027,8 @@
       "distinctUsers": "Usuários distintos",
       "returningUserShare": "Usuários recorrentes",
       "turnsPerSession": "Turnos por sessão",
-      "apdexWithT": "Tempo de resposta (Apdex, T = {{t}})"
+      "apdexWithT": "Tempo de resposta (Apdex, T = {{t}})",
+      "apdexNoT": "Tempo de resposta (Apdex)"
     },
     "sections": {
       "reliability": "Confiabilidade",
@@ -4101,7 +4106,9 @@
     },
     "markers": {
       "title": "Mudanças neste período"
-    }
+    },
+    "loadError": "Não foi possível carregar a saúde do agente.",
+    "noTrendSection": "As tendências aparecem quando esta secção tiver dados de pelo menos dois dias."
   },
   "hitl": {
     "loadingApprovalDetails": "Carregando detalhes de aprovação…",
@@ -4254,6 +4261,21 @@
       "EXECUTION_INTERRUPTED": "Interrompida",
       "ERROR": "Erro",
       "AWAITING_HUMAN": "Aguardando uma pessoa"
+    },
+    "health": {
+      "title": "Saúde dos agentes",
+      "window": "últimos 7 dias",
+      "all": "Todos os agentes",
+      "error": "Não foi possível carregar a saúde dos agentes.",
+      "empty": "Ainda não há agentes para avaliar. A saúde preenche-se quando as pessoas falam com os seus agentes.",
+      "unrated": "Os estados ainda não são calculados nesta instalação.",
+      "allClear": "Nenhum agente precisa de atenção neste momento.",
+      "needsLook": "A rever",
+      "allClearPartial": "Nenhum dos agentes avaliados até agora precisa de atenção. Outros agentes não foram avaliados.",
+      "alertsIncomplete": "Não foi possível carregar alguns alertas de saúde abertos, por isso a contagem pode estar abaixo do real.",
+      "openAlerts_one": "{{count}} alerta de saúde aberto",
+      "openAlerts_many": "{{count}} de alertas de saúde abertos",
+      "openAlerts_other": "{{count}} alertas de saúde abertos"
     }
   },
   "gdpr": {
@@ -6256,8 +6278,15 @@
       "targetAddressNotReceived": "Um endereço de destino deve ser um dos aliases ou um endereço com + da caixa, para que a caixa o receba.",
       "targetAddressDuplicate": "Cada endereço de destino só pode endereçar um destino.",
       "targetAllowedSendersInvalid": "Cada remetente permitido de um destino deve ser user@domain, *@domain ou *@*.domain.",
+      "consultableUnknown": "Cada destino que um destino pode consultar deve ser o nome de outro destino desta integração.",
+      "consultableSelf": "Um destino não pode consultar o seu próprio agente.",
+      "consultableNotAgent": "Apenas destinos de agente podem consultar ou ser consultados; uma discussão em grupo consulta os seus próprios membros.",
+      "consultableTooMany": "Um destino pode consultar no máximo {{max}} outros destinos.",
+      "consultableDuplicate": "Cada destino que um destino pode consultar só pode figurar uma vez.",
+      "consultableObserver": "Um observador não pode ser consultado; apenas um destino endereçável.",
       "smimeConnectionRequired": "A assinatura 'required' precisa de uma conexão de assinatura: sem ela, todo e-mail enviado ficaria retido.",
-      "smimeConnectionInvalid": "Um nome de conexão tem apenas letras, dígitos, '.', '_' e '-'."
+      "smimeConnectionInvalid": "Um nome de conexão tem apenas letras, dígitos, '.', '_' e '-'.",
+      "smimeNeedsSmtpHost": "A assinatura aplica-se ao e-mail enviado pelo relay SMTP: informe um host SMTP ou desative a assinatura."
     },
     "warning": {
       "openTrigger": "Salvo, mas qualquer pessoa na internet pode fazer este agente executar: não há lista de remetentes permitidos e o e-mail não autenticado é processado.",
@@ -6270,12 +6299,16 @@
       "ruleCallsRefused": "Guardado. Um destino com política de aprovação tem chamadas HTTP ou MCP guiadas por regras: um turno de e-mail recusa-as, a menos que Ferramentas somente leitura as nomeie.",
       "readOnlyEverything": "Guardado, mas um padrão de Ferramentas somente leitura de um destino com política de aprovação corresponde a todas as ferramentas (como *): nenhuma chamada de ferramenta de um turno de e-mail aguarda a aprovação do portão de e-mail. Nomeie antes as ferramentas somente leitura. As aprovações de ferramentas do próprio agente continuam a valer.",
       "mailboxNotLinked": "Salvo, mas a caixa ainda não está vinculada à sua conexão de caixa dedicada, então não pode ser lida. Um administrador a vincula em Conexões → Concessões de caixa de correio.",
+      "consultNotEnabled": "Guardado, mas um destino indica destinos que pode consultar enquanto o seu agente não pode delegar: ative as ferramentas integradas e adicione converse_with_agent à lista de ferramentas integradas permitidas do agente.",
+      "consultOwnerCannotUse": "Guardado, mas o proprietário da integração não pode usar o agente de um destino consultável, por isso essa consulta é recusada. Uma função de administrador ou uma partilha de equipa não conta para o e-mail; partilhe o agente diretamente com o proprietário.",
       "smimeNoCertificate": "Salvo, mas os e-mails saem sem assinatura: a assinatura S/MIME está ativada e nenhuma conexão SMIME_SIGNING foi indicada. Adicione uma em Assinatura S/MIME ou desative a assinatura.",
       "smimeCertificateUnusable": "Salvo, mas o certificado S/MIME não pode assinar os e-mails desta caixa (endereço errado, uso de chave ausente, expirado ou cadeia incompleta), então os e-mails saem sem assinatura.",
       "smimeCertificateExpiring": "Salvo. O certificado S/MIME expira em até 30 dias: renove-o e atualize a conexão SMIME_SIGNING.",
       "smimeUntrustedChain": "Salvo, mas o certificado S/MIME não leva a uma raiz publicamente confiável, então os clientes de e-mail dos destinatários mostrarão a assinatura como não confiável.",
       "replyReviewNoInternalDomains": "Guardado. A revisão aplica-se a respostas externas, mas nenhum domínio interno está indicado: todas as respostas aguardam revisão.",
       "anonymousTools": "Salvo. E-mails não autenticados são processados: rodam anonimamente com todas as ferramentas do agente de destino. E-mails não autenticados liberados da revisão nunca — ficam limitados às ferramentas somente leitura.",
+      "addressedNeedsSignedTo": "Salvo, mas “Apenas e-mails dirigidos ao {{productName}}” lê apenas o campo Para assinado pelo provedor de e-mail do remetente. Um primeiro e-mail para a caixa de um remetente cujo provedor não assina o campo Para é registrado como não dirigido e fica sem resposta.",
+      "guardedPathForeignHost": "Salvo, mas um agente que esta integração atende tem uma chamada HTTP que grava, no host de outro sistema, em um caminho protegido pela proteção de escalonamento de e-mail. Essa chamada é recusada na execução em um turno iniciado por um e-mail.",
       "replyAudienceThread": "Guardado. As respostas são copiadas para os destinatários permitidos da conversa: o que o agente consulta chega-lhes também, e esta integração não guarda memória de longo prazo por pessoa."
     },
     "defaultTargetHint": "O destino padrão recebe todo e-mail cujo plus-tag (invoices+urgent@…) ou assunto não corresponde ao gatilho de nenhum outro destino. Você pode adicionar mais destinos após a criação.",
@@ -6291,6 +6324,7 @@
     "repliesSection": "Respostas",
     "smtpHost": "Host SMTP",
     "smtpHostHint": "Obrigatório. A lista de permissões da conexão também deve conter smtp://<host>:587 ou smtps://<host>; as mesmas credenciais fazem login.",
+    "smtpHostHintOptional": "A lista de permissões da conexão também deve conter smtp://<host>:587 ou smtps://<host>; as mesmas credenciais fazem login.",
     "smtpPort": "Porta SMTP",
     "fromName": "Nome do remetente",
     "fromNameHint": "Exibido ao lado do endereço da caixa postal em cada resposta.",
@@ -6330,7 +6364,7 @@
     "actWhen": "Agir sobre",
     "actWhenAddressed": "Apenas e-mails dirigidos ao {{productName}}",
     "actWhenAlways": "Todos os e-mails",
-    "actWhenHint": "Dirigido: uma resposta a um e-mail enviado pelo {{productName}}, uma menção a um destino (@finance) no texto do próprio remetente, ou a caixa adicionada agora em Para. Todo o resto — a caixa apenas em Cc na conversa de outra pessoa — é registrado como não dirigido e não executa nada. É um filtro de ruído: quem pode fazer um agente agir continua definido pelas configurações de remetentes.",
+    "actWhenHint": "Dirigido: uma resposta a um e-mail enviado pelo {{productName}}, uma menção a um destino (@finance) no texto do próprio remetente, ou a caixa adicionada agora em Para. Todo o resto — a caixa apenas em Cc na conversa de outra pessoa — é registrado como não dirigido e não executa nada. É um filtro de ruído: quem pode fazer um agente agir continua definido pelas configurações de remetentes. Só conta o campo Para assinado pelo provedor de e-mail do remetente: se um provedor não assina o campo Para, um primeiro e-mail para a caixa não é considerado dirigido e fica sem resposta.",
     "aliases": "Aliases",
     "aliasesHint": "Outros endereços que entregam nesta caixa (um alias, uma lista de distribuição), separados por vírgulas, no máximo 20. Contam como da própria caixa: e-mail para eles a endereça, e-mail deles é ignorado.",
     "targetMentions": "Menções",
@@ -6361,6 +6395,8 @@
     },
     "mailboxLinked": "Esta caixa está vinculada à conexão.",
     "mailboxNotLinked": "Esta caixa ainda não está vinculada à conexão, então não pode ser lida. Vincule-a em Conexões → Concessões de caixa de correio.",
+    "targetConsultable": "Pode consultar",
+    "targetConsultableHint": "Nomes de outros destinos de agente. Quando um e-mail que este agente responde também nomeia um deles (@legal), o agente pode consultá-lo e responde ele próprio ao tópico. O agente consultado vê apenas a pergunta, nenhuma memória do remetente, e o canal de e-mail não envia resposta a partir da sua conversa. O agente precisa de converse_with_agent nas suas ferramentas integradas.",
     "selfTest": {
       "finding": {
         "dkimAligned": "O DKIM assina para o seu domínio",
@@ -6393,6 +6429,7 @@
       "sendFailed": "Não foi possível enviar o e-mail de teste.",
       "sentSigned": "(enviado com assinatura S/MIME)",
       "sentUnsigned": "(enviado sem assinatura)",
+      "earlierSettings": "Este teste foi iniciado antes de a página ser salva ou recarregada pela última vez: mostra as configurações salvas quando foi iniciado, que podem ser diferentes das exibidas aqui.",
       "title": "Autoteste da saúde de envio"
     },
     "sendingSection": "Envio (SMTP)",
@@ -6704,7 +6741,15 @@
       "lt": "é menor que",
       "lte": "é no máximo",
       "contains": "contém"
-    }
+    },
+    "sourceHealthShort": "Saúde dos agentes",
+    "sourceHealth": "A saúde de um agente piora",
+    "healthTrigger": {
+      "STATUS_CHANGE": "O seu estado piora",
+      "BURN_RATE": "As falhas consomem o orçamento de erros",
+      "CRITICAL_TREND": "Uma medida crítica piora de forma significativa"
+    },
+    "healthStatusesHint": "Avisar uma mudança de estado para (nenhum escolhido: ambos)"
   },
   "groupLearning": {
     "betToggle": "Registrar como aposta",

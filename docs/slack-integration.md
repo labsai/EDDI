@@ -148,6 +148,8 @@ For the bot to accept DMs, you must enable the Messages Tab:
 
 To use Slack buttons for human-in-the-loop approvals, enable **Interactivity & Shortcuts** in the Slack app and set the **Request URL** to `https://<your-eddi-host>/integrations/slack/interactive`. Set `hitlApprovalChannel` and `hitlApproverUserIds` (the approvers' Slack user ids; without it EDDI renders no buttons and the approval is notification-only) in the integration's `platformConfig`. See [HITL → Slack Integration](hitl.md#slack-integration) for the keys and scopes. Pauses that no Slack thread started — scheduled runs, team cadences, webhook-triggered agents, REST and MCP conversations — get the same card when the agent or group names this integration in `hitlConfig.notify.slack.integration` (or the operator sets `eddi.slack.hitl.notify.default-integration`): see [Slack cards for pauses started anywhere](hitl.md#slack-cards-for-pauses-started-anywhere).
 
+A change to the integration — a new `hitlApprovalChannel`, approvers, targets, a deleted integration — is signalled to the router of the replica that saved it when the stored integration is written, so that replica re-reads the integrations on its next lookup instead of waiting for the refresh. That is best effort, not a guarantee that the very next pause sees it: the router discovers integrations through their descriptors, which are written just after, so a lookup that lands between the two writes can still serve the previous settings until the next refresh (at most 60 seconds). Other replicas of a cluster read it at their next refresh of the integration cache, within 60 seconds; until then a pause handled there still uses the previous settings (a card may go to the old channel, or is not posted with a `no_channel` warning if the channel was only just added).
+
 The Slack timeouts and retry counts above are configurable through `eddi.slack.*`; see the [Configuration Reference](configuration-reference.md).
 
 ## Architecture
@@ -195,7 +197,7 @@ ChannelIntegrationConfiguration
   └─ platformConfig.signingSecret: "${vault:slack-signing-secret}"
         │
         ▼
-ChannelTargetRouter (60s cache refresh)
+ChannelTargetRouter (60s cache refresh; a save on this replica refreshes it at once)
   ├─ SecretResolver resolves vault references
   ├─ channelType:channelId → resolved config + targets
   └─ allSigningSecrets set (for webhook verification)
@@ -651,7 +653,9 @@ Run several replicas in cluster mode (`eddi.messaging.type=nats`, see [Clusterin
 
 3. **Group Discussion Affinity**: A group discussion runs on the replica that received the trigger, and `SlackGroupDiscussionListener` streams from there directly to the Slack API. Follow-up context is cached on that replica, so an unmentioned reply under an agent's message that reaches a different replica is handled as described in [When the bot answers](#when-the-bot-answers): a person who has already followed up in that thread has a stored follow-up conversation, which is continued with the same agent; anyone else's first unmentioned reply there is ignored (that replica holds no group listener, no thread lock and no mapping for them) and they must mention the bot. Routing follow-ups to the discussion's replica is not implemented.
 
-4. **When NATS is unreachable**: deduplication degrades to the replica's own cache, so a Slack retry that lands on another replica may be answered twice; the rest keeps working as described in [Clustering](clustering.md).
+4. **Integration edits**: a channel integration saved on one replica is served there at once; the others pick it up within their 60-second integration-cache refresh (there is no cross-replica invalidation), so for up to a minute two replicas can route with different settings.
+
+5. **When NATS is unreachable**: deduplication degrades to the replica's own cache, so a Slack retry that lands on another replica may be answered twice; the rest keeps working as described in [Clustering](clustering.md).
 
 ---
 

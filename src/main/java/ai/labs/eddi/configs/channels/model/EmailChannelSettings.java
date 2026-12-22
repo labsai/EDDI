@@ -1114,8 +1114,8 @@ public record EmailChannelSettings(
             refusalAction(errors, "unauthenticated", onRefused.getUnauthenticated());
             String notAddressed = blankToNull(onRefused.getNotAddressed());
             if (notAddressed != null && !EmailControl.OnRefused.DROP.equalsIgnoreCase(notAddressed.trim())) {
-                errors.add("emailControl.onRefused.notAddressed can only be 'drop' for now: holding mail that does not address the "
-                        + "integration needs addressing (email channel v2 phase 3), which this version does not have.");
+                errors.add("emailControl.onRefused.notAddressed can only be 'drop': mail refused not_addressed (actWhen: addressed) "
+                        + "cannot be held for review in this version. Leave it out or set 'drop'.");
             }
         }
         EmailControl.Review review = emailControl.getReview();
@@ -1278,8 +1278,20 @@ public record EmailChannelSettings(
         if (settings.hasSmtp() && settings.smimeSign() == EmailControl.SignMode.TRUE && settings.smimeConnection() == null) {
             warnings.add(WARNING_SMIME_NO_CERTIFICATE);
         }
+        if (settings.actWhen() == ActWhen.ADDRESSED) {
+            warnings.add(WARNING_ADDRESSED_NEEDS_SIGNED_TO);
+        }
         return warnings;
     }
+
+    /**
+     * {@code actWhen: addressed} is set. For an authenticated mail only the
+     * {@code To} instances its DKIM signature covers count, so a first mail to the
+     * mailbox from a sender whose provider leaves {@code To} out of {@code h=} is
+     * not addressed and is refused {@code not_addressed}, unanswered — it needs a
+     * mention, or to be a reply to the integration's own mail.
+     */
+    public static final String WARNING_ADDRESSED_NEEDS_SIGNED_TO = "email.addressed-needs-signed-to";
 
     /**
      * Signing is on ({@code emailControl.smime.sign} true, the default) but no
@@ -1345,6 +1357,13 @@ public record EmailChannelSettings(
     public static final String WARNING_ANONYMOUS_TOOLS = "email.anonymous-tools";
     /** An agent the integration targets has tools and no tool approvals. */
     public static final String WARNING_TOOLS_WITHOUT_APPROVALS = "email.tools-without-approvals";
+    /**
+     * An agent the integration targets holds an HTTP call that writes to a path the
+     * email escalation guard protects, on a host that is not this deployment. The
+     * guard matches paths whatever the host, so a turn a mail started is refused
+     * that call at run time; the save is not refused for another system's API.
+     */
+    public static final String WARNING_GUARDED_PATH_FOREIGN_HOST = "email.guarded-path-foreign-host";
     /**
      * A target whose agent can act has {@code approvalPolicy: none}: mail turns run
      * its tools under the agent's own {@code toolApprovals} only (email plan v3
@@ -1416,6 +1435,21 @@ public record EmailChannelSettings(
         }
         return false;
     }
+
+    /**
+     * A target names {@code consultable} targets, but its agent has no LLM task
+     * that assembles {@code converse_with_agent} (built-in tools on and the tool in
+     * {@code builtInToolsWhitelist}), so a requested consultation can never happen.
+     */
+    public static final String WARNING_CONSULT_NOT_ENABLED = "email.consult-not-enabled";
+
+    /**
+     * A target names {@code consultable} targets whose agent the integration's
+     * owner may not use (own grant or published; an administrator role and team
+     * shares do not count for an email turn), so the consultation is refused at run
+     * time.
+     */
+    public static final String WARNING_CONSULT_OWNER_CANNOT_USE = "email.consult-owner-cannot-use";
 
     /**
      * The bare connection name of {@code name} or {@code ${connection:name}}; null
