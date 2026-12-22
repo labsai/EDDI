@@ -165,7 +165,7 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * Context-bound keys: "usermemory", "conversationRecall", "artifacts",
          * "group_tasks" and the dynamic-agent tools "create_sub_agent",
          * "converse_with_agent", "find_agents_by_capability", "recruit_agent",
-         * "teardown_agent". See docs/langchain.md.
+         * "teardown_agent", "delegate_to_group". See docs/langchain.md.
          */
         private List<String> builtInToolsWhitelist;
 

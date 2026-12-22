@@ -123,6 +123,37 @@ describe("toStoredConnection — the document sent, built from the type", () => 
     expect(stored.staticAuth).toBeNull();
   });
 
+  it("sends the client assertion algorithm only when the client signs with a key", () => {
+    const signing = {
+      ...base,
+      authType: "OAUTH2_CLIENT_CREDENTIALS" as const,
+      oauth: {
+        tokenUrl: "https://login.example.com/token",
+        clientId: "id",
+        clientAuthMethod: "private_key_jwt",
+        privateKey: "${vault:k}",
+      },
+    };
+    // Absent in the draft: the backend's default, written out.
+    expect(toStoredConnection(signing).oauth?.clientAssertionAlgorithm).toBe("RS256");
+    expect(
+      toStoredConnection({ ...signing, oauth: { ...signing.oauth, clientAssertionAlgorithm: "PS256" } })
+        .oauth?.clientAssertionAlgorithm,
+    ).toBe("PS256");
+    // A PS256 left behind by a switch to a client secret is dropped: the backend
+    // refuses it on a connection that signs nothing.
+    const switched = toStoredConnection({
+      ...signing,
+      oauth: {
+        ...signing.oauth,
+        clientAuthMethod: "client_secret_basic",
+        clientSecret: "${vault:s}",
+        clientAssertionAlgorithm: "PS256",
+      },
+    });
+    expect(switched.oauth?.clientAssertionAlgorithm).toBeNull();
+  });
+
   it("forces PKCE on for a user-login connection", () => {
     const stored = toStoredConnection({
       ...base,

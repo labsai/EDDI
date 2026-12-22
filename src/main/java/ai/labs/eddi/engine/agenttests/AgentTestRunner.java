@@ -36,6 +36,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -448,7 +449,7 @@ public class AgentTestRunner {
             if (started.id() == null) {
                 return;
             }
-            thread = Thread.ofVirtual().name("agent-test-heartbeat-" + started.id()).start(() -> {
+            thread = Thread.ofVirtual().name("agent-test-heartbeat-" + started.id()).start(OrgPropagation.wrap(() -> {
                 while (true) {
                     try {
                         Thread.sleep(heartbeatIntervalMs);
@@ -465,7 +466,7 @@ public class AgentTestRunner {
                         }
                     }
                 }
-            });
+            }));
         }
 
         /** @return false when the run was closed elsewhere */
@@ -522,14 +523,14 @@ public class AgentTestRunner {
                 for (int r = 1; r <= repetitions; r++) {
                     final int caseIndex = c;
                     final int repetition = r;
-                    perCase.add(executor.submit(() -> {
+                    perCase.add(executor.submit(OrgPropagation.wrap(() -> {
                         limiter.acquire();
                         try {
                             return TurnOrigin.callWith(origin, () -> runAttempt(ctx, caseIndex, testCase, repetition));
                         } finally {
                             limiter.release();
                         }
-                    }));
+                    })));
                 }
                 futures.add(perCase);
             }
@@ -1325,12 +1326,14 @@ public class AgentTestRunner {
         // The cost is read from the stored step, as for a turn that answered in time
         // (withStoredCost waits for the write-back), on a thread of its own: the
         // completion runs on the engine's thread.
+        // captured now: the stage completes on the engine's thread, not the run's
+        OrgPropagation.Captured org = OrgPropagation.capture();
         outcome.thenAcceptAsync(late -> {
             if (late != null) {
                 charge(ctx, withStoredCost(conversationId, stepIndex, TurnObservation.fromTurnSnapshot(late)));
                 settleLateCharges(ctx, false);
             }
-        }, task -> Thread.ofVirtual().name("agent-test-late-charge").start(task));
+        }, task -> Thread.ofVirtual().name("agent-test-late-charge").start(() -> org.run(task)));
     }
 
     private static double charge(RunContext ctx, TurnObservation observed) {
@@ -1371,7 +1374,7 @@ public class AgentTestRunner {
      */
     private void purgeAfterAbandonedTurns(String conversationId, String runId, List<CompletableFuture<?>> abandoned, int turnTimeoutSeconds) {
         var pending = CompletableFuture.allOf(abandoned.toArray(CompletableFuture[]::new));
-        Thread.ofVirtual().name("agent-test-repurge-" + conversationId).start(() -> {
+        Thread.ofVirtual().name("agent-test-repurge-" + conversationId).start(OrgPropagation.wrap(() -> {
             try {
                 pending.get(turnTimeoutSeconds + 60L, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
@@ -1388,7 +1391,7 @@ public class AgentTestRunner {
             } catch (Exception e) {
                 LOGGER.warnf("Could not delete test conversation %s after its abandoned turn: %s", sanitize(conversationId), e.getMessage());
             }
-        });
+        }));
     }
 
     /**

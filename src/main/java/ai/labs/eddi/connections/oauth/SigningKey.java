@@ -39,8 +39,9 @@ import java.util.Base64;
  * {@code eddi.connections.jwt.min-rsa-bits} (see
  * {@link #parse(String, String, int)}); a lower configured value never lowers
  * it. {@link #belowRecommended()} flags a key under
- * {@link #RECOMMENDED_RSA_BITS} for a warning: RS256 is the only algorithm,
- * because the token endpoint dictates it, so the key size is the one lever.
+ * {@link #RECOMMENDED_RSA_BITS} for a warning: every algorithm on offer (RS256,
+ * PS256) is RSA because the token endpoint dictates it, so the key size is the
+ * one lever.
  */
 public final class SigningKey {
 
@@ -165,7 +166,7 @@ public final class SigningKey {
         try {
             key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(der));
         } catch (Exception e) {
-            throw invalid(connectionName, "the private key is not an RSA key in PKCS#8 form. Only RS256 signing is supported");
+            throw invalid(connectionName, "the private key is not an RSA key in PKCS#8 form. Only RSA signing (RS256, PS256) is supported");
         }
         if (key instanceof RSAPrivateKey rsa && rsa.getModulus().bitLength() < floor) {
             throw invalid(connectionName, "the RSA key is " + rsa.getModulus().bitLength() + " bits; at least " + floor + " are required"

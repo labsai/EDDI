@@ -675,8 +675,8 @@ public interface IAttachmentStore {
      *             with scope {@code library} if the library is full; nothing is
      *             moved then
      * @throws IllegalArgumentException
-     *             for a conversation or team owner (team libraries are not
-     *             available in this version)
+     *             for a conversation or team owner (a file enters a team library
+     *             only through the team add of WP-5b.2, which is not available yet)
      */
     LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta) throws AttachmentStoreException;
 
@@ -684,16 +684,20 @@ public interface IAttachmentStore {
      * Moves a library document — the root and its lineage — from one library to
      * another, re-keyed like {@link #promote}: the new library's quota applies, the
      * slug is kept unless the new library has it already (then it is suffixed),
-     * grants are kept. Fires {@link AttachmentOwnerChanged}. <b>Trusted callers
-     * only</b>; meant for the team library, which is not available in this version,
-     * so the only target accepted today is a {@link OwnerScope#USER} library.
+     * grants are kept, and so is the contributor. Fires
+     * {@link AttachmentOwnerChanged}. A {@link OwnerScope#TEAM} target counts
+     * against the team's quota ({@code eddi.documents.team-library.max-per-team},
+     * {@code .max-total-bytes-per-team}, tightened by the team's settings).
+     * <b>Trusted callers only</b>: the store checks no membership; REST moves only
+     * a team document, between teams, for its contributor or an administrator
+     * (WP-5b.1).
      *
      * @throws AttachmentNotFoundException
      *             if {@code oldOwnerKey} has no such document
      * @throws AttachmentQuotaExceededException
      *             with scope {@code library} if the new library is full
      * @throws IllegalArgumentException
-     *             for a conversation or team target, or the same owner key
+     *             for a conversation target, or the same owner key
      */
     LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) throws AttachmentStoreException;
 
