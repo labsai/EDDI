@@ -360,6 +360,56 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("a deletion withdraws the pending work of that one document, fenced on the run")
+    default void cancelWorkWithdrawsOneDocument() {
+        String first = openRun(WORK_SOURCE);
+        Instant at = now();
+        store().enqueueWork(WORK_SOURCE, first, request("deleted", "v1"), at);
+        store().enqueueWork(WORK_SOURCE, first, request("kept", "v1"), at);
+        closeRun(first, WORK_SOURCE);
+
+        String second = openRun(WORK_SOURCE);
+        assertFalse(store().cancelWork(WORK_SOURCE, "deleted", first), "a run that no longer owns the source");
+        assertTrue(store().cancelWork(WORK_SOURCE, "deleted", second));
+        assertFalse(store().cancelWork(WORK_SOURCE, "deleted", second), "nothing left to withdraw");
+        assertFalse(store().cancelWork(WORK_SOURCE, "never-queued", second));
+
+        List<WorkClaim> left = claimAll(WORK_SOURCE, second, at);
+        assertEquals(List.of("kept"), left.stream().map(WorkClaim::documentId).toList());
+    }
+
+    @Test
+    @DisplayName("withdrawing a deleted document's work leaves a claim the run itself holds")
+    default void cancelWorkLeavesTheRunsOwnClaim() {
+        String run = openRun(WORK_SOURCE);
+        Instant at = now();
+        store().enqueueWork(WORK_SOURCE, run, request("claimed", "v1"), at);
+        assertEquals(1, claimAll(WORK_SOURCE, run, at).size());
+
+        assertFalse(store().cancelWork(WORK_SOURCE, "claimed", run), "the drain holding it settles it itself");
+        assertEquals(1, store().workCounts(WORK_SOURCE, at).inFlight());
+        closeRun(run, WORK_SOURCE);
+    }
+
+    @Test
+    @DisplayName("withdrawing a deleted document's work also takes a claim a closed run left behind")
+    default void cancelWorkWithdrawsAClaimAClosedRunLeft() {
+        String first = openRun(WORK_SOURCE);
+        Instant at = now();
+        store().enqueueWork(WORK_SOURCE, first, request("stranded", "v1"), at);
+        assertEquals(1, claimAll(WORK_SOURCE, first, at).size());
+        closeRun(first, WORK_SOURCE);
+
+        String second = openRun(WORK_SOURCE);
+        // A release that did not land: the row still names the first run as claimer.
+        forceClaimedBy(WORK_SOURCE, "stranded", first);
+
+        assertTrue(store().cancelWork(WORK_SOURCE, "stranded", second));
+        assertEquals(0, store().workCounts(WORK_SOURCE, at).outstanding());
+        closeRun(second, WORK_SOURCE);
+    }
+
+    @Test
     @DisplayName("work survives a new run taking over the source, and goes with a purge")
     default void workSurvivesRunsAndGoesWithAPurge() {
         String first = openRun(WORK_SOURCE);

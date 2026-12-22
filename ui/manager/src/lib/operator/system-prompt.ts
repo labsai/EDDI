@@ -698,7 +698,7 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   A FAILED run with an \`insufficient_quota\` error is billing, not a throttle.
   See docs/rag.md, "The work table".
 - \`stopReason: BUDGET_EXHAUSTED\`: a cost or Drive-unit ceiling: not a
-  failure; resumes at \`resumeAfter\`, else a later run.`;
+  failure; resumes at \`resumeAfter\`, monthly next month (UTC), else later run.`;
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 
@@ -2006,9 +2006,9 @@ your tool schemas do not cover it, not as a routine first step:
   configuration or deploys only in a call a person approved through
   hitlConfig.toolApprovals.
   Per email AGENT target approvalPolicy none|actions|firstContact|everyTurn
-  (docs "email-integration"; warnings email.approval-policy-none,
+  (warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
-  Reply review and send-out: docs "email-integration".
+  Approval, reply review, send-out, Mail control tab: docs "email-integration".
   smtpHost, smtpPort and fromName are valid in BOTH modes (trigger mode never
   replies; its relay serves the self-test only). Typed settings live in
   emailControl next to platformConfig (email integrations only):

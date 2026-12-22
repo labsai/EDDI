@@ -662,14 +662,17 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             return false;
         }
         // Fenced in the statement itself, the insert included: the row is written only
-        // while the run is still the source's RUNNING one. The reaper fails a run in
-        // a single update, so from that moment this matches nothing.
+        // while the run is still the source's RUNNING one. The run row is taken FOR
+        // SHARE, as in recordStateGeneration: the reaper's update then waits for this
+        // insert, or this statement re-reads the row after the reap and matches
+        // nothing. A plain EXISTS would read the snapshot and let a reaped run's cursor
+        // land.
         String sql = """
                 INSERT INTO rag_ingestion_cursors
                     (source_id, partition_id, cursor_value, listing_started_at, updated_at)
-                SELECT ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP)
-                 WHERE EXISTS (SELECT 1 FROM rag_ingestion_runs
-                                WHERE run_id = ? AND source_id = ? AND status = 'RUNNING')
+                SELECT ?::text, ?::text, ?::text, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP)
+                  FROM rag_ingestion_runs
+                 WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE
                 ON CONFLICT (source_id, partition_id) DO UPDATE SET
                     cursor_value = EXCLUDED.cursor_value,
                     listing_started_at = EXCLUDED.listing_started_at,
@@ -1980,6 +1983,29 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to withdraw the work of unlisted documents", e);
+        }
+    }
+
+    @Override
+    public boolean cancelWork(String sourceId, String documentId, String runId) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET work_state = NULL, work_payload = NULL, not_before = NULL, attempts = 0, last_error = NULL,
+                       claimed_by = NULL, claim_until = NULL
+                 WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
+                   AND (work_state IN ('PENDING', 'POISON')
+                        OR (work_state = 'CLAIMED' AND claimed_by IS DISTINCT FROM ?))
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, documentId);
+            statement.setString(3, runId);
+            // A claim inherited from a closed run that never released it: the drain
+            // would take it over, so it is withdrawn too.
+            statement.setString(4, runId);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to withdraw the work of a deleted document", e);
         }
     }
 

@@ -106,14 +106,21 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 reserved_since = CASE WHEN %1$s <= 0 THEN ? ELSE reserved_since END,
                 reserved_usd = %1$s + ?,
                 reserved_last_at = ?
-            WHERE tenant_id = ? AND cost_month = ?
+            WHERE tenant_id = ? AND cost_month >= ?
               AND monthly_cost_usd + %1$s + ? <= ?
             RETURNING reserved_since
             """.formatted(EFFECTIVE_RESERVED);
 
+    /**
+     * Rolls an earlier month, or none, but never a later one: a call that read its
+     * clock just before the month turned, or a node whose clock lags, would zero
+     * what others already spent in the new month. Such a call counts into the later
+     * month instead, as for {@link #INCREMENT_CONVERSATIONS}. {@code yyyy-MM} sorts
+     * as text.
+     */
     private static final String ROLL_MONTH = """
             UPDATE tenant_usage SET monthly_cost_usd = 0.0, cost_month = ?
-            WHERE tenant_id = ? AND cost_month IS DISTINCT FROM ?
+            WHERE tenant_id = ? AND (cost_month IS NULL OR cost_month < ?)
             """;
 
     private static final String RELEASE_COST = """
@@ -198,10 +205,11 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             WHERE tenant_usage.minute_start < ?
             """;
 
+    /** See {@link #ROLL_MONTH} for why a later month is kept. */
     private static final String ADD_COST = """
             UPDATE tenant_usage SET
-                monthly_cost_usd = CASE WHEN cost_month = ? THEN monthly_cost_usd + ? ELSE ? END,
-                cost_month = ?
+                monthly_cost_usd = CASE WHEN cost_month >= ? THEN monthly_cost_usd + ? ELSE ? END,
+                cost_month = GREATEST(cost_month, ?)
             WHERE tenant_id = ?
             RETURNING monthly_cost_usd
             """;
@@ -783,7 +791,8 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     String monthKey = rs.getString("cost_month");
-                    if (monthKey != null && monthKey.equals(YearMonth.now(clock.withZone(ZoneOffset.UTC)).toString())) {
+                    // A later month counts, see ROLL_MONTH.
+                    if (monthKey != null && monthKey.compareTo(YearMonth.now(clock.withZone(ZoneOffset.UTC)).toString()) >= 0) {
                         return rs.getDouble("monthly_cost_usd");
                     }
                 }
@@ -845,7 +854,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 tenantId,
                 dayStartMs < currentDayStartMs ? 0 : rs.getInt("conversations_today"),
                 minuteStartMs < currentMinuteStartMs ? 0 : rs.getInt("api_calls_this_minute"),
-                costMonth.equals(currentMonth) ? rs.getDouble("monthly_cost_usd") : 0.0,
+                costMonth.isBefore(currentMonth) ? 0.0 : rs.getDouble("monthly_cost_usd"),
                 Instant.ofEpochMilli(minuteStartMs),
                 Instant.ofEpochMilli(dayStartMs),
                 costMonth,
