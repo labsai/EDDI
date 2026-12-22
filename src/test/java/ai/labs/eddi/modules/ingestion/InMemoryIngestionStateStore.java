@@ -433,6 +433,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized boolean clearCursorsOwnedBy(String sourceId, String runId) {
+        IngestionRun run = runId == null ? null : runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        cursors.remove(sourceId);
+        return true;
+    }
+
+    @Override
     public synchronized boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint) {
         String held = storeFingerprints.get(sourceId);
         if (held != null && !held.isEmpty()) {
@@ -924,7 +934,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 due.add(row);
             }
         }
-        due.sort(Comparator.comparing((Work row) -> row.notBefore, Comparator.nullsFirst(Comparator.naturalOrder()))
+        due.sort(Comparator.comparing((Work row) -> !DELETE_TOKEN.equals(row.token))
+                .thenComparing(row -> row.notBefore, Comparator.nullsFirst(Comparator.naturalOrder()))
                 .thenComparing(row -> row.documentId));
         List<WorkClaim> claims = new ArrayList<>();
         for (Work row : due) {

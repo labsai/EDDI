@@ -252,6 +252,16 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             + "WHERE work_state IN ('PENDING', 'CLAIMED')";
 
     /**
+     * The same, for queued deletions alone, which are claimed first. The token is a
+     * literal here and in the claim, so the planner can match the index predicate.
+     */
+    private static final String IS_DELETION = "work_token = '" + DELETE_TOKEN + "'";
+
+    private static final String CREATE_WORK_DELETE_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_work_delete "
+            + "ON rag_ingestion_documents (source_id, not_before, document_id) "
+            + "WHERE work_state IN ('PENDING', 'CLAIMED') AND " + IS_DELETION;
+
+    /**
      * The documents under a folder, for a change feed's folder entry: containment
      * on the chain's ids rather than a pattern scan of every row of the source.
      */
@@ -304,6 +314,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 statement.execute(CREATE_PENDING_CLEANUPS_SWEEP_INDEX);
                 statement.execute(DROP_OLD_WORK_DUE_INDEX);
                 statement.execute(CREATE_WORK_DUE_INDEX);
+                statement.execute(CREATE_WORK_DELETE_INDEX);
                 statement.execute(CREATE_FOLDER_IDS_INDEX);
             });
             schemaInitialized = true;
@@ -725,6 +736,47 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, sourceId);
             statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a source's cursors", e);
+        }
+    }
+
+    @Override
+    public boolean clearCursorsOwnedBy(String sourceId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        // The fence saveCursor applies, in one transaction: the run row is taken FOR
+        // SHARE first, so a reap either waits for the delete or has already made the
+        // run not RUNNING, and then nothing is deleted.
+        String fence = "SELECT 1 FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE";
+        String delete = "DELETE FROM rag_ingestion_cursors WHERE source_id = ?";
+        try (Connection connection = connection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                boolean owned;
+                try (PreparedStatement statement = connection.prepareStatement(fence)) {
+                    statement.setString(1, runId);
+                    statement.setString(2, sourceId);
+                    try (ResultSet rows = statement.executeQuery()) {
+                        owned = rows.next();
+                    }
+                }
+                if (owned) {
+                    try (PreparedStatement statement = connection.prepareStatement(delete)) {
+                        statement.setString(1, sourceId);
+                        statement.executeUpdate();
+                    }
+                }
+                connection.commit();
+                return owned;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to clear a source's cursors", e);
         }
@@ -1654,6 +1706,19 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         if (limit <= 0) {
             return List.of();
         }
+        // Deletions first, whenever they were queued: they cost no embedding, so one
+        // must not wait behind upserts a budget stop keeps releasing.
+        List<WorkClaim> claims = new ArrayList<>(
+                claimDue(sourceId, claimer, limit, now, claimUntil, " AND " + IS_DELETION));
+        if (claims.size() < limit) {
+            claims.addAll(claimDue(sourceId, claimer, limit - claims.size(), now, claimUntil, ""));
+        }
+        return claims;
+    }
+
+    /** One claim of up to {@code limit} due rows that also meet {@code only}. */
+    private List<WorkClaim> claimDue(String sourceId, String claimer, int limit, Instant now, Instant claimUntil,
+                                     String only) {
         // One statement: the inner SELECT locks the rows it picks and skips any a
         // concurrent claimer has locked, and FOR UPDATE re-checks the condition on
         // a row another claimer committed in the meantime. Two claimers on two
@@ -1664,14 +1729,15 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                    SET work_state = 'CLAIMED', claimed_by = ?, claim_until = ?
                   FROM (SELECT source_id, document_id FROM rag_ingestion_documents
                          WHERE source_id = ? AND fencing_run_id = ?
+                           AND work_state IN ('PENDING', 'CLAIMED')
                            AND ((work_state = 'PENDING' AND not_before <= ?)
-                                OR (work_state = 'CLAIMED' AND (claim_until <= ? OR claimed_by <> ?)))
+                                OR (work_state = 'CLAIMED' AND (claim_until <= ? OR claimed_by <> ?)))%s
                          ORDER BY not_before, document_id
                          LIMIT ?
                          FOR UPDATE SKIP LOCKED) due
                  WHERE d.source_id = due.source_id AND d.document_id = due.document_id
                 RETURNING d.document_id, d.work_version, d.work_token, d.work_payload, d.attempts, d.not_before
-                """;
+                """.formatted(only);
         Timestamp at = Timestamp.from(now);
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, claimer);

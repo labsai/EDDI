@@ -203,10 +203,11 @@ public interface IngestionWorkQueue {
     List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests, Instant now);
 
     /**
-     * Claims up to {@code limit} due rows for {@code claimer}, oldest
-     * {@code notBefore} first: pending rows due by {@code now}, and claimed rows
-     * whose lease passed or that another run holds. Only rows {@code claimer} owns
-     * are claimed.
+     * Claims up to {@code limit} due rows for {@code claimer}: queued deletions
+     * ({@link #DELETE_TOKEN}) before anything else, each group oldest
+     * {@code notBefore} first. Due are pending rows due by {@code now}, and claimed
+     * rows whose lease passed or that another run holds. Only rows {@code claimer}
+     * owns are claimed.
      */
     List<WorkClaim> claimWork(String sourceId, String claimer, int limit, Instant now, Instant claimUntil);
 

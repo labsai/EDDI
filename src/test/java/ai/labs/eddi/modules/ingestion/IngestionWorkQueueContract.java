@@ -268,6 +268,24 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("a queued deletion is claimed before upserts that have been due for longer")
+    default void deletionsAreClaimedFirst() {
+        String run = openRun(WORK_SOURCE);
+        Instant start = now();
+        store().enqueueWork(WORK_SOURCE, run, request("doc-a", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-b", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-z", IngestionWorkQueue.DELETE_TOKEN),
+                start.plus(Duration.ofMinutes(1)));
+        Instant at = start.plus(Duration.ofMinutes(2));
+
+        List<WorkClaim> first = store().claimWork(WORK_SOURCE, run, 1, at, at.plus(Duration.ofMinutes(30)));
+
+        assertEquals("doc-z", first.get(0).documentId(), "the deletion, though it was queued last");
+        List<WorkClaim> rest = claimAll(WORK_SOURCE, run, at);
+        assertEquals(List.of("doc-a", "doc-b"), rest.stream().map(WorkClaim::documentId).toList());
+    }
+
+    @Test
     @DisplayName("deferring keeps the attempts; failing counts one and poisons at the cap")
     default void deferIsNotFailAndTheCapPoisons() {
         String run = openRun(WORK_SOURCE);
