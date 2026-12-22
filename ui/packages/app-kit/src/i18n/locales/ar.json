@@ -93,6 +93,7 @@
     "newConversation": "محادثة جديدة",
     "endConversation": "إنهاء المحادثة",
     "streaming": "بث",
+    "streamingOffByAgent": "يجيب هذا الوكيل دون بث",
     "thinking": "يفكر...",
     "usingTools": "استخدام الأدوات",
     "connectionError": "خطأ في الاتصال. يرجى المحاولة مرة أخرى.",
@@ -354,6 +355,10 @@
     "fullscreenDescription": "محرر ملء الشاشة. اضغط Escape للإغلاق."
   },
   "secrets": {
+    "hideValue": "إخفاء القيمة",
+    "showValue": "إظهار القيمة",
+    "multiLineValue": "قيمة متعددة الأسطر",
+    "multiLineValueHint": "(يحتفظ بفواصل الأسطر، مثل مفتاح وشهادة PEM)",
     "createTitle": "إضافة Secret",
     "keyNameLabel": "اسم المفتاح",
     "keyNamePlaceholder": "مثال: apiKey, dbPassword",

@@ -994,6 +994,8 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
         if (!query.includeMarkers()) {
             sql.append(" AND (last_error IS NULL OR last_error <> ?)");
             parameters.add(MARKER_REASON);
+            sql.append(" AND (kind <> 'SELF_TEST' OR source_ref IS NULL OR source_ref <> ?)");
+            parameters.add(SELF_TEST_SLOT_SOURCE);
         }
         if (query.after() != null) {
             sql.append(" AND (created_at < ? OR (created_at = ? AND id COLLATE \"C\" < ?))");

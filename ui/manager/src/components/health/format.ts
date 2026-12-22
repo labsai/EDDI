@@ -78,9 +78,16 @@ function percent(ratio: number): string {
   return number(ratio, { style: "percent", minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
+/**
+ * Below this a value is floating-point noise around zero, not a figure. The Wilson bound of 0 of n is
+ * computed as `2.7755575615628914E-17`, not 0, which printed "0.0%" next to the "0%" of every other zero.
+ */
+const ZERO_EPSILON = 1e-9;
+
 /** The value of a measure in its unit; "—" when there is none. */
 export function formatMeasureValue(value: number | null | undefined, unit: MeasureUnit): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (Math.abs(value) < ZERO_EPSILON) value = 0;
   switch (unit) {
     case "ratio":
       return percent(value);
@@ -268,6 +275,8 @@ export function measureLabel(t: TFunction, m: Pick<Measure, "id" | "label">): st
   if (m.id === "apdex") {
     const threshold = APDEX_T.exec(m.label)?.[1]?.trim();
     if (threshold) return t("health.measures.apdexWithT", { t: threshold, defaultValue: "Response time (Apdex, T = {{t}})" });
+    // Without a T (an agent with no timed turns) the label still says what the measure is, as the one beside it does.
+    return t("health.measures.apdexNoT", "Response time (Apdex)");
   }
   return t(`health.measures.${m.id.replace(/[^A-Za-z0-9]/g, "_")}`, m.label);
 }

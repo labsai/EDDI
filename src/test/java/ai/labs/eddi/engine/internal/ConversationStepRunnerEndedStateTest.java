@@ -92,6 +92,31 @@ class ConversationStepRunnerEndedStateTest {
     }
 
     @Test
+    @DisplayName("a cancelled turn of a conversation whose last turn failed records EXECUTION_INTERRUPTED")
+    void cancelledTurnAfterAFailedTurnIsInterrupted() throws Exception {
+        // The say path never persists IN_PROGRESS, so a turn sent after a failed
+        // one runs over the stored ERROR. Settled as a cancel, it must still move
+        // the state: a client verifying its Stop compares the state before and after.
+        when(store.getConversationState(ID)).thenReturn(ConversationState.ERROR);
+        when(store.compareAndSetState(ID, ConversationState.ERROR, ConversationState.EXECUTION_INTERRUPTED)).thenReturn(true);
+
+        runner.settleCancelledTurn(ID);
+
+        verify(store).compareAndSetState(ID, ConversationState.ERROR, ConversationState.EXECUTION_INTERRUPTED);
+        verify(stateCache).put(ID, ConversationState.EXECUTION_INTERRUPTED);
+    }
+
+    @Test
+    @DisplayName("a cancelled turn leaves an ENDED conversation ENDED")
+    void cancelledTurnKeepsEnded() throws Exception {
+        when(store.getConversationState(ID)).thenReturn(ConversationState.ENDED);
+
+        runner.settleCancelledTurn(ID);
+
+        verify(store, never()).compareAndSetState(anyString(), any(), any());
+    }
+
+    @Test
     @DisplayName("a failed turn does not turn an ENDED conversation into ERROR")
     void errorKeepsEnded() throws Exception {
         when(store.getConversationState(ID)).thenReturn(ConversationState.ENDED);

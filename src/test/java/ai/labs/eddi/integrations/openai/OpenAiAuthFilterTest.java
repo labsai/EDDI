@@ -151,7 +151,10 @@ class OpenAiAuthFilterTest {
             properties.load(in);
         }
 
-        assertEquals("/,/*", properties.getProperty("quarkus.http.auth.permission.authenticated.paths"));
+        // "/*" covers every path. The root is not named in it: GET/HEAD / is the
+        // static redirect page (static-assets permit) and every other method on /
+        // is denied — A2aEndpointPermissionsTest#rootIsTheRedirectPage resolves both.
+        assertEquals("/*", properties.getProperty("quarkus.http.auth.permission.authenticated.paths"));
         assertEquals("authenticated", properties.getProperty("quarkus.http.auth.permission.authenticated.policy"));
         assertEquals("/v1/*", properties.getProperty("quarkus.http.auth.permission.openai-compat.paths"),
                 "the filter guards exactly the path set that Quarkus exempts from authentication");

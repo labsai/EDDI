@@ -13,6 +13,10 @@ import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.modules.llm.impl.McpToolProviderManager;
 import ai.labs.eddi.secrets.SecretAccess;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -175,6 +179,30 @@ class RestMcpCallsStoreTest {
             // text, which is a diagnostic label.
             verify(mcpToolProviderManager).probeTools(argThat(configs -> "literal-token".equals(configs.getFirst().getApiKey())),
                     argThat(access -> access != null && access.kind() == SecretAccess.Kind.WITHOUT_AGENT));
+        }
+
+        @Test
+        @DisplayName("each tool's argument schema is returned as advertised, not as {} (rt681 llm F3)")
+        void toolParametersKeepTheirSchema() throws Exception {
+            var spec = ToolSpecification.builder().name("get_agent").description("Read an agent")
+                    .parameters(JsonObjectSchema.builder().addStringProperty("agentId", "Agent ID").addIntegerProperty("version")
+                            .required("agentId").build())
+                    .build();
+            when(mcpToolProviderManager.probeTools(any(), any()))
+                    .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(spec), Map.of(), List.of()));
+
+            Response response = restStore.discoverTools(new McpToolDiscoveryRequest("https://mcp.example/mcp", "http"), null);
+
+            assertEquals(200, response.getStatus());
+            // Serialised as the REST layer does: asserting on the Java map passed with the
+            // bug in.
+            JsonNode tool = new ObjectMapper().readTree(new ObjectMapper().writeValueAsString(response.getEntity())).get("tools").get(0);
+            JsonNode parameters = tool.get("parameters");
+            assertEquals("object", parameters.path("type").asText(), parameters.toString());
+            assertEquals("string", parameters.path("properties").path("agentId").path("type").asText(), parameters.toString());
+            assertEquals("Agent ID", parameters.path("properties").path("agentId").path("description").asText());
+            assertEquals("integer", parameters.path("properties").path("version").path("type").asText());
+            assertEquals("agentId", parameters.path("required").get(0).asText());
         }
 
         @Test

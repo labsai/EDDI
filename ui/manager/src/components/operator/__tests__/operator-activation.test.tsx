@@ -432,10 +432,19 @@ describe("OperatorActivation", () => {
       authState.method = "keycloak";
       renderActivation();
       await userEvent.type(screen.getByTestId("operator-api-key-input"), "sk-test-key");
+      await userEvent.click(screen.getByTestId("operator-auth-none"));
 
       expect(await screen.findByTestId("operator-auth-blocked")).toBeInTheDocument();
       await userEvent.click(screen.getByTestId("operator-next"));
       expect(await screen.findByTestId("operator-activate")).toBeDisabled();
+    });
+
+    // The form opened on "No credentials" and then warned against it.
+    it("preselects caller-identity when OIDC is enabled", () => {
+      authState.method = "keycloak";
+      renderActivation();
+      expect(screen.getByTestId("operator-auth-caller-identity")).toBeChecked();
+      expect(screen.queryByTestId("operator-auth-blocked")).not.toBeInTheDocument();
     });
 
     it("unblocks once caller-identity is chosen", async () => {

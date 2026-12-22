@@ -534,7 +534,9 @@ export function validateConnection(config: ValidatableConnection): ConnectionErr
   // Null means "the resolver's default" and is fine; a number has to be a
   // whole millisecond count inside the backend's bounds. Zero is the value
   // worth refusing loudly — it would fail every token call.
-  const timeout = config.timeoutMs;
+  // Only the OAuth token client reads it, and only OAuth types show the field:
+  // a stale value on another type must not block a save the author cannot fix.
+  const timeout = isOAuthType(config.authType ?? "") ? config.timeoutMs : null;
   if (
     timeout !== null &&
     timeout !== undefined &&

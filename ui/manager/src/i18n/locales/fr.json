@@ -2117,18 +2117,16 @@
     "loadError": "Impossible de charger les secrets",
     "allAgents": "Tous les agents",
     "allowedAgents": "Agents autorisés",
-    "allowedAgentsHint": "Laisser vide pour tous les agents. Ajouter des ID d'agents aide à suivre quels agents utilisent ce secret.",
+    "allowedAgentsHint": "Laisser vide pour l'autoriser à tous les agents. Avec des ID d'agents, seuls ces agents peuvent utiliser ce secret ; dans le mode d'application par défaut, il est refusé à tous les autres.",
     "allowedAgentsLabel": "Agents autorisés (facultatif)",
     "allowedAgentsPlaceholder": "Saisir un ID d'agent et appuyer sur Entrée (vide = tous les agents)",
     "deleteKey": "Supprimer {{key}}",
-    "hideValue": "Masquer la valeur",
     "newValuePlaceholder": "Nouvelle valeur du secret…",
     "rotate": "Rotation",
     "rotateDesc": "Saisissez la nouvelle valeur. Les références existantes continueront de pointer vers la valeur mise à jour.",
     "rotateKey": "Effectuer la rotation de {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" pivoté",
     "rotateTitle": "Effectuer la rotation de \"{{key}}\"",
-    "showValue": "Afficher la valeur",
     "title": "Coffre-fort des secrets",
     "description": "Gérer les secrets chiffrés dans le vault. Les valeurs ne sont jamais exposées.",
     "tenantId": "ID du locataire",
@@ -2154,7 +2152,7 @@
     "copyRef": "Copier la référence coffre-fort",
     "refCopied": "Copié : {{ref}}",
     "lastRotated": "Dernière rotation",
-    "scopeExplanation": "Les secrets sont limités par locataire et partagés entre tous les agents. Référencez-les avec ${vault:keyName}. L'accès est contrôlé par l'auteur de la configuration.",
+    "scopeExplanation": "Les secrets sont limités par locataire. Référencez-les avec ${vault:keyName}. Chaque secret nomme les agents autorisés à l'utiliser (Agents autorisés) et les hôtes auxquels il peut être envoyé ; dans le mode d'application par défaut, un agent absent de la liste se le voit refuser.",
     "creatingFor": "Stockage dans le locataire \"{{tenant}}\" — accessible à tous les agents",
     "vaultNotConfigured": "Le coffre-fort de secrets n'est pas configuré",
     "viewDocs": "Voir la documentation",
@@ -3998,7 +3996,13 @@
       "incident_many": "{{failureClass}} : {{count}} d'agents, du {{from}} au {{to}}",
       "incident_other": "{{failureClass}} : {{count}} agents, du {{from}} au {{to}}",
       "loadMore": "Charger plus",
-      "emptyStatus": "Les statuts des agents ne sont pas encore calculés sur ce déploiement : un filtre de statut ne correspond à aucun agent."
+      "emptyStatus": "Les statuts des agents ne sont pas encore calculés sur ce déploiement : un filtre de statut ne correspond à aucun agent.",
+      "subtitle": "Quels agents font leur travail, et lesquels ont besoin de vous d'abord.",
+      "loadError": "La santé des agents n'a pas pu être chargée.",
+      "noAgents": "Aucun agent à afficher pour le moment",
+      "noAgentsHint": "Un agent apparaît ici dès que vous pouvez le consulter ; sa santé se remplit à mesure que l'on converse avec lui.",
+      "emptyFiltered": "Choisissez un autre statut, ou retirez le filtre pour voir tous les agents.",
+      "statusesUncalculated": "Les statuts ne sont pas encore calculés sur ce déploiement."
     },
     "measures": {
       "agentFailureRate": "Échecs imputables à l'agent",
@@ -4023,7 +4027,8 @@
       "distinctUsers": "Utilisateurs distincts",
       "returningUserShare": "Utilisateurs récurrents",
       "turnsPerSession": "Tours par session",
-      "apdexWithT": "Temps de réponse (Apdex, T = {{t}})"
+      "apdexWithT": "Temps de réponse (Apdex, T = {{t}})",
+      "apdexNoT": "Temps de réponse (Apdex)"
     },
     "sections": {
       "reliability": "Fiabilité",
@@ -4101,7 +4106,9 @@
     },
     "markers": {
       "title": "Changements sur la période"
-    }
+    },
+    "loadError": "La santé de l'agent n'a pas pu être chargée.",
+    "noTrendSection": "Les tendances apparaissent dès que cette section a des données sur au moins deux jours."
   },
   "hitl": {
     "loadingApprovalDetails": "Chargement des détails d’approbation…",
@@ -4255,6 +4262,21 @@
       "EXECUTION_INTERRUPTED": "Interrompue",
       "ERROR": "Erreur",
       "AWAITING_HUMAN": "En attente d'un humain"
+    },
+    "health": {
+      "title": "Santé des agents",
+      "window": "7 derniers jours",
+      "all": "Tous les agents",
+      "error": "La santé des agents n'a pas pu être chargée.",
+      "empty": "Aucun agent à évaluer pour l'instant. La santé se remplit dès que l'on converse avec vos agents.",
+      "unrated": "Les statuts ne sont pas encore calculés sur ce déploiement.",
+      "allClear": "Aucun agent n'a besoin d'attention pour le moment.",
+      "needsLook": "À examiner",
+      "allClearPartial": "Aucun des agents évalués jusqu'ici ne demande d'attention. D'autres agents n'ont pas été évalués.",
+      "alertsIncomplete": "Certaines alertes de santé ouvertes n'ont pas pu être chargées ; le nombre affiché peut être trop bas.",
+      "openAlerts_one": "{{count}} alerte de santé ouverte",
+      "openAlerts_many": "{{count}} d'alertes de santé ouvertes",
+      "openAlerts_other": "{{count}} alertes de santé ouvertes"
     }
   },
   "gdpr": {
@@ -6737,7 +6759,15 @@
       "lt": "est inférieur à",
       "lte": "est au plus",
       "contains": "contient"
-    }
+    },
+    "sourceHealthShort": "Santé des agents",
+    "sourceHealth": "La santé d'un agent se dégrade",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Son statut se dégrade",
+      "BURN_RATE": "Les échecs consomment le budget d'erreurs",
+      "CRITICAL_TREND": "Une mesure critique se dégrade nettement"
+    },
+    "healthStatusesHint": "Signaler un changement de statut vers (aucun choisi : les deux)"
   },
   "groupLearning": {
     "betToggle": "Enregistrer comme pari",

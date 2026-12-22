@@ -3,6 +3,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, CheckCircle2, Clock, Link2Off, Loader2 } from "lucide-react";
 import { Button, cn } from "@eddi/ui";
+import { BrandWordmark } from "@eddi/app-kit/components/layout/brand-logo";
 import {
   OWNER_REPORT_SECTIONS,
   fetchOwnerReport,
@@ -175,8 +176,13 @@ function Report({ report, t, locale }: { report: OwnerReport; t: TFunction; loca
   return (
     <>
       <header className="flex flex-col gap-3 border-b border-border pb-4" data-testid="owner-report">
+        {/* The sidebar's wordmark: the unbranded EDDI logo is a white glyph, so a plain <img> of
+            /branding/logo vanished on the light page; it is inverted in light mode there, and a brand
+            gets its own light and dark logo (or its name as text). Same origin, so no referrer goes anywhere else. */}
         {brand?.logoUrl ? (
-          <img src={brand.logoUrl} alt={brand.productName ?? ""} className="h-8 w-auto self-start" referrerPolicy="no-referrer" />
+          <div className="self-start">
+            <BrandWordmark className="h-8 w-auto" invertInLight testId="owner-report-logo" />
+          </div>
         ) : null}
         <p className="text-sm text-muted-foreground">{t("ownerReport.title", "Agent health report")}</p>
         <div className="flex flex-wrap items-center gap-3">

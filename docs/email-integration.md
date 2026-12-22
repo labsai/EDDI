@@ -691,7 +691,8 @@ A tainted turn is refused, at runtime:
   a team handoff's `…/workspace/handoffs/{id}/accept` or `…/decline`, and everything that widens who can use EDDI or
   its credentials: a resource's shares, share requests, visibility, space and owner
   (`/descriptorstore/descriptors/{id}/shares/**`), the secrets vault (`/secretstore/**`, `/spacestore/secrets/**`:
-  values, grants, rotation), connections (`/connectionstore/**`, `/connections/{name}/authorize`, `…/grant`) and
+  values, grants, rotation), connections (`/connectionstore/**`, `/connections/{name}/authorize`, `…/grant`, and a
+  dedicated mailbox's `…/mailbox-grants/authorize` and `…/unlink`) and
   `/workspaces/settings` — from `httpcalls` or any outbound request, wherever the path sits under a prefix, and on
   every redirect hop. A tainted write is not followed through a redirect.
 
@@ -757,8 +758,8 @@ agent in bounds, from the outermost in:
 4. **Sender lists and authentication** ([Managing senders](#managing-senders)): who can reach the agent at all.
 5. **Reply review** ([below](#reply-review)), conversation mode: a person approves, edits or rejects a reply before it
    leaves.
-6. Later phases of the email plan add sender roles (it matters who said it) and input/output guardrails once they
-   ship.
+6. **Sender roles** ([below](#sender-roles)): which targets a sender's mail may reach and which tools its turns may
+   use — it matters who said it. Input/output guardrails for mail turns are not part of this version.
 
 ### The approval gate of a target
 
@@ -951,7 +952,7 @@ in the integration's typed `emailControl` object, next to `platformConfig`:
 | `targets` | Target names the role may reach; `["*"]` or absent for all | A mail routed elsewhere is refused `blocked:role_target_not_allowed`, never rerouted. A target's own `allowedSenders` still apply: a role never lets a sender past them. A continued conversation is judged by its agent, as for [per-target senders](#per-target-senders) |
 | `tools` | The only tool names the role's turns may call | A ceiling, intersected with what the agent has: LLM tools of every source, `mcpcalls` and rule-driven `httpcalls` (by call name). It holds from the `CONVERSATION_START` turn on, survives a HITL resume, and is carried into an in-process delegation (`converseWithAgent`) and a follow-up check-back (`scheduleFollowup`, both conversation strategies). The model is only offered the permitted tools; LAZY loading is off under a ceiling (`discover_tools` is dropped and the permitted tools are offered directly). Tools that hand work to somewhere the ceiling cannot follow are **refused under any ceiling, even when named**: `handoff_to_team`, `addGroupTask` (the backlog a cadence works later), and EDDI's own MCP tools that start a group discussion, a conversation, a schedule or a cadence over the API (`discuss_with_group`, `start_group_discussion`, `add_team_task`, `chat_with_agent`, `talk_to_agent`, `create_conversation`, `create_schedule`, `followup_with_member`, `continue_group_discussion`, …). The ceiling does not cross an HTTP hop either (only the origin taint does), so under a ceiling an httpcall whose resolved request starts or runs a conversation (a write to `/agents/{id}/start`, `/agents/{conversationId}`, `/groups/{id}/conversations…` or `/a2a/…`) is refused whatever the call is named, and an A2A delegation is refused outright. A role with `tools` cannot reach a **GROUP** target — named, or through `["*"]` / no targets — whose members use their own tools |
 | `maxTurnsPerSenderPerDay` | The per-sender daily cap | At most the integration's `maxTurnsPerSenderPerDay`; absent or `0` inherits it; the lower one always applies |
-| `approvalPolicy` | Reserved for the email approval gate | Only `"none"` is accepted until the gate ships |
+| `approvalPolicy` | Not set on a role: the email approval gate is configured per target ([`approvalPolicy` of the target](#the-approval-gate-of-a-target)) | Only `"none"` is accepted; anything else is refused at save. Restrict the role's `tools` instead |
 | `sendOut` | Reserved for send-out to third parties | Only `false` is accepted until send-out ships |
 
 Saving refuses a widening policy (a cap above the integration's, a target it does not have, `"*"` mixed with named targets), two targets whose names differ only in case or padding, two policy keys that differ only in padding, an `anonymous` policy
@@ -1103,7 +1104,7 @@ Both modes.
 |---|---|---|
 | `emailControl.onRefused.notAllowlisted` | `drop` | `drop` or `review` for `blocked:not_allowlisted` |
 | `emailControl.onRefused.unauthenticated` | `drop` | `drop` or `review` for `unauthenticated:*` |
-| `emailControl.onRefused.notAddressed` | `drop` | Reserved for mail that does not address the integration. It needs addressing (email channel v2 phase 3), which this version does not have yet, so only `drop` is accepted |
+| `emailControl.onRefused.notAddressed` | `drop` | Reserved for mail refused `not_addressed` (`actWhen: addressed`, [Addressing EDDI](#addressing-eddi)). Holding such mail for review is not implemented, so only `drop` is accepted |
 | `emailControl.review.expiry` | `P7D` | ISO-8601 duration (`PT1H` to `P90D`). Undecided held mail is dropped (`review_expired`). At most the ledger retention (`eddi.email.ledger-retention`) minus one day: the save says so |
 | `emailControl.review.maxHeldPerDay` | `50` | Per integration and UTC day; beyond it mail is refused as `review_full` and the owners hear once that day |
 | `emailControl.review.maxHeldPerSenderDomainPerDay` | `5` | So one sender cannot fill the queue for everyone; beyond it `review_full:sender_domain`. A discard does not free a place |
@@ -1169,8 +1170,8 @@ reads a held row fails on it. Upgrade every node before setting any `onRefused` 
 Existing integrations with `requireAuthentication: false` keep today's behaviour — unauthenticated mail runs
 anonymously with every tool its agent has — and saving one warns `email.anonymous-tools`.
 
-**Not in this version:** the mail log's state filter and the owner digest's "held" count (the mail log and digest are
-not on this base yet), and held-mail cards in Slack.
+Held mail shows in the [mail log](#troubleshooting-why-didnt-eddi-act-on-a-mail) with state `HELD` (`state=HELD` filters it), and the daily digest counts
+it as `held`. **Not in this version:** held-mail cards in Slack.
 
 ## Send-out to third parties
 
@@ -1372,7 +1373,7 @@ is shown with credentials and connection-string passwords redacted):
   ```
 
   Filters: `direction` (`IN`, `OUT`), `kind` (`TRIGGER` = an inbound mail in either mode, `REPLY`, `NOTIFY`,
-  `NOTICE`), `state`, `reason` (a whole reason category such as `blocked` or `loop`, a row's `reasonCategory`:
+  `NOTICE`, `SELF_TEST` = a [self-test](#sending-health-self-test) mail), `state`, `reason` (a whole reason category such as `blocked` or `loop`, a row's `reasonCategory`:
   `loop:own_address` or any other text is a 400, because the rows show a reason redacted and a filter over the
   stored text would tell, one guessed character at a time, what the redaction hides), and `since`/`until` (ISO-8601
   instants; `until` is exclusive). `limit` defaults to 50 and is clamped to 1–200. An unknown or malformed value, or a
@@ -1383,7 +1384,9 @@ is shown with credentials and connection-string passwords redacted):
   the Message-ID, which usually names a domain, stays out of access logs. It returns an **array** of the rows with
   that id, inbound first — an inbound mail's, and that of a reply or notice EDDI sent (which carries a Message-ID of
   its own; the reply to a mail shares its `conversationId`) — or 404 when there is none. A signature marker row (the replay guard's record of a DKIM signature) is not a mail
-  and is never returned, so looking up its key is a 404.
+  and is never returned, so looking up its key is a 404. Neither are the self-test's rate-limit slot rows (`SELF_TEST`
+  rows with a `<self-test-slot.…@eddi.invalid>` id, one per self-test started in the hour): the listing and the lookup
+  leave them out; the test mail's own `SELF_TEST` row is listed.
 - **The daily digest** (`ownerDigest: daily`): from 00:05 UTC, one mail per day to the `ownerNotifyAddresses` that
   pass `eddi.mail.notify.allowed-recipient-domains`, with the previous UTC day's inbound counts by outcome
   (`done`, `refused:<category>`, `deferred:<category>`, …) and the Manager link. It holds counts only, no addresses,
@@ -1424,7 +1427,7 @@ What the reason means. The category is the part before the first `:`:
 | `stranded`, `stranded:not_in_mailbox` | `REFUSED` | A node stopped mid-turn; see the crash table above (owners get the `lost` notice) |
 | `auth_temporary`, `budget`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `sendout_pending`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget` and `throttled`, on the next UTC day |
 | `requeued_stale_claim` | `RECEIVED` | A claim outlived its node; the next poll processes the mail |
-| `unauthenticated:unsigned_message_id`, `duplicate:replayed_signature` | `REFUSED` | *Coming with the inbound-mail hardening (signed headers only):* a mail whose signature covers no `Message-ID`, or a replay of a signature already seen. Its marker rows (`signature_seen`) are hidden from the log |
+| `unauthenticated:unsigned_message_id`, `duplicate:replayed_signature` | `REFUSED` | Signed headers only: a mail whose aligned DKIM signature does not cover its `Message-ID`, or a replay of a signature already seen. Its marker rows (`signature_seen`) are hidden from the log |
 
 When **no row is found**, first rule out the filters and paging (clear the filters, load more). Then: the row may
 have expired (`eddi.email.ledger-retention`, 30 days by default — a mail fetched and processed earlier leaves no
@@ -1868,7 +1871,14 @@ GDPR erasure of an address removes its entries ([gdpr-compliance.md](gdpr-compli
 
 When the turn of a mail pauses for approval ([hitl.md](hitl.md#email-conversations)), the sender gets an in-thread
 notice: the agent's output so far, a fixed sentence that a person must approve the next step, and the pause reason
-the agent designer wrote — **never the tool or its arguments**. When the pause is decided, the sender gets the
+the agent designer wrote — **never the tool or its arguments**. For a gated tool call the notice holds exactly: what
+the turn wrote before the model's gated message, the fixed sentence, and the reason if you wrote one
+(`toolApprovals.pauseReason` or a rule's) without `{toolNames}` — otherwise no reason line. Left out: the pending
+message ("I need your approval before I can run …", or a `pendingMessage` you configured) and the model's own text in
+the gated message ("I'll call refund_order for order 4711"). If EDDI cannot tell which output is the pending message,
+it leaves out the paused step's output; earlier output of that turn can still be included. The resume notice of an approval whose continuation pauses again on another
+tool call is built the same way.
+When the pause is decided, the sender gets the
 continuation after an approval, or a plain notice after a rejection, a cancellation or a timeout; the approver is
 never named. Both go through the ledger like any reply, so a second observer or a node failover writes no second row (a crash between the relay's acceptance and the row's completion can still deliver one twice, as for any reply). A
 pause in a new conversation's `CONVERSATION_START` turn, before the mail's own turn, sends no notice; the mail waits
