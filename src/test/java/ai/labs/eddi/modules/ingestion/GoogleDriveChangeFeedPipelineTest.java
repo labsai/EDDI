@@ -793,6 +793,23 @@ class GoogleDriveChangeFeedPipelineTest {
     }
 
     @Test
+    @DisplayName("a file too large to queue, fetched again and found unchanged, records its new folder chain")
+    void inlineUnchangedFileRecordsItsNewChain() {
+        var export = Map.of("text/markdown", "The same text.".getBytes(StandardCharsets.UTF_8));
+        String name = "n".repeat(20_000);
+        drive.nativeFile("big", name, FakeDrive.DOC, "fArchive", 4, export);
+        run();
+        assertEquals("/fSales/fArchive/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
+
+        // A new version and folder with the same export: fetched, and judged unchanged.
+        drive.nativeFile("big", name, FakeDrive.DOC, "fLegal", 5, export);
+        IngestionReport moved = run();
+
+        assertEquals(0, moved.documentsIngested(), String.valueOf(moved));
+        assertEquals("/fLegal/", stateStore.lookup(key(), "big").orElseThrow().folderChain());
+    }
+
+    @Test
     @DisplayName("a file trashed and restored before the drain removed it stays ingested")
     void restoreBeforeTheDrainKeepsTheFile() {
         backfill();
