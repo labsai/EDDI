@@ -59,6 +59,7 @@ import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.impl.DiscoverToolsTool;
+import ai.labs.eddi.integrations.email.sendout.SendMailToolsProvider;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
@@ -415,6 +416,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile AgentOpsToolsProvider agentOpsToolsProvider;
+
+    /**
+     * Email send-out's {@code sendMail} (email plan v3 §10), contributed only to a
+     * mail turn carrying the channel's send-out grant. Null under direct
+     * construction, where the tool is simply absent.
+     */
+    @Inject
+    volatile SendMailToolsProvider sendMailToolsProvider;
 
     /**
      * The sampled audit, told about every allowed tool call. Field-injected for the
@@ -1038,6 +1047,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 documentToolsProvider(), libraryToolsProvider(), new AttachmentToolsProvider(contextual)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);
+        }
+        if (sendMailToolsProvider != null) {
+            phaseOne.add(sendMailToolsProvider);
         }
         merger.addAll(phaseOne, ctx);
 

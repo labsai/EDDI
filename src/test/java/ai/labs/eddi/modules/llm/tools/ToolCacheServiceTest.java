@@ -120,6 +120,13 @@ class ToolCacheServiceTest {
         assertFalse(ToolCacheService.mayCache("team", "handoff_to_team", "handoff_to_team", Map.of()));
     }
 
+    @Test
+    @DisplayName("sendMail (the email source) is never cached, even when toolCacheScopes names it")
+    void emailSourceIsNeverCachedEvenWhenScoped() {
+        assertFalse(ToolCacheService.mayCache("email", "sendMail", "sendMail", Map.of()));
+        assertFalse(ToolCacheService.mayCache("email", "sendMail", "sendMail", Map.of("sendMail", "conversation")));
+    }
+
     /** A tool object that is not a CDI bean — constructed per call. */
     static class UnscopedTool {
         @Tool("noop")

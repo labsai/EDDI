@@ -122,15 +122,19 @@ export function adoptStoredVersion<
     }
     if (!same(draft[k], base[k])) take(key);
   }
-  // The sender roles are applied on their own and never edited in the draft: whatever
-  // else the user changed in emailControl (the S/MIME connection), the roles are the
-  // stored ones, or the next ordinary save would write the old policy back.
+  // The sender roles and the send-out settings are applied on their own and never
+  // edited in the draft: whatever else the user changed in emailControl (the S/MIME
+  // connection), they are the stored ones, or the next ordinary save would write the
+  // old policy, or a removed send-out recipient, back. The internal domains are also
+  // edited in the draft (reply review): the stored list is adopted only when the user
+  // left them as seeded.
+  const STORE_OWNED = ["senderRoles", "rolePolicies", "sendOut"];
   const storedControl = (stored as Record<string, unknown>).emailControl as Record<string, unknown> | undefined;
   const mergedControl = next.emailControl as Record<string, unknown> | undefined;
   // A null or absent merged control is the S/MIME reset (withSmime -> null, which the
   // page stores by dropping the key): it is treated as empty, so the stored roles are
   // still restored and the next save does not drop them (ROLES_DROPPED).
-  const storedHasRoles = !!storedControl && ["senderRoles", "rolePolicies"].some((key) => key in storedControl);
+  const storedHasRoles = !!storedControl && STORE_OWNED.some((key) => key in storedControl);
   // Another channel type carries no emailControl (the backend refuses it): the stored one
   // is not restored into a draft the user switched away from email.
   const mergedType = (next as Record<string, unknown>).channelType;
@@ -139,9 +143,14 @@ export function adoptStoredVersion<
     delete next.emailControl;
   } else if ((mergedControl && mergedControl !== storedControl) || (!mergedControl && storedHasRoles)) {
     const merged: Record<string, unknown> = { ...(mergedControl ?? {}) };
-    for (const key of ["senderRoles", "rolePolicies"]) {
+    for (const key of STORE_OWNED) {
       if (storedControl && key in storedControl) merged[key] = storedControl[key];
       else delete merged[key];
+    }
+    const baseControl = (base as Record<string, unknown>).emailControl as Record<string, unknown> | undefined;
+    if (same(mergedControl?.internalDomains, baseControl?.internalDomains)) {
+      if (storedControl && "internalDomains" in storedControl) merged.internalDomains = storedControl.internalDomains;
+      else delete merged.internalDomains;
     }
     next.emailControl = merged;
   }

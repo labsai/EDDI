@@ -137,6 +137,12 @@ public final class EmailReplyRecipients {
         if (sender == null) {
             return Decision.refuse("no_sender");
         }
+        // A send-out recipient's answer (email plan v3 §10.4) is never answered by
+        // mail in this version: the answer that would go to a third party has no
+        // review yet. The conversation, its approvals and the Manager show it.
+        if (conversationUserId != null && conversationUserId.startsWith(EmailUserIdentity.SENDOUT_PREFIX)) {
+            return Decision.refuse("sendout_answer_not_mailed");
+        }
         if (!isAuthenticatedIdentity(conversationUserId, integrationId)) {
             return Decision.refuse("unauthenticated_identity");
         }

@@ -10,6 +10,7 @@ import java.util.HashMap;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.org.OrgContext;
@@ -790,6 +791,27 @@ class SchedulePollerServiceTest {
         var retryAt = ArgumentCaptor.forClass(Instant.class);
         verify(scheduleStore).markSkipped(eq("health-1"), any(), retryAt.capture());
         assertTrue(!retryAt.getValue().isBefore(before.plusSeconds(300)), "re-armed at the next heartbeat");
+        verify(scheduleStore, never()).markDeadLettered(any(), any());
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
+    }
+
+    @Test
+    void poll_libraryReaperFailed_isReArmed_neverDeadLettered() throws Exception {
+        // One undeletable library document fails every pass; dead-lettering the reaper
+        // would stop retention for every other document.
+        var schedule = makeCronSchedule("library-1", null, null);
+        schedule.setCronExpression(null);
+        schedule.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
+        schedule.setHeartbeatIntervalSeconds(3600L);
+        schedule.setMetadata(DocumentLibrarySchedules.reaperMetadata());
+        schedule.setFailCount(4); // would dead-letter an ordinary schedule
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("library-1", FireStatus.FAILED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore).markSkipped(eq("library-1"), any(), any());
         verify(scheduleStore, never()).markDeadLettered(any(), any());
         verify(scheduleStore, never()).markFailed(any(), any(), any());
     }

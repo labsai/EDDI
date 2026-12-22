@@ -4199,7 +4199,8 @@
     "argsViewFields": "Felder",
     "argsViewJson": "JSON",
     "argsViewRaw": "Roh",
-    "amendRedactedMarker": "Die geänderten Argumente enthalten noch <REDACTED>. Ersetzen Sie es durch den echten Wert oder genehmigen Sie ohne Änderung: eine Änderung wird genau so gesendet, wie sie dasteht."
+    "amendRedactedMarker": "Die geänderten Argumente enthalten noch <REDACTED>. Ersetzen Sie es durch den echten Wert oder genehmigen Sie ohne Änderung: eine Änderung wird genau so gesendet, wie sie dasteht.",
+    "sendOutTruncated": "Der Text der Mail ist länger, als die Vorschau zeigt; er kann nicht ungesehen freigegeben werden."
   },
   "hitlReview": {
     "approveEdited": "Mit Änderungen genehmigen",
@@ -6373,7 +6374,9 @@
       "readOnlyHint": "Tool-Freigabe-Muster, die eine Mail ohne Freigabe des E-Mail-Gates nutzen darf, etwa http.get:* oder lookup_order. {{productName}} erkennt nicht, was etwas verändert: Listen Sie nur Tools, die nichts ändern. Die eigenen Tool-Freigaben des Agenten gelten weiterhin.",
       "rejectedReplyLabel": "Antwort bei Ablehnung",
       "rejectedReplyPlaceholder": "Ihre Anfrage wurde nicht freigegeben.",
-      "rejectedReplyHint": "Wird nur im Konversationsmodus gesendet; der Trigger-Modus antwortet nie."
+      "rejectedReplyHint": "Wird nur im Konversationsmodus gesendet; der Trigger-Modus antwortet nie.",
+      "sendOutTarget": "Versand-Ziel (dieser Agent erhält sendMail)",
+      "sendOutTargetHint": "Für Absender, deren Rolle Versand erlaubt, wenn der Versand an ist: der Agent darf an einen erlaubten Empfänger schreiben, jede externe Sendung gibt eine Person frei."
     },
     "mailboxLinked": "Dieses Postfach ist mit der Verbindung verknüpft.",
     "mailboxNotLinked": "Dieses Postfach ist noch nicht mit der Verbindung verknüpft und kann daher nicht gelesen werden. Verknüpfen Sie es unter Verbindungen → Postfach-Berechtigungen.",
@@ -6488,6 +6491,36 @@
     "discard": "Verwerfen",
     "unauthenticated": "nicht authentifizierte Mail",
     "otherSenders": "andere authentifizierte Absender"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "Wenden Sie Ihre Änderungen an den Versand-Einstellungen zuerst an oder verwerfen Sie sie: Das Speichern des Kanals würde sie verlieren.",
+    "loading": "Versand-Einstellungen werden geladen…",
+    "saved": "Versand-Einstellungen als Version {{version}} gespeichert.",
+    "nothingChanged": "Nichts geändert.",
+    "conflict": "Jemand hat diese Integration inzwischen geändert. Die Einstellungen wurden neu geladen; prüfen Sie sie und wenden Sie sie erneut an.",
+    "title": "Versand an Dritte",
+    "summaryOn": "An: ein Versand-Ziel darf an {{patterns}} erlaubte Adressmuster schreiben; jeder Versand außerhalb der internen Domains wartet auf die Freigabe durch eine Person.",
+    "summaryOff": "Aus: kein Agent dieser Integration kann jemand anderem als dem Absender schreiben.",
+    "enabled": "Versand erlauben",
+    "recipients": "Ausgehende Empfänger (einer pro Zeile)",
+    "recipientsHint": "Der Agent kann nie an eine Adresse außerhalb dieser Liste schreiben; bevorzugen Sie genaue Adressen statt *@domain. Den Auftraggeber setzt die Engine in Kopie, nie der Agent.",
+    "internalDomains": "Interne Domains (eine pro Zeile)",
+    "approveInternal": "Interne Sendungen freigeben",
+    "approve": {
+      "every": "Jede Sendung",
+      "new": "Die erste Sendung an eine Adresse",
+      "never": "Nie"
+    },
+    "maxPerDay": "Sendungen pro Tag",
+    "maxPerDayInvalid": "Eine ganze Zahl von 1 bis 500, oder leer, um die aktuelle Grenze zu behalten.",
+    "replyWindow": "Antworten angenommen für",
+    "externalAlways": "Eine Sendung an eine Adresse außerhalb der internen Domains gibt immer eine Person frei, gebunden an Empfänger, Betreff und Text.",
+    "copyRequester": "Auftraggeber in Kopie (Cc)",
+    "allowReplies": "Antwort des Empfängers annehmen (in einer eigenen Unterhaltung, ohne Werkzeuge, zur Freigabe angehalten)",
+    "saveFirst": "Speichern oder verwerfen Sie zuerst Ihre anderen Änderungen; die Versand-Einstellungen werden für sich angewendet.",
+    "reason": "Warum (für das Audit-Protokoll)",
+    "apply": "Versand-Änderungen anwenden",
+    "discard": "Verwerfen"
   },
   "feedback": {
     "title": "Feedback",

@@ -730,7 +730,7 @@ storage rules are in place first, so an index created now is already separated w
   `chroma`, `in-memory` (lost on restart; for development), or `mongodb-atlas` **with an explicit
   `collectionName`** whose vector index declares `metadata.kbId`, `metadata.sourceKey` and
   `metadata.documentId` as filter fields — an Atlas default collection is refused,
-- have no ingestion `sources`: an index holds document chunks only.
+- have no ingestion `sources`, and refuse `POST /ragstore/rags/{id}/ingest` (`400`): an index holds document chunks only.
 
 **Refused, in every direction:**
 

@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService.Refusal;
 import ai.labs.eddi.engine.attachments.ShareResult;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
@@ -28,6 +29,7 @@ import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
+import java.util.function.BooleanSupplier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -162,6 +164,21 @@ public class ConverseWithAgentTool {
     private final DelegationBudget budget;
     /** The files side of the turn, or {@code null} — see the widest constructor. */
     private final AttachmentShareBinding shareBinding;
+    /**
+     * Whether the delegating conversation is one an A2A peer reached: the peer mark
+     * rides on every delegated start and turn, so a child conversation gets no
+     * document library either (the peer's principal is not a verified user).
+     */
+    private volatile BooleanSupplier peerOrigin = () -> false;
+
+    /**
+     * How this tool learns whether an A2A peer reached the conversation it acts
+     * for; asked at each delegation, so a mark stored mid-turn counts.
+     */
+    public ConverseWithAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
+        this.peerOrigin = peerOrigin;
+        return this;
+    }
 
     public ConverseWithAgentTool(IConversationService conversationService, String userId) {
         this(conversationService, userId, permissiveDefault(), 0);
@@ -476,7 +493,7 @@ public class ConverseWithAgentTool {
             // What the callee's conversation had spent before this turn — the base the
             // charge-back below is measured from. Zero for a conversation started here.
             if (conversationId != null && !conversationId.isBlank()) {
-                OwnershipCheck ownership = checkOwnedByBoundUser(conversationId);
+                OwnershipCheck ownership = checkOwnedByBoundUser(conversationId, agentId);
                 if (ownership.refusal() != null) {
                     return ownership.refusal();
                 }
@@ -499,6 +516,10 @@ public class ConverseWithAgentTool {
             // The caller's remaining allowance rides the same way, on both the start and
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
+            boolean fromPeer = peerOrigin.getAsBoolean();
+            if (fromPeer) {
+                delegationContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
+            }
             if (scope != null && scope.isConsultation()) {
                 delegationContext.put(CONTEXT_CONSULTATION, new Context(Context.ContextType.string, "true"));
             }
@@ -602,6 +623,14 @@ public class ConverseWithAgentTool {
             // start turn's spend against this conversation.
             if (startedHere) {
                 delegatedConversation = conversationId;
+            }
+
+            // A continued conversation is marked as an A2A peer's in the store before the
+            // files and the message, as A2ATaskHandler does: the turn's own mark is lost
+            // with a turn that is cancelled or never stored. A started one carries it
+            // from its start context. A mark that cannot be stored sends nothing.
+            if (fromPeer && !startedHere) {
+                conversationService.markA2aPeer(conversationId);
             }
 
             // --- Files: shared after every guardrail, before the message is sent ---
@@ -1000,7 +1029,7 @@ public class ConverseWithAgentTool {
      * @return a user-facing refusal (null when the conversation may be driven), and
      *         the conversation's spend so far — the base of the charge-back
      */
-    private OwnershipCheck checkOwnedByBoundUser(String conversationId) {
+    private OwnershipCheck checkOwnedByBoundUser(String conversationId, String agentId) {
         if (userId == null || userId.isBlank()) {
             // Fail closed: with no bound identity there is nothing to compare the
             // owner against, and the agent-id say(...) overload checks only the agent
@@ -1024,6 +1053,14 @@ public class ConverseWithAgentTool {
             if (!owner.equals(userId)) {
                 LOGGER.warnf("[CONVERSE] Refused continuation of conversation '%s' owned by another user", conversationId);
                 return OwnershipCheck.refused("⚠️ Conversation '%s' does not belong to you and cannot be continued.".formatted(conversationId));
+            }
+            // say(...) refuses another agent's conversation too, but only after the A2A
+            // peer mark would have been stored on it for good.
+            if (!agentId.equals(snapshot.getAgentId())) {
+                LOGGER.warnf("[CONVERSE] Refused continuation of conversation '%s': it is not a conversation with agent '%s'",
+                        sanitize(conversationId), sanitize(agentId));
+                return OwnershipCheck.refused("⚠️ Conversation '%s' is not a conversation with agent '%s' and cannot be continued."
+                        .formatted(conversationId, agentId));
             }
             return new OwnershipCheck(null, ConversationMemoryUtilities.totalCost(snapshot));
         } catch (IResourceStore.ResourceNotFoundException e) {
