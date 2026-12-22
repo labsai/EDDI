@@ -112,3 +112,7 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 - **A citation that cannot be stored in the drain** drops the cursors (#1713) *and* retries the row (this branch). A persistent failure can therefore list in full once per retry, up to the attempt cap.
 - **A page that carries a deletion and fails to queue arms no continuation:** the upsert the deletion was to replace may still be queued, and a continuation lists nothing and would index it. Deletions of that page that did land wait for the next scheduled or manual run.
 - **A continuation is armed or withdrawn only by a run that still owns its source** (CodeRabbit's review of `68ceacd`). Continuations are named by knowledge base and source, so this narrows the window in which a stalled run cancels its successor's wake-up; it does not close it.
+
+## License step no longer asks Maven Central for missing descriptors (2026-12-22)
+
+`pom.xml`, execution `generate-third-party` (profile `license-gen`): `useRepositoryMissingFiles` is off. The lookup asked Maven Central on every full build for third-party descriptor files that do not exist, and an HTTP 429 answer failed the build. `THIRD-PARTY.txt` is unchanged.
