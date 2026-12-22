@@ -51,6 +51,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRefusedException;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproverCheck;
@@ -1075,6 +1076,17 @@ class ConversationHitlService {
             final AtomicBoolean resumeLeaseLost = new AtomicBoolean(false);
             // Cluster mode: the resume's commit was refused by the fence (A5/A6).
             final AtomicReference<ConversationFencedException> resumeFenced = new AtomicReference<>();
+            // Set when the execution journal failed under this resume: nothing of it is
+            // stored and the pause is restored, so the decision can be given again.
+            final AtomicBoolean journalFailed = new AtomicBoolean(false);
+            // While the resumed pipeline runs, the answer of a turn that ended in ERROR
+            // waits here until the pipeline has said why it failed.
+            final AtomicBoolean pipelineRunning = new AtomicBoolean(false);
+            final AtomicReference<Runnable> heldErrorReply = new AtomicReference<>();
+            // The pause's timeout, which the resumed pipeline clears from the live memory.
+            final HitlTimeoutPolicy pauseTimeoutPolicy = memory.getHitlTimeoutPolicy();
+            final String pauseApprovalTimeout = memory.getHitlApprovalTimeout();
+            final Instant pausedAt = memory.getHitlPausedAt();
             IConversation conversation = agent.continueConversation(memory,
                     conversationService.createPropertiesHandler(memory.getUserId(), agent.getUserMemoryConfig(), agent.isMemoryToolsEnabled()),
                     returnMemory -> {
@@ -1121,6 +1133,15 @@ class ConversationHitlService {
                         // Same as a say turn: a failed turn carries its reason (and with it
                         // Retry-After). No input data, so no idempotency key is recorded.
                         conversationService.recordTurnOutcome(returnMemory, memorySnapshot, null);
+                        if (pipelineRunning.get() && memorySnapshot.getConversationState() == ConversationState.ERROR) {
+                            heldErrorReply.set(() -> {
+                                if (replyDelivered.compareAndSet(false, true)) {
+                                    conversationService.cacheConversationState(conversationId, ConversationState.ERROR);
+                                    handler.onComplete(memorySnapshot);
+                                }
+                            });
+                            return;
+                        }
                         replyDelivered.set(true);
                         if (memorySnapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
                             resumeDelivery.defer(committedState -> {
@@ -1223,10 +1244,23 @@ class ConversationHitlService {
                 }
                 announceResumeAccepted.run();
                 try {
-                    conversation.resume(decision);
+                    pipelineRunning.set(true);
+                    try {
+                        conversation.resume(decision);
+                    } finally {
+                        pipelineRunning.set(false);
+                    }
+                    deliverHeld(heldErrorReply);
                 } catch (Exception e) {
                     LOGGER.error("Error during conversation resume: " + conversationId, e);
                     memory.setConversationState(ConversationState.ERROR);
+                    if (JournalFailedException.in(e).filter(JournalFailedException::retryable).isPresent()) {
+                        // Not the end of the turn: guardedResume restores the pause and tells
+                        // the client that its decision was not applied.
+                        journalFailed.set(true);
+                        return null;
+                    }
+                    deliverHeld(heldErrorReply);
                     // The resume threw: when its output was never rendered the client is
                     // still waiting, so answer with the ERROR snapshot and its reason.
                     if (handler != null && replyDelivered.compareAndSet(false, true)) {
@@ -1300,6 +1334,9 @@ class ConversationHitlService {
                         // a terminal state another writer committed stands.
                         settleCancelledResume();
                         return;
+                    }
+                    if (journalFailed.get()) {
+                        return; // nothing is stored; guardedResume restores the pause
                     }
                     try {
                         // #6: keep the timeout-policy bookmark populated on re-pause
@@ -1524,10 +1561,53 @@ class ConversationHitlService {
                         // value-conditional: never evict a newer execution's registration
                         inFlightConversations.remove(conversationId, memory);
                     }
+                    if (journalFailed.get()) {
+                        // A lost lease is settled below, under its fence, as for any resume.
+                        if (!resumeLeaseLost.get() && !memory.isLeaseLost()) {
+                            restorePauseAfterJournalFailure(fenced ? held.fence() : null);
+                        }
+                        if (replyDelivered.compareAndSet(false, true)) {
+                            deliverSkipped(handler, conversationId, environment, returnDetailed, returnCurrentStepOnly, returningFields);
+                        }
+                    }
                     if (fenced) {
                         settleLostResume(held.fence());
                     }
                     return null;
+                }
+
+                /**
+                 * The execution journal failed under this resume, which stored nothing: the
+                 * stored document still holds the pause with its batch and its pause epoch, so
+                 * the pause is put back and the decision can be given again. An approved call
+                 * that already ran is answered from the journal then, never run twice. The
+                 * compare-and-set leaves a conversation that was cancelled or ended meanwhile
+                 * alone.
+                 */
+                private void restorePauseAfterJournalFailure(Long fence) {
+                    // The timeout is re-armed from the live memory, whose bookmark the resumed
+                    // pipeline cleared; this memory is used for nothing else any more.
+                    memory.setHitlTimeoutPolicy(pauseTimeoutPolicy);
+                    memory.setHitlApprovalTimeout(pauseApprovalTimeout);
+                    memory.setHitlPausedAt(pausedAt);
+                    if (fence == null) {
+                        restorePauseAfterFailedResume(conversationId, memory, true);
+                        return;
+                    }
+                    try {
+                        if (conversationMemoryStore.compareAndSetStateFenced(conversationId, ConversationState.IN_PROGRESS,
+                                ConversationState.AWAITING_HUMAN, fence)) {
+                            conversationService.cacheConversationState(conversationId, ConversationState.AWAITING_HUMAN);
+                            scheduleHitlTimeout(conversationId, memory);
+                            LOGGER.warnf("The execution journal failed under the resume of conversation %s — the pause is restored "
+                                    + "(AWAITING_HUMAN); the decision has to be given again", sanitize(conversationId));
+                        } else {
+                            conversationService.refreshCachedState(conversationId);
+                        }
+                    } catch (Exception e) {
+                        LOGGER.errorf(e, "Could not restore the pause of conversation %s after its execution journal failed — the cluster's "
+                                + "HITL recovery sweep restores it", sanitize(conversationId));
+                    }
                 }
 
                 /**
@@ -1627,6 +1707,13 @@ class ConversationHitlService {
             inFlightConversations.remove(conversationId, memory);
             restorePauseAfterFailedResume(conversationId, memory, true);
             throw new ResourceStoreException("Failed to resume conversation: " + e.getLocalizedMessage(), e);
+        }
+    }
+
+    private static void deliverHeld(AtomicReference<Runnable> held) {
+        Runnable reply = held.getAndSet(null);
+        if (reply != null) {
+            reply.run();
         }
     }
 

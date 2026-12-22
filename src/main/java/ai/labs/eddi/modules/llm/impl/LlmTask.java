@@ -2790,10 +2790,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             withdrawPreviewOfFailedTurn(liveAnswer, memory, rePause, LiveAnswerStream.CAUSE_PAUSED);
             throw rePause;
         } catch (Exception failure) {
-            // onError: fallback (R7) on the resumed model phase. The approved tools
-            // already ran exactly once (the journal), so the failure is of the final
-            // answer; a pause, a cancel or a refused approval is control flow and
-            // propagates as before.
+            // onError: fallback (R7) on the resumed model phase: the approved calls have
+            // been dealt with, so the failure is of the final answer. One that comes
+            // before that — the journal could not claim or record an approved call — is a
+            // JournalFailedException. Like a pause, a cancel or a refused approval it is
+            // control flow and propagates: a fallback answer would hide that an approved
+            // tool never ran.
             countFailure(failure, resolveModelNameOf(processedParams, resolvedType));
             // As on the live path: a failure after text reached the client fails the turn,
             // unless a live answer can be retracted for the fallback.

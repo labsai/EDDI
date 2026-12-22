@@ -15,8 +15,13 @@ import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.hitl.HitlCrashRecoveryObserver;
+import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
+import ai.labs.eddi.engine.api.IConversationService.StreamingResponseHandler;
+import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.lifecycle.IConversation;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -29,10 +34,12 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSn
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.IConversationSetup;
+import ai.labs.eddi.engine.runtime.ILeaseAwareTask;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -294,6 +301,150 @@ class ConversationHitlResumeRestartRaceTest {
         resumeWhoseWriteIsRefused(pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT.plusSeconds(30)), List.of());
 
         verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    // ─── the execution journal failed under the resume ───
+
+    @Test
+    @DisplayName("a journal outage under a resume restores the pause with its timeout, stores nothing and tells the caller it was not applied")
+    void journalOutageRestoresThePause() throws Exception {
+        var handler = mock(ConversationResponseHandler.class);
+        doReturn(true).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                ConversationState.AWAITING_HUMAN);
+
+        resumeThatFails(new JournalFailedException("outage", new RuntimeException("Failed to claim HITL tool execution")), handler);
+
+        verify(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+        verify(conversationMemoryStore, never()).storeConversationMemorySnapshotIfState(any(), any());
+        ArgumentCaptor<ScheduleConfiguration> schedule = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).createSchedule(schedule.capture());
+        assertEquals("AUTO_REJECT", schedule.getValue().getMetadata().get("policy"));
+        assertEquals(HitlDecision.pauseIdOf(PAUSED_AT), schedule.getValue().getMetadata().get("pauseId"));
+        assertTrue(schedule.getValue().getNextFire().isAfter(Instant.now()), "an overdue timeout fires after the grace, not at once");
+        verify(handler).onSkipped(any());
+        verify(handler, never()).onComplete(any());
+        assertFalse(conversationService.mayHaveLiveTurn(CONVERSATION_ID));
+    }
+
+    @Test
+    @DisplayName("a key another org's entry holds cannot be claimed later either: the resume ends in ERROR and the pause is not reopened")
+    void journalCollisionEndsInError() throws Exception {
+        var handler = mock(ConversationResponseHandler.class);
+
+        resumeThatFails(new JournalFailedException("collision", OrgCollisionException.refused("fixture key")), handler);
+
+        verify(conversationMemoryStore, never()).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                ConversationState.AWAITING_HUMAN);
+        assertStoredAndAnsweredAsError(handler);
+    }
+
+    @Test
+    @DisplayName("any other failure of a resume still ends in ERROR, answered once")
+    void anotherFailureStillEndsInError() throws Exception {
+        var handler = mock(ConversationResponseHandler.class);
+
+        resumeThatFails(new IllegalStateException("model down"), handler);
+
+        verify(conversationMemoryStore, never()).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                ConversationState.AWAITING_HUMAN);
+        assertStoredAndAnsweredAsError(handler);
+    }
+
+    @Test
+    @DisplayName("in a cluster the pause is restored under the resume's fence, so it never reopens one another node has taken over")
+    void journalOutageRestoresThePauseUnderTheFence() throws Exception {
+        var handler = mock(ConversationResponseHandler.class);
+        LeaseHandle lease = mock(LeaseHandle.class);
+        when(lease.fence()).thenReturn(7L);
+        when(lease.fenceEstablished()).thenReturn(true);
+        doReturn(7L).when(conversationMemoryStore).raiseFence(CONVERSATION_ID, 7L);
+        doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                ConversationState.AWAITING_HUMAN, 7L);
+
+        submitResumeThatFails(new JournalFailedException("outage", new RuntimeException("down")), handler);
+        ArgumentCaptor<Callable<Void>> task = ArgumentCaptor.captor();
+        verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), task.capture());
+        ((ILeaseAwareTask) task.getValue()).bindLease(lease);
+        task.getValue().call();
+
+        verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                ConversationState.AWAITING_HUMAN, 7L);
+        verify(conversationMemoryStore, never()).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                ConversationState.AWAITING_HUMAN);
+        verify(scheduleStore).createSchedule(any());
+        verify(handler).onSkipped(any());
+    }
+
+    @Test
+    @DisplayName("a streamed resume that fails is answered with the rendered ERROR turn, a journal outage with a skip")
+    void streamedResumesAreAnsweredOnce() throws Exception {
+        var failed = mock(StreamingResponseHandler.class);
+        stubResumeThatFails(new IllegalStateException("model down"));
+        conversationService.resumeConversationStreaming(CONVERSATION_ID, timeoutDecision(), failed, false, true, List.of());
+        runSubmittedResume();
+
+        verify(failed, times(1)).onComplete(argThat(snapshot -> snapshot.getConversationState() == ConversationState.ERROR));
+        verify(failed, never()).onError(any());
+
+        clearInvocations(conversationCoordinator);
+        var outage = mock(StreamingResponseHandler.class);
+        stubResumeThatFails(new JournalFailedException("outage", new RuntimeException("down")));
+        conversationService.resumeConversationStreaming(CONVERSATION_ID, timeoutDecision(), outage, false, true, List.of());
+        runSubmittedResume();
+
+        verify(outage, times(1)).onSkipped(any());
+        verify(outage, never()).onComplete(any());
+        verify(outage, never()).onError(any());
+    }
+
+    private void assertStoredAndAnsweredAsError(ConversationResponseHandler handler) throws Exception {
+        ArgumentCaptor<ConversationMemorySnapshot> stored = ArgumentCaptor.forClass(ConversationMemorySnapshot.class);
+        verify(conversationMemoryStore).storeConversationMemorySnapshotIfState(stored.capture(), eq(ConversationState.IN_PROGRESS));
+        assertEquals(ConversationState.ERROR, stored.getValue().getConversationState());
+        verify(handler, times(1)).onComplete(argThat(snapshot -> snapshot.getConversationState() == ConversationState.ERROR));
+        verify(handler, never()).onSkipped(any());
+        verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    /**
+     * The resumed pipeline as {@code Conversation.resume} leaves it after a
+     * failure: the bookmark cleared, the state ERROR, the output rendered, the
+     * cause thrown.
+     */
+    private void resumeThatFails(RuntimeException failure, ConversationResponseHandler handler) throws Exception {
+        submitResumeThatFails(failure, handler);
+        runSubmittedResume();
+    }
+
+    private void submitResumeThatFails(RuntimeException failure, ConversationResponseHandler handler) throws Exception {
+        stubResumeThatFails(failure);
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), handler);
+    }
+
+    private void stubResumeThatFails(RuntimeException failure) throws Exception {
+        doReturn(true).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.AWAITING_HUMAN,
+                ConversationState.IN_PROGRESS);
+        doAnswer(inv -> pausedSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT)).when(conversationMemoryStore)
+                .loadConversationMemorySnapshot(CONVERSATION_ID);
+        IAgent agent = mock(IAgent.class);
+        IConversation conversation = mock(IConversation.class);
+        doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+        var memoryRef = new AtomicReference<IConversationMemory>();
+        var renderer = new AtomicReference<IConversation.IConversationOutputRenderer>();
+        doAnswer(inv -> {
+            memoryRef.set(inv.getArgument(0));
+            renderer.set(inv.getArgument(2));
+            return conversation;
+        }).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+        doAnswer(inv -> {
+            var memory = memoryRef.get();
+            memory.setHitlTimeoutPolicy(null);
+            memory.setHitlApprovalTimeout(null);
+            memory.setHitlPausedAt(null);
+            memory.setConversationState(ConversationState.ERROR);
+            renderer.get().renderOutput(memory);
+            throw new LifecycleException("Error while executing lifecycle!", failure);
+        }).when(conversation).resume(any(HitlDecision.class));
     }
 
     private void resumeWhoseWriteIsRefused(ConversationMemorySnapshot storedAfterwards, List<ScheduleConfiguration> storedRows) throws Exception {

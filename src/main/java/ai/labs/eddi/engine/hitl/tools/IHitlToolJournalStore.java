@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 package ai.labs.eddi.engine.hitl.tools;
-import java.time.Instant;
 
+import ai.labs.eddi.engine.org.OrgSecurityException;
+
+import java.time.Instant;
 import java.util.Optional;
 
 /**
@@ -30,12 +32,20 @@ public interface IHitlToolJournalStore {
      * @return true if this call claimed execution; false ONLY if an entry already
      *         exists (duplicate key — crashed or completed attempt). Any other
      *         write or connectivity failure is NOT a duplicate and is propagated as
-     *         an unchecked exception rather than returned as {@code false}, so
-     *         callers can distinguish "already claimed" from "claim attempt failed"
-     *         and retry instead of silently skipping a human-approved tool. The
+     *         an unchecked exception rather than returned as {@code false}. The
      *         same holds for a key that another org's entry holds: {@code false}
      *         would skip the approved tool with no entry to report, so it is
      *         refused with an {@code OrgCollisionException}.
+     *         <p>
+     *         The caller must not run the tool after an exception, and must not
+     *         claim again in place: the entry may have been written although the
+     *         call failed. The resume wraps the exception in a
+     *         {@link JournalFailedException}, which no {@code onError: fallback}
+     *         and no {@code continueOnFailure} absorbs. After an outage the pause
+     *         is restored and the decision can be given again; the entry of a claim
+     *         that did land then answers {@code false}, and the call is reported as
+     *         outcome-unknown instead of being run. A refused key stays refused, so
+     *         that resume ends in {@code ERROR}.
      */
     boolean tryClaim(String conversationId, String pauseEpoch, String callId, String toolName, String decidedBy);
 
@@ -62,5 +72,40 @@ public interface IHitlToolJournalStore {
      */
     default int reconcileRetention() {
         return 0;
+    }
+
+    /**
+     * The journal could not be asked, or not be written, while a resume carried out
+     * a decision, so the resume stops: going on would skip a call a person
+     * approved, or report it without knowing what happened to it. It is not a
+     * failure of the model phase, and nothing may absorb it as one.
+     */
+    final class JournalFailedException extends RuntimeException {
+
+        private static final int MAX_CAUSE_DEPTH = 16;
+
+        public JournalFailedException(String message, RuntimeException cause) {
+            super(message, cause);
+        }
+
+        /**
+         * Whether the same decision can succeed later: true for an outage, false for a
+         * refused key, which another org's entry goes on holding.
+         */
+        public boolean retryable() {
+            return !(getCause() instanceof OrgSecurityException);
+        }
+
+        /** The journal failure in {@code failure}'s cause chain, if there is one. */
+        public static Optional<JournalFailedException> in(Throwable failure) {
+            Throwable current = failure;
+            for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
+                if (current instanceof JournalFailedException journalFailed) {
+                    return Optional.of(journalFailed);
+                }
+                current = current.getCause();
+            }
+            return Optional.empty();
+        }
     }
 }

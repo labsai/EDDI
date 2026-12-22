@@ -15,6 +15,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
@@ -25,6 +26,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
@@ -764,6 +766,99 @@ class AgentOrchestratorResumeToolLoopTest {
                 .map(m -> ((ToolExecutionResultMessage) m).text())
                 .anyMatch(t -> t.equals("42"));
         assertTrue(replayed, "the stored result must be replayed verbatim");
+    }
+
+    private PendingToolCallBatch twoCallBatch() {
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var r2 = ToolExecutionRequest.builder().id("c2").name("calculate").arguments("{\"expression\":\"2+2\"}").build();
+        return batchWith(0, List.of(gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}"),
+                gatedCall("c2", "calculate", "{\"expression\":\"2+2\"}")), List.of(r1, r2));
+    }
+
+    private JournalFailedException resumeFails(PendingToolCallBatch batch, ChatModel chatModel) {
+        return assertThrows(JournalFailedException.class,
+                () -> orchestrator.resumeToolLoop(chatModel, twoToolTask(), memory, batch, approveAll(), true));
+    }
+
+    @Test
+    @DisplayName("journal outage on a claim: the resume stops with a retryable failure, no tool runs, no later call is claimed, no model is asked")
+    void aFailedClaimStopsTheResume() {
+        var outage = new RuntimeException("Failed to claim HITL tool execution");
+        when(journalStore.tryClaim(any(), any(), eq("c1"), any(), any())).thenThrow(outage);
+        ChatModel chatModel = mock(ChatModel.class);
+
+        var failed = resumeFails(twoCallBatch(), chatModel);
+
+        assertSame(outage, failed.getCause());
+        assertTrue(failed.retryable(), "after an outage the same decision can succeed");
+        verify(calculatorTool, never()).calculate(anyString());
+        verify(journalStore, times(1)).tryClaim(any(), any(), any(), any(), any());
+        verify(journalStore, never()).markExecuted(any(), any(), any(), any());
+        verifyNoInteractions(chatModel);
+    }
+
+    @Test
+    @DisplayName("a claim refused because another org's entry holds the key: the resume stops, and giving the decision again cannot help")
+    void aRefusedClaimStopsTheResume() {
+        when(journalStore.tryClaim(any(), any(), any(), any(), any())).thenThrow(OrgCollisionException.refused("fixture key"));
+        ChatModel chatModel = mock(ChatModel.class);
+
+        assertFalse(resumeFails(twoCallBatch(), chatModel).retryable());
+
+        verify(calculatorTool, never()).calculate(anyString());
+        verifyNoInteractions(chatModel);
+    }
+
+    @Test
+    @DisplayName("a claim that landed although the call failed: the second approval reports the outcome as unknown and never runs the tool")
+    void aClaimThatLandedUnseenIsNeverExecuted() throws Exception {
+        var landed = new AtomicReference<IHitlToolJournalStore.JournalEntry>();
+        when(journalStore.tryClaim(any(), any(), eq("c1"), any(), any())).thenAnswer(inv -> {
+            if (landed.get() != null) {
+                return false;
+            }
+            landed.set(new IHitlToolJournalStore.JournalEntry("conv-1", "epoch-1", "c1", "calculate", IHitlToolJournalStore.Status.EXECUTING,
+                    null, null, "reviewer-1"));
+            throw new RuntimeException("the connection was lost after the insert");
+        });
+        when(journalStore.tryClaim(any(), any(), eq("c2"), any(), any())).thenReturn(true);
+        when(journalStore.find("conv-1", "epoch-1", "c1")).thenAnswer(inv -> Optional.ofNullable(landed.get()));
+        when(calculatorTool.calculate("2+2")).thenReturn("4");
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("one is unknown, the other is 4"));
+
+        resumeFails(twoCallBatch(), chatModel);
+        // the pause is restored with the same batch, and the decision is given again
+        var second = orchestrator.resumeToolLoop(chatModel, twoToolTask(), memory, twoCallBatch(), approveAll(), true);
+
+        assertEquals("one is unknown, the other is 4", second.response());
+        verify(calculatorTool, never()).calculate("6*7");
+        verify(calculatorTool, times(1)).calculate("2+2");
+        assertTrue(captor.getValue().messages().stream().filter(m -> m instanceof ToolExecutionResultMessage)
+                .anyMatch(m -> ((ToolExecutionResultMessage) m).text().contains("EXECUTION_OUTCOME_UNKNOWN")));
+    }
+
+    @Test
+    @DisplayName("a journal that fails after the tool ran, or while it is read, stops the resume the same way")
+    void everyJournalFailureStopsTheResume() {
+        ChatModel chatModel = mock(ChatModel.class);
+        when(calculatorTool.calculate("6*7")).thenReturn("42");
+        when(journalStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
+        doThrow(new RuntimeException("Failed to mark HITL tool execution")).when(journalStore).markExecuted(any(), any(), any(), any());
+        resumeFails(twoCallBatch(), chatModel);
+        verify(calculatorTool, times(1)).calculate("6*7");
+        verify(calculatorTool, never()).calculate("2+2");
+
+        reset(journalStore);
+        when(journalStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(false);
+        when(journalStore.find(any(), any(), any())).thenThrow(new RuntimeException("Failed to read"));
+        resumeFails(twoCallBatch(), chatModel);
+
+        assertThrows(JournalFailedException.class,
+                () -> orchestrator.resumeToolLoop(chatModel, twoToolTask(), memory, twoCallBatch(), rejectAll(null), true),
+                "a rejection reads the journal to learn whether the call already ran");
+        verifyNoInteractions(chatModel);
     }
 
     @Test

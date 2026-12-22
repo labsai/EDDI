@@ -15,6 +15,8 @@ import ai.labs.eddi.engine.hitl.tools.MandatoryApprovals;
 import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalEntry;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
@@ -51,6 +53,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.Set;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -121,6 +124,23 @@ class ToolLoopResumer {
         this.gateSupport = gateSupport;
         this.chatTranscriptCodec = chatTranscriptCodec;
         this.journalStore = journalStore;
+    }
+
+    private Optional<JournalEntry> findAttempt(String conversationId, String pauseEpoch, PendingToolCallBatch.PendingToolCall c) {
+        return journal("look up", c, () -> journalStore.find(conversationId, pauseEpoch, c.getCallId()));
+    }
+
+    /**
+     * Every use of the journal goes through here, so its failure keeps its type and
+     * is never taken for one of the model phase that follows.
+     */
+    private static <T> T journal(String step, PendingToolCallBatch.PendingToolCall c, Supplier<T> access) {
+        try {
+            return access.get();
+        } catch (RuntimeException e) {
+            throw new JournalFailedException("The execution journal failed to " + step + " call '" + c.getCallId() + "' of tool '" + c.getToolName()
+                    + "' — the resume stops here", e);
+        }
     }
 
     /**
@@ -386,7 +406,7 @@ class ToolLoopResumer {
                 // false let that call run: if the journal holds an attempt of it, that
                 // recorded outcome stands (replayed, or reported as unknown) rather than
                 // being reported as never executed. With no entry, it is refused here.
-                var priorAttempt = journalStore.find(conversationId, pauseEpoch, c.getCallId());
+                var priorAttempt = findAttempt(conversationId, pauseEpoch, c);
                 if (priorAttempt.isPresent()) {
                     reportPriorAttempt(priorAttempt, c, amended, memory, task, toolCanonicalNames, currentMessages, trace, clearedCalls);
                     continue;
@@ -472,14 +492,17 @@ class ToolLoopResumer {
                             amended != null, toolSources, setup.toolEndpoints(), currentMessages, trace,
                             toolLoopRunner.sideCallSpend(memory, conversationId, enableCostTracking,
                                     () -> toolLoopRunner.toolCostDelta(conversationId, toolCostBefore)),
-                            () -> journalStore.find(conversationId, pauseEpoch, c.getCallId()).isPresent());
+                            () -> findAttempt(conversationId, pauseEpoch, c).isPresent());
             if (guardrailRefusal != null) {
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c), guardrailRefusal));
                 continue;
             }
 
-            // Journal protocol — at-most-once across crashes/re-approvals.
-            if (journalStore.tryClaim(conversationId, pauseEpoch, c.getCallId(), c.getToolName(), decision.getDecidedBy())) {
+            // Journal protocol — at-most-once across crashes/re-approvals. A journal
+            // that fails ends the resume (JournalFailedException): nothing is claimed
+            // twice, and no later approved call of the batch is skipped unseen.
+            if (journal("claim", c,
+                    () -> journalStore.tryClaim(conversationId, pauseEpoch, c.getCallId(), c.getToolName(), decision.getDecidedBy()))) {
                 String args = amended != null ? amended : c.getArgumentsRaw();
                 ToolExecutionRequest req = rebuiltRequest(c, args);
                 // Full per-request pipeline (checkpoint, budget, executeToolWrapped,
@@ -501,14 +524,17 @@ class ToolLoopResumer {
                         () -> CALLER_CONTEXT.callAsApprover(() -> toolLoopRunner.executeSingleToolCallResult(req, memory, trace,
                                 toolExecutors, toolRateLimits, toolCanonicalNames, toolSources, defaultRateLimit, maxBudget, conversationId,
                                 enableRateLimiting, enableCaching, enableCostTracking, task, isLazy, builtInSpecs, activeSpecs)));
-                journalStore.markExecuted(conversationId, pauseEpoch, c.getCallId(),
-                        ToolApprovalGateSupport.capUtf8(result, AgentOrchestrator.JOURNAL_RESULT_MAX_BYTES));
+                journal("record the result of", c, () -> {
+                    journalStore.markExecuted(conversationId, pauseEpoch, c.getCallId(),
+                            ToolApprovalGateSupport.capUtf8(result, AgentOrchestrator.JOURNAL_RESULT_MAX_BYTES));
+                    return null;
+                });
                 String envelope = amended != null ? amendedEnvelope(result) : result;
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c), envelope));
                 clearedCalls.clear(c.getCallId(), c.getToolName(), amended != null ? amended : c.getArgumentsRaw());
             } else {
                 // Duplicate claim — a prior attempt already ran (or crashed mid-tool).
-                reportPriorAttempt(journalStore.find(conversationId, pauseEpoch, c.getCallId()), c, amended, memory, task,
+                reportPriorAttempt(findAttempt(conversationId, pauseEpoch, c), c, amended, memory, task,
                         toolCanonicalNames, currentMessages, trace, clearedCalls);
             }
         }
@@ -1153,7 +1179,7 @@ class ToolLoopResumer {
                                            List<ChatMessage> currentMessages, List<Map<String, Object>> trace, IConversationMemory memory,
                                            LlmConfiguration.Task task, Map<String, String> toolCanonicalNames,
                                            ClearedToolCalls clearedCalls) {
-        var prior = journalStore.find(conversationId, pauseEpoch, c.getCallId());
+        var prior = findAttempt(conversationId, pauseEpoch, c);
         if (prior.isEmpty()) {
             return false;
         }

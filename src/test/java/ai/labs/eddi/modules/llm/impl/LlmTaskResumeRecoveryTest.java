@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
@@ -22,6 +23,7 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationProperties;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
@@ -45,6 +47,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 
@@ -57,6 +61,7 @@ import java.util.function.Consumer;
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -243,6 +248,29 @@ class LlmTaskResumeRecoveryTest {
         verify(dataFactory).createData("llm:fallback:taskA", Boolean.TRUE);
         verify(memory).setHitlPendingToolCalls(null);
         assertEquals(1, recoveryLines.stream().filter(l -> l.contains(" action=fallback ")).count(), recoveryLines.toString());
+    }
+
+    static List<RuntimeException> failuresNoFallbackMayHide() {
+        var collision = OrgCollisionException.refused("fixture key");
+        return List.of(new JournalFailedException("outage", new RuntimeException("Failed to claim HITL tool execution")),
+                new JournalFailedException("collision", collision), collision,
+                new RuntimeException("wrapped by an executor", new JournalFailedException("outage", new RuntimeException("down"))));
+    }
+
+    @ParameterizedTest
+    @MethodSource("failuresNoFallbackMayHide")
+    @DisplayName("onError=fallback: a failed or refused journal claim is no model failure — it propagates, and no answer hides that the tool never ran")
+    void aFailedClaimIsNotAnsweredWithTheFallback(RuntimeException failure) throws Exception {
+        when(agentOrchestrator.resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any())).thenThrow(failure);
+
+        var thrown = assertThrows(RuntimeException.class,
+                () -> run(task(onErrorFallback().andThen(validation(v -> v.setFallbackMessage("Please try again later."))))));
+
+        assertSame(failure, thrown);
+        verify(currentStep, never()).addConversationOutputList(any(), any());
+        verify(dataFactory, never()).createData(eq("llm:fallback:taskA"), any());
+        verify(memory, never()).setHitlPendingToolCalls(null);
+        assertTrue(recoveryLines.isEmpty(), recoveryLines.toString());
     }
 
     @Test

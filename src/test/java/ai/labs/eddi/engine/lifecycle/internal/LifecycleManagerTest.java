@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.ILifecycleTask;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.lifecycle.exceptions.ConversationStopException;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -417,6 +418,23 @@ class LifecycleManagerTest {
             verify(output).execute(eq(memory), any());
             verify(currentStep).addConversationOutputList(eq("taskErrors"), anyList());
             verify(currentStep, atLeastOnce()).set(eq(ACTIONS), argThat(actions -> actions.contains("task_failed_ai.labs.llm")));
+        }
+
+        @Test
+        @DisplayName("continueOnFailure — a failed execution journal still stops the pipeline: an approved tool must not be skipped unseen")
+        void continueOnFailureStopsAtAFailedJournal() throws Exception {
+            var failing = task("ai.labs.llm", "langchain");
+            var journalFailed = new JournalFailedException("outage", new RuntimeException("Failed to claim HITL tool execution"));
+            doThrow(journalFailed).when(failing).execute(any(), any());
+            var output = task("ai.labs.output", "output");
+            lifecycleManager.addLifecycleTask(failing);
+            lifecycleManager.addLifecycleTask(output);
+            var memory = memoryWithPolicy(mock(ConversationStep.class), "digest", true);
+
+            var thrown = assertThrows(LifecycleException.class, () -> lifecycleManager.executeLifecycle(memory, null));
+
+            assertSame(journalFailed, JournalFailedException.in(thrown).orElseThrow(), "the resume finds it in the cause chain");
+            verify(output, never()).execute(any(), any());
         }
 
         @Test
