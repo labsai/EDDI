@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.mail.PlainTextMailRenderer.RenderedMail;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.integrations.email.EmailApprovalNotes;
@@ -1760,6 +1761,10 @@ public class EmailReplySender {
     @Scheduled(every = "${eddi.email.reply.sweep-interval:30s}", delayed = "45s", identity = "email-reply-sweeper",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweep() {
+        OrgJobs.run("job:EmailReplySender.sweep", () -> sweepBound());
+    }
+
+    private void sweepBound() {
         sweep(Instant.now());
     }
 

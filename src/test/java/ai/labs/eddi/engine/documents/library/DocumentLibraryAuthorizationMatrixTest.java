@@ -6,13 +6,17 @@ package ai.labs.eddi.engine.documents.library;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
 import ai.labs.eddi.engine.documents.library.rest.AddLibraryDocumentRequest;
 import ai.labs.eddi.engine.documents.library.rest.LibraryDocumentView;
+import ai.labs.eddi.engine.documents.library.rest.MoveLibraryDocumentRequest;
 import ai.labs.eddi.engine.documents.library.rest.RestDocumentLibrary;
+import ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture;
+import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -354,7 +358,7 @@ class DocumentLibraryAuthorizationMatrixTest {
             switch (action) {
                 case LIST -> {
                     int status = status(() -> {
-                        var page = rest.listDocuments(null, null, null, null, null);
+                        var page = rest.listDocuments(null, null, null, null, null, null);
                         List<String> refs = page.items().stream().map(LibraryDocumentView::ref).toList();
                         assertEquals(allowed, refs.contains(GLOBAL_DOC) && refs.contains(SELF_DOC), refs.toString());
                         assertEquals(allowed ? 2 : 0, page.total());
@@ -363,10 +367,10 @@ class DocumentLibraryAuthorizationMatrixTest {
                     assertEquals(expectedStatus, status);
                 }
                 case READ -> assertEquals(expectedStatus, status(() -> {
-                    assertEquals(GLOBAL_DOC, rest.readDocument(GLOBAL_DOC).ref());
+                    assertEquals(GLOBAL_DOC, rest.readDocument(GLOBAL_DOC, null).ref());
                     return 200;
                 }));
-                case DOWNLOAD -> assertEquals(expectedStatus, status(() -> rest.downloadDocument(GLOBAL_DOC, null).getStatus()));
+                case DOWNLOAD -> assertEquals(expectedStatus, status(() -> rest.downloadDocument(GLOBAL_DOC, null, null).getStatus()));
                 case ADD -> {
                     int status = status(() -> rest.addDocument(new AddLibraryDocumentRequest(ACTING_CONV, NEW_UPLOAD, null, null, null))
                             .getStatus());
@@ -375,17 +379,124 @@ class DocumentLibraryAuthorizationMatrixTest {
                 }
                 case REMOVE -> {
                     assertEquals(expectedStatus, status(() -> {
-                        rest.removeDocument(GLOBAL_DOC);
+                        rest.removeDocument(GLOBAL_DOC, null);
                         return 200;
                     }));
                     assertEquals(allowed, store.libraryEntries().get(GLOBAL_DOC).removed());
                 }
                 case RESTORE -> {
                     assertEquals(expectedStatus, status(() -> {
-                        rest.restoreDocument(GLOBAL_DOC);
+                        rest.restoreDocument(GLOBAL_DOC, null);
                         return 200;
                     }));
                     assertEquals(!allowed, store.libraryEntries().get(GLOBAL_DOC).removed());
+                }
+            }
+        }
+    }
+
+    /**
+     * Path REST, team actors (WP-5b.1), against the engineering library: read
+     * against D§12.2. A member lists, reads and downloads; the contributor or an
+     * administrator removes, restores and moves; settings are an administrator's
+     * only; nobody adds (WP-5b.2). Everyone else — a non-member, a contributor who
+     * left, a self-asserted caller (authorization off makes every caller an
+     * "administrator", which must not count), anyone while the team library is off
+     * — gets the one 404 and changes nothing.
+     */
+    @Nested
+    @DisplayName("path REST, team actors")
+    class TeamRestPath {
+
+        /** Who acts on the engineering library. */
+        enum TeamActor {
+            CONTRIBUTOR("carol", false, true, true, "engineering", "sales"), MEMBER("dave", false, true, true, "engineering",
+                    "sales"), NON_MEMBER("erin", false, true, true, "sales"), CONTRIBUTOR_WHO_LEFT("carol", false, true, true,
+                            "sales"), ADMINISTRATOR("root", true, true, true), SELF_ASSERTED_MEMBER("carol", false, false, true, "engineering",
+                                    "sales"), TEAM_LIBRARY_OFF("carol", false, true, false, "engineering", "sales");
+
+            final String principal;
+            final boolean admin;
+            final boolean authorization;
+            final boolean enabled;
+            final String[] groups;
+
+            TeamActor(String principal, boolean admin, boolean authorization, boolean enabled, String... groups) {
+                this.principal = principal;
+                this.admin = admin;
+                this.authorization = authorization;
+                this.enabled = enabled;
+                this.groups = groups;
+            }
+        }
+
+        /** What it tries, on carol's engineering document. */
+        enum TeamAction {
+            LIST, READ, DOWNLOAD, ADD, REMOVE, RESTORE, MOVE, SETTINGS_READ, SETTINGS_WRITE
+        }
+
+        static Stream<Arguments> teamMatrix() {
+            List<Arguments> rows = new ArrayList<>();
+            for (TeamAction action : TeamAction.values()) {
+                boolean view = action == TeamAction.LIST || action == TeamAction.READ || action == TeamAction.DOWNLOAD;
+                boolean own = action == TeamAction.REMOVE || action == TeamAction.RESTORE || action == TeamAction.MOVE;
+                boolean settings = action == TeamAction.SETTINGS_READ || action == TeamAction.SETTINGS_WRITE;
+                rows.add(Arguments.of(TeamActor.CONTRIBUTOR, action, action == TeamAction.ADD ? 400 : view || own ? 200 : 404));
+                rows.add(Arguments.of(TeamActor.MEMBER, action, action == TeamAction.ADD ? 400 : view ? 200 : 404));
+                rows.add(Arguments.of(TeamActor.ADMINISTRATOR, action, action == TeamAction.ADD ? 400 : view || own || settings ? 200 : 404));
+                rows.add(Arguments.of(TeamActor.NON_MEMBER, action, action == TeamAction.ADD ? 400 : 404));
+                rows.add(Arguments.of(TeamActor.CONTRIBUTOR_WHO_LEFT, action, action == TeamAction.ADD ? 400 : 404));
+                // No team path is reached at all; POST with a team is refused before
+                // anything is looked up (400), and with authorization off there is no
+                // library to add to either (404).
+                rows.add(Arguments.of(TeamActor.SELF_ASSERTED_MEMBER, action, 404));
+                rows.add(Arguments.of(TeamActor.TEAM_LIBRARY_OFF, action, action == TeamAction.ADD ? 400 : 404));
+            }
+            return rows.stream();
+        }
+
+        @ParameterizedTest(name = "{0} × {1} → {2}")
+        @MethodSource("teamMatrix")
+        void cell(TeamActor actor, TeamAction action, int expected) throws Exception {
+            TeamLibraryRestFixture f = new TeamLibraryRestFixture();
+            if (action == TeamAction.RESTORE) {
+                f.store.softRemove(TeamLibraryRestFixture.ENG.ownerKey(), TeamLibraryRestFixture.ENG_DOC, Instant.parse("2026-11-01T10:00:00Z"));
+            }
+            f.as(actor.principal, actor.groups);
+            f.admin = actor.admin;
+            f.authorization = actor.authorization;
+            f.teamLibraryEnabled = actor.enabled;
+            RestDocumentLibrary rest = f.rest;
+            String team = "team:engineering";
+            String doc = TeamLibraryRestFixture.ENG_DOC;
+            int status = TeamLibraryRestFixture.status(() -> {
+                switch (action) {
+                    case LIST -> assertTrue(rest.listDocuments(null, null, null, null, null, team).items().stream()
+                            .anyMatch(v -> v.ref().equals(doc)));
+                    case READ -> assertEquals(doc, rest.readDocument(doc, team).ref());
+                    case DOWNLOAD -> assertEquals(200, rest.downloadDocument(doc, null, team).getStatus());
+                    case ADD -> rest.addDocument(new AddLibraryDocumentRequest(TeamLibraryRestFixture.CONV, TeamLibraryRestFixture.ALICES_DOC,
+                            null, null, team));
+                    case REMOVE -> rest.removeDocument(doc, team);
+                    case RESTORE -> rest.restoreDocument(doc, team);
+                    case MOVE -> rest.moveDocument(doc, team, new MoveLibraryDocumentRequest("sales"));
+                    case SETTINGS_READ -> rest.readTeamSettings(team);
+                    case SETTINGS_WRITE -> rest.writeTeamSettings(team, new TeamLibrarySettings(null, 10, null, null, false, null));
+                }
+            });
+            assertEquals(expected, status);
+            boolean changed = expected == 200;
+            var entry = f.store.libraryEntries().get(doc);
+            switch (action) {
+                case REMOVE -> assertEquals(changed, entry.removed(), "removed only when allowed");
+                case RESTORE -> assertEquals(!changed, entry.removed(), "restored only when allowed");
+                case MOVE -> assertEquals(changed ? TeamLibraryRestFixture.SALES.ownerKey() : TeamLibraryRestFixture.ENG.ownerKey(),
+                        entry.ownerKey(), "moved only when allowed");
+                case SETTINGS_WRITE -> assertEquals(changed, !f.settingsRows.isEmpty(), "stored only when allowed");
+                case ADD -> assertEquals(OwnerScope.USER, f.store.libraryEntries().get(TeamLibraryRestFixture.ALICES_DOC).scope(),
+                        "nothing enters a team library");
+                default -> {
+                    // Reads change nothing.
                 }
             }
         }

@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.secrets.model.ReferenceScanner;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -103,6 +104,10 @@ public class UnrestrictedSecretsCheck {
      * settles {@link ISecretProvider#isAvailable()}.
      */
     void onStartup(@Observes StartupEvent event) {
+        OrgJobs.run("startup:UnrestrictedSecretsCheck.onStartup", () -> onStartupBound(event));
+    }
+
+    private void onStartupBound(StartupEvent event) {
         if (!secretProvider.isAvailable()) {
             return;
         }

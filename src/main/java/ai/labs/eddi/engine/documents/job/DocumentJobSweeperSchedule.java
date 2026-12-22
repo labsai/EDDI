@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.job;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import io.quarkus.runtime.StartupEvent;
@@ -43,6 +44,10 @@ public class DocumentJobSweeperSchedule {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:DocumentJobSweeperSchedule.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         ensure();
     }
 

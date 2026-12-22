@@ -631,6 +631,11 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             }
 
             @Override
+            public void onAttachmentProgress(String fileName, String state, int pagesDone, int pagesTotal) {
+                stream.sendJson("attachment_progress", new AttachmentProgressEvent(fileName, state, pagesDone, pagesTotal));
+            }
+
+            @Override
             public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                 // A turn that ran but was not stored never ends a stream with done, even
                 // when it reaches this callback as a snapshot (a request waiting on the
@@ -1196,6 +1201,10 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
 
     /** Typed payload for the {@code guardrail_triggered} SSE event. */
     private record GuardrailTriggeredEvent(String type, String phase, String action, String taskId) {
+    }
+
+    /** Typed payload for the {@code attachment_progress} SSE event. */
+    private record AttachmentProgressEvent(String fileName, String state, int pagesDone, int pagesTotal) {
     }
 
     /** Typed payload for the {@code cascade_escalation} SSE event. */
