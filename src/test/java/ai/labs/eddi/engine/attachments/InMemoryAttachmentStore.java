@@ -115,10 +115,11 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         if (root == null) {
             return false;
         }
-        if (library.containsKey(root.storageRef())) {
+        LibraryEntry entry = library.get(root.storageRef());
+        if (entry != null) {
             // A library document's conversation id is origin information only: reads
-            // go through a grant, like the real stores.
-            return isGranted(root.storageRef(), conversationId);
+            // go through a grant, like the real stores, and none while it is removed.
+            return !entry.removed() && isGranted(root.storageRef(), conversationId);
         }
         return root.conversationId().equals(conversationId) || isGranted(root.storageRef(), conversationId);
     }
@@ -335,7 +336,8 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         long count = library.values().stream().filter(e -> e.ownerKey().equals(newOwner.ownerKey())).count();
         if (libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
-                    "The library is full: %d of %d documents. Remove a document first.".formatted(count, libraryMaxDocuments));
+                    "The library is full: %d of %d documents. A removed document counts until it is purged, after the grace period.".formatted(count,
+                            libraryMaxDocuments));
         }
         String slug = LibraryStoreSupport.uniqueSlug(meta.slug(),
                 candidate -> library.values().stream().anyMatch(e -> e.ownerKey().equals(newOwner.ownerKey()) && e.slug().equals(candidate)));
@@ -431,12 +433,23 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public synchronized List<LibraryEntry> expired(Instant now, int limit) {
+    public synchronized List<LibraryEntry> expired(Instant now, int offset, int limit) {
+        // As the real stores: user-owned only. This fake has no deployment default,
+        // so only a document with a retention of its own runs out.
+        return library.values().stream().filter(e -> e.scope() == OwnerScope.USER && !e.removed())
+                .filter(e -> e.retentionDays() != null && e.retentionDays() > 0
+                        && !e.lastAccessedAt().plus(Duration.ofDays(e.retentionDays())).isAfter(now))
+                .sorted(Comparator.comparing(LibraryEntry::lastAccessedAt).thenComparing(LibraryEntry::storageRef))
+                .skip(offset).limit(limit).toList();
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public synchronized List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public synchronized List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         throw new UnsupportedOperationException();
     }
 

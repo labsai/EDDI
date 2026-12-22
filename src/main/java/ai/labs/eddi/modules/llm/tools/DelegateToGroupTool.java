@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
+import java.util.function.BooleanSupplier;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
@@ -70,6 +72,7 @@ public class DelegateToGroupTool {
     private static final String SHARED_NOTE = "📎 Handed to the group: ";
 
     private final GroupDiscussionLauncher launcher;
+    private volatile BooleanSupplier peerOrigin = () -> false;
     private final String userId;
     private final String sourceConversationId;
     private final DynamicAgentConfig config;
@@ -118,6 +121,15 @@ public class DelegateToGroupTool {
         this.delegationCount = delegationCount != null ? delegationCount : TurnCounter.local();
         this.shareBinding = shareBinding;
         this.waitMillis = Math.max(1L, waitMillis);
+    }
+
+    /**
+     * How this tool learns whether an A2A peer reached the conversation it acts
+     * for; asked before a discussion is started.
+     */
+    public DelegateToGroupTool markPeerOrigin(BooleanSupplier peerOrigin) {
+        this.peerOrigin = peerOrigin;
+        return this;
     }
 
     @Tool("Start a discussion of another agent group on a question and receive its synthesized "
@@ -218,9 +230,11 @@ public class DelegateToGroupTool {
         try {
             // the discussion runs on its own thread: carry this turn's org binding across
             // the hand-off
-            Callable<GroupConversation> work = OrgPropagation.wrap(
-                    launcher.prepare(target, instruction, userId, nextDepth, listener, handed, sourceConversationId,
-                            handed.isEmpty() ? -1 : shareBinding.currentDepth() + 1, handed.isEmpty() ? -1 : shareBinding.maxDepth()));
+            Callable<GroupConversation> prepared = launcher.prepare(target, instruction, userId, nextDepth, listener, handed,
+                    sourceConversationId, handed.isEmpty() ? -1 : shareBinding.currentDepth() + 1,
+                    handed.isEmpty() ? -1 : shareBinding.maxDepth());
+            boolean peer = peerOrigin.getAsBoolean();
+            Callable<GroupConversation> work = OrgPropagation.wrap(() -> A2AConversations.callAsPeerDiscussion(peer, prepared));
             CompletableFuture<GroupConversation> future = new CompletableFuture<>();
             Thread.ofVirtual().name("delegate-to-group").start(() -> {
                 try {

@@ -1365,7 +1365,8 @@ public class McpAdminTools {
             + "Useful for testing or one-off executions. Refused exactly as POST /schedulestore/schedules/{id}/fire refuses: "
             + "a HITL approval timeout or a conversation's continuation never (CONFLICT), a schedule that cannot be claimed "
             + "right now (CONFLICT, with its state), and an ingestion, email-poll, team-cadence or lesson schedule without EDIT "
-            + "on what it drives (FORBIDDEN). A fire past its bound answers TIMEOUT. Returns the fire result with conversation ID.")
+            + "on what it drives (FORBIDDEN), and the audit checkpoint and document library reaper schedules without eddi-admin "
+            + "(FORBIDDEN). A fire past its bound answers TIMEOUT. Returns the fire result with conversation ID.")
     @McpAudited(target = 0)
     public String fireScheduleNow(@ToolArg(description = "Schedule ID (required)") String scheduleId) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("fire_schedule_now"));

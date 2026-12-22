@@ -37,6 +37,7 @@ class ConverseWithAgentToolHitlTest {
         // tests continue conversations the bound user owns.
         var ownSnapshot = new ConversationMemorySnapshot();
         ownSnapshot.setUserId("user-1");
+        ownSnapshot.setAgentId("agent-b");
         lenient().when(conversationService.getConversationMemorySnapshot(anyString())).thenReturn(ownSnapshot);
         tool = new ConverseWithAgentTool(conversationService, "user-1");
     }
