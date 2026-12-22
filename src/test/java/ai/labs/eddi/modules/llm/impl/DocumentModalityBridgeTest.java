@@ -34,6 +34,7 @@ import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.LoadedImage;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.MediaBridge;
 import ai.labs.eddi.modules.llm.impl.DocumentModalityBridge.ModelAnswer;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProviders;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretAccess;
@@ -567,6 +568,32 @@ class DocumentModalityBridgeTest {
         assertEquals("https://x.example/v1", DocumentModalityBridge.endpoint(at("https://X.example/v1/")));
         assertTrue(!DocumentModalityBridge.key(true, "img1", at("https://x.example/A"))
                 .equals(DocumentModalityBridge.key(true, "img1", at("https://x.example/a"))));
+    }
+
+    @Test
+    @DisplayName("the region and every parameter naming an endpoint are part of the cache key")
+    void everyEndpointParameterIsPartOfTheKey() {
+        var base = Map.of("modelName", "m", "baseUrl", "https://x.example");
+        for (String other : List.of("region", "apiEndpoint")) {
+            var params = new HashMap<>(other.equals("region") ? Map.of("modelName", "m") : base);
+            params.put(other, "eu");
+            var eu = new Bridge.Model("openai", params, 1.0, 1.0, 300, null);
+            var moved = new HashMap<>(params);
+            moved.put(other, "us");
+            var us = new Bridge.Model("openai", moved, 1.0, 1.0, 300, null);
+            assertTrue(!DocumentModalityBridge.key(true, "img1", eu).equals(DocumentModalityBridge.key(true, "img1", us)), other);
+        }
+    }
+
+    @Test
+    @DisplayName("a named OpenAI-compatible provider is priced by modelName or its default, which is what its builder sends")
+    void compatibleProviderModelName() {
+        var preset = OpenAiCompatibleProviders.all().getFirst();
+        var unnamed = new Bridge.Model(preset.id(), Map.of("model", "ignored-by-the-builder"), null, null, 300, null);
+        var named = new Bridge.Model(preset.id(), Map.of("modelName", "chosen"), null, null, 300, null);
+
+        assertEquals(preset.defaultModel(), DocumentModalityBridge.modelName(unnamed));
+        assertEquals("chosen", DocumentModalityBridge.modelName(named));
     }
 
     private static Bridge.Model at(String baseUrl) {

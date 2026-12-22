@@ -35,6 +35,7 @@ import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
 import ai.labs.eddi.modules.llm.pricing.PriceOverride;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.utils.EndpointParameters;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -73,6 +74,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -206,9 +208,6 @@ public class DocumentModalityBridge {
     /** The parameters a provider builder reads the model name from. */
     private static final List<String> MODEL_NAME_KEYS = List.of("modelName", "model", "deploymentName", "modelId");
 
-    /** The parameters that name the provider endpoint. */
-    private static final List<String> ENDPOINT_KEYS = List.of("baseUrl", "endpoint");
-
     /** The parameter that selects the endpoint when none is named. */
     private static final String REGION_KEY = "region";
 
@@ -293,7 +292,7 @@ public class DocumentModalityBridge {
      */
     private EffectiveDocumentsConfig.Bridge.Model expanded(EffectiveDocumentsConfig.Bridge.Model model) {
         Map<String, String> identity = new HashMap<>(model.parameters());
-        identity.keySet().removeIf(k -> !MODEL_NAME_KEYS.contains(k) && !ENDPOINT_KEYS.contains(k) && !REGION_KEY.equals(k));
+        identity.keySet().removeIf(k -> !MODEL_NAME_KEYS.contains(k) && !EndpointParameters.isEndpointKey(k) && !REGION_KEY.equals(k));
         try {
             identity = variables.apply(identity);
         } catch (RuntimeException e) {
@@ -694,20 +693,25 @@ public class DocumentModalityBridge {
     }
 
     /**
-     * The provider endpoint among the parameters ({@code baseUrl},
-     * {@code endpoint}, else the {@code region} that selects one), trimmed and
+     * Where the call goes, from every parameter that names an endpoint
+     * ({@link EndpointParameters}), else from the {@code region} that selects one,
      * normalised so that equivalent spellings keep sharing the cache; empty when
      * the provider's default applies. Not a secret.
      */
     static String endpoint(EffectiveDocumentsConfig.Bridge.Model model) {
-        Map<String, String> p = model.parameters();
-        for (String key : ENDPOINT_KEYS) {
-            String value = p.get(key);
-            if (value != null && !value.isBlank()) {
-                return normalizeEndpoint(value.strip());
+        Map<String, String> endpoints = new TreeMap<>();
+        model.parameters().forEach((key, value) -> {
+            if (EndpointParameters.isEndpointKey(key) && value != null && !value.isBlank()) {
+                endpoints.put(key, normalizeEndpoint(value.strip()));
             }
+        });
+        if (endpoints.size() == 1) {
+            return endpoints.values().iterator().next();
         }
-        String region = p.get(REGION_KEY);
+        if (!endpoints.isEmpty()) {
+            return endpoints.toString();
+        }
+        String region = model.parameters().get(REGION_KEY);
         return region == null || region.isBlank() ? "" : "region=" + region.strip().toLowerCase(Locale.ROOT);
     }
 
