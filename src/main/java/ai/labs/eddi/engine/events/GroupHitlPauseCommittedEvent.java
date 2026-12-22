@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.events;
 
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
+import java.util.Objects;
 /**
  * CDI event fired when a group discussion's pause for human approval has been
  * <b>durably committed</b> — the group conversation is
@@ -27,6 +30,20 @@ package ai.labs.eddi.engine.events;
  * @param pauseId
  *            the pause's id ({@code HitlDecision.pauseIdOf(pausedAt)})
  * @since 6.8.0
+ *        <p>
+ *        {@code org} is the org the event was fired under. Its observers run
+ *        asynchronously, on a thread no request bound, so they bind it
+ *        themselves (organizations plan §6.3). The constructor without it
+ *        captures the firing thread's binding.
  */
-public record GroupHitlPauseCommittedEvent(String groupConversationId, String pauseId) {
+public record GroupHitlPauseCommittedEvent(String groupConversationId, String pauseId, OrgId org) {
+
+    public GroupHitlPauseCommittedEvent {
+        Objects.requireNonNull(org, "org");
+    }
+
+    /** An event fired under the current binding. */
+    public GroupHitlPauseCommittedEvent(String groupConversationId, String pauseId) {
+        this(groupConversationId, pauseId, OrgContext.require());
+    }
 }

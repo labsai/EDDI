@@ -62,6 +62,7 @@ import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.llm.impl.ProviderBillingException;
 import ai.labs.eddi.modules.llm.impl.ProviderRetryHints;
@@ -3510,7 +3511,7 @@ public class IngestionPipeline {
             // already past its budget (LLM spend counts too) ingests nothing more, as an
             // LLM call of an unpriced model is refused once the month's budget is spent.
             if (tenantQuota != null
-                    && !tenantQuota.checkCostBudget(tenantQuota.getDefaultTenantId(), Math.max(0.0, estimate)).allowed()) {
+                    && !tenantQuota.checkCostBudget(OrgQuotaKeys.current(tenantQuota.getDefaultTenantId()), Math.max(0.0, estimate)).allowed()) {
                 return BUDGET_TENANT_MONTHLY;
             }
             return null;
@@ -3547,7 +3548,7 @@ public class IngestionPipeline {
             }
             if (tenantQuota != null) {
                 try {
-                    tenantQuota.recordCost(tenantQuota.getDefaultTenantId(), usd);
+                    tenantQuota.recordCost(OrgQuotaKeys.current(tenantQuota.getDefaultTenantId()), usd);
                 } catch (RuntimeException e) {
                     LOGGER.warnf(e, "Could not record the embedding spend of source '%s' against the tenant budget",
                             LogSanitizer.sanitize(source.getName()));

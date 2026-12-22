@@ -166,9 +166,18 @@ class DocumentsConfigValidatorTest {
         assertTrue(tooSharp.getMessage().contains("eddi.documents.render.max-dpi"), tooSharp.getMessage());
         assertThrows(IllegalArgumentException.class,
                 () -> DocumentsConfigValidator.validate(parse("{\"images\":{\"pageRender\":\"SOMETIMES\"}}"), PATH));
-        // the table format is still not available
+    }
+
+    @Test
+    @DisplayName("WP-8.3 makes tables.format and tables.maxInlineRows live; an unknown format and a negative row count are refused")
+    void tableKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("tables.format", "tables.maxInlineRows")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"CSV\",\"maxInlineRows\":40,\"image\":\"LOW_CONFIDENCE\"}}"), PATH);
         assertThrows(IllegalArgumentException.class,
-                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"CSV\"}}"), PATH));
+                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"XLSX\"}}"), PATH));
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"maxInlineRows\":-1}}"), PATH));
     }
 
     @Test

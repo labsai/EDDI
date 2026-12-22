@@ -863,6 +863,11 @@ Supported keywords: `type`, `properties`, `required`, `items`, `enum`, boolean
 `minLength`/`maxLength`, `minItems`/`maxItems`. Anything else — `$ref`, `pattern`, `format`,
 compositions — is ignored and accepts any value, so the check never refuses what it cannot read.
 Without `argumentSchema` nothing here applies: there is no validation and the parameters stay strings.
+One check holds for every httpcall tool, with or without a schema: arguments that are not one JSON
+object (single quotes, a comment, an array, `null`) are refused the same way — before the approval
+gate and again before sending — with the violation `the arguments are not a valid JSON object`.
+Such a call used to run with all its parameters empty, after an approver had been shown the
+arguments it dropped. Arguments that are missing or blank still mean a call without parameters.
 That does not mean raw rendering — in a JSON body, string substitutions are still escaped, plain bare
 values are written as canonical JSON and unsafe bodies are refused
 ([escapeToolArguments](#exception-arguments-the-model-supplies-as-an-llm-tool)); only

@@ -12,6 +12,8 @@ import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -199,6 +201,34 @@ class SchedulePollerServiceTest {
         verify(scheduleStore).tryClaim(eq("sched-1"), eq("test-instance"), any(), any(), any());
         verify(fireExecutor).fire(eq(schedule), eq("test-instance"), eq(1));
         verify(scheduleStore).markCompleted(eq("sched-1"), any(), any()); // nextFire recomputed
+    }
+
+    @Test
+    void poll_aBackgroundFireRunsBoundOnItsWorkerThread() throws Exception {
+        var schedule = makeCronSchedule("sched-1", "0 9 * * *", "Hello");
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(eq("sched-1"), eq("test-instance"), any(), any(), any())).thenAnswer(claimedAsRead());
+        var boundAtFire = new AtomicReference<Optional<OrgId>>();
+        when(fireExecutor.fire(any(), any(), anyInt())).thenAnswer(inv -> {
+            boundAtFire.set(OrgContext.current());
+            return makeFireLog("sched-1", FireStatus.COMPLETED.name());
+        });
+
+        poller.pollAndAwait();
+
+        assertEquals(Optional.of(OrgId.DEFAULT), boundAtFire.get(), "a fire binds as a background job (plan §7.4)");
+    }
+
+    @Test
+    void runWithinDeadline_aManualFireKeepsTheRequestersOrg() throws Exception {
+        var bound = new AtomicReference<Optional<OrgId>>();
+
+        OrgContext.callAs(OrgId.DEFAULT, () -> SchedulePollerService.runWithinDeadline(() -> {
+            bound.set(OrgContext.current());
+            return makeFireLog("manual", FireStatus.COMPLETED.name());
+        }, Duration.ofSeconds(5)));
+
+        assertEquals(Optional.of(OrgId.DEFAULT), bound.get());
     }
 
     /**

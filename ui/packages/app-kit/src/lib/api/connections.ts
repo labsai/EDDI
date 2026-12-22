@@ -85,6 +85,13 @@ export const CLIENT_AUTH_METHODS = [
 /** The JOSE header a `private_key_jwt` client's certificate thumbprint travels in. */
 export const THUMBPRINT_HEADERS = ["x5t#S256", "x5t"] as const;
 
+/**
+ * The JWS `alg` a `private_key_jwt` client assertion is signed with: RS256
+ * (PKCS#1 v1.5, the default) or PS256 (RSASSA-PSS, which Microsoft Entra's
+ * certificate-credentials page names). Both need an RSA key.
+ */
+export const CLIENT_ASSERTION_ALGORITHMS = ["RS256", "PS256"] as const;
+
 export interface StaticAuth {
   /**
    * `Authorization`, `X-Api-Key`, … Non-secret by nature. The one field a
@@ -135,6 +142,8 @@ export interface OAuthConfig {
   certificateThumbprint?: string | null;
   /** `x5t#S256` (default) or `x5t`. */
   certificateThumbprintHeader?: string | null;
+  /** `private_key_jwt` only: `RS256` (default) or `PS256`. */
+  clientAssertionAlgorithm?: string | null;
   /**
    * `MAILBOX` only, and required there: how a linked mailbox's provider account
    * is proven to be the mailbox address (`google-gmail-profile`).
@@ -716,6 +725,9 @@ export function toStoredConnection(
     certificateThumbprint: signsWithKey ? blankToNull(oauth.certificateThumbprint) : null,
     certificateThumbprintHeader:
       oauth.certificateThumbprintHeader ?? (signsWithKey ? "x5t#S256" : null),
+    // Null unless the client signs: elsewhere the backend tolerates only the
+    // default, so a PS256 left behind by a switch to a client secret is dropped.
+    clientAssertionAlgorithm: signsWithKey ? (oauth.clientAssertionAlgorithm ?? "RS256") : null,
     scopes: oauth.scopes ?? [],
     extraAuthParams: oauth.extraAuthParams ?? {},
     clientAuthMethod: oauth.clientAuthMethod ?? "client_secret_basic",
