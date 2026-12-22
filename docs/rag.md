@@ -1872,13 +1872,14 @@ only when the vector store or a credential refuses, the run is interrupted or lo
 time budget is over, or a deletion that failed is in backoff.
 
 **Upgrading.** Upgrade every node before any SharePoint or Google Drive run executes the new
-version's work — SharePoint listings queue deletions too, whether or not a Drive source exists. A
+version's work — SharePoint runs queue deletions too, whether or not a Drive source exists. A
 node of an earlier build decodes a queued deletion (`{"a":"delete"}`) as an upsert, and its complete
 listings withdraw queued deletions.
 
-On PostgreSQL the first start adds columns and builds indexes on `rag_ingestion_documents` and the
-work table. No table is rewritten, but a plain index build blocks writes to its table while it scans
-it; on a large installation, start the first upgraded node while no ingestion is running.
+On PostgreSQL the first start adds columns, without rewriting a table on PostgreSQL 11 or newer, and
+builds two indexes on `rag_ingestion_documents`. A plain index build blocks writes to that table
+while it scans it; on a large installation, start the first upgraded node while no ingestion is
+running.
 
 #### When it fails
 

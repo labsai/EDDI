@@ -991,6 +991,10 @@ public class IngestionPipeline {
         // A complete listing is also the authority on queued work: a document it did
         // not see — gone from the source, or outside its scope now — has nothing left
         // to fetch. Only here, never for a partial listing, which saw a subset.
+        // Not by a superseded run: what it queued may be all its successor knows of.
+        if (!collector.stillOwnsRun(true)) {
+            return 0;
+        }
         withdrawUnlistedWork(source, sourceKey, runId);
         int threshold = source.settings().tombstoneAfterMissedRunsOrDefault();
         boolean scopeChanged = scopeChanged(source, sourceKey, sourceRun);

@@ -881,16 +881,16 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         if (folderId == null || folderId.isEmpty()) {
             return members;
         }
-        // Containment on the generated id array, which the GIN index serves; ids are
+        // Containment on the id array, which the expression index serves; ids are
         // compared whole, so no pattern escaping is needed.
         String sql = """
                 SELECT document_id, folder_chain, work_state, work_token FROM rag_ingestion_documents
-                 WHERE folder_chain IS NOT NULL AND string_to_array(btrim(folder_chain, '/'), '/') @> ARRAY[?]::text[] AND source_id = ?
+                 WHERE folder_chain IS NOT NULL AND %s @> ARRAY[?]::text[] AND source_id = ?
                    AND (tombstoned = FALSE OR work_state IN ('PENDING', 'CLAIMED', 'POISON'))
                    AND document_id > ?
                  ORDER BY document_id
                  LIMIT ?
-                """;
+                """.formatted(FOLDER_IDS);
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, folderId);
             statement.setString(2, sourceId);

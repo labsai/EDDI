@@ -82,7 +82,7 @@ from the stored token and queue only what changed.
   - A rebuilt store reports `RESET`.
 
 **Rolling upgrade.** Upgrade every node before any SharePoint or Google Drive run executes the new
-version's work. SharePoint listings queue deletions too, and a node of the earlier build decodes a
+version's work. SharePoint runs queue deletions too, and a node of the earlier build decodes a
 queued deletion (`{"a":"delete"}`) as an upsert and its complete listings withdraw queued deletions.
 
 **Review round: cursors, queue collapse, PostgreSQL DDL.**

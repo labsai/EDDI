@@ -77,6 +77,13 @@ class IngestionPipelineCursorTest {
         boolean failMarkTombstoned;
         boolean failActiveRun;
         boolean failSeen;
+        /** A successor took the source over: the run's fenced clear matches nothing. */
+        boolean runLost;
+
+        @Override
+        public synchronized boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+            return !runLost && super.clearCursorOwnedBy(sourceId, partitionId, runId);
+        }
 
         @Override
         public synchronized void recordSeen(String sourceId, String documentId, String runId) {
@@ -726,6 +733,20 @@ class IngestionPipelineCursorTest {
 
         assertNull(storedCursor("default"));
         assertEquals(1, meters.find("eddi.ingestion.cursor.held").counter().count());
+    }
+
+    @Test
+    @DisplayName("an oversized cursor from a run that lost the source leaves the successor's checkpoint")
+    void oversizedCursorOfALostRunClearsNothing() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.oversizedCursors = true;
+        feed.page("default", Entry.upsert("b"));
+        stateStore.runLost = true;
+
+        run(feed);
+
+        assertEquals("1", storedCursor("default"));
     }
 
     @Test

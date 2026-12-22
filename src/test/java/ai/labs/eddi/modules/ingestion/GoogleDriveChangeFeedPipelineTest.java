@@ -586,6 +586,22 @@ class GoogleDriveChangeFeedPipelineTest {
     }
 
     @Test
+    @DisplayName("a removal that failed keeps the listing owed, and the next run removes the document")
+    void aFailedRemovalKeepsTheListingOwed() {
+        backfill();
+        drive.expiredTokens.add(drive.currentToken());
+        drive.trash("s1");
+        embeddingStore.withFailingRemoval();
+        run();
+        assertTrue(live("s1"), "the removal failed");
+        embeddingStore.withWorkingRemoval();
+
+        run();
+
+        assertFalse(live("s1"), "the next run listed again: " + lastRun().changeFeed());
+    }
+
+    @Test
     @DisplayName("a document missed once keeps the listing owed until the missed-run threshold removes it")
     void aMissBelowTheThresholdKeepsTheListingOwed() {
         source.getSettings().setTombstoneAfterMissedRuns(2);
