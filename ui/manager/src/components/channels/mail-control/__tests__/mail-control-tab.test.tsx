@@ -352,6 +352,11 @@ describe("MailControlTab — one section's save and the others' edits", () => {
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(screen.getByTestId("mail-control-gate-max-turns")).toBeDisabled());
     expect(screen.getByTestId("email-senders-allow-input")).toBeDisabled();
+    // A Discard now would be undone when the save returns.
+    expect(screen.getByTestId("mail-control-approval-discard")).toBeDisabled();
+    for (const notice of ["mail-control-save-first", "email-senders-disabled", "email-roles-disabled", "email-send-out-disabled"]) {
+      expect(screen.queryByTestId(notice)).toBeNull();
+    }
     release();
     await waitFor(() => expect(screen.getByTestId("mail-control-gate-max-turns")).toBeEnabled());
   });
@@ -427,6 +432,28 @@ describe("MailControlTab — a 409 conflict", () => {
     expect(saves[1]!.version).toBe("7");
     expect(saves[1]!.body.targets[0]).toMatchObject({ approvalPolicy: "firstContact", readOnlyTools: ["lookup_order"] });
     expect(saves[1]!.body.platformConfig.maxTurnsPerSenderPerDay).toBe("20");
+  });
+
+  it("approval gate: an edit whose target got another agent stays unresolved, and is never put on that agent", async () => {
+    captureWholeSaves(409);
+    server.use(http.get("*/channelstore/channels/:id/currentversion", () => HttpResponse.json(7)));
+    const v7: ChannelIntegrationConfiguration = { ...STORED, targets: [{ ...STORED.targets[0]!, targetId: "agent9" }, STORED.targets[1]!] };
+    const onChanged = renderVersioned({ 4: STORED, 7: v7, 5: { ...v7, targets: [{ ...v7.targets[0]!, approvalPolicy: "firstContact" }, v7.targets[1]!] } });
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "everyTurn");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(7));
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
+    expect(screen.getByTestId("target-approval-policy-0")).toHaveValue("actions");
+    expect(screen.getByTestId("mail-control-approval-apply")).toBeDisabled();
+    // Applying another edit does not settle it either.
+    captureWholeSaves();
+    await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
+    await user.click(screen.getByTestId("mail-control-approval-discard"));
+    expect(screen.queryByTestId("mail-control-approval-unmatched")).toBeNull();
   });
 
   it("gate settings: re-applies only the keys the user changed to the current version", async () => {

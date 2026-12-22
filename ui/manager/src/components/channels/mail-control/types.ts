@@ -36,6 +36,8 @@ export interface MailControlContext {
    * section applies anything meanwhile.
    */
   disabled: boolean;
+  /** Disabled only because a save is running or the version it wrote is still loading: nothing for the user to save first. */
+  versionLoading?: boolean;
   /**
    * The section (to the tab) or the tab (to the page) holds an edit that is not
    * applied yet — what the unsaved-changes guard and the tab's marker read.

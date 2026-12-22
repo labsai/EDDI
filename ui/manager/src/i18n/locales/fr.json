@@ -3784,7 +3784,6 @@
     "duplicated": "Canal dupliqué"
   },
   "channelDetail": {
-    "targetsBroughtBack": "L'intégration enregistrée n'a plus la cible {{targets}}, mais votre routage non enregistré la contient encore : l'enregistrement la rétablirait. Vérifiez les cibles avant d'enregistrer.",
     "saveSuccess": "Canal enregistré",
     "addTarget": "Ajouter une cible",
     "addTrigger": "Ajouter un déclencheur…",
@@ -6412,7 +6411,7 @@
     "targetAddresses": "Adresses",
     "targetAddressesHint": "Un e-mail à l'une de ces adresses en À ou Cc est acheminé ici en premier. Chacune doit être un alias de l'intégration ou une adresse plus de sa boîte (invoices+finance@…).",
     "targetAllowedSenders": "Expéditeurs autorisés pour cette cible",
-    "targetAllowedSendersHint": "Si défini, seuls les expéditeurs authentifiés correspondant à l'un de ces motifs atteignent cette cible, quel que soit l'acheminement de l'e-mail. Les autres sont refusés, jamais envoyés à la cible par défaut à la place.",
+    "targetAllowedSendersHint": "Si défini, seuls les expéditeurs authentifiés correspondant à l'un de ces motifs atteignent cette cible, quel que soit l'acheminement de l'e-mail. Les autres sont refusés, jamais envoyés à la cible par défaut à la place. La réponse du destinataire d'un envoi à des tiers en est exemptée.",
     "approval": {
       "policyLabel": "Approbation avant d'agir",
       "policy": {
@@ -6589,6 +6588,8 @@
     "saveFirst": "Enregistrez ou annulez d’abord les modifications de la vue Paramètres ; chaque section ici s’applique séparément.",
     "saved": "Enregistré comme version {{version}}.",
     "conflict": "Quelqu’un a modifié cette intégration entre-temps. Elle a été rechargée en conservant vos modifications ; vérifiez-les et appliquez à nouveau.",
+    "targetsRemoved": "Supprimées, renommées ou confiées à un autre agent dans la version enregistrée, mais encore présentes dans vos Paramètres non enregistrés : {{targets}}. L'enregistrement rétablit votre version ; vérifiez-les d'abord.",
+    "approvalReplaced": "Une valeur d'approbation enregistrée entre-temps a remplacé celle, différente, que vous aviez définie dans les Paramètres pour : {{targets}}. Vérifiez-les dans l'onglet Contrôle du courrier.",
     "discard": "Annuler",
     "senders": {
       "title": "Listes d’expéditeurs",
@@ -6602,6 +6603,7 @@
       "title": "Approbation avant d’agir",
       "description": "Par cible agent : quels tours de courrier attendent une personne avant que l’agent n’agisse.",
       "apply": "Appliquer les modifications d’approbation",
+      "unmatched": "Vos modifications d'approbation non appliquées ne correspondent plus à une cible enregistrée, car elle a été renommée, supprimée ou confiée à un autre agent : {{targets}}. Refaites la modification sur la cible actuelle ou annulez-la.",
       "noTargets": "Aucune cible : ajoutez-en une dans la vue Paramètres.",
       "unnamed": "Cible sans nom",
       "groupTarget": "Une cible de groupe n’a pas de contrôle d’approbation e-mail ; les approbations de ses membres s’appliquent."
@@ -6690,13 +6692,13 @@
         "sendOut": {
           "off": "Aucun e-mail ne part vers des tiers.",
           "unreachable": "L'envoi à des tiers est activé, mais aucun rôle ne peut le demander ou aucune cible n'est une cible d'envoi : rien n'est envoyé.",
-          "repliesToEarlier": "Une réponse authentifiée à un courrier envoyé plus tôt atteint, dans le délai de réponse, une conversation distincte sans outils et attend une approbation avant l'exécution de l'agent. L'agent qui l'a envoyé doit toujours être une cible de cette intégration.",
+          "repliesToEarlier": "Une réponse authentifiée à un courrier envoyé plus tôt atteint, dans le délai de réponse et tant que l'agent expéditeur est encore une cible, une conversation distincte sans outils et attend une approbation avant l'exécution de l'agent. La liste d'expéditeurs propre à une cible ne s'y applique pas.",
           "on": "Les agents d'envoi ne peuvent écrire qu'aux adresses de la liste des destinataires, à la demande de {{roles}} ; chaque envoi hors des domaines internes est approuvé par une personne.",
           "internalEvery": "Chaque envoi interne est aussi approuvé.",
           "internalNever": "Les envois internes ne nécessitent aucune approbation.",
           "internalNew": "Le premier envoi à une adresse interne est approuvé.",
           "cap": "Limite quotidienne d'envois : {{n}}.",
-          "replies": "La réponse d'un destinataire arrive dans une conversation séparée sans outils, même hors de la liste d'autorisation, et attend une approbation avant que l'agent ne s'exécute."
+          "replies": "La réponse d'un destinataire arrive dans une conversation séparée sans outils, même hors de la liste d'autorisation, et attend une approbation avant que l'agent ne s'exécute. La liste d'expéditeurs propre à une cible ne s'y applique pas."
         }
       }
     },

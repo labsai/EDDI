@@ -909,8 +909,86 @@ describe("ChannelDetailPage — email integration", () => {
     await user.type(screen.getByTestId("target-name-0"), "-desk");
     release();
 
-    expect(await screen.findByText(/no longer has the target urgent/)).toBeInTheDocument();
+    expect(await screen.findByText(/Removed, renamed or given another agent.*urgent/)).toBeInTheDocument();
     expect(screen.getByTestId("target-name-1")).toHaveValue("urgent");
+  });
+
+  it("shows a revoked sender as gone on the target card, so editing the list does not bring it back", async () => {
+    const withSenders = (allowedSenders: string[]) => ({
+      ...emailChannel,
+      targets: [{ ...emailChannel.targets[0], allowedSenders }, ...emailChannel.targets.slice(1)],
+    });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    installHandlers(
+      http.get("*/channelstore/channels/:id", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") !== "2") return HttpResponse.json(withSenders(["eve@x.com", "bob@x.com"]));
+        await held;
+        // Another administrator revoked eve and removed the second target.
+        const v2 = withSenders(["bob@x.com"]);
+        return HttpResponse.json({ ...v2, targets: v2.targets.slice(0, 1) });
+      }),
+    );
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1, true);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    await user.type(await screen.findByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    expect(screen.getByTestId("email-target-allowed-senders-0")).toHaveValue("eve@x.com, bob@x.com");
+    await user.type(screen.getByTestId("target-name-0"), "-desk");
+    release();
+    await waitFor(() => expect(screen.getByTestId("email-target-allowed-senders-0")).toHaveValue("bob@x.com"));
+    expect(screen.getByTestId("target-name-0")).toHaveValue(`${emailChannel.targets[0]!.name}-desk`);
+    // Typing goes on from what is shown, the separator included.
+    await user.type(screen.getByTestId("email-target-allowed-senders-0"), ", amy@x.com");
+    expect(screen.getByTestId("email-target-allowed-senders-0")).toHaveValue("bob@x.com, amy@x.com");
+  });
+
+  it("merges nothing into an older version of its own once a later save superseded it", async () => {
+    let releaseV2: () => void = () => {};
+    const v2Gate = new Promise<void>((resolve) => (releaseV2 = resolve));
+    let releasePut: () => void = () => {};
+    const putGate = new Promise<void>((resolve) => (releasePut = resolve));
+    const puts: string[] = [];
+    installHandlers(
+      http.put("*/channelstore/channels/:id", async ({ request }) => {
+        const version = new URL(request.url).searchParams.get("version") ?? "";
+        puts.push(version);
+        if (version === "2") await putGate;
+        return HttpResponse.json({ location: `/channelstore/channels/mail1?version=${Number(version) + 1}` }, { status: 200 });
+      }),
+      http.get("*/channelstore/channels/:id", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "2") await v2Gate;
+        return HttpResponse.json(emailChannel);
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail1?version=2">second version</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await screen.findByTestId("channel-name-input");
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    // Version 2 never loads before the next save writes version 3, edited meanwhile.
+    await waitFor(() => expect(screen.getByTestId("save-channel-btn")).toBeEnabled());
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(puts).toEqual(["1", "2"]));
+    await user.type(screen.getByTestId("channel-name-input"), "X");
+    releasePut();
+    await waitFor(() => expect(screen.getByText(/^v3 ·/)).toBeInTheDocument());
+
+    await user.click(screen.getByRole("link", { name: "second version" }));
+    releaseV2();
+    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-name-input")).toHaveValue(emailChannel.name));
   });
 
   it("guards leaving the page while sender entries are added but not applied", async () => {
@@ -1293,6 +1371,42 @@ describe("ChannelDetailPage — email integration", () => {
     expect(unloadGuardActive()).toBe(true);
   });
 
+  it("while the version a save wrote loads, keeps the Mail control pointer and holds the sections", async () => {
+    let releaseV2: () => void = () => {};
+    const v2Gate = new Promise<void>((resolve) => {
+      releaseV2 = resolve;
+    });
+    const stored = { ...emailChannel, platformConfig: withEmailFixedKeys(emailChannel.platformConfig) };
+    let v2Asked = false;
+    installHandlers(
+      http.put("*/channelstore/channels/:id", () => HttpResponse.json({ location: "/channelstore/channels/mail1?version=2" }, { status: 200 })),
+      http.get("*/channelstore/channels/:id", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "2") {
+          v2Asked = true;
+          await v2Gate;
+        }
+        return HttpResponse.json(stored);
+      }),
+    );
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeEnabled());
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(v2Asked).toBe(true));
+
+    expect(screen.getByTestId("email-mail-control-pointer")).toBeInTheDocument();
+    expect(screen.getByTestId("email-senders-allow-input")).toBeDisabled();
+    for (const notice of ["mail-control-save-first", "email-senders-disabled", "email-roles-disabled", "email-send-out-disabled"]) {
+      expect(screen.queryByTestId(notice)).toBeNull();
+    }
+
+    releaseV2();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeEnabled());
+    expect(screen.getByTestId("email-mail-control-pointer")).toBeInTheDocument();
+  });
+
   it("is not 'changed' after the S/MIME controls go back to their defaults on an integration without emailControl", async () => {
     useEmailChannel();
     renderChannelDetail("mail1", 1);
@@ -1368,6 +1482,46 @@ describe("ChannelDetailPage — switching the channel type", () => {
     await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
     expect(raw().platformConfig).toEqual({});
     expect(screen.getByTestId("webhook-signing-secret")).toBeInTheDocument();
+  });
+
+  it("asks before the allowlist just saved is emptied, also while that version still loads", async () => {
+    const puts: string[] = [];
+    const webhook = {
+      name: "Inbox", channelType: "webhook", platformConfig: {},
+      targets: [{ name: "default", type: "AGENT", targetId: "agent1", triggers: [], observeMode: false, observeConfig: null }],
+      defaultTargetName: "default",
+    };
+    server.use(
+      http.get("*/channelstore/channels/descriptors", () => HttpResponse.json([])),
+      http.put("*/channelstore/channels/:id", ({ request }) => {
+        puts.push(request.url);
+        return HttpResponse.json({ location: "/channelstore/channels/w1?version=2" }, { status: 200 });
+      }),
+      http.get("*/channelstore/channels/:id", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "2") await new Promise<void>(() => {});
+        return HttpResponse.json(webhook);
+      }),
+    );
+    renderChannelDetail("w1", 1);
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByTestId("channel-type-select"), "email");
+    const fill = (fields: Record<string, string>) => {
+      for (const [id, value] of Object.entries(fields)) fireEvent.change(screen.getByTestId(id), { target: { value } });
+    };
+    const mailbox = { "email-address": "in@example.com", "email-host": "imap.example.com", "email-connection": "mailbox" };
+    fill({ ...mailbox, "email-sender-allowlist": "bob@partner.com" });
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    // The lists are stored now: no plain input whose text the loading version would drop.
+    expect(screen.getByTestId("email-mail-control-pointer")).toBeInTheDocument();
+    expect(screen.queryByTestId("email-sender-allowlist")).toBeNull();
+    // Away from email and back starts from an empty platform config.
+    await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
+    await user.selectOptions(screen.getByTestId("channel-type-select"), "email");
+    fill(mailbox);
+    await user.click(screen.getByTestId("save-channel-btn"));
+    expect(await screen.findByText("Remove the last allowed sender?")).toBeInTheDocument();
+    expect(puts).toHaveLength(1);
   });
 });
 
