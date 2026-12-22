@@ -295,6 +295,51 @@ class RestImportServiceUnresolvableReferenceTest {
         verify(apiCallsStore).create(any());
     }
 
+    @Test
+    @DisplayName("two httpcalls configs with the placeholder at one path get one warning each, naming the document")
+    void redactedPlaceholderWarningsNameTheirDocument() throws Exception {
+        String firstId = "abab11112222333344445555";
+        String secondId = "cdcd11112222333344445555";
+        String firstUri = "eddi://ai.labs.apicalls/apicallstore/apicalls/" + firstId + "?version=1";
+        String secondUri = "eddi://ai.labs.apicalls/apicallstore/apicalls/" + secondId + "?version=1";
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            File versionDir = versionDir(dir);
+            Files.writeString(new File(versionDir, WORKFLOW_ID + ".workflow.json").toPath(),
+                    "{\"workflowSteps\":[{\"type\":\"eddi://ai.labs.httpcalls\",\"config\":{\"uri\":\"" + firstUri + "\"}},"
+                            + "{\"type\":\"eddi://ai.labs.httpcalls\",\"config\":{\"uri\":\"" + secondUri + "\"}}]}");
+            for (String id : List.of(firstId, secondId)) {
+                Files.writeString(new File(versionDir, id + ".httpcalls.json").toPath(),
+                        "{\"targetServerUrl\":\"https://api.example.com\",\"httpCalls\":[{\"name\":\"" + id + "\",\"actions\":[\"a\"],"
+                                + "\"request\":{\"path\":\"${vault:REDACTED}\",\"method\":\"post\"}}]}");
+            }
+        });
+        when(jsonSerialization.deserialize(anyString(), eq(ApiCallsConfiguration.class)))
+                .thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), ApiCallsConfiguration.class));
+        when(jsonSerialization.deserialize(anyString(), eq(Map.class)))
+                .thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), Map.class));
+        when(migrationManager.migrateApiCalls()).thenReturn(document -> document);
+        var workflowStore = mock(IWorkflowStore.class);
+        when(workflowStore.create(any())).thenReturn(resourceId("7777111122223333444455bb", 1));
+        var apiCallsStore = mock(IApiCallsStore.class);
+        when(apiCallsStore.create(any())).thenReturn(resourceId("1111111122223333444455dd", 1),
+                resourceId("2222111122223333444455ee", 1));
+
+        try (var cdi = stubCdi(IAgentStore.class, stubAgentCreation(),
+                IWorkflowStore.class, workflowStore,
+                IApiCallsStore.class, apiCallsStore)) {
+            Response response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+
+            assertEquals(201, response.getStatus());
+            assertEquals("2", response.getHeaderString(RestImportService.HEADER_IMPORT_WARNINGS));
+            @SuppressWarnings("unchecked")
+            var body = (Map<String, Object>) response.getEntity();
+            String warnings = body.get("warnings").toString();
+            assertTrue(warnings.contains("1111111122223333444455dd"), warnings);
+            assertTrue(warnings.contains("2222111122223333444455ee"), warnings);
+        }
+    }
+
     /**
      * A missing reference reached through a list inside the step's config drops the
      * step too.

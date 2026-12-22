@@ -731,7 +731,7 @@ admin endpoints, described under
 | `503` | — | Quota accounting or the GDPR restriction status could not be read; retry |
 | `503` | `{"error": "agent_deployment_failed", …}` | `POST /agents/{conversationId}`: the deployment of the conversation's agent version failed on the server — a database error while loading it, or the agent or a configuration it names was deleted while conversations were open. The server log has the reason; a failed deployment is retried in the background. A stream answers `agent_not_ready` |
 
-The `message` of these start refusals (`agent_misconfigured`, `secret_not_granted`, `secret_changing`) names the agent's vault references and, for a grant, the administrator call that fixes it. Only a caller with `eddi-admin` or `eddi-editor` gets it; anyone else who may start a conversation (`eddi-user`) gets the same status and `error` code with a generic sentence, and the full reason is in the server log.
+The `message` of these start refusals (`agent_misconfigured`, `secret_not_granted`, `secret_changing`) names the agent's vault references and, for a grant, the administrator call that fixes it. Only a caller with `eddi-admin`, or with `eddi-editor` and permission to view that agent's configuration, gets it; anyone else who may start a conversation (an `eddi-user`, or an editor who may only use the agent) gets the same status and `error` code with a generic sentence, and the full reason is in the server log.
 
 For symptoms and fixes beyond the status code, see
 [Troubleshooting](troubleshooting.md).

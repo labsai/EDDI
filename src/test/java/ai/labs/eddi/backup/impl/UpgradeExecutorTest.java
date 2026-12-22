@@ -281,6 +281,77 @@ class UpgradeExecutorTest {
     // ==================== Selective Filtering ====================
 
     @Nested
+    @DisplayName("Export placeholder warnings")
+    class PlaceholderWarnings {
+
+        private static final String PLACEHOLDER = "${vault:REDACTED}";
+
+        @Test
+        @DisplayName("an updated and a created snippet carrying the placeholder are each reported by name and id")
+        void snippetWritesAreScanned() throws Exception {
+            var updated = new SnippetSourceData("src-snp-1", "greeting", createSnippet("greeting", PLACEHOLDER));
+            var created = new SnippetSourceData("src-snp-2", "farewell", createSnippet("farewell", PLACEHOLDER));
+            var source = createSource(List.of(), List.of(updated, created));
+            List<ResourceDiff> diffs = new ArrayList<>();
+            diffs.add(agentDiff("src-1", "target-1", DiffAction.SKIP));
+            diffs.add(new ResourceDiff("src-snp-1", "snippet", "greeting",
+                    DiffAction.UPDATE, "tgt-snp-1", 2, "name", null, null, -1));
+            diffs.add(new ResourceDiff("src-snp-2", "snippet", "farewell",
+                    DiffAction.CREATE, null, null, null, null, null, -1));
+            setupPreviewAndAgent("target-1", 1, diffs);
+
+            var warnings = executor.executeUpgrade(source, "target-1", null, null).warnings();
+
+            assertEquals(2, warnings.size(), warnings.toString());
+            assertTrue(warnings.getFirst().endsWith("(greeting, tgt-snp-1)"), warnings.toString());
+            assertTrue(warnings.getLast().endsWith("(farewell, src-snp-2)"), warnings.toString());
+        }
+
+        @Test
+        @DisplayName("a created workflow and the agent write are each scanned, and reported once")
+        @SuppressWarnings("unchecked")
+        void workflowAndAgentWritesAreScanned() throws Exception {
+            var workflow = new WorkflowConfiguration();
+            var step = new WorkflowConfiguration.WorkflowStep();
+            step.setType(URI.create("eddi://ai.labs.templating"));
+            step.setConfig(new HashMap<>(Map.of("note", PLACEHOLDER)));
+            workflow.getWorkflowSteps().add(step);
+            var newWf = new WorkflowSourceData("src-wf-1", "New Workflow", 0, workflow, Map.of());
+            var source = createSource(List.of(newWf), List.of());
+            List<ResourceDiff> diffs = new ArrayList<>();
+            diffs.add(agentDiff("src-1", "target-1", DiffAction.SKIP));
+            diffs.add(new ResourceDiff("src-wf-1", "workflow", "New Workflow",
+                    DiffAction.CREATE, null, null, null, null, null, 0));
+            setupPreviewAndAgent("target-1", 1, diffs);
+            agentStore.readAgent("target-1", 1).setDescription(PLACEHOLDER);
+            when(jsonSerialization.deserialize(any(), eq(WorkflowConfiguration.class))).thenReturn(workflow);
+
+            var wfDirectStore = Mockito.mock(IWorkflowStore.class);
+            var wfResourceId = Mockito.mock(IResourceStore.IResourceId.class);
+            when(wfResourceId.getId()).thenReturn("newwfid123456789012");
+            when(wfResourceId.getVersion()).thenReturn(1);
+            when(wfDirectStore.create(any())).thenReturn(wfResourceId);
+
+            @SuppressWarnings("rawtypes")
+            MockedStatic<CDI> cdiMock = Mockito.mockStatic(CDI.class);
+            try (cdiMock) {
+                var cdiInstance = Mockito.mock(CDI.class);
+                cdiMock.when(CDI::current).thenReturn(cdiInstance);
+                var instanceWf = (Instance<IWorkflowStore>) Mockito.mock(Instance.class);
+                when(cdiInstance.select(IWorkflowStore.class)).thenReturn(instanceWf);
+                when(instanceWf.get()).thenReturn(wfDirectStore);
+
+                var result = executor.executeUpgrade(source, "target-1", null, null);
+
+                var placeholders = result.warnings().stream().filter(warning -> warning.contains(PLACEHOLDER)).toList();
+                assertEquals(2, placeholders.size(), result.warnings().toString());
+                assertTrue(placeholders.getFirst().endsWith("(New Workflow, src-wf-1)"), placeholders.toString());
+                assertTrue(placeholders.getLast().contains("AgentConfiguration"), placeholders.toString());
+            }
+        }
+    }
+
+    @Nested
     @DisplayName("Selective filtering")
     class SelectiveFiltering {
 

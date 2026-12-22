@@ -467,6 +467,14 @@ public class UpgradeExecutor {
     }
 
     /**
+     * How a warning names a document: its name, which may be missing or shared with
+     * another document, and its id.
+     */
+    private static String documentIdentity(String name, String id) {
+        return name == null || name.isBlank() ? id : name + ", " + id;
+    }
+
+    /**
      * What the save-time checks find in a document about to be written (LLM
      * configurations and workflows have them), and where it carries the export
      * placeholder (every type), each labelled with the document's name.
@@ -837,6 +845,7 @@ public class UpgradeExecutor {
                 // Update existing snippet. The store answers a non-200 without
                 // throwing, and advancing the descriptor past a write that did not
                 // happen points every reader at a version that does not exist.
+                outcome.addFindings(saveFindings(sourceSnippet.snippet(), documentIdentity(sourceSnippet.name(), diff.targetId())));
                 Response updated = snippetStore.updateSnippet(diff.targetId(), diff.targetVersion(), sourceSnippet.snippet());
                 if (updated == null || updated.getStatus() != 200) {
                     outcome.failed(sourceSnippet.sourceId(), "snippet", sourceSnippet.name(),
@@ -855,6 +864,7 @@ public class UpgradeExecutor {
                 // the store answers a refusal without throwing, and a snippet with no
                 // descriptor never resolves in a template — counting either as created
                 // reported it in "created" and in "failures" at once.
+                outcome.addFindings(saveFindings(sourceSnippet.snippet(), documentIdentity(sourceSnippet.name(), sourceSnippet.sourceId())));
                 Response created = snippetStore.createSnippet(sourceSnippet.snippet());
                 if (created == null || created.getStatus() != Response.Status.CREATED.getStatusCode()) {
                     outcome.failed(sourceSnippet.sourceId(), "snippet", sourceSnippet.name(),
@@ -1340,7 +1350,7 @@ public class UpgradeExecutor {
                     sourceConnectionAccess.requireMayUseAll(rag);
                 }
             }
-            outcome.addFindings(saveFindings(content, source.name()));
+            outcome.addFindings(saveFindings(content, documentIdentity(source.name(), source.sourceId())));
             // The REST stores refuse a document carrying the read-redaction marker; this
             // direct create must too, for the five types whose reads produce it. A sync
             // source read through a non-admin peer credential carries it, and storing
@@ -1514,7 +1524,8 @@ public class UpgradeExecutor {
         ExtensionStoreOps<?> ops = resolveExtensionOps(source.type());
         try {
             String contentJson = restoreRedactedSecrets(source, source.contentJson(), targetContentJson);
-            outcome.addFindings(saveFindings(jsonSerialization.deserialize(contentJson, ops.configClass()), source.name()));
+            outcome.addFindings(
+                    saveFindings(jsonSerialization.deserialize(contentJson, ops.configClass()), documentIdentity(source.name(), targetId)));
             Integer version = targetVersion;
             Response resp;
             try {
@@ -1779,7 +1790,7 @@ public class UpgradeExecutor {
             }
 
             IWorkflowStore store = CDI.current().select(IWorkflowStore.class).get();
-            outcome.addFindings(WorkflowConfigSaveValidator.problems(config));
+            outcome.addFindings(saveFindings(config, documentIdentity(sourceWf.name(), sourceWf.sourceId())));
             IResourceId resourceId = store.create(config);
             URI createdUri = RestUtilities.createURI(IRestWorkflowStore.resourceURI, resourceId.getId(),
                     IRestWorkflowStore.versionQueryParam, resourceId.getVersion());
@@ -1890,7 +1901,7 @@ public class UpgradeExecutor {
             }
 
             if (changed) {
-                outcome.addFindings(WorkflowConfigSaveValidator.problems(configToWrite));
+                outcome.addFindings(saveFindings(configToWrite, documentIdentity(sourceWf.name(), workflowId)));
                 Response resp = workflowStore.updateWorkflow(workflowId, workflowVersion, configToWrite);
                 if (resp != null && resp.getStatus() == 200) {
                     // A workflow is the one resource a deployment resolves through its
@@ -2227,6 +2238,7 @@ public class UpgradeExecutor {
             // Breaking unless the operator declared otherwise: a synced configuration
             // comes from another instance, and nobody has judged it against the
             // conversations running here until the operator says so.
+            outcome.addFindings(saveFindings(agentConfig, agentId));
             Response resp = agentStore.updateAgent(agentId, currentVersion, agentConfig, compatible);
             if (resp != null && resp.getStatus() == 200) {
                 bumpDescriptorOrFail(agentId, currentVersion, "agent", agentId, null, outcome);

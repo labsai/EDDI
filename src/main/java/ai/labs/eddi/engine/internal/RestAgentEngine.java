@@ -85,6 +85,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static ai.labs.eddi.engine.internal.RestAgentManagement.KEY_LANG;
 import static ai.labs.eddi.engine.model.Context.ContextType.string;
@@ -239,9 +240,9 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
             Throwable refusal = AgentConfigurationRefusal.find(e);
             if (refusal != null) {
-                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail());
+                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail(agentId));
             }
-            Response secretRefusal = startSecretRefusal(agentId, e, callerSeesConfigurationDetail());
+            Response secretRefusal = startSecretRefusal(agentId, e, () -> callerSeesConfigurationDetail(agentId));
             if (secretRefusal != null) {
                 return secretRefusal;
             }
@@ -261,9 +262,9 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
             Throwable refusal = AgentConfigurationRefusal.find(e);
             if (refusal != null) {
-                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail());
+                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail(agentId));
             }
-            Response secretRefusal = startSecretRefusal(agentId, e, callerSeesConfigurationDetail());
+            Response secretRefusal = startSecretRefusal(agentId, e, () -> callerSeesConfigurationDetail(agentId));
             if (secretRefusal != null) {
                 return secretRefusal;
             }
@@ -311,11 +312,13 @@ public class RestAgentEngine implements IRestAgentEngine {
      * a caller who may see how the agent is configured.
      *
      * @param detailed
-     *            whether the caller is an administrator or editor. Anyone else may
-     *            start a conversation ({@code eddi-user}) but must not be shown the
-     *            agent's vault reference names, its id or the administrator call
-     *            that fixes it: they get the code and a generic sentence, and the
-     *            full reason goes to the server log as before.
+     *            whether the caller is an administrator, or an editor who may view
+     *            this agent's configuration. Anyone else may start a conversation
+     *            (an {@code eddi-user}, or an editor who holds only USE on the
+     *            agent) but must not be shown the agent's vault reference names,
+     *            its id or the administrator call that fixes it: they get the code
+     *            and a generic sentence, and the full reason goes to the server log
+     *            as before.
      */
     static Response configurationRefused(String agentId, Throwable refusal, boolean detailed) {
         String message = boundedRefusalMessage(refusal);
@@ -335,11 +338,26 @@ public class RestAgentEngine implements IRestAgentEngine {
 
     /**
      * Whether the caller may read why a conversation start was refused by the
-     * agent's configuration: an administrator (or anyone, with authorization off)
-     * or an editor. See {@link #configurationRefused(String, Throwable, boolean)}.
+     * agent's configuration: an administrator (or anyone, with authorization off),
+     * or an editor who may also VIEW this agent. The role alone is not enough:
+     * starting a conversation takes only USE, so an editor of another workspace can
+     * reach this answer for a configuration they may not read. See
+     * {@link #configurationRefused(String, Throwable, boolean)}.
      */
-    private boolean callerSeesConfigurationDetail() {
-        return resourceAccessGuard.isAdmin() || (identity != null && identity.hasRole("eddi-editor"));
+    private boolean callerSeesConfigurationDetail(String agentId) {
+        if (resourceAccessGuard.isAdmin()) {
+            return true;
+        }
+        if (identity == null || !identity.hasRole("eddi-editor")) {
+            return false;
+        }
+        try {
+            return resourceAccessGuard.hasAccess(agentId, AccessLevel.VIEW);
+        } catch (RuntimeException e) {
+            // The refusal is still answered; only its detail is withheld.
+            LOGGER.warnf("Could not check view access to agent %s for a refused start: %s", sanitize(agentId), sanitize(e.getMessage()));
+            return false;
+        }
     }
 
     private static String boundedRefusalMessage(Throwable refusal) {
@@ -381,10 +399,10 @@ public class RestAgentEngine implements IRestAgentEngine {
      * </ul>
      * The message is the refusal's own &mdash; built from the reference and the
      * agent, never a value &mdash; redacted again and bounded, for an administrator
-     * or editor; anyone else gets a generic sentence (see
+     * or an editor who may view the agent; anyone else gets a generic sentence (see
      * {@link #configurationRefused(String, Throwable, boolean)}).
      */
-    static Response startSecretRefusal(String agentId, Throwable failure, boolean detailed) {
+    static Response startSecretRefusal(String agentId, Throwable failure, BooleanSupplier detailAllowed) {
         SecretResolver.SecretNotGrantedException refused = null;
         Throwable current = failure;
         for (int depth = 0; current != null && depth < AgentConfigurationRefusal.MAX_CAUSE_DEPTH; depth++) {
@@ -398,6 +416,8 @@ public class RestAgentEngine implements IRestAgentEngine {
         if (refused == null) {
             return null;
         }
+        // Asked only once there is a refusal to describe: it reads the descriptor.
+        boolean detailed = detailAllowed.getAsBoolean();
         if (refused instanceof SecretResolver.SecretMissingException) {
             return configurationRefused(agentId, refused, detailed);
         }

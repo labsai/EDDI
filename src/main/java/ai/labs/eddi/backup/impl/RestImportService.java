@@ -1753,7 +1753,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
                                   RestUpdate<T> restUpdate, RestUpdate<T> restoreUpdate, ImportTransaction transaction) {
         ImportTransaction.TrackedUpdate tracked = transaction.trackedUpdate(storeClass, localId);
-        transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri));
+        // Without the version: one merge can update a resource twice, and that is
+        // still one document to repair.
+        transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri + localId));
         T previous = null;
         DocumentDescriptor previousDescriptor = null;
         if (tracked == null) {
@@ -2032,7 +2034,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // back) the import.
         RedactionMarkerGuard.requireNoneIfRedactedType(document);
         dropServerRecordedFields(document);
-        transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri));
         if (vaultReferencePlacementGuard != null) {
             // Outside the try too, like the checks around it.
             vaultReferencePlacementGuard.requireNone(document);
@@ -2051,6 +2052,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             IResourceId resourceId = store.create(document);
             transaction.recordCreated(storeClass, resourceId);
             URI createdUri = RestUtilities.createURI(resourceUri, resourceId.getId(), IRestVersionInfo.versionQueryParam, resourceId.getVersion());
+            // After the create, so that the warning names the document to repair.
+            transaction.addFindings(redactedPlaceholders(document, Set.of(), createdUri.toString()));
 
             // Create the DocumentDescriptor that the DocumentDescriptorFilter would
             // normally create on a 201 response. Since we bypass the REST layer,
@@ -3439,7 +3442,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             String matchedId = existingByName.remove(schedule.getName());
             // $.id is assigned here (or by the store), whatever the archive carried; an
             // export scrubs a schedule's UUID id to the placeholder, which is harmless.
-            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"), schedule.getName()));
+            // Schedule names are not unique, so the archive file is named as well.
+            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"),
+                    schedule.getName() + ", " + scheduleFilePath.getFileName()));
             ScheduleConfiguration overwritten = matchedId != null ? readScheduleForRollback(matchedId) : null;
             if (matchedId != null && overwritten != null) {
                 final String existingId = matchedId;

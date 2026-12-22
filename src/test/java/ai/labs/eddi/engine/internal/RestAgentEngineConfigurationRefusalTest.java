@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
@@ -329,10 +330,11 @@ class RestAgentEngineConfigurationRefusalTest {
     }
 
     @Test
-    @DisplayName("an editor gets the full refusal text")
+    @DisplayName("an editor who may view the agent gets the full refusal text")
     void editorGetsTheFullMessage() throws Exception {
         when(resourceAccessGuard.isAdmin()).thenReturn(false);
         when(identity.hasRole("eddi-editor")).thenReturn(true);
+        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
         var refused = new SecretResolver.SecretNotGrantedException("Vault secret ${vault:echo} is not resolved for agent 'a1'. Fix "
                 + "(eddi-admin): POST /secretstore/secrets/default/echo/grant/agents/a1");
         when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(refused));
@@ -341,6 +343,29 @@ class RestAgentEngineConfigurationRefusalTest {
 
         assertEquals(403, response.getStatus());
         assertTrue(((String) body(response).get("message")).contains("POST /secretstore/secrets/default/echo/grant/agents/a1"));
+    }
+
+    @Test
+    @DisplayName("an editor with USE but not VIEW on the agent gets the generic text for every refusal")
+    void useOnlyEditorGetsGenericMessages() throws Exception {
+        when(resourceAccessGuard.isAdmin()).thenReturn(false);
+        when(identity.hasRole("eddi-editor")).thenReturn(true);
+        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(false);
+        var refused = new SecretResolver.SecretNotGrantedException("Vault secret ${vault:echo} is not resolved for agent 'a1'. Fix "
+                + "(eddi-admin): POST /secretstore/secrets/default/echo/grant/agents/a1");
+        var named = new SecretResolver.MisconfiguredVaultReferenceException("API call 'weather': header references ${vault:api-key}",
+                new IllegalStateException("x"));
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(refused),
+                startTurnFailure(named));
+
+        Response notGranted = start();
+        Response misconfigured = start();
+
+        assertEquals(403, notGranted.getStatus());
+        assertEquals(RestAgentEngine.GENERIC_NOT_GRANTED_MESSAGE, body(notGranted).get("message"));
+        assertEquals(422, misconfigured.getStatus());
+        assertEquals(RestAgentEngine.GENERIC_MISCONFIGURED_MESSAGE, body(misconfigured).get("message"));
+        verify(resourceAccessGuard, times(2)).hasAccess("agent-1", AccessLevel.VIEW);
     }
 
     @Test

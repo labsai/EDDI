@@ -14,7 +14,8 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
   `422 agent_misconfigured` for a secret that does not exist (an LLM task's deleted key, hitl N5, which
   [troubleshooting.md](../troubleshooting.md) now describes correctly), and `503 secret_changing` with
   `Retry-After` for one being changed. The message (reference names, agent id, the admin fix) goes only to
-  callers with `eddi-admin` or `eddi-editor`; a chat user (`eddi-user`) gets the code with a generic sentence.
+  callers with `eddi-admin`, or `eddi-editor` with permission to view the agent; anyone else (a chat user, or an
+  editor who may only use the agent) gets the code with a generic sentence.
   This also applies to the existing httpcall `agent_misconfigured` answer. `SecretChangingException` extends the refusal class, so the marker
   interface was deliberately not put on the base class.
 - **EDDI's own refusal texts survive the provider-body redactor.** `LifecycleManager.replaceJsonErrorBody`
