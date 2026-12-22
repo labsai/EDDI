@@ -1,3 +1,4 @@
+import { withoutEmailApproval, type ChannelTarget } from "./api/channels";
 import { EMAIL_CONVERSATION_KEYS, initialEmailPlatformConfig } from "./email-channel";
 
 /**
@@ -88,6 +89,97 @@ export function emptiesSenderAllowlist(
   return hasSenderEntries(stored?.senderAllowlist) && !hasSenderEntries(next?.senderAllowlist);
 }
 
+/** The fields of an email target the Mail control tab's approval section writes. */
+const APPROVAL_FIELDS = ["approvalPolicy", "readOnlyTools", "rejectedReply", "sendOutTarget"] as const;
+
+/**
+ * The user's targets with, for every target the store already holds (same name,
+ * type and agent), the approval fields as stored: they are applied on their own in
+ * the Mail control tab, and the draft's old values would write that change back.
+ *
+ * A field the user changed in Settings since the baseline, while the stored value
+ * is still the baseline's, is the user's deliberate edit and is kept. A field both
+ * sides changed takes the stored value: the Apply was acknowledged, and the editor
+ * sees the stored policy in Mail control before the next Save.
+ */
+function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedTargets: unknown, identity?: TargetIdentity): unknown {
+  if (!Array.isArray(draftTargets) || !Array.isArray(storedTargets)) return draftTargets;
+  type Row = Record<string, unknown>;
+  const find = (rows: unknown, target: Row): Row | undefined =>
+    Array.isArray(rows)
+      ? (rows as Row[]).find((row) => row.name === target.name && row.type === target.type && row.targetId === target.targetId)
+      : undefined;
+  // A target renamed in Settings (while an approval Apply was in flight) has no
+  // counterpart by name. When the list kept its shape (same length), the target at
+  // the same position with the same type and agent is the same target, renamed: its
+  // baseline row, and through it the stored row, carry the approval fields over.
+  const sameShape = Array.isArray(baseTargets) && (baseTargets as Row[]).length === (draftTargets as Row[]).length;
+  return (draftTargets as Row[]).map((target, index) => {
+    if (identity) {
+      // The page's per-card key is the identity: a card present at the seed is the same
+      // target however it was renamed, a card added since is a new target that keeps its own
+      // approval fields (a removed and re-added target with the same agent is not a rename).
+      const key = identity.draftKeys[index];
+      const baseIndex = key === undefined ? -1 : identity.baseKeys.indexOf(key);
+      const seeded = baseIndex >= 0 && Array.isArray(baseTargets) ? (baseTargets as Row[])[baseIndex] : undefined;
+      // Another agent on the same card is another subject: a policy stored for the old agent
+      // was not decided for the new one, so the card keeps what the user sees on it.
+      if (!seeded || seeded.type !== target.type || seeded.targetId !== target.targetId) return target;
+      return mergeApproval(target, seeded, find(storedTargets, seeded));
+    }
+    let base = find(baseTargets, target);
+    let match = find(storedTargets, target);
+    if (!base && !match && sameShape) {
+      const renamedFrom = (baseTargets as Row[])[index];
+      if (renamedFrom && renamedFrom.type === target.type && renamedFrom.targetId === target.targetId) {
+        base = renamedFrom;
+        match = find(storedTargets, renamedFrom);
+      }
+    }
+    return mergeApproval(target, base, match);
+  });
+}
+
+type ApprovalRow = Record<string, unknown>;
+
+/** Which draft card is which seeded target: the page's per-card keys, then and now. */
+export interface TargetIdentity {
+  draftKeys: readonly string[];
+  baseKeys: readonly string[];
+}
+
+/** One target's approval fields: the user's edit kept when the store left the field as seeded, else the stored value. */
+function mergeApproval(target: ApprovalRow, base: ApprovalRow | undefined, match: ApprovalRow | undefined): ApprovalRow {
+  if (!match) return target;
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const merged: ApprovalRow = { ...target };
+  for (const field of APPROVAL_FIELDS) {
+    const userEdited = !!base && !same(target[field], base[field]);
+    const storedChanged = !base || !same(match[field], base[field]);
+    if (userEdited && !storedChanged) continue;
+    if (field in match) merged[field] = match[field];
+    else delete merged[field];
+  }
+  return merged;
+}
+
+/**
+ * The names of targets the user's unsaved routing still holds although the newer
+ * stored version no longer has them (removed, renamed or given another agent by
+ * someone else). `adoptStoredVersion` keeps an edited routing whole, so saving it
+ * would bring them back: the page says so.
+ */
+export function targetsBroughtBack<T extends object>(draft: T, base: T, stored: T): string[] {
+  type Routed = { targets?: ChannelTarget[]; defaultTargetName?: string };
+  const [mine, seeded, theirs] = [draft as Routed, base as Routed, stored as Routed];
+  const routing = (config: Routed) => JSON.stringify([config.targets, config.defaultTargetName]);
+  if (routing(mine) === routing(seeded)) return [];
+  const identity = (target: ChannelTarget) => JSON.stringify([target.name, target.type, target.targetId]);
+  const inStore = new Set((theirs.targets ?? []).map(identity));
+  const wasThere = new Set((seeded.targets ?? []).map(identity));
+  return (mine.targets ?? []).filter((target) => wasThere.has(identity(target)) && !inStore.has(identity(target))).map((target) => target.name);
+}
+
 /**
  * The draft after the page adopts a newer stored version (the one a targeted
  * sender-list change wrote). Every field takes its stored value — another
@@ -97,7 +189,7 @@ export function emptiesSenderAllowlist(
  */
 export function adoptStoredVersion<
   T extends { platformConfig: Record<string, string> },
->(draft: T, base: T, stored: T): T {
+>(draft: T, base: T, stored: T, identity?: TargetIdentity): T {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const next: Record<string, unknown> = { ...stored };
   // The routing is one unit: the targets and the default among them. Merged
@@ -117,7 +209,24 @@ export function adoptStoredVersion<
     if (key === "platformConfig") continue;
     const k = key as keyof T;
     if (ROUTING.includes(key)) {
-      if (routingEdited) take(key);
+      // The stored approval fields are restored only onto an email draft: another type's
+      // targets carry none (the type change stripped them) and the store refuses them.
+      // The approval fields follow the channel type the save writes: the user's type when
+      // they changed it, otherwise the stored one.
+      const draftType = (draft as Record<string, unknown>).channelType;
+      const typeEdited = !same(draftType, (base as Record<string, unknown>).channelType);
+      const resultType = typeEdited ? draftType : (stored as Record<string, unknown>).channelType;
+      const emailDraft = resultType == null || String(resultType).toLowerCase() === "email";
+      if (routingEdited) {
+        if (key !== "targets") take(key);
+        else if (emailDraft)
+          next[key] = withStoredApproval(draft[k], (base as Record<string, unknown>).targets, (stored as Record<string, unknown>).targets, identity);
+        else next[key] = Array.isArray(draft[k]) ? (draft[k] as unknown as ChannelTarget[]).map(withoutEmailApproval) : draft[k];
+      } else if (key === "targets" && !emailDraft && Array.isArray(next.targets)) {
+        // The routing is the stored one, but the draft is no longer an email channel: the
+        // store refuses approval fields on another type, so none comes with it.
+        next.targets = (next.targets as ChannelTarget[]).map(withoutEmailApproval);
+      }
       continue;
     }
     if (!same(draft[k], base[k])) take(key);

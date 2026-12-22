@@ -667,7 +667,7 @@ anyone else editing it. The sender lists therefore have their own endpoint, MCP 
 |---|---|---|
 | REST | `GET /channelstore/channels/{id}/email-senders` | `POST /channelstore/channels/{id}/email-senders` |
 | MCP | `list_email_senders(integrationId)` | `update_email_senders(integrationId, expectedVersion, addAllow, addBlock, removeAllow, removeBlock, reason, confirmOpen)` |
-| Manager | The integration's page: two lists of chips | Add, remove, a reason, then **Apply sender changes** |
+| Manager | The integration's [Mail control tab](#the-mail-control-tab): two lists of chips | Add, remove, a reason, then **Apply sender changes** |
 
 ```bash
 CHANNEL_ID="replace-with-integration-id"
@@ -1405,6 +1405,79 @@ replies, the starter "Mail clerk" configuration, send-out counts in the owner di
 for a send (a failed send is reported to the agent as not sent). The daily cap is reserved by writing the send's row
 first and counting it with the day's others: of two sends racing for the last slot at most one goes out.
 
+## The Mail control tab
+
+A saved email integration's page in the Manager has two tabs: **Settings** (the whole integration, saved with
+**Save**) and **Mail control**, one place for who may reach the agents and what they may do. Open the integration from
+the Channels page (its link names the current version), then the tab. Each section of the tab is fed by its own
+endpoint and applied on its own, as a new version of the integration, with the version it read: when someone else
+saved in between, the backend answers 409, the tab says so, reloads the current version and re-applies the fields you
+changed to it, ready to apply again; nothing of theirs is overwritten unseen. While the Settings view holds unsaved
+changes the tab applies nothing, so the next **Save** cannot write old values back, and while one section is being
+applied the others wait. An unapplied edit in one section survives another section's save and a switch to Settings;
+the Settings **Save** is refused while one is pending, and leaving the page with one asks first, as unsaved Settings do. On an older version of the page (a bookmark, the version history) the tab says so and offers the
+current one: the sender lists, roles and send-out always show the current version, the approval gate and the gate
+settings the page's.
+
+Every control in the tab has an MCP equivalent:
+
+| Section | REST (read · write) | MCP (read · write) |
+|---|---|---|
+| Policy summary (read-only) | `GET /channelstore/channels/{id}/email-policy` | `read_email_policy` |
+| Sender lists | `GET` · `POST /channelstore/channels/{id}/email-senders` | `list_email_senders` · `update_email_senders` |
+| Sender roles | `GET` · `PUT /channelstore/channels/{id}/email-roles` | `list_email_roles` · `update_email_roles` |
+| Approval before acting (each AGENT target's `approvalPolicy`, `readOnlyTools`, `rejectedReply`, `sendOutTarget`) | `GET` · `PUT /channelstore/channels/{id}?version=N` | `read_channel_integration` · `update_channel_integration` |
+| Send-out to third parties | `GET` · `PUT /channelstore/channels/{id}/email-send-out` | `list_email_send_out` · `update_email_send_out` |
+| Gate settings (`requireAuthentication`, `maxTurnsPerSenderPerDay`, `dailyCostBudgetUsd`, `ownerNotifyAddresses`; in conversation mode `threadParticipants`, `maxRepliesPerThreadPerHour`) | `GET` · `PUT /channelstore/channels/{id}?version=N` | `read_channel_integration` · `update_channel_integration` |
+| Waiting for a human (approvers only) | `GET /agents/pending-approvals` | `list_pending_approvals` · `resume_conversation` |
+
+The approval gate and the gate settings have no targeted endpoint: the tab sends the stored integration with only that
+section's fields changed, and `?version=N` plays the part of `expectedVersion` (a stale version is a 409); unlike the
+targeted edits, their audit entry carries no reason. Both stay editable in the Settings view too (the approval fields
+in each target card, where a new target gets its policy before its first save; the gate keys in the platform
+configuration), saved there with the whole integration.
+The waiting section links to the approvals page, which stays the one queue; it lists every pending approval, not only
+this integration's.
+
+Access follows the integration: whoever may view it sees every section's values; only whoever may edit it (and every
+`eddi-admin`) is offered a control (the backend refuses the change anyway). Until the access is known the tab says it
+is checking; when it cannot be determined it says so and offers a retry. A non-admin who reads a redacted copy of an
+integration cannot save the approval gate or gate settings as a whole: the tab says so and names the two ways out. The
+waiting section is shown to `eddi-admin` and `eddi-approver`
+(the channel store admits `eddi-admin` and `eddi-editor` only, so in practice an administrator, or an editor who also
+holds `eddi-approver`).
+
+**Adding a section.** The tab renders the registry `MAIL_CONTROL_SECTIONS` in
+`ui/manager/src/components/channels/mail-control/sections.tsx`; the comment at its top is the recipe. A section names
+its REST endpoints and its MCP tools, reads and writes through its own endpoint with the version it read, offers
+controls only with edit access and applies nothing while the page is dirty. Held mail (the approvals page), the mail
+log, S/MIME and the sending-health check, reply review and the thread audience are not sections of the tab yet: they stay
+where they are today and move in as sections of their own.
+
+### Policy summary
+
+The tab opens with the integration's policy in plain words, for example: *Only senders on the allowlist reach an agent;
+mail from unknown senders is held for review. Role staff can reach every target. Role staff: their actions need
+approval. Role customer can reach only support. Role customer may use only these tools: kb_search.* It is derived
+from the **stored** version on every read — never stored itself, never written by a model, and never from edits not
+yet applied — through the same readers the gate uses, so it cannot describe a policy the gate does not enforce:
+
+| Part | What it says |
+|---|---|
+| Who may write | An empty allowlist admits every sender; otherwise mail from unknown senders is held or dropped (`onRefused.notAllowlisted`); the blocklist always drops; unauthenticated mail is held (a released one runs anonymously, with only the target's `readOnlyTools`), dropped, or — with `requireAuthentication: false` — runs anonymously |
+| Sender roles | Per role, in order, then `default` and (when unauthenticated mail can run or be released) `anonymous`: the targets it reaches (never a GROUP target under a tool ceiling, which `anonymous` always has), its tool ceiling, its per-sender cap, the approval it meets and whether it may ask for a send-out. Approval is set per target, so a role whose targets differ is told it depends on the target; for `anonymous`, `firstContact` holds every mail |
+| Targets | Each AGENT target's `approvalPolicy` (unset reads as `none`), its `readOnlyTools` where the gate asks at all, its own `allowedSenders`, `sendOutTarget`; a GROUP target has no gate |
+| Replies | `replyReview` in conversation mode; trigger mode never replies |
+| Send-out | Off; on but unreachable (no role has `sendOut: true`, reaches a send-out target and has `sendMail` within its tool ceiling); or on, with who may ask, the internal approval, the daily cap and the recipient's answer |
+
+`GET /channelstore/channels/{id}/email-policy` (view access, read-only) and the MCP tool `read_email_policy` answer
+`{version, mode, emailControl, effective, targets, summary}`: the stored `emailControl`, the gate settings with their
+defaults applied (`effective`), each target's `approvalPolicy`, `readOnlyTools`, `allowedSenders` and
+`sendOutTarget`, and `summary` — `text` in English plus `statements`, each with a stable `code` (such as
+`roles.reachOnly`), its `params` (role, target and tool names, which are never translated, or a number `n`) and its
+English `text`. The Manager renders each `code` in the reader's language and falls back to `text` for a code it does
+not know; MCP clients and the operator read `text`. A conversation an email started may read it, as it may read the
+roles.
 
 ## Personal data
 

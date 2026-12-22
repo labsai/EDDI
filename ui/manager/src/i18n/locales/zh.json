@@ -3752,6 +3752,7 @@
     "duplicated": "已复制频道"
   },
   "channelDetail": {
+    "targetsBroughtBack": "已保存的集成中已没有目标 {{targets}}，但您未保存的路由中仍然包含它：保存会将其恢复。保存前请检查目标。",
     "saveSuccess": "频道已保存",
     "addTarget": "添加目标",
     "addTrigger": "添加触发器…",
@@ -6521,6 +6522,135 @@
     "reason": "原因（用于审计日志）",
     "apply": "应用外发更改",
     "discard": "放弃"
+  },
+  "mailControl": {
+    "tabSettings": "设置",
+    "tabMailControl": "邮件控制",
+    "views": "集成视图",
+    "pointer": "发件人名单、角色、审批和外发位于“邮件控制”选项卡中。",
+    "open": "打开邮件控制",
+    "viewOnly": "您可以查看此集成，但不能更改。",
+    "saveFirst": "请先保存或放弃“设置”视图中的更改；此处每个部分单独应用。",
+    "saved": "已保存为版本 {{version}}。",
+    "conflict": "在此期间有人更改了此集成。已重新加载并保留了您的更改；请检查后再次应用。",
+    "discard": "放弃",
+    "senders": {
+      "title": "发件人名单",
+      "description": "谁能让智能体运行。每次更改都是一个新版本，并连同原因记入审计。"
+    },
+    "roles": {
+      "title": "发件人角色",
+      "description": "谁说的很重要：每个已认证发件人的角色可以触及什么。"
+    },
+    "approval": {
+      "title": "执行前审批",
+      "description": "按智能体目标：哪些邮件轮次在智能体执行前需等待人工。",
+      "apply": "应用审批更改",
+      "noTargets": "尚无目标：请在“设置”视图中添加。",
+      "unnamed": "未命名目标",
+      "groupTarget": "群组目标没有邮件审批关口；适用其成员自己的审批。"
+    },
+    "sendOut": {
+      "title": "向第三方外发",
+      "description": "外发智能体唯一可以发信的地址，以及每次发送如何审批。"
+    },
+    "gate": {
+      "title": "关口设置",
+      "description": "发件人认证、每位发件人和费用上限，以及回复制动。",
+      "apply": "应用关口设置"
+    },
+    "waiting": {
+      "title": "等待人工处理",
+      "description": "此集成中暂停的邮件轮次和外发。",
+      "body": "执行前等待审批的邮件轮次以及向第三方的外发，都在审批页面决定，这是所有审批的唯一队列。",
+      "open": "打开审批页面"
+    },
+    "policy": {
+      "title": "策略摘要",
+      "description": "用通俗的话说明谁能通过邮件做什么 — 源自已保存的配置。",
+      "storedOnly": "描述已保存的版本 {{version}}；尚未应用的修改不包括在内。",
+      "loading": "正在读取策略…",
+      "error": "无法读取策略摘要。",
+      "retry": "重试",
+      "group": {
+        "senders": "谁可以发信",
+        "roles": "发件人角色",
+        "targets": "目标",
+        "replies": "回复",
+        "sendOut": "发送给第三方"
+      },
+      "subject": {
+        "role": "角色 {{role}}",
+        "default": "其他已认证的发件人（角色 default）",
+        "anonymous": "未认证的发件人（角色 anonymous）"
+      },
+      "listEmpty": "无",
+      "statement": {
+        "senders": {
+          "open": "任何发件人都可以发信：允许列表为空。",
+          "allowlistHeld": "只有允许列表中的发件人能到达智能体；未知发件人的邮件会被保留待审核。",
+          "heldUnlessUnauthenticated": "来自未知发件人且同时未通过身份验证的邮件会被丢弃而不是扣留:没有可放行的内容。",
+          "releasedAnonymously": "来自未知发件人且未通过身份验证的邮件会被扣留;放行后以匿名身份运行,仅可使用目标的只读工具。",
+          "allowlistDropped": "只有允许列表中的发件人能到达智能体；未知发件人的邮件会被丢弃。",
+          "blocklist": "阻止列表中发件人的邮件总是被丢弃。",
+          "unauthenticatedHeld": "无法认证发件人（DKIM 且 DMARC 对齐）的邮件会被保留待审核；放行后以匿名方式运行，只能使用目标的只读工具。",
+          "unauthenticatedDropped": "无法认证发件人（DKIM 且 DMARC 对齐）的邮件会被丢弃。",
+          "unauthenticatedRuns": "无法认证发件人的邮件仍会运行，以角色 anonymous 且不带记忆。",
+          "unauthenticatedRunsWithTools": "无法认证发件人的邮件仍会运行，匿名且不带记忆，可使用其智能体的所有工具。"
+        },
+        "roles": {
+          "none": "没有发件人角色：每个通过的发件人都能用智能体自己的工具到达所有目标。",
+          "unrestricted": "{{subject}} 可以到达所有目标，使用智能体自己的工具。",
+          "reachAll": "{{subject}} 可以到达所有目标。",
+          "reachNone": "{{subject}} 无法到达任何目标。",
+          "reachOnly": "{{subject}} 只能到达 {{targets}}。",
+          "noTools": "{{subject}} 不能使用任何工具。",
+          "toolsOnly": "{{subject}} 只能使用这些工具：{{tools}}。",
+          "cap": "{{subject}}：每个发件人每日邮件上限 {{n}}。",
+          "approvalMixed": "{{subject}}：操作是否需要审批取决于目标（见目标）。",
+          "approvalNone": "{{subject}}：智能体无需询问即可行动（仅适用其自身的工具审批）。",
+          "approvalActions": "{{subject}}：其操作需要审批。",
+          "approvalFirstContact": "{{subject}}：发件人的第一封邮件等待审批，且其操作需要审批。",
+          "approvalEveryTurn": "{{subject}}：每封邮件在智能体运行前都等待审批。",
+          "sendOut": "{{subject}} 可以请发送智能体给第三方发邮件。"
+        },
+        "targets": {
+          "group": "{{target}} 是一个群组：群组轮次从不运行需要审批的工具。",
+          "approvalNone": "{{target}}：智能体行动时邮件闸门不会询问。",
+          "approvalActions": "{{target}}：除只读工具外，每个操作都等待审批。",
+          "approvalFirstContact": "{{target}}：发件人的第一封邮件等待审批；除只读工具外，每个操作都等待审批。",
+          "approvalEveryTurn": "{{target}}：每封邮件在智能体运行前都等待审批；除只读工具外，每个操作都等待审批。",
+          "readOnlyTools": "{{target}}：无需询问即可运行的只读工具：{{tools}}。",
+          "allowedSenders": "{{target}} 只接受它自己列出的发件人。",
+          "sendOut": "{{target}} 是发送目标。"
+        },
+        "replies": {
+          "none": "触发模式：{{productName}} 从不回复发件人。",
+          "reviewNever": "回复无需审核即发出。",
+          "reviewAlways": "每条回复在发送前都等待审核。",
+          "reviewFirstContact": "对发件人第一封邮件的回复在发送前等待审核。",
+          "reviewExternal": "发往内部域之外地址的回复在发送前等待审核。"
+        },
+        "sendOut": {
+          "off": "不会向第三方发送邮件。",
+          "unreachable": "已开启发送给第三方，但没有角色可以请求它或没有发送目标，因此不会发送任何内容。",
+          "repliesToEarlier": "对此前已发送邮件的已认证回复,在回复窗口内仍会进入一个没有工具的独立对话,并在代理运行前等待批准。发送该邮件的代理必须仍是此集成的目标。",
+          "on": "发送智能体只能在 {{roles}} 请求时给收件人列表中的地址发邮件；每次发往内部域之外的发送都由人审批。",
+          "internalEvery": "每次内部发送也需审批。",
+          "internalNever": "内部发送无需审批。",
+          "internalNew": "首次发往某个内部地址的发送需审批。",
+          "cap": "每日发送上限：{{n}}。",
+          "replies": "收件人的回复会进入一个没有工具的单独对话，即使来自允许列表之外，并在智能体运行前等待审批。"
+        }
+      }
+    },
+    "stale": "这是版本 {{version}}；当前版本是 {{current}}。有些部分显示当前版本，有些显示此版本。",
+    "openCurrent": "打开当前版本",
+    "accessLoading": "正在检查您可以对此集成执行的操作…",
+    "accessUnknown": "无法确定您对此集成的访问权限，因此不显示任何内容。",
+    "redacted": "此集成包含您看不到的凭据，因此您无法整体保存。请让管理员应用此更改，或将该凭据替换为保管库引用。",
+    "unapplied": "未应用的更改",
+    "unappliedBlocksSave": "请先应用或放弃“邮件控制”标签页中的更改：保存集成不会包含这些更改。"
   },
   "feedback": {
     "title": "反馈",

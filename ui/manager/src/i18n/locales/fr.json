@@ -3784,6 +3784,7 @@
     "duplicated": "Canal dupliqué"
   },
   "channelDetail": {
+    "targetsBroughtBack": "L'intégration enregistrée n'a plus la cible {{targets}}, mais votre routage non enregistré la contient encore : l'enregistrement la rétablirait. Vérifiez les cibles avant d'enregistrer.",
     "saveSuccess": "Canal enregistré",
     "addTarget": "Ajouter une cible",
     "addTrigger": "Ajouter un déclencheur…",
@@ -6577,6 +6578,135 @@
     "reason": "Pourquoi (pour le journal d'audit)",
     "apply": "Appliquer les modifications d'envoi",
     "discard": "Annuler"
+  },
+  "mailControl": {
+    "tabSettings": "Paramètres",
+    "tabMailControl": "Contrôle du courrier",
+    "views": "Vues de l’intégration",
+    "pointer": "Les listes d’expéditeurs, les rôles, les approbations et l’envoi sont dans l’onglet Contrôle du courrier.",
+    "open": "Ouvrir le contrôle du courrier",
+    "viewOnly": "Vous pouvez consulter cette intégration, pas la modifier.",
+    "saveFirst": "Enregistrez ou annulez d’abord les modifications de la vue Paramètres ; chaque section ici s’applique séparément.",
+    "saved": "Enregistré comme version {{version}}.",
+    "conflict": "Quelqu’un a modifié cette intégration entre-temps. Elle a été rechargée en conservant vos modifications ; vérifiez-les et appliquez à nouveau.",
+    "discard": "Annuler",
+    "senders": {
+      "title": "Listes d’expéditeurs",
+      "description": "Qui peut faire agir l’agent. Chaque modification est une nouvelle version, auditée avec sa raison."
+    },
+    "roles": {
+      "title": "Rôles des expéditeurs",
+      "description": "Qui l’a dit compte : ce que le rôle de chaque expéditeur authentifié peut atteindre."
+    },
+    "approval": {
+      "title": "Approbation avant d’agir",
+      "description": "Par cible agent : quels tours de courrier attendent une personne avant que l’agent n’agisse.",
+      "apply": "Appliquer les modifications d’approbation",
+      "noTargets": "Aucune cible : ajoutez-en une dans la vue Paramètres.",
+      "unnamed": "Cible sans nom",
+      "groupTarget": "Une cible de groupe n’a pas de contrôle d’approbation e-mail ; les approbations de ses membres s’appliquent."
+    },
+    "sendOut": {
+      "title": "Envoi à des tiers",
+      "description": "Les seules adresses auxquelles un agent d’envoi peut écrire, et comment chaque envoi est approuvé."
+    },
+    "gate": {
+      "title": "Réglages du filtre",
+      "description": "Authentification des expéditeurs, plafonds par expéditeur et de coût, et frein des réponses.",
+      "apply": "Appliquer les réglages du filtre"
+    },
+    "waiting": {
+      "title": "En attente d’une personne",
+      "description": "Tours de courrier en pause et envois de cette intégration.",
+      "body": "Les tours de courrier qui attendent une approbation avant d’agir, et les envois à des tiers, sont décidés sur la page des approbations, la file unique de toutes les approbations.",
+      "open": "Ouvrir la page des approbations"
+    },
+    "policy": {
+      "title": "Règles en clair",
+      "description": "Qui peut faire quoi par e-mail, en termes simples — déduit de la configuration enregistrée.",
+      "storedOnly": "Décrit la version enregistrée {{version}} ; les modifications non appliquées n'y figurent pas.",
+      "loading": "Lecture des règles…",
+      "error": "Le résumé des règles n'a pas pu être lu.",
+      "retry": "Réessayer",
+      "group": {
+        "senders": "Qui peut écrire",
+        "roles": "Rôles des expéditeurs",
+        "targets": "Cibles",
+        "replies": "Réponses",
+        "sendOut": "Envoi à des tiers"
+      },
+      "subject": {
+        "role": "Le rôle {{role}}",
+        "default": "Les autres expéditeurs authentifiés (rôle default)",
+        "anonymous": "Les expéditeurs non authentifiés (rôle anonymous)"
+      },
+      "listEmpty": "rien",
+      "statement": {
+        "senders": {
+          "open": "Tout expéditeur peut écrire : la liste d'autorisation est vide.",
+          "allowlistHeld": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont retenus pour examen.",
+          "heldUnlessUnauthenticated": "Le courrier d'un expéditeur inconnu qui échoue aussi à l'authentification est supprimé, non retenu : il n'y a rien à libérer.",
+          "releasedAnonymously": "Un courrier non authentifié d'un expéditeur inconnu est retenu ; une fois libéré, il s'exécute anonymement avec les seuls outils en lecture seule de la cible.",
+          "allowlistDropped": "Seuls les expéditeurs de la liste d'autorisation atteignent un agent ; les e-mails d'expéditeurs inconnus sont écartés.",
+          "blocklist": "Les e-mails des expéditeurs de la liste de blocage sont toujours écartés.",
+          "unauthenticatedHeld": "Un e-mail dont l'expéditeur ne peut être authentifié (DKIM avec alignement DMARC) est retenu pour examen ; une fois libéré, il est traité anonymement avec les seuls outils en lecture seule de la cible.",
+          "unauthenticatedDropped": "Un e-mail dont l'expéditeur ne peut être authentifié (DKIM avec alignement DMARC) est écarté.",
+          "unauthenticatedRuns": "Un e-mail dont l'expéditeur ne peut être authentifié est quand même traité, sous le rôle anonymous et sans mémoire.",
+          "unauthenticatedRunsWithTools": "Un e-mail dont l'expéditeur ne peut être authentifié est quand même traité, anonymement et sans mémoire, avec tous les outils de son agent."
+        },
+        "roles": {
+          "none": "Il n'y a aucun rôle d'expéditeur : tout expéditeur admis atteint toutes les cibles avec les outils propres de l'agent.",
+          "unrestricted": "{{subject}} peut atteindre toutes les cibles, avec les outils propres de l'agent.",
+          "reachAll": "{{subject}} peut atteindre toutes les cibles.",
+          "reachNone": "{{subject}} ne peut atteindre aucune cible.",
+          "reachOnly": "{{subject}} peut atteindre uniquement {{targets}}.",
+          "noTools": "{{subject}} ne peut utiliser aucun outil.",
+          "toolsOnly": "{{subject}} ne peut utiliser que ces outils : {{tools}}.",
+          "cap": "{{subject}} : limite quotidienne d'e-mails par expéditeur {{n}}.",
+          "approvalMixed": "{{subject}} : l'approbation des actions dépend de la cible (voir les cibles).",
+          "approvalNone": "{{subject}} : l'agent agit sans demander (seules ses propres approbations d'outils s'appliquent).",
+          "approvalActions": "{{subject}} : ses actions doivent être approuvées.",
+          "approvalFirstContact": "{{subject}} : le premier e-mail d'un expéditeur attend une approbation, et ses actions doivent être approuvées.",
+          "approvalEveryTurn": "{{subject}} : chaque e-mail attend une approbation avant que l'agent ne s'exécute.",
+          "sendOut": "{{subject}} peut demander à un agent d'envoi d'écrire à un tiers."
+        },
+        "targets": {
+          "group": "{{target}} est un groupe : un tour de groupe n'exécute jamais d'outil nécessitant une approbation.",
+          "approvalNone": "{{target}} : l'agent agit sans que la barrière e-mail ne demande.",
+          "approvalActions": "{{target}} : chaque action attend une approbation, sauf les outils en lecture seule.",
+          "approvalFirstContact": "{{target}} : le premier e-mail d'un expéditeur attend une approbation ; chaque action attend, sauf les outils en lecture seule.",
+          "approvalEveryTurn": "{{target}} : chaque e-mail attend une approbation avant que l'agent ne s'exécute ; chaque action attend, sauf les outils en lecture seule.",
+          "readOnlyTools": "{{target}} : outils en lecture seule exécutés sans demander : {{tools}}.",
+          "allowedSenders": "{{target}} n'accepte que les expéditeurs qu'il liste lui-même.",
+          "sendOut": "{{target}} est une cible d'envoi."
+        },
+        "replies": {
+          "none": "Mode déclencheur : {{productName}} ne répond jamais à l'expéditeur.",
+          "reviewNever": "Les réponses partent sans relecture.",
+          "reviewAlways": "Chaque réponse attend une relecture avant d'être envoyée.",
+          "reviewFirstContact": "La réponse au premier e-mail d'un expéditeur attend une relecture avant d'être envoyée.",
+          "reviewExternal": "Une réponse à une adresse hors des domaines internes attend une relecture avant d'être envoyée."
+        },
+        "sendOut": {
+          "off": "Aucun e-mail ne part vers des tiers.",
+          "unreachable": "L'envoi à des tiers est activé, mais aucun rôle ne peut le demander ou aucune cible n'est une cible d'envoi : rien n'est envoyé.",
+          "repliesToEarlier": "Une réponse authentifiée à un courrier envoyé plus tôt atteint, dans le délai de réponse, une conversation distincte sans outils et attend une approbation avant l'exécution de l'agent. L'agent qui l'a envoyé doit toujours être une cible de cette intégration.",
+          "on": "Les agents d'envoi ne peuvent écrire qu'aux adresses de la liste des destinataires, à la demande de {{roles}} ; chaque envoi hors des domaines internes est approuvé par une personne.",
+          "internalEvery": "Chaque envoi interne est aussi approuvé.",
+          "internalNever": "Les envois internes ne nécessitent aucune approbation.",
+          "internalNew": "Le premier envoi à une adresse interne est approuvé.",
+          "cap": "Limite quotidienne d'envois : {{n}}.",
+          "replies": "La réponse d'un destinataire arrive dans une conversation séparée sans outils, même hors de la liste d'autorisation, et attend une approbation avant que l'agent ne s'exécute."
+        }
+      }
+    },
+    "stale": "Ceci est la version {{version}} ; la version actuelle est {{current}}. Certaines sections affichent la version actuelle, d’autres celle-ci.",
+    "openCurrent": "Ouvrir la version actuelle",
+    "accessLoading": "Vérification de ce que vous pouvez faire avec cette intégration…",
+    "accessUnknown": "Votre accès à cette intégration n’a pas pu être déterminé, rien n’est donc affiché.",
+    "redacted": "Cette intégration contient un identifiant que vous ne pouvez pas voir : vous ne pouvez donc pas l’enregistrer en entier. Demandez à un administrateur d’appliquer cette modification ou de remplacer l’identifiant par une référence au coffre.",
+    "unapplied": "modifications non appliquées",
+    "unappliedBlocksSave": "Appliquez ou annulez d’abord vos modifications dans l’onglet Contrôle du courrier : l’enregistrement de l’intégration ne les inclurait pas."
   },
   "feedback": {
     "title": "Avis",
