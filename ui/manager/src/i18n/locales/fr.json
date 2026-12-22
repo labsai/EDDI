@@ -2825,7 +2825,7 @@
       "media": "Médias",
       "mediaCounts": "{{segments}} images indexées, {{companionFailed}} sans description, {{skipped}} ignorées",
       "mediaCallsLabel": "Appels médias",
-      "mediaCalls": "{{nativeEmbeds}} embeddings d’image et {{captionCalls}} appels de description, hors coût estimé ; {{captionsPending}} descriptions dues à la prochaine exécution",
+      "mediaCalls": "{{nativeEmbeds}} embeddings d’image et {{captionCalls}} appels de description ; {{captionsPending}} descriptions dues à la prochaine exécution",
       "feedStarted": "Toute la source a été listée, et la lecture de ses modifications commence à un point antérieur au listage",
       "feedNotStarted": "La source entière a été listée, mais aucun point de départ pour lire ses modifications n'a pu être obtenu ; la prochaine exécution réessaiera",
       "feedApplied": "Seules les modifications depuis la dernière exécution ont été lues ({{changes}} dans le flux) ; rien n'a été listé",

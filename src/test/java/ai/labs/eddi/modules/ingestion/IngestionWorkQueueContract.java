@@ -496,6 +496,20 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("a real deletion replaces a queued media withdrawal, though both carry the deletion token")
+    default void aDeletionReplacesAQueuedWithdrawal() {
+        String run = runWithRow("doc-a", true);
+        WorkRequest withdrawal = new WorkRequest("doc-a", IngestionWorkQueue.DELETE_TOKEN, "withdrawal");
+        WorkRequest deletion = new WorkRequest("doc-a", IngestionWorkQueue.DELETE_TOKEN, "deletion");
+        store().enqueueWork(WORK_SOURCE, run, withdrawal, now());
+
+        assertEquals(EnqueueOutcome.ALREADY_QUEUED, store().enqueueWork(WORK_SOURCE, run, withdrawal, now()));
+        assertEquals(EnqueueOutcome.QUEUED, store().enqueueWork(WORK_SOURCE, run, deletion, now()));
+
+        assertEquals("deletion", claimAll(WORK_SOURCE, run, now().plusSeconds(1)).get(0).payload());
+    }
+
+    @Test
     @DisplayName("the live document then its deletion, in one page: the deletion is queued")
     default void aLaterDeletionWins() {
         String run = runWithRow("doc-a", true);

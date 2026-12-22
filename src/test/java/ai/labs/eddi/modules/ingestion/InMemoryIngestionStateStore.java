@@ -908,7 +908,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         boolean doneNeverIngested = row.state == WorkState.DONE && existing.lastIngestedAt() == null;
         boolean equal = (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED
                 || row.state == WorkState.POISON || doneNeverIngested)
-                && Objects.equals(row.token, request.versionToken());
+                && Objects.equals(row.token, request.versionToken())
+                && (!DELETE_TOKEN.equals(row.token) || Objects.equals(row.payload, request.payload()));
         if (equal) {
             return EnqueueOutcome.ALREADY_QUEUED;
         }

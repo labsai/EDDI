@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.rag.model.MediaVectors;
 import ai.labs.eddi.configs.rag.model.MultimodalSettings;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.connections.ResolvedCredential;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
@@ -32,6 +33,7 @@ import ai.labs.eddi.modules.ingestion.media.MediaSegment;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.llm.impl.ProviderThrottledException;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.message.ContentType;
 import dev.langchain4j.data.message.ImageContent;
@@ -48,6 +50,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -58,11 +61,13 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -147,6 +152,7 @@ class MultimodalIngestionPipelineTest {
     private FakeCompanion companion;
     private MultimodalSettings multimodal;
     private InMemoryIngestedFileStore fileStore;
+    private EmbeddingModelFactory modelFactory;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -160,7 +166,7 @@ class MultimodalIngestionPipelineTest {
         model = new FakeEmbeddingModel(nativeImages);
         companion = new FakeCompanion();
         EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
-        EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
+        modelFactory = mock(EmbeddingModelFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
@@ -521,6 +527,213 @@ class MultimodalIngestionPipelineTest {
         assertEquals(0, companion.described.size());
         assertEquals(0, report.documentsFailed(), String.valueOf(report));
     }
+
+    private double spent() {
+        return stateStore.monthlySpend(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), YearMonth.now(ZoneOffset.UTC));
+    }
+
+    @Test
+    @DisplayName("the embedding key's grant is read again before every image, not once a run")
+    void grantIsRecheckedPerImage() throws Exception {
+        multimodal.setVectors(MediaVectors.of(MediaVectors.Mode.MEDIA));
+        drive.file("img2", "scooter.png", "image/png", FOLDER, ImageSegmenterTest.image(40, 30, "png"));
+        doAnswer(call -> {
+            if (!model.mediaRequests.isEmpty()) {
+                throw new SecretResolver.SecretNotGrantedException("the key was narrowed");
+            }
+            return null;
+        }).when(modelFactory).requireGranted(any(), any(), any());
+
+        run();
+
+        assertEquals(1, model.mediaRequests.size(), "the second image is not sent with a withdrawn key");
+    }
+
+    @Test
+    @DisplayName("captions only: an image is not described once the embedding key was withdrawn")
+    void grantIsRecheckedBeforeACaptionIsPaidFor() throws Exception {
+        multimodal.setVectors(MediaVectors.of(MediaVectors.Mode.CAPTION));
+        drive.trash("txt1");
+        drive.file("img2", "scooter.png", "image/png", FOLDER, ImageSegmenterTest.image(40, 30, "png"));
+        doAnswer(call -> {
+            if (!embeddingStore.segments().isEmpty()) {
+                throw new SecretResolver.SecretNotGrantedException("the key was narrowed");
+            }
+            return null;
+        }).when(modelFactory).requireGranted(any(), any(), any());
+
+        run();
+
+        assertEquals(1, embeddingStore.segments().size(), "the first image is stored");
+        assertEquals(1, companion.described.size(), "the second is not described for a run that cannot embed it");
+    }
+
+    @Test
+    @DisplayName("a withdrawal still queued when media is switched on again is dropped: the unchanged image stays")
+    void queuedWithdrawalIsDroppedWhenMediaIsOnAgain() {
+        source.getGoogleDrive().setChangeFeed(true);
+        run();
+        var media = source.settings().getMedia();
+        source.settings().setMedia(null);
+        embeddingStore.withGrantRefusedOnRemoval();
+        run();
+        assertEquals(2, imageEntries().size(), "the store's key was refused: nothing was removed");
+
+        source.settings().setMedia(media);
+        embeddingStore.withWorkingRemoval();
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        // A continuation only drains the queue: no listing replaces the removal first.
+        pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null,
+                IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(2, imageEntries().size(), "it is wanted again");
+        assertEquals(1, companion.described.size(), "and was not paid for a second time");
+    }
+
+    @Test
+    @DisplayName("a run past its deadline once the image is decoded sends it to no provider")
+    void nothingIsPaidForAfterTheDeadline() {
+        drive.trash("txt1");
+        pipeline.clock = () -> drive.countRequests("files/img1?alt=media") > 0
+                ? Instant.now().plus(Duration.ofDays(1))
+                : Instant.now();
+
+        run();
+
+        assertEquals(1, drive.countRequests("files/img1?alt=media"));
+        assertEquals(0, model.mediaRequests.size());
+        assertEquals(0, companion.described.size());
+    }
+
+    @Test
+    @DisplayName("an image edited while media is off, over a store that cannot delete, keeps its row")
+    void editedImageWithMediaOffKeepsItsRow() {
+        source.getGoogleDrive().setChangeFeed(true);
+        run();
+        embeddingStore.withoutRemovalSupport();
+        source.settings().setMedia(null);
+        run();
+        drive.edit("img1", "another version");
+
+        run();
+
+        assertFalse(stateStore.lookup(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), "img1").orElseThrow()
+                .tombstoned(), "its entries are still retrievable");
+    }
+
+    @Test
+    @DisplayName("an indexed image replaced by bytes that are no image is retired, not left searchable")
+    void unreadableReplacementRetiresTheOldImage() {
+        run();
+        assertEquals(2, imageEntries().size());
+
+        drive.edit("img1", "this is not an image");
+        IngestionReport report = run();
+
+        assertEquals(1, report.documentsFailed(), String.valueOf(report));
+        assertTrue(imageEntries().isEmpty(), String.valueOf(imageEntries()));
+    }
+
+    @Test
+    @DisplayName("only answered media calls are charged: one for the native vector when the caption is owed")
+    void onlyAnsweredCallsAreCharged() {
+        source.settings().setMediaCostPerItemUsd(0.01);
+        companion.failure = new CompanionTextGenerator.CompanionTextException(
+                CompanionTextGenerator.CompanionTextException.Kind.TRANSIENT, "503 overloaded", null);
+
+        run();
+
+        assertEquals(0.01, spent(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a refused caption is charged, a caption call the provider rejected is not")
+    void aRejectedCaptionCallIsNotCharged() throws Exception {
+        source.settings().setMediaCostPerItemUsd(0.01);
+        companion.failure = new CompanionTextGenerator.CompanionTextException("400 bad request",
+                new IllegalStateException("400"));
+        run();
+        assertEquals(0.01, spent(), 1e-9, "the native vector only");
+
+        companion.failure = new CompanionTextGenerator.CompanionTextException("an empty answer");
+        drive.file("img2", "scooter.png", "image/png", FOLDER, ImageSegmenterTest.image(40, 30, "png"));
+        run();
+        assertEquals(0.03, spent(), 1e-9, "and the answered refusal of the second image");
+    }
+
+    @Test
+    @DisplayName("an image edited while media was off is read again even when that run died after the edit's page")
+    void editSeenByAFailedMediaOffRunIsNotLost() throws Exception {
+        source.getGoogleDrive().setChangeFeed(true);
+        run();
+        assertEquals(1, companion.described.size());
+        var media = source.settings().getMedia();
+
+        source.settings().setMedia(null);
+        drive.changePageSize = 1;
+        drive.file("img1", "bike.png", "image/png", FOLDER, ImageSegmenterTest.image(48, 36, "png"));
+        String secondPage = drive.currentToken();
+        drive.edit("txt1", "The bike is green now.");
+        drive.script("pageToken=" + secondPage, FakeDrive.error(401, "authError", "Invalid Credentials"));
+        run();
+
+        source.settings().setMedia(media);
+        run();
+
+        assertEquals(2, companion.described.size(), "the new version of the image is captioned");
+    }
+
+    @Test
+    @DisplayName("media off: an image moved to another folder is not removed with the folder it left")
+    void movedImageSurvivesItsOldFolderWhileMediaIsOff() throws Exception {
+        source.getGoogleDrive().setChangeFeed(true);
+        drive.folder("old", "Old", FOLDER).folder("new", "New", FOLDER)
+                .file("img2", "scooter.png", "image/png", "old", ImageSegmenterTest.image(40, 30, "png"));
+        run();
+        embeddingStore.withoutRemovalSupport();
+        source.settings().setMedia(null);
+        run();
+        drive.move("img2", "new");
+        run();
+        drive.trash("old");
+
+        run();
+
+        assertFalse(stateStore.lookup(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), "img2").orElseThrow()
+                .tombstoned(), "the file is still at the source and its entries are still retrievable");
+    }
+
+    @Test
+    @DisplayName("the native vector is charged even when the caption's failure drops the document")
+    void nativeCallIsChargedWhenTheCaptionFailsTheRun() {
+        source.settings().setMediaCostPerItemUsd(0.01);
+        companion.failure = new CompanionTextGenerator.CompanionTextException(
+                CompanionTextGenerator.CompanionTextException.Kind.CONFIGURATION, "401 API key not valid", null);
+
+        run();
+
+        assertTrue(imageEntries().isEmpty());
+        assertEquals(0.01, spent(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("media switched off over a store that cannot delete: the row keeps describing the entries that stay")
+    void mediaOffOverAStoreThatCannotDelete() {
+        source.getGoogleDrive().setChangeFeed(true);
+        run();
+        String key = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+        var before = stateStore.lookup(key, "img1").orElseThrow();
+        embeddingStore.withoutRemovalSupport();
+
+        source.settings().setMedia(null);
+        run();
+
+        var after = stateStore.lookup(key, "img1").orElseThrow();
+        assertEquals(2, imageEntries().size());
+        assertFalse(after.tombstoned(), "its entries are still retrievable");
+        assertEquals(before.contentHash(), after.contentHash());
+    }
+
     @Test
     @DisplayName("a pair counts as two segments against maxSegmentsPerRun, checked before anything is paid")
     void budgetCountsBothEntries() {
@@ -598,6 +811,73 @@ class MultimodalIngestionPipelineTest {
 
         assertEquals(1, over.documentsSkipped(), String.valueOf(over));
         assertTrue(embeddingStore.segments().isEmpty(), "the replaced picture no longer answers");
+    }
+
+    @Test
+    @DisplayName("media off: an image renamed into an excluded name is deleted, though media is on again before the store answers")
+    void excludedImageIsDeletedWhateverMediaSays() {
+        source.getGoogleDrive().setChangeFeed(true);
+        source.getGoogleDrive().setExcludeNamePatterns(List.of("draft-*"));
+        // Only the queued deletion may remove it, not a listing that misses it.
+        source.settings().setTombstoneAfterMissedRuns(100);
+        run();
+        assertEquals(2, imageEntries().size());
+        var media = source.settings().getMedia();
+
+        source.settings().setMedia(null);
+        embeddingStore.withFailingRemoval();
+        drive.rename("img1", "draft-bike.png");
+        run();
+        assertEquals(2, imageEntries().size(), "the store refused the removal");
+
+        source.settings().setMedia(media);
+        embeddingStore.withWorkingRemoval();
+        // Past the backoff of the failed removal.
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        run();
+
+        assertTrue(imageEntries().isEmpty(), String.valueOf(imageEntries()));
+    }
+
+    @Test
+    @DisplayName("media off: the same rename read from the change feed is a deletion too")
+    void excludedImageFromTheChangeFeedIsDeleted() {
+        source.getGoogleDrive().setChangeFeed(true);
+        source.getGoogleDrive().setExcludeNamePatterns(List.of("draft-*"));
+        source.settings().setTombstoneAfterMissedRuns(100);
+        run();
+        var media = source.settings().getMedia();
+        // The full listing that media off asks for, over a store that keeps the
+        // entries.
+        source.settings().setMedia(null);
+        embeddingStore.withoutRemovalSupport();
+        run();
+        assertEquals(2, imageEntries().size());
+
+        embeddingStore.withRemovalSupport().withFailingRemoval();
+        drive.rename("img1", "draft-bike.png");
+        run();
+        assertEquals(2, imageEntries().size(), "the store refused the removal");
+
+        source.settings().setMedia(media);
+        embeddingStore.withWorkingRemoval();
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        // Drains the queue only: a listing would replace what the feed queued.
+        pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null,
+                IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(imageEntries().isEmpty(), String.valueOf(imageEntries()));
+    }
+
+    @Test
+    @DisplayName("an image over googleDrive.maxFileBytes is counted as skipped media, like one over maxMediaBytes")
+    void imageOverMaxFileBytesIsSkippedMedia() {
+        source.getGoogleDrive().setMaxFileBytes(10L);
+
+        IngestionReport report = run();
+
+        assertEquals(1, report.media().skipped(), String.valueOf(report));
+        assertTrue(imageEntries().isEmpty());
     }
 
     @Test

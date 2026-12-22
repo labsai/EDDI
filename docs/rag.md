@@ -1791,7 +1791,8 @@ So a Drive source reads Drive's change feed between full listings:
    excluded pattern is queued as a **deletion** — only if the source holds anything for it; a file it
    never had is ignored. The drain removes a deletion's vectors, then tombstones it; a deletion whose
    removal fails is retried like any failed document, never dropped, and a later complete listing does
-   not withdraw it. A row already gone, with nothing queued, gets no second deletion. The drain takes
+   not withdraw it. The one exception is an image queued for removal only because the source stopped
+   reading images: that removal is dropped when the source reads images again. A row already gone, with nothing queued, gets no second deletion. The drain takes
    queued deletions before anything else, and applies them even when a cost ceiling, the segment budget
    or a throttle has stopped the run's embedding.
 4. **In scope or not is decided as retrieval decides it.** A changed file's folder chain is judged by
@@ -1929,10 +1930,11 @@ explanation.
 - **A schedule left behind by a failed save.** A save stores the new version before it replaces the
   source's schedule, so a schedule that could not be replaced keeps naming the version it was made
   for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
-  disabled the source, cleared its `cron`, removed it, no longer lets it read all of its media, or
-  changed what a Google Drive source lists (connection, drive, folders, formats, excluded names), the
-  fire is skipped and the server log says
-  why. The newest version can only stop a fire, never widen it; if it cannot be read, the scheduled
+  disabled the source, cleared its `cron`, removed it, reads its media differently (media
+  switched on or off, `maxMediaBytes`, the vectors, the companion model, a missing
+  acknowledgement), or changed what a Google Drive source lists (connection, drive, folders, formats,
+  excluded names), the fire is skipped, text documents included, and the server log says why. The newest
+  version can only stop a fire, never widen it; if it cannot be read, the scheduled
   version runs as before.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
   changes nothing only while the chunks carry a different one. If the newer run left the citation as it
@@ -2354,7 +2356,7 @@ save rather than accepted and ignored.
   "mediaMinScore": null,
   "companionText": {
     "provider": "gemini",
-    "parameters": { "modelName": "gemini-2.5-flash", "apiKey": "${vault:tenant/gemini}" },
+    "parameters": { "modelName": "gemini-3.5-flash-lite", "apiKey": "${vault:tenant/gemini}" },
     "instructions": "Describe this image for search.",
     "maxOutputTokens": 512
   }
@@ -2378,7 +2380,7 @@ save rather than accepted and ignored.
 | `multimodal.companionText` | — | The chat model that writes each image's caption: `provider` (an LLM task `type`), `parameters` (as an LLM task's, vault references allowed), `instructions`, `maxOutputTokens` (default 512, at most 4096). The caption is also capped at 4,000 characters. A `${vars:…}` in `modelName`, `model` or `deploymentName` counts by its value, so changing the variable captions the images again at the next run that lists them. |
 | `settings.media.enabled` | `false` | This source reads media. |
 | `settings.media.modalities` | all of the knowledge base's | A subset of `multimodal.modalities`. |
-| `settings.media.maxMediaBytes` | 20 MB (at most 50 MB) | Larger images are skipped and counted. |
+| `settings.media.maxMediaBytes` | 20 MB (at most 50 MB) | Larger images are skipped and counted, and entries an earlier, smaller version had are removed. On Drive the smaller of this and `googleDrive.maxFileBytes` applies. |
 | `settings.media.acknowledgeProviderProcessing` | `false` | Required. Every image leaves the deployment: it goes to the embedding provider and to the companion model. |
 | `settings.media.acknowledgePaidTier` | `false` | The second acknowledgement (§9 of the plan): required when the deployment sets `eddi.rag.multimodal.require-paid-tier-ack=true`, on save and at run time — the provider keys are on a paid tier, whose terms do not use the content to improve the model. |
 | `settings.media.acknowledgedBy`, `acknowledgedAt` | — | Stamped by the server on the save that gave the acknowledgement — the caller's principal and the time — and kept by later saves while it stands; a value in the request is replaced. Cleared when the acknowledgement is withdrawn. |
@@ -2406,35 +2408,40 @@ is refused where it is met — a Drive listing counts it as an unsupported type,
 (never a temp file): the format the decoder recognises must be the one the file was sniffed as, an
 image above 100 megapixels is refused, and so is one whose decode would take more than 128 MB,
 counted from the decoder's own sample depth — a 16-bit RGBA PNG takes eight bytes a pixel, an RGB
-JPEG three. An image over 3,072 pixels on its long edge is decoded subsampled, then downscaled and
-sent as JPEG. At most half the CPUs' worth of decodes run at once per node; a decode that waits 30 s
-for a slot is released, not failed. Every image is re-encoded before it leaves the deployment — PNG
-as PNG, JPEG as JPEG, the others as PNG — which drops EXIF, GPS, XMP and text chunks; a JPEG's EXIF
-orientation is applied to the pixels first. An upload only reads the header on the request thread,
-after `maxMediaBytes`; the pixels are decoded by the run. Indexing stores nothing but text, vectors
-and metadata — never the image. An upload source does keep the uploaded file itself, as it was
-received (EXIF and GPS included), until the file is deleted or its source is removed; turning media
-off does not delete it. When an upload is replaced by an image over `maxMediaBytes`, the new one is
-skipped and the entries of the earlier picture are removed; the same happens to an uploaded image
-that is unchanged but now over a lowered limit. Storing an image, or sending one to a provider, takes
-the permission of the knowledge base's **current** version as well as of the version an upload or a run
-names, under the smaller `maxMediaBytes` of the two; when the current version cannot be read, no image
-is admitted or sent. The decoding uses only `ImageIO` and `BufferedImage`, which need no
-display: the container image runs the JDK's headless runtime and sets no `DISPLAY`, under which Java
-is headless by default (`-Djava.awt.headless=true` makes it explicit; neither the Dockerfile nor
-`application.properties` sets it, and it is not needed).
+JPEG three. A TIFF also needs its largest strip or tile in memory: a scan stored as one strip counts
+about twice, so a 600 dpi A4 page in RGB is refused (save it with smaller strips, or at 300 dpi). An
+image over 3,072 pixels on its long edge is decoded subsampled, then downscaled and sent as JPEG. At
+most half the CPUs' worth of decodes run at once per node; a decode that waits 30 s for a slot is
+released, not failed. Every image is re-encoded before it leaves the deployment — PNG as PNG, JPEG
+as JPEG, the others as PNG — which drops EXIF, GPS, XMP and text chunks; a JPEG's EXIF orientation
+is applied to the pixels first. An upload only reads the header on the request thread, after
+`maxMediaBytes`; the pixels are decoded by the run. Indexing stores nothing but text, vectors and
+metadata — never the image. An upload source does keep the uploaded file itself, as it was received
+(EXIF and GPS included), until the file is deleted or its source is removed; turning media off does
+not delete it. When an upload is replaced by an image over `maxMediaBytes`, the new one is skipped
+and the entries of the earlier picture are removed; the same happens to an uploaded image that is
+unchanged but now over a lowered limit. Storing an image, or sending one to a provider, takes the
+permission of the knowledge base's **current** version as well as of the version an upload or a run
+names, under the smaller `maxMediaBytes` of the two; when the current version cannot be read, no
+image is admitted or sent. A Drive image is read into memory and not kept. The decoding uses only
+`ImageIO` and `BufferedImage`, which need no display: the container image runs the JDK's headless
+runtime and sets no `DISPLAY`, under which Java is headless by default (`-Djava.awt.headless=true`
+makes it explicit; neither the Dockerfile nor `application.properties` sets it, and it is not
+needed).
 
 **Connectors.** A Google Drive source lists images only while its `settings.media` reads them; with
 media off an image stays the unsupported type it always was, and nothing about the source changes.
-Images are not one of `mimeTypes`' formats. An image larger than
-`settings.media.maxMediaBytes` by the listing's own size is skipped there and never downloaded. Turning media on or off changes the change feed's filter
-signature, so the next run lists in full. An upload source stores an image only when its
-`settings.media` reads images; otherwise the upload is refused with "Images are indexed only on a
-source with media enabled", rather than stored to fail on every run. An uploaded image whose source no longer
-reads media is skipped and the vectors it had are removed at once. On Drive, switching media off
-changes the change feed's filter signature, so the next run lists in full and queues the removal of
-every image the source had indexed — at once, not after `tombstoneAfterMissedRuns` listings. The
-Manager's file picker offers image extensions only on a source that reads images.
+Images are not one of `mimeTypes`' formats. An image larger than `settings.media.maxMediaBytes` by
+the listing's own size is skipped there and never downloaded. Turning media on or off changes the
+change feed's filter signature, so the next run lists in full. An upload source stores an image only
+when its `settings.media` reads images; otherwise the upload is refused with "Images are indexed
+only on a source with media enabled", rather than stored to fail on every run. An uploaded image
+whose source no longer reads media is skipped and the vectors it had are removed at once. On Drive,
+switching media off changes the change feed's filter signature, so the next run lists in full and
+queues the removal of every image the source had indexed — at once, not after
+`tombstoneAfterMissedRuns` listings. On a vector store that cannot delete, an image's entries and
+its record stay. The Manager's file picker offers image extensions only on a source that reads
+images.
 
 **Change key.** A media document's version is its source's version plus a hash of the media
 settings (`vectors`, modalities, the companion provider, model, instructions and token cap) and of
@@ -2459,9 +2466,9 @@ the image for later with no caption paid for. The companion model is judged on i
 
 A run's `media` reports `segments` (images indexed), `companionFailed`, `captionsPending`,
 `skipped`, and the paid calls the segment rate does not price: `nativeEmbeds` and `captionCalls` —
-`costPerThousandSegments` prices the stored entries only. When the embedding model has a price
-(`costPerMillionTokens` or a catalog entry), a run's `costUsd` also counts each paid media call at
-`settings.mediaCostPerItemUsd`; with no price, `costUsd` is the segment rate alone and leaves out what
+`costPerThousandSegments` prices text entries only (captions included, native image entries not). When the embedding model has a price
+(`costPerMillionTokens` or a catalog entry), a run's `costUsd` also counts each media call the provider answered at
+`settings.mediaCostPerItemUsd`, whatever became of the image; with no price, `costUsd` is the segment rate alone and leaves out what
 the image embeddings and the captions cost (the monthly and tenant ceilings count them either way). All
 of it on MongoDB and PostgreSQL alike.
 

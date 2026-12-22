@@ -53,6 +53,12 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
+    /** Ends {@link #withoutRemovalSupport}. */
+    public RecordingEmbeddingStore withRemovalSupport() {
+        this.removalSupported = true;
+        return this;
+    }
+
     /** Simulates a store that accepts deletes and fails them — a sick backend. */
     public RecordingEmbeddingStore withFailingRemoval() {
         this.removalFails = true;
