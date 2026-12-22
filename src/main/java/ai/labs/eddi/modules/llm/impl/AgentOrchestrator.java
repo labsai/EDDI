@@ -1025,6 +1025,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
                 new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
+                new GroupShareToolsProvider(liveDiscussionRegistry, agentGroupStore, attachmentShareService, attachmentStore, documentSettings,
+                        maxAttachmentsPerTurn),
                 documentToolsProvider(), libraryToolsProvider(), new AttachmentToolsProvider(contextual)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);
