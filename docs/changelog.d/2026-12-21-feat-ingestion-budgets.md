@@ -27,7 +27,7 @@ windows that were still missing, as part of the same mechanism rather than besid
   total stays within the ceiling, so two nodes cannot both take the last of a window; it is settled at the
   real cost once the provider answers, or handed back when no call was paid for.
 - **A budget stop is never a failure.** The run ends `COMPLETED` with `BUDGET_EXHAUSTED`, nothing failed
-  or removed, `documentsThrottled` counting what waits. The day's dollars and Drive's units carry a
+  and nothing removed for the stop itself, `documentsThrottled` counting what waits. The day's dollars and Drive's units carry a
   `resumeAfter` (midnight UTC): every queued document still due moves to it in the work table, the
   continuation wakes the source then. No scheduled run is held: only a listing finds what was deleted
   or had its access revoked, and applying that costs nothing, so a source with a `cron` keeps listing
@@ -36,6 +36,11 @@ windows that were still missing, as part of the same mechanism rather than besid
   ceiling is counted failed with its price, so it cannot stop every run at itself. Drive's units are
   charged in `DriveApi.pace` through `DriveQuota.chargeDaily`; a refusal is the new
   `SourceError.BudgetSpent`, reported as a budget stop even when the change feed reports it as a throttle.
+- **A web crawl goes on past a dollar ceiling.** A crawled page arrives with its content, so the crawl
+  embeds as it lists, and stopping it would leave deleted pages searchable for as long as the ceiling
+  stays spent. After the stop it keeps fetching within its limits, pays for nothing, records changed and
+  new pages as waiting without advancing their version, and reconciles deletions if it completes.
+  Sitemap sources share the path. The orphan sweep waits while pages are deferred.
 - **Sizing refused, not warned.** `KnowledgeBaseSizing`: a source that may ingest more than 20,000
   documents per run is refused on the `in-memory` store, on a pgvector table wider than 2,000 dimensions
   with HNSW on, and when the model's known output size differs from the pgvector `dimension`. Judged

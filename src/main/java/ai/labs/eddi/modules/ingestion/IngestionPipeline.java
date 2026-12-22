@@ -105,6 +105,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
@@ -870,7 +871,7 @@ public class IngestionPipeline {
         if (collector.costCeiling != null && collector.failed == collector.neverFits) {
             return IngestionRun.Status.COMPLETED;
         }
-        boolean nothingUsable = collector.ingested + collector.unchanged == 0;
+        boolean nothingUsable = collector.usable() == 0;
         return collector.failed > 0 && nothingUsable ? IngestionRun.Status.FAILED : IngestionRun.Status.COMPLETED;
     }
 
@@ -1528,7 +1529,7 @@ public class IngestionPipeline {
      * @return whether the sweep ran, so the marker can be retired
      */
     private boolean sweepOrphans(IngestionSource source, String sourceKey, String runId, Collector collector) {
-        if (collector.inconclusive > 0 || collector.superseded) {
+        if (collector.inconclusive > 0 || collector.readPastBudget > 0 || collector.superseded) {
             return false;
         }
         if (workLeft(sourceKey)) {
@@ -2290,7 +2291,7 @@ public class IngestionPipeline {
             }
             // Per partition: a partition behind a bot challenge learned nothing, whatever
             // an earlier partition of the same run ingested.
-            int usableBefore = collector.ingested + collector.unchanged;
+            int usableBefore = collector.usable();
             int definitiveBefore = collector.definitive;
             DiscoveryResult result;
             try {
@@ -2354,6 +2355,9 @@ public class IngestionPipeline {
                 incompleteReason = result.incompleteReason();
             }
         }
+        // Over with the listing: the drain and the continuation see a stopped run.
+        boolean listedPastBudget = collector.listingPastBudget;
+        collector.listingPastBudget = false;
         if (collector.partitionDropped) {
             // A drive that a transient permission or paging glitch left out of the list
             // must not have all its documents counted as missed.
@@ -2401,11 +2405,14 @@ public class IngestionPipeline {
             // The connector saw only "stop" and reports CANCELLED — or, when the last
             // document was the one deferred, nothing at all. The run history says which
             // it was, so an operator looks at the budget, not at the source; and a
-            // budget stop concludes nothing about deletions, whatever the connector
-            // reported.
+            // budget stop that cut the listing concludes nothing about deletions,
+            // whatever the connector reported. A crawl goes on past a dollar ceiling,
+            // and what it reports then stands.
             stopReason = StopReason.BUDGET_EXHAUSTED;
-            coverage = Coverage.PARTIAL;
-            covered = false;
+            if (!listedPastBudget) {
+                coverage = Coverage.PARTIAL;
+                covered = false;
+            }
         }
         return new SourceRun(WebCrawler.StopReason.valueOf(stopReason.name()), coverage, covered, incompleteReason,
                 summary, scopeSignature);
@@ -2965,7 +2972,7 @@ public class IngestionPipeline {
      * questions for ever, because an upload source has no next crawl to correct it.
      */
     private static boolean learnedSomething(Collector collector, int usableBefore, int definitiveBefore) {
-        boolean nothingUsable = collector.ingested + collector.unchanged == usableBefore;
+        boolean nothingUsable = collector.usable() == usableBefore;
         return !(nothingUsable && collector.definitive == definitiveBefore);
     }
 
@@ -3272,6 +3279,22 @@ public class IngestionPipeline {
         }
     }
 
+    /**
+     * The size the listing gave for a media file; empty when it gave none, or one
+     * that is not a number.
+     */
+    static OptionalLong mediaBytesHint(WorkItem item) {
+        String bytes = item.hints().get(WorkItem.HINT_MEDIA_BYTES);
+        if (bytes == null) {
+            return OptionalLong.empty();
+        }
+        try {
+            return OptionalLong.of(Long.parseLong(bytes));
+        } catch (NumberFormatException e) {
+            return OptionalLong.empty();
+        }
+    }
+
     private static String describe(Throwable t) {
         String message = t.getMessage();
         return message == null || message.isBlank() ? t.getClass().getSimpleName() : message;
@@ -3437,6 +3460,21 @@ public class IngestionPipeline {
          */
         private boolean unreachableMarkLost;
         private boolean budgetExhausted;
+        /**
+         * A dollar ceiling stopped the run while a listing that carries its documents
+         * (a crawl) was handing them over. Going over such a source costs nothing, so
+         * the listing is not stopped: it embeds nothing more, and if it completes,
+         * deletions are reconciled. Only until {@code discover} returns.
+         */
+        private boolean listingPastBudget;
+        /** The item being processed carries its document: a crawled page. */
+        private boolean prefetchedItem;
+        /**
+         * Documents such a listing read and could not embed for a dollar ceiling. They
+         * count as evidence that the source was seen, and keep the orphan sweep away:
+         * their old chunks may be all they have.
+         */
+        private int readPastBudget;
         /**
          * When the budget window that stopped the run is over — the end of the UTC day
          * for the day's dollars or Drive's daily units; null for a ceiling that names
@@ -3757,13 +3795,18 @@ public class IngestionPipeline {
             return stateStore.lookup(sourceKey, documentId).filter(state -> !state.tombstoned()).isPresent();
         }
 
+        /** Documents the run read and has, or would have embedded with budget. */
+        private int usable() {
+            return ingested + unchanged + readPastBudget;
+        }
+
         /** Whether a queued deletion may still be applied by this run. */
         boolean mayDelete() {
             return storeRefused == null && !interrupted && stillOwnsRun(false);
         }
 
         boolean isCancelled() {
-            return budgetExhausted || throttledFetch != null || storeRefused != null || throttle != null
+            return (budgetExhausted && !listingPastBudget) || throttledFetch != null || storeRefused != null || throttle != null
                     || providerRefused != null || interrupted || sourceThrottledUntil != null || !stillOwnsRun(false);
         }
 
@@ -4321,7 +4364,16 @@ public class IngestionPipeline {
          * until {@code resumeAfter}, when the window is over.
          */
         private void deferForCost(String documentId, boolean known, String ceiling, Instant resumeAfter) {
-            if (known) {
+            boolean listed = prefetchedItem && !draining && !BUDGET_DRIVE.equals(ceiling);
+            if (listed) {
+                listingPastBudget = true;
+                readPastBudget++;
+            }
+            if (known && listed) {
+                // The listing read it: it is there, so its misses start over. Its version
+                // and validators stay those of the chunks it has.
+                stateStore.recordSeen(sourceKey, documentId, runId);
+            } else if (known) {
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
             }
             unsettled++;
@@ -4396,6 +4448,7 @@ public class IngestionPipeline {
 
         private void upsertDocument(WorkItem item, SourceConnector connector, SourceContext context) {
             SourceDocument document = item.prefetched();
+            prefetchedItem = document != null;
             if (document == null) {
                 // Asked before the content is fetched: an unchanged document needs
                 // neither the download nor the extraction — unless it was renamed and
@@ -5591,7 +5644,7 @@ public class IngestionPipeline {
             // too: two entries per segment under BOTH.
             int entries = body.entries();
             int budget = source.settings().maxSegmentsPerRunOrDefault();
-            if (entries > budget - segments - discardedSegments) {
+            if (costCeiling == null && entries > budget - segments - discardedSegments) {
                 // Checked before the provider is paid, not after: the budget is
                 // documented as a hard ceiling, and a check after embedding let the
                 // document that crossed it through whole.
@@ -5603,6 +5656,12 @@ public class IngestionPipeline {
             String tooBig = exceedsWholeBudget(estimate);
             if (tooBig != null) {
                 neverFitsBudget(documentId, existing.isPresent(), estimate, tooBig);
+                return;
+            }
+            if (costCeiling != null) {
+                // Nothing more is paid for in this run, not even a document that would
+                // still fit under what is left.
+                deferForCost(documentId, existing.isPresent(), costCeiling, budgetResumeAfter);
                 return;
             }
             String ceiling = ceilingCrossedBy(estimate);
@@ -6621,8 +6680,8 @@ public class IngestionPipeline {
                     return false;
                 }
             }
-            String bytes = item.hints().get(WorkItem.HINT_MEDIA_BYTES);
-            if (read && (bytes == null || Long.parseLong(bytes) <= maxBytes)) {
+            OptionalLong bytes = mediaBytesHint(item);
+            if (read && (bytes.isEmpty() || bytes.getAsLong() <= maxBytes)) {
                 return false;
             }
             String name = item.citation() == null ? documentId : item.citation().title();
@@ -6686,8 +6745,8 @@ public class IngestionPipeline {
             // fetched, found too large, and its earlier vectors removed. Keyed on the
             // stored size rather than putting the limit into the media key, which would
             // embed and caption every image again.
-            String bytes = item.hints().get(WorkItem.HINT_MEDIA_BYTES);
-            if (bytes != null && Long.parseLong(bytes) > source.settings().mediaOrDefault().maxMediaBytesOrDefault()) {
+            OptionalLong bytes = mediaBytesHint(item);
+            if (bytes.isPresent() && bytes.getAsLong() > source.settings().mediaOrDefault().maxMediaBytesOrDefault()) {
                 return version;
             }
             return item.citation() == null

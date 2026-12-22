@@ -1067,8 +1067,7 @@ public class IngestionSource {
                 validateFolder(folder, prefix + ".folders", sourceName);
             }
             // After the folders are validated: the estimate reads them.
-            if (maxQuotaUnitsPerDay != null && connection != null && sharedDriveId != null
-                    && maxQuotaUnitsPerDay < estimatedListingUnits()) {
+            if (maxQuotaUnitsPerDay != null && maxQuotaUnitsPerDay < estimatedListingUnits()) {
                 // A listing starts over on every run, so one that never fits in a day
                 // never completes, and the source never makes progress.
                 throw new IllegalArgumentException(prefix + ".maxQuotaUnitsPerDay of ingestion source '" + sourceName

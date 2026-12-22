@@ -2319,8 +2319,9 @@ monthly cost budget are described with the settings above; three more are off un
   cursor. A continuation lists nothing, so it does not.
 - **A budget stop is never a failure.** When a document does not fit, it is not sent: the run stops
   with `stopReason: BUDGET_EXHAUSTED`, its `status` stays `COMPLETED` — even when the only other document
-  it met was one too costly for any budget — nothing else is counted failed and nothing is removed: a
-  listing a budget cut short concludes nothing about what is gone.
+  it met was one too costly for any budget — nothing else is counted failed and the stop removes nothing
+  by itself: a listing a budget cut short concludes nothing about what is gone. A web crawl is not cut
+  short by a dollar ceiling, see below.
   - **Daily budget** (the day's dollars, or Drive's daily units): `resumeAfter` is midnight UTC. Every
     queued document still due is moved to that time in the [work table](#the-work-table), and the
     continuation wakes the source then.
@@ -2330,20 +2331,20 @@ monthly cost budget are described with the settings above; three more are off un
     or the change feed shows as deleted, unshared or out of scope is removed by that run, with the
     day's or the month's dollars spent as much as without. A source with a `cron` therefore keeps
     listing while its day is spent, and records a budget-stopped run each time.
-  - **A budget can postpone finding a deletion**, in two cases:
-    - **A web crawl embeds each page as it fetches it**, so a dollar ceiling also cuts the crawl
-      short, and a crawl that was cut short removes nothing. Pages that are gone are removed only by
-      runs that complete the crawl (`tombstoneAfterMissedRuns` of them). **There is no fixed upper
-      bound**: unchanged pages cost nothing, so each run gets further, but a ceiling that stays below
-      the cost of what changes between runs keeps the crawl from ever completing, and under a spent
-      monthly ceiling it cannot complete before the next month.
-    - **A spent Drive unit ceiling** (`maxQuotaUnitsPerDay`): listing and reading the change feed take
-      units, so until the ceiling resets at midnight UTC a deleted file or a revoked share in the drive
-      is **not discovered** and stays retrievable. After the reset the next run that *lists* finds it:
-      the next `cron` fire, so discovery can be 24 hours plus one cron interval late. A source without a `cron`
-      waits for **Run now**, with no upper bound. The continuation that wakes the source at midnight
-      lists nothing and downloads what is queued first, so with a large backlog the units can be spent
-      again before the next listing, on each day the backlog lasts.
+  - **A web crawl goes on past a dollar ceiling** (`web` and `sitemap` sources, any of the run, day,
+    monthly and tenant ceilings). Fetching costs nothing, so after the stop the crawl keeps fetching and
+    following links within its page, depth and time limits, and sends nothing more to a provider, not
+    even a page that would still fit. A changed or new page waits (`documentsThrottled`): it keeps the
+    version, vectors and validators it has, and the next run with budget embeds it. A crawl that
+    completes then removes what is gone, as in any run; one that was cut short removes nothing. Chunks
+    left over from before a purge are not swept while pages wait.
+  - **A spent Drive unit ceiling can postpone finding a deletion** (`maxQuotaUnitsPerDay`): listing and reading the change feed take
+    units, so until the ceiling resets at midnight UTC a deleted file or a revoked share in the drive
+    is **not discovered** and stays retrievable. After the reset the next run that *lists* finds it:
+    the next `cron` fire, so discovery can be 24 hours plus one cron interval late. A source without a `cron`
+    waits for **Run now**, with no upper bound. The continuation that wakes the source at midnight
+    lists nothing and downloads what is queued first, so with a large backlog the units can be spent
+    again before the next listing, on each day the backlog lasts.
   - **Removing images a source may no longer read** needs no budget. A Google Drive source whose images
     are switched off reports it as a deletion. An uploaded image after `settings.media` is switched off
     or over a lowered `maxMediaBytes`, and a changed Drive image after the current version withdrew
@@ -2356,8 +2357,8 @@ monthly cost budget are described with the settings above; three more are off un
     scheduled run or **Run now** starts a new chain with a new ceiling and takes the rest. A cron is not
     held for it: each fire is meant to spend up to one run's ceiling, and its listing finds unchanged
     documents unchanged. For a hard cap over time, set `maxCostPerDayUsd`.
-  - **Monthly and tenant ceilings:** no `resumeAfter`; the next run takes the rest, and stops again
-    at the first document while the ceiling is still reached. A source with work still queued is woken
+  - **Monthly and tenant ceilings:** no `resumeAfter`; the next run takes the rest, and stops embedding
+    again at the first document while the ceiling is still reached. A source with work still queued is woken
     at the start of the next UTC month.
 - **A document larger than a whole budget** would stop every run at itself for ever. It is counted
   failed instead, with its price in the server log, as a document over `maxSegmentsPerRun` is.

@@ -61,6 +61,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Optional;
 import java.util.Set;
 
@@ -787,6 +788,18 @@ class IngestionBudgetPipelineTest {
     }
 
     // === the tenant's spend event, and the turn of the day ===
+
+    @Test
+    @DisplayName("a size hint that is not a number counts as none")
+    void aMalformedSizeHintCountsAsNone() {
+        assertEquals(OptionalLong.of(12), IngestionPipeline.mediaBytesHint(sized("12")));
+        assertEquals(OptionalLong.empty(), IngestionPipeline.mediaBytesHint(sized("12 kB")));
+    }
+
+    private static WorkItem sized(String bytes) {
+        return new WorkItem("a", "v1", WorkItem.Action.UPSERT, Partition.IMPLICIT.id(),
+                Map.of(WorkItem.HINT_MEDIA_BYTES, bytes), null);
+    }
 
     private TenantQuotaService quotaAnswering(QuotaCheckResult first, QuotaCheckResult... then) {
         var quota = mock(TenantQuotaService.class);
