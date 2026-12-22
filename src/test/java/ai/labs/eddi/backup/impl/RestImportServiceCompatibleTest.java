@@ -209,6 +209,26 @@ class RestImportServiceCompatibleTest {
         }
 
         @Test
+        @DisplayName("a failed merge restores a signing agent with signing off when its key is now below the floor")
+        void failedMergeRestoresWithSigningOff() throws Exception {
+            stubArchive(true);
+            stubExistingAgent();
+            var previous = new AgentConfiguration();
+            var security = new AgentConfiguration.SecurityConfig();
+            security.setSignInterAgentMessages(true);
+            previous.setSecurity(security);
+            when(agentStore.read(TARGET_AGENT_ID, 4)).thenReturn(previous);
+            // Asked by the restore only: the archive does not sign.
+            when(restAgentStore.signingKeyProblem(TARGET_AGENT_ID)).thenReturn("Signing key v1 is Ed25519, weaker than ML-DSA-65.");
+
+            assertThrows(WebApplicationException.class, () -> merge(true));
+
+            var restored = ArgumentCaptor.forClass(AgentConfiguration.class);
+            verify(restAgentStore).updateAgent(eq(TARGET_AGENT_ID), eq(5), restored.capture(), eq(true));
+            assertFalse(restored.getValue().getSecurity().isSignInterAgentMessages());
+        }
+
+        @Test
         @DisplayName("compatible has no effect when the agent is created")
         void compatibleDoesNotTouchACreate() throws Exception {
             stubArchive(false);

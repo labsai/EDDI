@@ -451,7 +451,7 @@ class RestAgentStoreSigningAlgorithmTest {
             deployedIdentity.setKeys(new ArrayList<>(List.of(ed)));
             deployedVersion.setIdentity(deployedIdentity);
             when(agentStore.read(AGENT_ID, 7)).thenReturn(deployedVersion);
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed(7)));
+            when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed(7)));
 
             Response response = store.supersedeSigningKey(AGENT_ID, 1, 1);
 
@@ -461,7 +461,7 @@ class RestAgentStoreSigningAlgorithmTest {
             assertTrue(inVault(1), "the deployed version still signs with it");
 
             // The version is undeployed: calling again finds nothing signing with it.
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+            when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
             Response again = store.supersedeSigningKey(AGENT_ID, 1, 1);
 
             assertEquals(200, again.getStatus());
@@ -496,7 +496,7 @@ class RestAgentStoreSigningAlgorithmTest {
             deployedIdentity.setKeys(new ArrayList<>(List.of(ed)));
             deployedVersion.setIdentity(deployedIdentity);
             when(agentStore.read(AGENT_ID, 7)).thenReturn(deployedVersion);
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed(7)));
+            when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed(7)));
 
             store.supersedeSigningKey(AGENT_ID, 1, 1);
 
@@ -510,7 +510,7 @@ class RestAgentStoreSigningAlgorithmTest {
         @Test
         @DisplayName("keeps the private half when the deployment records cannot be read")
         void keepsThePrivateHalfWhenDeploymentsCannotBeRead() throws Exception {
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed))
                     .thenThrow(new IResourceStore.ResourceStoreException("store down"));
 
             Response response = store.supersedeSigningKey(AGENT_ID, 1, 1);
@@ -523,7 +523,7 @@ class RestAgentStoreSigningAlgorithmTest {
         @Test
         @DisplayName("keeps the private half when a deployed version cannot be read")
         void keepsThePrivateHalfWhenADeployedVersionCannotBeRead() throws Exception {
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed(7)));
+            when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed(7)));
             when(agentStore.read(AGENT_ID, 7)).thenThrow(new IResourceStore.ResourceStoreException("store down"));
 
             store.supersedeSigningKey(AGENT_ID, 1, 1);
@@ -534,7 +534,7 @@ class RestAgentStoreSigningAlgorithmTest {
         @Test
         @DisplayName("a deployment record of a version that no longer exists does not hold the delete back")
         void aRecordOfAVersionThatIsGoneSignsNothing() throws Exception {
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed(7)));
+            when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed(7)));
             when(agentStore.read(AGENT_ID, 7)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
 
             store.supersedeSigningKey(AGENT_ID, 1, 1);

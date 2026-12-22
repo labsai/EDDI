@@ -1667,7 +1667,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // Either way generations never decrease along the version chain.
                 return updateTracked(IAgentStore.class, IRestAgentStore.resourceURI, localResId.getId(),
                         localResId.getVersion(), agentConfiguration,
-                        (id, version, config) -> restAgentStore.updateAgent(id, version, config, compatible), transaction);
+                        (id, version, config) -> restAgentStore.updateAgent(id, version, config, compatible),
+                        (id, version, config) -> restoreAgent(restAgentStore, id, version, config, compatible), transaction);
             }
         }
         return createNewAgent(agentConfiguration, transaction);
@@ -1687,6 +1688,28 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             }
         }
         return createNewWorkflow(workflowFileString, transaction);
+    }
+
+    /**
+     * A failed merge's write-back of the agent. The merge may have committed a
+     * higher {@code minimumSignatureAlgorithm}, which no save lowers, and the
+     * previous document signs with a key below it: replayed as it was, the store
+     * would refuse all of it and leave the archive's content in place. So it goes
+     * back with signing off, as the merge itself does when the local key cannot
+     * sign.
+     */
+    private Response restoreAgent(IRestAgentStore restAgentStore, String id, Integer version, AgentConfiguration previous,
+                                  boolean compatible) {
+        var security = previous.getSecurity();
+        if (security != null && security.isSignInterAgentMessages()) {
+            String problem = restAgentStore.signingKeyProblem(id);
+            if (problem != null) {
+                security.setSignInterAgentMessages(false);
+                LOGGER.warnf("Restoring Agent '%s' after a failed import with signInterAgentMessages OFF: %s Turn it on again once"
+                        + " the agent has a usable key.", LogSanitizer.sanitize(id), LogSanitizer.sanitize(problem));
+            }
+        }
+        return restAgentStore.updateAgent(id, version, previous, compatible);
     }
 
     /** An {@code IRest*Store} update, e.g. {@code IRestAgentStore::updateAgent}. */

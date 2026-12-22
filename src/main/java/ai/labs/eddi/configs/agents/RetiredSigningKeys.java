@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
+import ai.labs.eddi.engine.cluster.TransientDeployments;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -55,11 +56,21 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * can still be removed on the next run, a key deleted too early cannot be
  * brought back. Deployments are read from the shared records, which every node
  * sees, and from this node's own runtime, which also knows a deployment made
- * with {@code autoDeploy=false} (never recorded). Such a deployment on
- * <em>another</em> node is not visible here; its entries then go unsigned, and
- * verify as {@code AGENT_SIGNATURE_MISSING}, until that version is replaced.
- * The same holds for a version older than the supersession that is deployed
- * after the key is gone.
+ * with {@code autoDeploy=false} (never recorded).
+ * </p>
+ *
+ * <p>
+ * <strong>In a cluster</strong> an undeploy reaches the other nodes after the
+ * record says undeployed, so they can still serve that version. The shared
+ * {@link TransientDeployments} records close that gap: a version with a record
+ * there, the tombstone of an undeploy included, keeps its key. A tombstone
+ * lives for {@code eddi.cluster.deployments.transient-ttl}, so the key is
+ * deleted by the first run after that, not by the undeploy itself. The same
+ * records show a {@code autoDeploy=false} deployment on another node. The bound
+ * is the lifetime: a node that keeps serving for longer than that after an
+ * undeploy is not seen, and its entries then go unsigned and verify as
+ * {@code AGENT_SIGNATURE_MISSING}. The same holds for a version older than the
+ * supersession that is deployed after the key is gone.
  * </p>
  *
  * <p>
@@ -79,6 +90,13 @@ public class RetiredSigningKeys {
     private final IAgentFactory agentFactory;
     private final AgentSigningService agentSigningService;
     private final String defaultTenantId;
+
+    /**
+     * Cluster mode: what other nodes may still serve. Field-injected; null in tests
+     * that build this class by hand, and disabled on a single node.
+     */
+    @Inject
+    TransientDeployments transientDeployments;
 
     @Inject
     public RetiredSigningKeys(IAgentStore agentStore, IDeploymentStore deploymentStore, IAgentFactory agentFactory,
@@ -117,8 +135,8 @@ public class RetiredSigningKeys {
             Set<Integer> discarded = new TreeSet<>();
             for (int keyVersion : superseded) {
                 if (stillSigning.contains(keyVersion)) {
-                    LOGGER.infof("Superseded signing key v%d of agent '%s' stays in the vault: a deployed version still signs with it."
-                            + " It is deleted once that version is replaced or undeployed", keyVersion, sanitize(agentId));
+                    LOGGER.infof("Superseded signing key v%d of agent '%s' stays in the vault: a version that is deployed, or was"
+                            + " undeployed a moment ago in a cluster, signs with it. It is deleted by a later run", keyVersion, sanitize(agentId));
                     continue;
                 }
                 agentSigningService.discardKey(defaultTenantId, agentId, keyVersion);
@@ -163,7 +181,9 @@ public class RetiredSigningKeys {
      */
     private Set<Integer> keysDeployedVersionsSignWith(String agentId) throws Exception {
         Set<Integer> deployedVersions = new HashSet<>();
-        for (DeploymentInfo info : deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)) {
+        // The primary: a key is deleted because a record is absent, and a lagging
+        // secondary may not have seen it yet.
+        for (DeploymentInfo info : deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)) {
             if (agentId.equals(info.getAgentId()) && info.getAgentVersion() != null) {
                 deployedVersions.add(info.getAgentVersion());
             }
@@ -173,6 +193,13 @@ public class RetiredSigningKeys {
                 if (agentId.equals(agent.getAgentId()) && agent.getAgentVersion() != null) {
                     deployedVersions.add(agent.getAgentVersion());
                 }
+            }
+        }
+        // After the records: a version they no longer call deployed has its tombstone
+        // here. Throws when the answer is unknown, so that nothing is deleted.
+        if (transientDeployments != null) {
+            for (TransientDeployments.Entry entry : transientDeployments.listOfAgent(agentId)) {
+                deployedVersions.add(entry.version());
             }
         }
         Set<Integer> keyVersions = new HashSet<>();

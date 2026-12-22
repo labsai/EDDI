@@ -74,3 +74,9 @@ Nothing overflows a column or an index: `agent_signature` is `TEXT`, the resourc
 ```
 
 - *Review round.* Retired signing keys are now deleted only after checking every running version of the agent (getAllDeployedAgents), not just the latest per environment: an older version running without a deployment record keeps the key it signs with.
+
+## Cluster undeploy keeps a superseded key; a failed merge restores the agent (2026-12-22)
+
+- [`RetiredSigningKeys`](../../src/main/java/ai/labs/eddi/configs/agents/RetiredSigningKeys.java): in a cluster, a version with a shared transient-deployment record (the tombstone of an undeploy included, which lives for `eddi.cluster.deployments.transient-ttl`) keeps its key, because other nodes may still serve it. Deployment records are read from the primary.
+- [`RestImportService`](../../src/main/java/ai/labs/eddi/backup/impl/RestImportService.java): a failed merge's rollback restores the agent with `signInterAgentMessages` off when the floor the merge committed refuses the previous key, instead of failing and leaving the imported content.
+- [`AuditLedgerService`](../../src/main/java/ai/labs/eddi/engine/audit/AuditLedgerService.java): `verifyEntry(null)` answers `INVALID` again.

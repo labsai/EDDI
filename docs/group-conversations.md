@@ -2480,7 +2480,10 @@ each of its turns:
   (`SUPERSEDED`). So is an entry signed with a key weaker than its author's
   [minimum signature algorithm](agent-signing.md#minimum-signature-algorithm)
   (`BELOW_MINIMUM`), and an agent whose own newest key is below its minimum
-  does not sign. Both are read from the author's current agent version.
+  does not sign. The minimum is the stricter of the author's own, read from its
+  current agent version, and the deployment's
+  `eddi.agents.signing.minimum-algorithm`, so it applies to an agent that
+  declares none.
 - An agent that has been deleted vouches for nothing either, whether it was
   deleted for good or can still be restored. An entry under its id is withheld
   from a verifying member, signed or not, when the discussion shows an agent

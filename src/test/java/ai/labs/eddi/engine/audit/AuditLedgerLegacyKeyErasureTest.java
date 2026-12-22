@@ -96,6 +96,12 @@ class AuditLedgerLegacyKeyErasureTest {
         assertEquals(AuditVerificationStatus.VALID, service.verifyEntry(stored));
     }
 
+    @Test
+    @DisplayName("no entry at all is INVALID, not an exception")
+    void aNullEntryIsInvalid() {
+        assertEquals(AuditVerificationStatus.INVALID, service.verifyEntry(null));
+    }
+
     @AfterEach
     void shutDown() {
         service.shutdown();

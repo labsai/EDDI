@@ -11,6 +11,10 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration.SecurityConfig;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
+import ai.labs.eddi.engine.cluster.ISharedKv;
+import ai.labs.eddi.engine.cluster.InMemorySharedKv;
+import ai.labs.eddi.engine.cluster.TransientDeployments;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -19,9 +23,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -98,7 +104,7 @@ class RetiredSigningKeysTest {
         info.setAgentVersion(agentVersion);
         info.setEnvironment(Deployment.Environment.production);
         // doReturn: a test may have stubbed either call to throw before.
-        doReturn(List.of(info)).when(deploymentStore).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+        doReturn(List.of(info)).when(deploymentStore).readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed);
         doReturn(config).when(agentStore).read(AGENT_ID, agentVersion);
     }
 
@@ -109,7 +115,7 @@ class RetiredSigningKeysTest {
 
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
 
-        verify(deploymentStore, never()).readDeploymentInfos(any());
+        verify(deploymentStore, never()).readDeploymentInfosFromPrimary(any());
         verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
     }
 
@@ -159,7 +165,7 @@ class RetiredSigningKeysTest {
 
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID), "the deployed version signs with the legacy key");
 
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         assertEquals(Set.of(0), retired.discardUnused(AGENT_ID));
         verify(signing).discardKey(TENANT, AGENT_ID, 0);
     }
@@ -185,6 +191,53 @@ class RetiredSigningKeysTest {
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
     }
 
+    private TransientDeployments cluster(ISharedKv kv) {
+        retired.transientDeployments = new TransientDeployments(kv, Duration.ofMinutes(10), "node-a");
+        return retired.transientDeployments;
+    }
+
+    @Test
+    @DisplayName("in a cluster an undeployed version keeps its key while its tombstone lives: other nodes may still serve it")
+    void aClusterUndeployIsDrainedFirst() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        when(agentStore.read(AGENT_ID, 3)).thenReturn(agent(true, key(1)));
+        var now = new AtomicLong(1_000L);
+        var transients = cluster(new InMemorySharedKv("DEPLOYMENTS", Duration.ofMinutes(10), now::get));
+        // No deployment record and nothing running here: only the tombstone is left.
+        transients.markUndeployed("production", AGENT_ID, 3);
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+
+        now.addAndGet(Duration.ofMinutes(10).toMillis() + 1);
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID), "the tombstone has expired");
+    }
+
+    @Test
+    @DisplayName("in a cluster another node's unrecorded deployment keeps its key; another agent's record holds nothing")
+    void aRemoteTransientDeploymentKeepsItsKey() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        when(agentStore.read(AGENT_ID, 3)).thenReturn(agent(true, key(1)));
+        var transients = cluster(new InMemorySharedKv("DEPLOYMENTS", Duration.ofMinutes(10)));
+        transients.markDeployed("test", "aabbccddee1122334455ff02", 3);
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+
+        transients.markDeployed("test", AGENT_ID, 3);
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+    }
+
+    @Test
+    @DisplayName("in a cluster nothing is deleted while the shared records cannot be read")
+    void anUnreadableClusterDeletesNothing() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        ISharedKv down = mock(ISharedKv.class);
+        when(down.entries(anyString(), anyInt())).thenThrow(new ClusterUnavailableException("NATS down"));
+        cluster(down);
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+    }
+
     /**
      * Fail safe: a key kept too long is deleted on the next run, a key deleted too
      * early cannot be brought back.
@@ -194,7 +247,7 @@ class RetiredSigningKeysTest {
     void failsSafe() throws Exception {
         newest(agent(true, key(1).supersede(10L), key(2)));
 
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed))
                 .thenThrow(new IResourceStore.ResourceStoreException("store down"));
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID), "deployment records");
 

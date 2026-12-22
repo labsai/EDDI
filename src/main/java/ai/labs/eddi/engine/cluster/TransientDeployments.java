@@ -237,6 +237,35 @@ public class TransientDeployments {
     }
 
     /**
+     * Every record of {@code agentId}, for a caller that deletes something when
+     * there is none: a {@code DEPLOYED} one, or an {@code UNDEPLOYED} tombstone,
+     * which lives for {@link #ttl()} and marks a version other nodes may still be
+     * taking down.
+     *
+     * @throws ClusterUnavailableException
+     *             when "none" cannot be told: NATS is unreachable, the listing
+     *             reached its cap, or a write of this node has not reached the
+     *             bucket yet
+     */
+    public List<Entry> listOfAgent(String agentId) {
+        if (!enabled()) {
+            return List.of();
+        }
+        if (!pending.isEmpty()) {
+            throw new ClusterUnavailableException("a deployment record of this node is not written to the bucket yet");
+        }
+        List<ISharedKv.Entry> all = bucket().entries(KEY_PREFIX, MAX_ENTRIES);
+        if (all.size() >= MAX_ENTRIES) {
+            throw new ClusterUnavailableException("the listing of deployment records reached its cap of " + MAX_ENTRIES);
+        }
+        List<Entry> entries = new ArrayList<>();
+        for (ISharedKv.Entry e : all) {
+            decode(e.value()).filter(entry -> agentId.equals(entry.agentId())).ifPresent(entries::add);
+        }
+        return entries;
+    }
+
+    /**
      * Rewrites a {@code DEPLOYED} record that is older than a third of the TTL, so
      * it does not expire while a node serves it. Compare-and-set: a tombstone
      * written since is never overwritten.
