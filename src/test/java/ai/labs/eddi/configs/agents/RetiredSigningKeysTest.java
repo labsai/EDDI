@@ -313,4 +313,31 @@ class RetiredSigningKeysTest {
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
         verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
     }
+
+    @Test
+    @DisplayName("in a cluster a deployment record with no usable agent id makes the census unknown: no key is deleted")
+    void aClusterRecordWithoutAnAgentIdDeletesNothing() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        for (String agentId : new String[]{"", "\"agentId\":null,", "\"agentId\":\"\",", "\"agentId\":\"  \",", "\"agentId\":7,"}) {
+            var kv = new InMemorySharedKv("DEPLOYMENTS", Duration.ofMinutes(10));
+            cluster(kv);
+            kv.put(TransientDeployments.keyOf("production", AGENT_ID, 3),
+                    ("{\"env\":\"production\"," + agentId + "\"version\":3,\"state\":\"DEPLOYED\"}").getBytes(StandardCharsets.UTF_8));
+
+            assertEquals(Set.of(), retired.discardUnused(AGENT_ID), agentId);
+        }
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("in a cluster a readable record of another agent does not hold the key back")
+    void aClusterRecordOfAnotherAgentDoesNotBlock() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        var kv = new InMemorySharedKv("DEPLOYMENTS", Duration.ofMinutes(10));
+        cluster(kv);
+        kv.put(TransientDeployments.keyOf("production", "other-agent", 3),
+                "{\"env\":\"production\",\"agentId\":\"other-agent\",\"version\":3,\"state\":\"DEPLOYED\"}".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+    }
 }

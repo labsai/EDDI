@@ -69,7 +69,7 @@ The rows above that rest on P-256, X25519 or Ed25519, and so on the [reported, u
 
 | What | Curve | Who chooses it | What to do now |
 |---|---|---|---|
-| Agent identity, signed inter-agent envelopes, agent signatures on audit entries | Ed25519 (the default for new keys) | EDDI: per key, Ed25519, ML-DSA-65 or ML-DSA-87 | See [operator guidance](#operator-guidance): give signing agents an ML-DSA key and supersede, never revoke, the Ed25519 one |
+| Agent identity, signed inter-agent envelopes, agent signatures on audit entries | Ed25519 (the default for new keys) | EDDI: per key, Ed25519, ML-DSA-65 or ML-DSA-87 | See [operator guidance](#operator-guidance): give signing agents an ML-DSA key and supersede the Ed25519 one (revoke it instead if it may have leaked) |
 | DKIM verification of inbound mail, `ed25519-sha256` | Ed25519 | The sending domain | Nothing in EDDI; the sender's choice |
 | S/MIME signing of outbound mail with a P-256 certificate | P-256 | The operator, through the certificate | Use an RSA-3072 or P-384 certificate |
 | OIDC tokens signed ES256 | P-256 | The identity provider | Prefer RS256 with a key of at least 3072 bits, or ES384, at the provider |

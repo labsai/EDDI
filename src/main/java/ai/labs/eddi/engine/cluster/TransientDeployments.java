@@ -326,7 +326,12 @@ public class TransientDeployments {
             Map<String, Object> raw = JSON.readValue(versioned.value(), new TypeReference<Map<String, Object>>() {
             });
             String environment = String.valueOf(raw.get("env"));
-            String agentId = String.valueOf(raw.get("agentId"));
+            // Not valueOf: a missing id would read as the agent "null", and the record
+            // would drop out of an agent's listing instead of counting as unreadable.
+            if (!(raw.get("agentId") instanceof String agentId) || agentId.isBlank()) {
+                LOGGER.debug("Unreadable transient deployment record: no agentId");
+                return Optional.empty();
+            }
             int version = Integer.parseInt(String.valueOf(raw.get("version")));
             State state = State.valueOf(String.valueOf(raw.get("state")));
             long writtenAt = versioned.writtenAt() > 0
