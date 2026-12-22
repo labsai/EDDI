@@ -953,7 +953,7 @@ in the integration's typed `emailControl` object, next to `platformConfig`:
 | `tools` | The only tool names the role's turns may call | A ceiling, intersected with what the agent has: LLM tools of every source, `mcpcalls` and rule-driven `httpcalls` (by call name). It holds from the `CONVERSATION_START` turn on, survives a HITL resume, and is carried into an in-process delegation (`converseWithAgent`) and a follow-up check-back (`scheduleFollowup`, both conversation strategies). The model is only offered the permitted tools; LAZY loading is off under a ceiling (`discover_tools` is dropped and the permitted tools are offered directly). Tools that hand work to somewhere the ceiling cannot follow are **refused under any ceiling, even when named**: `handoff_to_team`, `addGroupTask` (the backlog a cadence works later), and EDDI's own MCP tools that start a group discussion, a conversation, a schedule or a cadence over the API (`discuss_with_group`, `start_group_discussion`, `add_team_task`, `chat_with_agent`, `talk_to_agent`, `create_conversation`, `create_schedule`, `followup_with_member`, `continue_group_discussion`, …). The ceiling does not cross an HTTP hop either (only the origin taint does), so under a ceiling an httpcall whose resolved request starts or runs a conversation (a write to `/agents/{id}/start`, `/agents/{conversationId}`, `/groups/{id}/conversations…` or `/a2a/…`) is refused whatever the call is named, and an A2A delegation is refused outright. A role with `tools` cannot reach a **GROUP** target — named, or through `["*"]` / no targets — whose members use their own tools |
 | `maxTurnsPerSenderPerDay` | The per-sender daily cap | At most the integration's `maxTurnsPerSenderPerDay`; absent or `0` inherits it; the lower one always applies |
 | `approvalPolicy` | Not set on a role: the email approval gate is configured per target ([`approvalPolicy` of the target](#the-approval-gate-of-a-target)) | Only `"none"` is accepted; anything else is refused at save. Restrict the role's `tools` instead |
-| `sendOut` | Reserved for send-out to third parties | Only `false` is accepted until send-out ships |
+| `sendOut` | Whether the role's mail may cause a [send to a third party](#send-out-to-third-parties) | `true` or `false` (absent: `false`). Never for `anonymous` or `default`: saving refuses it and the runtime ignores it. A role with `tools` must also name `sendMail` |
 
 Saving refuses a widening policy (a cap above the integration's, a target it does not have, `"*"` mixed with named targets), two targets whose names differ only in case or padding, two policy keys that differ only in padding, an `anonymous` policy
 with tools, reserved names (`default`, `anonymous`) in `senderRoles`, and `emailControl` on any other channel type.
@@ -1176,7 +1176,8 @@ it as `held`. **Not in this version:** held-mail cards in Slack.
 ## Send-out to third parties
 
 "Please send customer Jane the offer we discussed": an authorised sender asks, a purpose-built agent writes the mail,
-a person approves it, and EDDI sends it — to an address the administrator allowed, and to nobody else. This amends
+a person approves it, and EDDI sends it — to an address the administrator allowed, and to nobody else except, with
+`copyRequester` on, the requester's own copy. This amends
 the email plan's "no LLM-chosen recipients" rule (v2 §2.3) in exactly three ways: the model never sends to an address
 outside `outboundRecipients` (refused in code before anyone is asked); a send outside `internalDomains` is approved
 by a person **every time**, bound to the exact recipient, subject and body; and only a sender whose role allows
@@ -1206,7 +1207,7 @@ send-out can cause one.
 | Setting | Default | Meaning |
 |---|---|---|
 | `sendOut.enabled` | `false` | Give `sendMail` to a send-out target, for senders whose role has `sendOut: true` |
-| `sendOut.outboundRecipients` | — (required when enabled) | `user@domain`, `*@domain` or `*@*.domain`, at most 500. Nothing outside it is ever mailed |
+| `sendOut.outboundRecipients` | — (required when enabled) | `user@domain`, `*@domain` or `*@*.domain`, at most 500. Nothing outside it is ever mailed, except the requester's own copy (`copyRequester`) |
 | `sendOut.approveExternal` | `every` | Fixed: every send outside `internalDomains` is approved. Any other value is refused at save |
 | `sendOut.approveInternal` | `new` | `every`, `new` (the first send to an address, counted from the ledger and so for `eddi.email.ledger-retention`) or `never` |
 | `sendOut.maxPerDay` | `20` | Sends per integration and UTC day, at most 500 |
@@ -1231,11 +1232,19 @@ is refused before an approval is asked for, with a reason for the model that nam
 **The approval binds the mail.** A send that needs approval pauses like any [tool approval](hitl.md), on its own:
 neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `toolApprovals` block, nor a target
 gate of `none` lets it through. The approver sees the recipient, the requester's copy, the subject and the body, and
-the pause pins a SHA-256 over recipient, subject and body. The tool itself refuses to send unless it runs as that
-approved call and what it would send hashes as approved — so a path that never paused cannot send either. The
+the pause pins a SHA-256 over recipient, subject and body. `copyRequester` is **not** pinned: it is read when the mail
+leaves, so a change after the preview adds or drops a copy the approver did not see. For a send that needs approval,
+the tool itself refuses unless it runs as that approved call and what it would send hashes as approved — so a path
+that never paused cannot send it either. (An internal send that needs no approval under `approveInternal` runs
+directly.) The
 approver may edit subject and body, **never the recipient**: an amended call runs only with the approved recipient,
 and every check runs again. An unanswered send expires as a rejection after `eddi.email.approval-gate.expiry`,
 whatever the agent's timeout policy. Each call sends at most once.
+
+**Limit: a crash can send an unapproved mail twice.** If the node dies after an internal send that needed no approval
+was submitted, but before the turn was stored, the inbound mail is [submitted again](#operations) and the model runs
+again. A provider that issues a new tool-call id then produces a send the ledger does not recognise, within the daily
+cap. Sends that need approval are not affected. Tracked in [#1758](https://github.com/labsai/EDDI/issues/1758).
 
 **What leaves.** One mail from the integration's address, to the recipient, the requester in `Cc` — the same message
 submitted to both. Its ledger row is kind `SENDOUT`, names the requester (new column `requester`, both stores) and the
@@ -1437,46 +1446,85 @@ folders are not) or have arrived before the integration existed. Check the mailb
 
 ## Operations
 
-**Upgrading on PostgreSQL.** Two indexes are built in the background with `CREATE INDEX CONCURRENTLY` the first time
-the ledger is used: `idx_email_ledger_thread` for the per-thread reply cap and `idx_email_ledger_integration_created`
-for the mail log. The build itself does not block mail processing on a large ledger, and nodes of this version issue
-no other DDL while it runs (they create only what is missing). Until an index exists, the query it serves scans the
-integration's rows. A failed build is retried after 30 seconds, 2 minutes and 10 minutes, then logged as a WARN and
-tried again on the next restart; an index an interrupted build left invalid is dropped and rebuilt. To build them
-ahead of an upgrade instead:
-`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_thread ON email_message_ledger (integration_id, thread_key, kind, created_at);`
-and
-`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_integration_created ON email_message_ledger (integration_id, created_at DESC, id COLLATE "C" DESC);`
-(the first needs the `thread_key` column, which the first start of this version adds).
+**Upgrading on PostgreSQL.** Six indexes are built in the background with `CREATE INDEX CONCURRENTLY` the first time
+the ledger is used, whether or not send-out is enabled: `idx_email_ledger_thread` (per-thread reply cap),
+`idx_email_ledger_integration_created` (mail log), `idx_email_ledger_approval`, `idx_email_ledger_held`,
+`idx_email_ledger_held_at` (approval gate and held mail) and `idx_email_ledger_requester` (export and erasure by
+requester). One that an earlier version already built is left as it is. The build itself does not block mail
+processing on a large ledger, and nodes of this version issue no other DDL while it runs (they create only what is
+missing). Until an index exists, the query it serves scans. A failed build is retried after 30 seconds, 2 minutes and
+10 minutes, then logged as a WARN and tried again on the next restart; an index an interrupted build left invalid is
+dropped and rebuilt. To build them ahead of an upgrade instead, first add the columns they need (nothing happens for
+one that exists):
+
+```sql
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS thread_key VARCHAR(64);
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS approval_state VARCHAR(64);
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS held_at TIMESTAMP;
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS requester VARCHAR(320);
+```
+
+then run each index statement on its own, outside a transaction:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_thread ON email_message_ledger (integration_id, thread_key, kind, created_at);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_integration_created ON email_message_ledger (integration_id, created_at DESC, id COLLATE "C" DESC);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_approval ON email_message_ledger (approval_state, next_attempt_at) WHERE approval_state IS NOT NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_held ON email_message_ledger (integration_id, state, created_at);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_held_at ON email_message_ledger (integration_id, held_at) WHERE held_at IS NOT NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_requester ON email_message_ledger (requester) WHERE requester IS NOT NULL;
+```
+
 A statement that ran without an error has not necessarily built a usable index: `IF NOT EXISTS` skips any index of
 that name, including one an earlier interrupted `CONCURRENTLY` build left **invalid**, and such an index serves no
-query (a node of this version would drop and rebuild it in the background). So check both on the ledger table itself
+query (a node of this version would drop and rebuild it in the background). So check all six on the ledger table itself
 before relying on them:
-`SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'email_message_ledger'::regclass AND c.relname IN ('idx_email_ledger_thread', 'idx_email_ledger_integration_created');`
-must return both names with `true`. An index is also `false` while its build is still running, so first make sure
+
+```sql
+SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'email_message_ledger'::regclass AND c.relname IN ('idx_email_ledger_thread', 'idx_email_ledger_integration_created', 'idx_email_ledger_approval', 'idx_email_ledger_held', 'idx_email_ledger_held_at', 'idx_email_ledger_requester');
+```
+
+It must return all six names with `true`. An index is also `false` while its build is still running, so first make sure
 `SELECT * FROM pg_stat_progress_create_index;` shows no build (yours or a node's) in progress; only then is a `false`
 row a leftover: run `DROP INDEX CONCURRENTLY IF EXISTS <name>;`, then its statement above again, and check once more.
 A name missing from the result was not created on this table.
 
-**Upgrading on MongoDB.** The same two indexes (`idx_email_ledger_thread` and `idx_email_ledger_integration_created`)
-are built on a background thread the first time the ledger is used, not while the ledger starts: mail processing never
-waits for them, and a slow or failing build cannot delay or prevent the ledger's start. Until an index exists, the
-query it serves scans the integration's rows and returns the same results. A failed build is retried after 30 seconds,
-2 minutes and 10 minutes, then logged as a WARN and tried again on the next restart. To build them ahead of an upgrade
-instead, in `mongosh`:
-`db.email_message_ledger.createIndex({integrationId: 1, threadKey: 1, kind: 1, createdAt: 1}, {name: "idx_email_ledger_thread"})`
-and
-`db.email_message_ledger.createIndex({integrationId: 1, createdAt: -1, _id: -1}, {name: "idx_email_ledger_integration_created"})`.
+**Upgrading on MongoDB.** The same six indexes are built on a background thread the first time the ledger is used, not
+while the ledger starts: mail processing never waits for them, and a slow or failing build cannot delay or prevent the
+ledger's start. Until an index exists, the query it serves scans and returns the same results. A failed build is
+retried after 30 seconds, 2 minutes and 10 minutes, then logged as a WARN and tried again on the next restart. To
+build them ahead of an upgrade instead, in `mongosh` (keep `sparse` where shown: the node's own build expects it):
+
+```js
+db.email_message_ledger.createIndex({integrationId: 1, threadKey: 1, kind: 1, createdAt: 1}, {name: "idx_email_ledger_thread"})
+db.email_message_ledger.createIndex({integrationId: 1, createdAt: -1, _id: -1}, {name: "idx_email_ledger_integration_created"})
+db.email_message_ledger.createIndex({approvalState: 1, nextAttemptAt: 1}, {name: "idx_email_ledger_approval", sparse: true})
+db.email_message_ledger.createIndex({integrationId: 1, state: 1, createdAt: 1}, {name: "idx_email_ledger_held"})
+db.email_message_ledger.createIndex({integrationId: 1, heldAt: 1}, {name: "idx_email_ledger_held_at", sparse: true})
+db.email_message_ledger.createIndex({requester: 1}, {name: "idx_email_ledger_requester", sparse: true})
+```
 
 **Rolling upgrades and rollbacks.** A node of an **earlier** version behaves differently: on its first use of the
 ledger it runs `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` unconditionally, and both
 take a table lock before they check whether there is anything to do. Issued while the concurrent build runs, that DDL
 waits for the build, and every ledger write queues behind it, which stalls mail processing on all nodes until the
 build ends. So do not start or restart an earlier-version node while the build runs. Upgrade every node, then let the
-build finish: it is done once `SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_email_ledger_integration_created'::regclass`
-(and the same for `idx_email_ledger_thread`) returns `true` (`pg_stat_progress_create_index` shows a build in progress). On a rollback, wait for a running build
-to finish first. Or build the indexes ahead of the upgrade with the statements above, which leaves nothing to build in the
-background once the validity check above returns `true` for both.
+build finish: it is done once the validity check above returns all six with `true`
+(`pg_stat_progress_create_index` shows a build in progress). On a rollback, wait for a running build to finish first.
+Or build the indexes ahead of the upgrade with the statements above, which leaves nothing to build in the background
+once that check passes.
+
+**Rolling back after a send-out.** A release without send-out cannot read a ledger row of kind `SENDOUT`, so enable
+send-out only once every node is upgraded. After a rollback, and until those rows leave by
+`eddi.email.ledger-retention`, the old release fails wherever it reads one: a mail-log page that contains it (filter
+the log by another `kind` to page past them), a Message-ID lookup of a send-out or of an answer to it, and GDPR export
+and erasure for an address a send-out went to. To clear this at once, remove the rows:
+`DELETE FROM email_message_ledger WHERE kind = 'SENDOUT';` (PostgreSQL) or
+`db.email_message_ledger.deleteMany({kind: "SENDOUT"})` (MongoDB). That also removes their record: after upgrading
+again they no longer count towards a daily cap, `approveInternal: new` treats those addresses as new and an answer to
+such a mail is an ordinary mail. The old release also does not know the `email-sendout:` identity: its export and
+erasure leave recipients' answer conversations out, and an erasure removes the ledger row that leads to one. So run
+a recipient's export or erasure before rolling back, or after upgrading again.
 
 | Property | Default | |
 |---|---|---|

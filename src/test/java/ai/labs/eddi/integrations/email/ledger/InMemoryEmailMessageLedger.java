@@ -352,6 +352,12 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
                 && !r.createdAt().isBefore(since) && r.state() != State.SUPPRESSED).count();
     }
 
+    /** Test hook: empties this ledger; whoever holds it sees it empty. */
+    public synchronized void clear() {
+        rows.clear();
+        recipients.clear();
+    }
+
     /**
      * Test hook: replaces a row as it is (to simulate an earlier state or a crash).
      */

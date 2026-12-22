@@ -86,9 +86,9 @@ layer behind the row's missing conversation id, which is itself mutation-checked
 
 `contactSource`, the "Mail clerk" starter config, digest counts, metrics, an audit entry per send, bounce handling
 and a retry sweep for `SENDOUT` rows (only `REPLY` rows are swept and bounce-matched; a crashed `PENDING` send stays
-until retention), the GDPR cascade over `email-sendout:` conversations, a live run against the test mailbox, a
+until retention), a live run against the test mailbox, a
 resume of an approved send through `ToolLoopResumer` end to end (the executor's binding is tested directly).
-`update_email_send_out` without `internalDomains` clears them. The OpenAPI snapshot was edited by hand.
+`update_email_send_out` without `internalDomains` keeps them; an empty list clears them. The OpenAPI snapshot was edited by hand.
 
 ### Review round
 
@@ -130,3 +130,9 @@ records a late outcome under the erased claim, answers a repeated call `ALREADY_
 gone instead of rewriting it. A repeated call that finds a `PENDING` row answers `UNKNOWN` ("may have been sent") instead
 of `NOT_SENT`. Tests:
 `EmailSendOutErasureContract` on both stores and the in-memory fake.
+
+**Review follow-up (2026-12-22).** MongoDB erasure cuts a send-out row's error to its category from the value stored
+at the moment of the write (a pipeline update, as PostgreSQL does), so a completion that lands after the erasure's read
+is not overwritten. The lost-reservation test now empties the ledger the service holds. The guide states the
+crash-resubmission limit (#1758), what a rollback does with `SENDOUT` rows, all six background indexes and that the
+approval does not pin `copyRequester`.

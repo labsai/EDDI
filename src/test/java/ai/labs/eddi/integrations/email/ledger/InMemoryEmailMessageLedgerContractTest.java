@@ -16,7 +16,7 @@ import java.util.Set;
  */
 class InMemoryEmailMessageLedgerContractTest implements EmailMessageLedgerContract, EmailSendOutErasureContract {
 
-    private InMemoryEmailMessageLedger ledger = new InMemoryEmailMessageLedger();
+    private final InMemoryEmailMessageLedger ledger = new InMemoryEmailMessageLedger();
 
     @Override
     public IEmailMessageLedger ledger() {
@@ -25,7 +25,7 @@ class InMemoryEmailMessageLedgerContractTest implements EmailMessageLedgerContra
 
     @Override
     public void clear() {
-        ledger = new InMemoryEmailMessageLedger();
+        ledger.clear();
     }
 
     /** A record in memory has exactly the record's fields. */

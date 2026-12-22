@@ -219,6 +219,29 @@ public interface EmailSendOutErasureContract {
         assertFalse(ledger().hasErasedSendOut("another", call));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {REQUESTER, JANE})
+    @DisplayName("erasure strips the rows that name the address and leaves another send-out row as it is")
+    default void erasureLeavesOtherRows(String erased) {
+        SendOutTestSupport support = cappedAtOne(ledger());
+        send(support, "call-1");
+        LedgerEntry other = new LedgerEntry("other-row", INTEGRATION, IEmailMessageLedger.Kind.SENDOUT, IEmailMessageLedger.Direction.OUT,
+                "<other@company.com>", null, "sendout:" + AGENT, IEmailMessageLedger.sendOutKey("other-call", "other-mail"),
+                "john@customer.com", State.SENT, 1, AT, "other-claim", "250 OK", null, AT, AT, AT.plus(Duration.ofDays(30)),
+                EmailSendOutService.THREAD_KEY).withRequester("colleague@company.com");
+        assertTrue(ledger().insertIfAbsent(other));
+
+        assertEquals(1, ledger().deleteByRecipient(erased));
+
+        LedgerEntry kept = ledger().findById(other.id()).orElseThrow();
+        assertEquals(other.recipient(), kept.recipient());
+        assertEquals(other.requester(), kept.requester());
+        assertEquals(other.providerId(), kept.providerId());
+        assertEquals(other.state(), kept.state());
+        assertEquals(other.claimToken(), kept.claimToken());
+        assertEquals(other.idempotencyKey(), kept.idempotencyKey());
+    }
+
     @Test
     @DisplayName("a repeated call while its mail is being submitted: UNKNOWN, one submission")
     default void repeatedWhilePending() throws Exception {

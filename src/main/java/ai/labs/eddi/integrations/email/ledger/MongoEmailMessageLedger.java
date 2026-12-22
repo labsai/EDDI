@@ -28,6 +28,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Date;
@@ -637,11 +638,14 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         long stripped = 0;
         for (Document row : rows.find(Filters.and(named, sendOut))) {
             String id = row.getString(F_ID);
-            stripped += rows.updateOne(Filters.and(named, Filters.eq(F_ID, id)),
-                    Updates.combine(Updates.set(F_RECIPIENT, null), Updates.set(F_REQUESTER, null), Updates.set(F_PROVIDER, null),
-                            Updates.set(F_ERROR, IEmailMessageLedger.reasonCategory(row.getString(F_ERROR))), Updates.set(F_CLAIM, ERASED_CLAIM),
-                            Updates.set(F_IDEMPOTENCY, IEmailMessageLedger.erasedSendOutKey(row.getString(F_IDEMPOTENCY), id))))
-                    .getModifiedCount();
+            // A pipeline update: the category is cut from the error stored at the moment
+            // of the write, so a completion after the read above is not overwritten.
+            Document category = new Document("$cond", Arrays.asList(new Document("$eq", List.of(new Document("$type", "$" + F_ERROR), "string")),
+                    new Document("$arrayElemAt", List.of(new Document("$split", List.of("$" + F_ERROR, ":")), 0)), null));
+            Document strip = new Document(F_RECIPIENT, null).append(F_REQUESTER, null).append(F_PROVIDER, null).append(F_ERROR, category)
+                    .append(F_CLAIM, new Document("$literal", ERASED_CLAIM))
+                    .append(F_IDEMPOTENCY, new Document("$literal", IEmailMessageLedger.erasedSendOutKey(row.getString(F_IDEMPOTENCY), id)));
+            stripped += rows.updateOne(Filters.and(named, Filters.eq(F_ID, id)), List.of(new Document("$set", strip))).getModifiedCount();
         }
         Bson removable = Filters.and(named, Filters.ne(F_KIND, Kind.SENDOUT.name()));
         List<String> rowIds = new ArrayList<>();
