@@ -607,8 +607,8 @@ Two situations need a step **before the first replica of this release starts**:
   ```
 
   This block covers the column only. The indexes of `conversation_memories`, `conversation_checkpoints`,
-  `conversation_ratings`, `team_budget_months` and `user_conversations` are looked up first, so a role that does not
-  own these tables starts when they exist. A missing one is logged with its `CREATE INDEX` statement and left out;
+  `conversation_ratings`, `team_budget_months` and `user_conversations` only have to exist: a role that does not
+  own these tables starts with them. A missing one is logged with its `CREATE INDEX` statement and left out;
   queries are slower until the owner creates it. The other DDL these stores run at start-up needs the same rights
   as before.
 - **A long transaction holds the tables at that moment, `pg_dump` for example.** Adding the column takes a brief

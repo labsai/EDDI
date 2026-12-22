@@ -401,44 +401,47 @@ public final class PostgresSchema {
      * <p>
      * {@code CREATE INDEX IF NOT EXISTS} alone is not enough for a role that does
      * not own the table: PostgreSQL checks the ownership first and refuses the
-     * statement even when the index exists. So the catalogue is asked first. When
-     * the index really is missing and the role may not create it, that is logged
-     * with the statement to run and the store goes on: its statements work without
-     * the index, only slower. Any other failure is thrown.
+     * statement even when the index exists. So after such a refusal the catalogue
+     * is asked, and an index that is there is enough. When it really is missing,
+     * that is logged with the statement to run and the store goes on: its
+     * statements work without the index, only slower. Any other failure is thrown.
+     * <p>
+     * The connection is in autocommit mode, as in every schema step: the refused
+     * statement must not take the rest of the step with it.
      *
      * @param createIndex
      *            a {@code CREATE INDEX IF NOT EXISTS name ON table ...}; never a
      *            unique index, whose absence would not only cost time
+     * @return whether the index is there now
      */
-    public static void ensureIndex(Connection connection, Statement statement, String table, String createIndex) throws SQLException {
+    public static boolean ensureIndex(Connection connection, Statement statement, String table, String createIndex) throws SQLException {
         Matcher named = CREATED_INDEX.matcher(createIndex);
         if (!named.find()) {
             throw new IllegalArgumentException("not a CREATE INDEX IF NOT EXISTS statement: " + createIndex);
         }
         String index = named.group(1).toLowerCase(Locale.ROOT);
-        if (indexExists(connection, identifier(table), index)) {
-            return;
-        }
         try {
             statement.execute(createIndex);
+            return true;
         } catch (SQLException e) {
             if (!OrgSql.INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
                 throw e;
             }
+            if (indexExists(connection, identifier(table), index)) {
+                return true;
+            }
             LOGGER.errorf("Table %s has no index %s and this database role may not create it (%s); queries on the table are slower without "
                     + "it. As the table's owner, run: %s", table, index, e.getMessage(), createIndex);
+            return false;
         }
     }
 
     private static boolean indexExists(Connection connection, String table, String index) throws SQLException {
         try (PreparedStatement lookup = connection.prepareStatement(INDEX_EXISTS)) {
-            if (lookup == null) {
-                return false;
-            }
             lookup.setString(1, table);
             lookup.setString(2, index);
             try (ResultSet rs = lookup.executeQuery()) {
-                return rs != null && rs.next();
+                return rs.next();
             }
         }
     }

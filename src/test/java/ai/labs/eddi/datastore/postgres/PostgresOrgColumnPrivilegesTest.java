@@ -56,9 +56,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * The upgrade from 6.7.1 to a release with the {@code org_id} column, run as a
@@ -296,17 +293,15 @@ class PostgresOrgColumnPrivilegesTest extends PostgresTestBase {
     }
 
     @Test
-    @DisplayName("an index that exists is not created again: the statement a role without the table would be refused for is not sent")
-    void anExistingIndexIsLeftAlone() throws Exception {
-        Statement statement = mock(Statement.class);
-        try (Connection conn = app.getConnection()) {
-            PostgresSchema.ensureIndex(conn, statement, "team_budget_months",
-                    "CREATE INDEX IF NOT EXISTS idx_team_budget_expires ON team_budget_months (expires_at_ms)");
-            verifyNoInteractions(statement);
+    @DisplayName("such a role is refused CREATE INDEX even for an index that exists; only one of the same table counts as there")
+    void anExistingIndexIsFoundAfterTheRefusal() throws Exception {
+        try (Connection conn = app.getConnection(); Statement statement = conn.createStatement()) {
+            String existing = "CREATE INDEX IF NOT EXISTS idx_team_budget_expires ON team_budget_months (expires_at_ms)";
+            assertEquals(OrgSql.INSUFFICIENT_PRIVILEGE, assertThrows(SQLException.class, () -> statement.execute(existing)).getSQLState());
+            assertTrue(PostgresSchema.ensureIndex(conn, statement, "team_budget_months", existing));
 
             String ofAnotherTable = "CREATE INDEX IF NOT EXISTS idx_team_budget_expires ON user_conversations (user_id)";
-            PostgresSchema.ensureIndex(conn, statement, "user_conversations", ofAnotherTable);
-            verify(statement).execute(ofAnotherTable);
+            assertFalse(PostgresSchema.ensureIndex(conn, statement, "user_conversations", ofAnotherTable));
         }
     }
 

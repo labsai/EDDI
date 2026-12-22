@@ -58,9 +58,9 @@ marked below.
     `OrgColumnUpgradeDocsTest` compares the documented statements with the ones the stores run.
 - **PostgreSQL roles that do not own the tables (also in single mode).** `CREATE INDEX IF NOT EXISTS`
   is refused for such a role even when the index exists, so the conversation, checkpoint, rating, team
-  budget and user conversation stores did not start after the owner had added the column. They look the
-  index up first (`PostgresSchema.ensureIndex`). A missing one the role may not create is logged with its
-  statement, and the store works without it. In 6.7.1 only the user conversation store went on after
+  budget and user conversation stores did not start after the owner had added the column. After
+  such a refusal they look the index up and accept one that is there (`PostgresSchema.ensureIndex`). A
+  missing one is logged with its statement, and the store works without it. In 6.7.1 only the user conversation store went on after
   such a failure.
 - **A resume whose execution journal fails keeps the approval (also in single mode).** When the claim for
   an approved tool failed, in a database outage for example, a task with `onError: fallback` took that for
