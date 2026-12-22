@@ -7,6 +7,7 @@ import { NotFoundPage } from "@eddi/app-kit/pages/not-found";
 import { lazyPage } from "@eddi/app-kit/lib/lazy-page";
 import { WorkforceLayout } from "@/components/workforce/workforce-layout";
 import { AuthorRoute } from "@/components/workforce/author-route";
+import { WorkforceAccessGate } from "@/components/workforce/workforce-access-gate";
 
 /**
  * Workforce's route table: everything under `/workforce`.
@@ -46,7 +47,7 @@ export function App() {
     <ErrorBoundary resetKey={location.key}>
       <Suspense fallback={<PageLoader />}>
         <Routes>
-          <Route path="/workforce" element={<WorkforceLayout />}>
+          <Route path="/workforce" element={<WorkforceAccessGate><WorkforceLayout /></WorkforceAccessGate>}>
             <Route index element={<WorkforceDashboard />} />
             <Route path="new" element={<AuthorRoute><WorkforceWizard /></AuthorRoute>} />
             <Route path="analytics" element={<AuthorRoute><WorkforceAnalytics /></AuthorRoute>} />

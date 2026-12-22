@@ -3682,6 +3682,9 @@ public class IngestionPipeline {
                 if (enqueue(item)) {
                     return;
                 }
+                // Processed here, so nothing queued replaces a deletion the document may
+                // still have: it is live, and the deletion is withdrawn before the drain.
+                withdrawDeletion(item);
                 // After the unchanged check, not before it: a document that has not
                 // changed needs no provider call, so it is unchanged, not throttled. One
                 // that has changed is not fetched once the provider has said no: asking
@@ -3774,6 +3777,22 @@ public class IngestionPipeline {
                 flushQueue();
             }
             return true;
+        }
+
+        /** See {@link IngestionWorkQueue#cancelQueuedDeletion}. */
+        private void withdrawDeletion(WorkItem item) {
+            if (mode != Mode.INGEST || draining) {
+                return;
+            }
+            String documentId = item.documentId();
+            if (bufferedDeletes.remove(documentId)) {
+                pendingWork.removeIf(request -> request.documentId().equals(documentId)
+                        && IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken()));
+            }
+            if (stateStore.cancelQueuedDeletion(sourceKey, documentId, runId)) {
+                // The deletion may have rewritten the row's folder chain.
+                stateStore.lookup(sourceKey, documentId).ifPresent(known -> recordFolderChain(known, item));
+            }
         }
 
         /**

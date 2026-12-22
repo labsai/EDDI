@@ -64,7 +64,7 @@ describe("HealthOverviewPage", () => {
     try {
       renderWithProviders(<HealthOverviewPage />);
       expect(await screen.findAllByTestId("health-overview-row")).toHaveLength(3);
-      await userEvent.selectOptions(screen.getByTestId("health-overview-period"), "30d");
+      await userEvent.click(screen.getByTestId("health-overview-period-30d"));
       await waitFor(() => expect(screen.queryAllByTestId("health-overview-row")).toHaveLength(0));
       release();
       expect(await screen.findAllByTestId("health-overview-row")).toHaveLength(3);
@@ -104,7 +104,7 @@ describe("HealthOverviewPage", () => {
     expect(banner).not.toHaveTextContent(/\b7\b/);
   });
 
-  it("explains a status filter that matches nothing while statuses are not calculated", async () => {
+  it("replaces the status tiles with a notice, not four zeros, while statuses are not calculated", async () => {
     // The backend before H4: every status is null, so any status filter returns no items.
     server.use(
       http.get("*/health/agents", ({ request }) => {
@@ -115,10 +115,10 @@ describe("HealthOverviewPage", () => {
     );
     renderWithProviders(<HealthOverviewPage />);
     expect(await screen.findAllByTestId("health-overview-row")).not.toHaveLength(0);
+    // Review finding: the tiles showed four zeros here, reading as "nothing wrong". They give way to the notice.
+    expect(await screen.findByTestId("health-status-uncalculated")).toBeInTheDocument();
+    expect(screen.queryByTestId("health-status-tiles")).toBeNull();
     expect(screen.queryByTestId("health-overview-empty-status")).toBeNull();
-    await userEvent.click(screen.getByTestId("health-status-filter-WATCH"));
-    expect(await screen.findByTestId("health-overview-empty")).toBeInTheDocument();
-    expect(await screen.findByTestId("health-overview-empty-status")).toBeInTheDocument();
   });
 
   it("says only that no agents match when statuses are calculated and none has the chosen one", async () => {
@@ -180,5 +180,48 @@ describe("HealthOverviewPage", () => {
     await waitFor(() => expect(screen.getAllByTestId("health-overview-row")).toHaveLength(first.length + 1));
     const ids = screen.getAllByTestId("health-overview-row").map((r) => r.getAttribute("data-agent-id"));
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("counts an agent repeated by the next page once in the status tiles", async () => {
+    server.use(
+      http.get("*/health/agents", ({ request }) => {
+        const items = portfolioFixture("H4").items;
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        return cursor
+          ? HttpResponse.json({ items: [items[items.length - 1]!], platformIncidents: [], nextCursor: null, agentsTruncated: false })
+          : HttpResponse.json({ items, platformIncidents: [], nextCursor: String(items.length), agentsTruncated: false });
+      }),
+    );
+    renderWithProviders(<HealthOverviewPage />);
+    const first = await screen.findAllByTestId("health-overview-row");
+    await userEvent.click(screen.getByTestId("health-overview-more"));
+    await waitFor(() => expect(screen.queryByTestId("health-overview-more")).toBeNull());
+    const total = (["HEALTHY", "WATCH", "NEEDS_ATTENTION", "NOT_ENOUGH_DATA"] as const)
+      .map((s) => Number(screen.getByTestId(`health-status-count-${s}`).textContent))
+      .reduce((a, b) => a + b, 0);
+    // The repeated agent is on both pages but counted once: the tiles add up to the rated agents of the first page.
+    expect(total).toBe(portfolioFixture("H4").items.filter((i) => i.status !== null).length);
+    expect(first.length).toBeGreaterThan(0);
+  });
+
+  it("counts agents per status in the tiles, which double as the status filter (H4)", async () => {
+    server.use(healthPortfolioHandler("H4"));
+    renderWithProviders(<HealthOverviewPage />);
+    await screen.findAllByTestId("health-overview-row");
+    // The first page holds three agents and more pages follow: the counts are a lower bound.
+    const attention = screen.getByTestId("health-status-count-NEEDS_ATTENTION");
+    await waitFor(() => expect(attention.textContent).toMatch(/^\d+\+$/));
+    const tile = screen.getByTestId("health-status-filter-NEEDS_ATTENTION");
+    expect(tile).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(tile);
+    expect(tile).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows an error with a retry, not an empty list, and unknown counts when the portfolio cannot be loaded", async () => {
+    server.use(http.get("*/health/agents", () => HttpResponse.json({ message: "boom" }, { status: 500 })));
+    renderWithProviders(<HealthOverviewPage />);
+    expect(await screen.findByTestId("error-state-retry")).toBeInTheDocument();
+    expect(screen.queryByTestId("health-overview-empty")).toBeNull();
+    expect(screen.getByTestId("health-status-count-HEALTHY")).toHaveTextContent("—");
   });
 });

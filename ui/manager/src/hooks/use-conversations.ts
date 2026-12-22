@@ -34,11 +34,12 @@ export function useConversationDescriptors(
   options: ConversationListingOptions = {}
 ) {
   const mine = options.mine === true;
+  const excludeGroupMembers = options.excludeGroupMembers === true;
   return useQuery({
     queryKey: [
       ...CONVERSATIONS_KEY,
       "descriptors",
-      { limit, index, filter, agentId, conversationState, agentVersion, viewState, mine },
+      { limit, index, filter, agentId, conversationState, agentVersion, viewState, mine, excludeGroupMembers },
     ],
     queryFn: () =>
       getConversationDescriptors(
@@ -49,7 +50,7 @@ export function useConversationDescriptors(
         agentVersion,
         conversationState,
         viewState,
-        { mine }
+        { mine, excludeGroupMembers }
       ),
     // Keep the previous page visible while the next one loads so paging
     // doesn't flash the skeleton on every click.

@@ -42,6 +42,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
@@ -195,6 +196,10 @@ class IngestionPipelineCursorTest {
         final Set<String> transientIds = new HashSet<>();
         /** Documents whose download now has no text at all. */
         final Set<String> blankIds = new HashSet<>();
+        /** Items too large to queue: processed where they are found. */
+        final Set<String> hugeIds = new HashSet<>();
+        /** Documents whose text changed since the first run. */
+        final Set<String> changedIds = new HashSet<>();
         final Set<String> failingPartitions = new HashSet<>();
         /** Partitions whose stored cursor the provider no longer accepts. */
         final Set<String> expiredCursors = new HashSet<>();
@@ -264,7 +269,8 @@ class IngestionPipelineCursorTest {
                     try {
                         context.accept(entry.delete()
                                 ? WorkItem.delete(entry.id(), context.partition())
-                                : WorkItem.upsert(entry.id(), null, context.partition(), null));
+                                : WorkItem.upsert(entry.id(), null, context.partition(),
+                                        hugeIds.contains(entry.id()) ? Map.of("name", "x".repeat(20_000)) : null));
                     } catch (RuntimeException e) {
                         if (!swallowItemErrors) {
                             throw e;
@@ -292,7 +298,8 @@ class IngestionPipelineCursorTest {
                 return new SourceDocument(item.documentId(), new Content.Text(""), null, null, false, Map.of());
             }
             return new SourceDocument(item.documentId(),
-                    new Content.FileBytes(("Text of " + item.documentId()).getBytes(StandardCharsets.UTF_8),
+                    new Content.FileBytes(((changedIds.contains(item.documentId()) ? "New text of " : "Text of ") + item.documentId())
+                            .getBytes(StandardCharsets.UTF_8),
                             "text/plain"),
                     null, null, false,
                     Map.of(SourceMetadataKeys.TITLE, "Title " + item.documentId(),
@@ -802,6 +809,28 @@ class IngestionPipelineCursorTest {
         run(feed);
 
         assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    @DisplayName("a live item too large to queue withdraws the deletion queued before it")
+    void anInlineLiveItemWithdrawsTheDeletion(boolean samePage, boolean changed) {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        if (samePage) {
+            feed.page("default", Entry.delete("a"), Entry.upsert("a"));
+        } else {
+            feed.page("default", Entry.delete("a")).page("default", Entry.upsert("a"));
+        }
+        feed.hugeIds.add("a");
+        if (changed) {
+            feed.changedIds.add("a");
+        }
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
     }
 
     @Test

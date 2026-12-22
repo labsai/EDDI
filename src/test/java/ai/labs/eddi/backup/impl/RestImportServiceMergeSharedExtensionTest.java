@@ -450,6 +450,38 @@ class RestImportServiceMergeSharedExtensionTest {
         return descriptor;
     }
 
+    @Test
+    @DisplayName("a merged httpcalls document with the export placeholder is warned about by its local id")
+    void mergedPlaceholderWarningNamesTheDocument() throws Exception {
+        stubArchiveWithOneApiCalls();
+        var carrying = new ApiCallsConfiguration();
+        carrying.setTargetServerUrl("${vault:REDACTED}");
+        when(jsonSerialization.deserialize(eq("APICALLSJSON"), eq(ApiCallsConfiguration.class))).thenReturn(carrying);
+        var apiCallsStore = mock(IApiCallsStore.class);
+        when(apiCallsStore.read(LOCAL_API_CALLS_ID, 1)).thenReturn(new ApiCallsConfiguration());
+        var restApiCallsStore = mock(IRestApiCallsStore.class);
+        when(restApiCallsStore.updateApiCalls(eq(LOCAL_API_CALLS_ID), eq(1), any())).thenReturn(Response.ok().build());
+        var workflowStore = mock(IWorkflowStore.class);
+        when(workflowStore.create(any())).thenReturn(resourceId("cccc11112222333344445551", 1));
+        var agentStore = mock(IAgentStore.class);
+        when(agentStore.create(any())).thenReturn(resourceId("cccc11112222333344445559", 1));
+
+        try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+            CDI cdi = mock(CDI.class);
+            cdiMock.when(CDI::current).thenReturn(cdi);
+            stubBean(cdi, IWorkflowStore.class, workflowStore);
+            stubBean(cdi, IAgentStore.class, agentStore);
+            stubBean(cdi, IApiCallsStore.class, apiCallsStore);
+            stubBean(cdi, IRestApiCallsStore.class, restApiCallsStore);
+            stubBean(cdi, CapabilityRegistryService.class, mock(CapabilityRegistryService.class));
+
+            Response response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null);
+
+            String warnings = ((Map<?, ?>) response.getEntity()).get("warnings").toString();
+            assertTrue(warnings.contains("(" + IRestApiCallsStore.resourceURI + LOCAL_API_CALLS_ID + ")"), warnings);
+        }
+    }
+
     /**
      * Runs a merge of {@link #stubArchiveWithOneApiCalls()}: the httpcalls update
      * succeeds, the agent write fails, and the rollback runs.

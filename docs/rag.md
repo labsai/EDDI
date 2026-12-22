@@ -1812,8 +1812,9 @@ So a Drive source reads Drive's change feed between full listings:
    judged unchanged: a file trashed and restored before the drain reached the deletion gets ingest
    work that replaces it.
 7. **Shortcuts are left to the listing.** A folder the listing reached through a shortcut lies in the
-   scope only by the path the listing took. The listing records the shortcut targets it followed (up to
-   100 in the cursor; beyond that every run lists in full), and any change whose chain passes through
+   scope only by the path the listing took. The listing records every shortcut target it met, also one it
+   had already reached directly, as do the feed's own folder listings (up to 100 in the cursor; beyond
+   that every run lists in full), and any change whose chain passes through
    one, to a target itself or to a folder above one, is not decided by the feed: it owes a full
    listing. So does a change to a shortcut to a folder.
 8. **The cursor moves only past queued work.** After every page, the queue is written first and the
@@ -1855,7 +1856,8 @@ times — the next run lists in full again.
 
 **What each run says.** The run history records what a run did with the feed (`changeFeed`) and how
 many entries it read (`changesSeen`): `STARTED` (listed in full and took the token), `APPLIED` (changes
-only), `APPLIED_THEN_LISTED`, `RESET` (the token was unusable, or the store was rebuilt; listed in full
+only), `NOT_STARTED` (listed in full, but the new token the run needed could not be taken; the next run
+tries again), `APPLIED_THEN_LISTED`, `RESET` (the token was unusable, or the store was rebuilt; listed in full
 from a new one) or `STOPPED` (read on next run). The Manager shows it in the run's details.
 
 `changeFeed: false` lists in full on every run, as before the feed. A preview never reads the feed:

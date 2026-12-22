@@ -115,6 +115,13 @@ treated as one) and the unit cost of `changes.list` (100 assumed). A folder
 reached only through a shortcut is judged by the path the listing took while its files stay put; a
 file inside it that moves is judged by its real ancestry.
 
+- *Review round 6.* One invariant, stated on `IngestionWorkQueue`: a reachable document never loses its
+  vectors through a queued deletion. A shortcut target is recorded even when the walk reached it directly
+  first, and the targets the feed's own folder listings meet are stored in the cursor. A folder entry no
+  longer deletes a document that an earlier change of the same run moved out from under it. A live item
+  processed at once (too large to queue) withdraws the document's queued deletion
+  (`cancelQueuedDeletion`, fenced, all three stores). A run that could not take a start token records `NOT_STARTED`.
+
 ```decision-log
 | 2026-11-23 | A Drive change feed decides scope with the retrieval predicate on the chain each document row records, and a folder entry finds its documents by that chain | Drive does not report the files below a moved folder; one predicate keeps the feed and retrieval from disagreeing | A full listing on every folder entry (as slow as no feed in a busy drive); trusting Drive to report descendants |
 ```

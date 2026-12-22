@@ -25,6 +25,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -139,9 +140,16 @@ final class DriveChangeFeed {
         this.api = api;
         this.partition = context.partition();
         this.listing = new Listing(context, drive, scope);
-        this.shortcutTargets = Set.copyOf(shortcutTargets);
+        this.shortcutTargets = new LinkedHashSet<>(shortcutTargets);
         this.shortcutsOverflow = shortcutsOverflow;
         scope.roots().forEach(root -> rootIds.add(root.id()));
+    }
+
+    /**
+     * The shortcut targets known, those this run's subtree listings met included.
+     */
+    Set<String> shortcutTargets() {
+        return shortcutTargets;
     }
 
     /**
@@ -249,9 +257,14 @@ final class DriveChangeFeed {
                     // good, so a full listing is owed instead and the feed moves on.
                     relist = true;
                 }
+                if (shortcutTargets.addAll(subtree.shortcutTargets)) {
+                    // Persisted with this page's cursor, and settled by a full listing.
+                    aboveShortcuts = null;
+                    relist = true;
+                }
             }
             changes += page.changes().size();
-            if (!context.commitCursor(cursor.at(next, relist).serialize())) {
+            if (!context.commitCursor(cursor.knowing(shortcutTargets).at(next, relist).serialize())) {
                 return stopped(changes, token, relist, StopReason.CANCELLED,
                         "the change cursor could not be recorded; the next run reads on from the last one that was",
                         true);
@@ -418,6 +431,9 @@ final class DriveChangeFeed {
             removeIfKnown(id, chain, items);
             return false;
         }
+        if (recorded != null && !recorded.equals(chain)) {
+            remember(id, chain);
+        }
         items.put(id, listing.item(file, name, new Folder(parent, pathOf(chain), false, true, false, chain)));
         return false;
     }
@@ -460,6 +476,12 @@ final class DriveChangeFeed {
                 any = true;
                 if (throughShortcut(member.folderChain())) {
                     relist = true;
+                    continue;
+                }
+                String movedTo = movedChains.get(member.documentId());
+                if (movedTo != null && !movedTo.contains("/" + folderId + "/")) {
+                    // An earlier change of this run already moved it out from under this
+                    // folder, which therefore says nothing about it any more.
                     continue;
                 }
                 WorkItem buffered = items.get(member.documentId());

@@ -524,6 +524,11 @@ function changeFeedText(t: TFunction, feed: string, changes: number): string {
         "ragEditor.runs.feedStarted",
         "Listed the whole source, and started reading its changes from before the listing",
       );
+    case "NOT_STARTED":
+      return t(
+        "ragEditor.runs.feedNotStarted",
+        "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
+      );
     case "APPLIED":
       return t(
         "ragEditor.runs.feedApplied",

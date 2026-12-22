@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.org.PlatformPlane;
 import ai.labs.eddi.engine.tenancy.ITenantQuotaStore;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
+import ai.labs.eddi.engine.tenancy.model.TenantQuotaUpdate;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -47,16 +48,30 @@ public class RestTenantQuota implements IRestTenantQuota {
         return quota;
     }
 
-    @Override
+    /** {@link #updateQuota(String, TenantQuotaUpdate)} with every field given. */
     public Response updateQuota(String tenantId, TenantQuota quota) {
+        return updateQuota(tenantId, quota == null ? null : TenantQuotaUpdate.of(quota));
+    }
+
+    @Override
+    public Response updateQuota(String tenantId, TenantQuotaUpdate update) {
         if (tenantId == null || tenantId.isBlank()) {
             throw new BadRequestException("tenantId must not be blank");
         }
-        if (quota == null) {
+        if (update == null) {
             // An empty request body used to reach the dereference below and surface
             // as a 500.
             throw new BadRequestException("A quota body is required");
         }
+        // The PUT replaces the whole quota. A left-out limit used to be stored as 0,
+        // which blocks everything (maxAgentsPerTenant 0 refused every deployment with
+        // a 429); -1 instead would silently lift a limit. Neither can be inferred.
+        List<String> missing = update.missingFields();
+        if (!missing.isEmpty()) {
+            throw new BadRequestException("A quota PUT replaces the whole quota, so every field is required; missing: "
+                    + String.join(", ", missing) + ". Use -1 for a limit that should be unlimited.");
+        }
+        TenantQuota quota = update.toQuota(tenantId);
         // Every store treats "< 0" as unlimited, so -5 was accepted and silently
         // behaved as unlimited — the opposite of what an admin typing a negative
         // number means.

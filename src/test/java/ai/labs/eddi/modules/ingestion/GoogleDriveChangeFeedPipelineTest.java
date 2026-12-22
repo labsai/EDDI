@@ -33,9 +33,11 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -90,6 +92,8 @@ class GoogleDriveChangeFeedPipelineTest {
         /** The source is taken over right after the listing's cursor is stored. */
         boolean supersededAtCursorSave;
         int withdrawals;
+        /** Every document a deletion was ever queued for. */
+        final Set<String> deletionsQueued = new HashSet<>();
 
         @Override
         public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
@@ -147,6 +151,8 @@ class GoogleDriveChangeFeedPipelineTest {
         @Override
         public synchronized List<EnqueueOutcome> enqueueWork(String sourceId, String runId,
                                                              List<WorkRequest> requests, Instant now) {
+            requests.stream().filter(request -> IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken()))
+                    .forEach(request -> deletionsQueued.add(request.documentId()));
             if (enqueueFails) {
                 throw new IngestionStateStoreException("the database went away", new RuntimeException());
             }
@@ -693,6 +699,55 @@ class GoogleDriveChangeFeedPipelineTest {
         run();
 
         assertEquals(0, stateStore.withdrawals);
+    }
+
+    @Test
+    @DisplayName("a folder reached directly and through a shortcut stays indexed when it leaves the roots")
+    void aShortcutKeepsADirectlyListedFolderReachable() {
+        drive.folder("fBoth", "Both", "fSales")
+                .file("b1", "both.txt", "text/plain", "fBoth", "Reached by two paths.")
+                .shortcut("sc1", "Both", "fLegal", "fBoth", "application/vnd.google-apps.folder");
+        run();
+        assertTrue(live("b1"));
+
+        drive.move("fBoth", "fHR");
+        run();
+
+        assertTrue(live("b1"), "the shortcut still reaches it: " + lastRun().changeFeed());
+    }
+
+    @Test
+    @DisplayName("a shortcut met by the feed's own folder listing protects what it reaches")
+    void aShortcutFoundByASubtreeListingIsRemembered() {
+        drive.folder("fTarget", "Target", "fHR")
+                .file("t1", "target.txt", "text/plain", "fTarget", "Reached through a shortcut.")
+                .folder("fNew", "New", "fHR")
+                .shortcut("sc1", "Target", "fNew", "fTarget", "application/vnd.google-apps.folder");
+        backfill();
+        drive.move("fNew", "fSales");
+        run();
+        assertTrue(live("t1"), "brought in through the shortcut");
+
+        drive.edit("t1", "Edited, and still reached through the shortcut.");
+        run();
+
+        assertTrue(live("t1"), String.valueOf(lastRun().changeFeed()));
+    }
+
+    @Test
+    @DisplayName("a folder moved out of another before that one leaves the scope queues no deletion")
+    void aFolderMovedOutFirstIsNotDeletedWithItsOldParent() {
+        drive.folder("fA", "A", "fSales")
+                .folder("fB", "B", "fA")
+                .file("b1", "b.txt", "text/plain", "fB", "A document two folders down.");
+        run();
+        drive.move("fB", "fSales");
+        drive.move("fA", "fHR");
+
+        run();
+
+        assertTrue(live("b1"));
+        assertFalse(stateStore.deletionsQueued.contains("b1"), "never queued, so no partial listing can apply it");
     }
 
     @Test

@@ -157,6 +157,12 @@ record FeedCursor(String token, String driveId, String scopeSignature, Instant l
                 || !listedAt.plus(Duration.ofDays(relistEveryDays)).isAfter(now);
     }
 
+    /** The same cursor with these shortcut targets. */
+    FeedCursor knowing(Collection<String> targets) {
+        return new FeedCursor(token, driveId, scopeSignature, listedAt, relistOwed, filterSignature, roots, excluded,
+                List.copyOf(targets), shortcutsOverflow);
+    }
+
     /** The same cursor at another token, a listing owed or not. */
     FeedCursor at(String nextToken, boolean owed) {
         return new FeedCursor(nextToken, driveId, scopeSignature, listedAt, owed, filterSignature, roots, excluded,

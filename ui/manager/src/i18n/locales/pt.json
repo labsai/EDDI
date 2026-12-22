@@ -2117,18 +2117,16 @@
     "loadError": "Não foi possível carregar os secrets",
     "allAgents": "Todos os agentes",
     "allowedAgents": "Agentes permitidos",
-    "allowedAgentsHint": "Deixe vazio para todos os agentes. Adicionar IDs de agentes ajuda a rastrear quais agentes usam este secret.",
+    "allowedAgentsHint": "Deixe vazio para permitir todos os agentes. Com IDs de agentes, apenas esses agentes podem usar este secret; no modo de aplicação padrão, todos os outros têm o acesso recusado.",
     "allowedAgentsLabel": "Agentes permitidos (opcional)",
     "allowedAgentsPlaceholder": "Digite o ID do agente e pressione Enter (vazio = todos os agentes)",
     "deleteKey": "Excluir {{key}}",
-    "hideValue": "Ocultar valor",
     "newValuePlaceholder": "Novo valor do secret…",
     "rotate": "Rotacionar",
     "rotateDesc": "Insira o novo valor. As referências existentes continuarão a resolver para o valor atualizado.",
     "rotateKey": "Rotacionar {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" rotacionado",
     "rotateTitle": "Rotacionar \"{{key}}\"",
-    "showValue": "Mostrar valor",
     "title": "Cofre de segredos",
     "description": "Gerenciar secrets criptografados no vault. Os valores nunca são expostos.",
     "tenantId": "ID do inquilino",
@@ -2154,7 +2152,7 @@
     "copyRef": "Copiar referência do cofre",
     "refCopied": "Copiado: {{ref}}",
     "lastRotated": "Última rotação",
-    "scopeExplanation": "Segredos com escopo por locatário e partilhados. Referenciar como ${vault:keyName}.",
+    "scopeExplanation": "Os secrets são limitados por tenant. Referencie-os nas configurações com ${vault:keyName}. Cada secret indica os agentes que podem usá-lo (Agentes permitidos) e os hosts para os quais pode ser enviado; no modo de aplicação padrão, um agente fora da lista tem o acesso recusado.",
     "creatingFor": "Armazenando no locatário \"{{tenant}}\" — disponível para todos os agentes",
     "vaultNotConfigured": "Cofre de segredos não configurado",
     "viewDocs": "Ver documentação",
@@ -2813,6 +2811,7 @@
       "mediaCallsLabel": "Chamadas de mídia",
       "mediaCalls": "{{nativeEmbeds}} embeddings de imagem e {{captionCalls}} chamadas de descrição, fora do custo estimado; {{captionsPending}} descrições pendentes para a próxima execução",
       "feedStarted": "Toda a fonte foi listada, e a leitura das suas alterações começou num ponto anterior à listagem",
+      "feedNotStarted": "A fonte inteira foi listada, mas não foi possível obter um ponto de partida para ler as suas alterações; a próxima execução tentará novamente",
       "feedApplied": "Só foi lido o que mudou desde a última execução ({{changes}} no feed); nada foi listado",
       "feedAppliedThenListed": "As alterações foram lidas ({{changes}} no feed) e depois toda a fonte foi listada: havia uma listagem pendente ou a periódica estava na hora",
       "feedReset": "O cursor de alterações tinha expirado ou já não correspondia ao âmbito, por isso toda a fonte foi listada a partir de um novo ponto de partida",
@@ -4019,7 +4018,13 @@
       "incident_many": "{{failureClass}}: {{count}} de agentes, de {{from}} a {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agentes, de {{from}} a {{to}}",
       "loadMore": "Carregar mais",
-      "emptyStatus": "Os estados dos agentes ainda não são calculados nesta implantação, por isso nenhum agente corresponde a um filtro de estado."
+      "emptyStatus": "Os estados dos agentes ainda não são calculados nesta implantação, por isso nenhum agente corresponde a um filtro de estado.",
+      "subtitle": "Que agentes estão a fazer o seu trabalho e quais precisam de si primeiro.",
+      "loadError": "Não foi possível carregar a saúde dos agentes.",
+      "noAgents": "Ainda não há agentes para mostrar",
+      "noAgentsHint": "Um agente aparece aqui quando o pode ver; a sua saúde preenche-se à medida que as pessoas falam com ele.",
+      "emptyFiltered": "Escolha outro estado ou limpe o filtro para ver todos os agentes.",
+      "statusesUncalculated": "Os estados ainda não são calculados nesta instalação."
     },
     "measures": {
       "agentFailureRate": "Falhas causadas pelo agente",
@@ -4044,7 +4049,8 @@
       "distinctUsers": "Usuários distintos",
       "returningUserShare": "Usuários recorrentes",
       "turnsPerSession": "Turnos por sessão",
-      "apdexWithT": "Tempo de resposta (Apdex, T = {{t}})"
+      "apdexWithT": "Tempo de resposta (Apdex, T = {{t}})",
+      "apdexNoT": "Tempo de resposta (Apdex)"
     },
     "sections": {
       "reliability": "Confiabilidade",
@@ -4122,7 +4128,9 @@
     },
     "markers": {
       "title": "Mudanças neste período"
-    }
+    },
+    "loadError": "Não foi possível carregar a saúde do agente.",
+    "noTrendSection": "As tendências aparecem quando esta secção tiver dados de pelo menos dois dias."
   },
   "hitl": {
     "loadingApprovalDetails": "Carregando detalhes de aprovação…",
@@ -4275,6 +4283,21 @@
       "EXECUTION_INTERRUPTED": "Interrompida",
       "ERROR": "Erro",
       "AWAITING_HUMAN": "Aguardando uma pessoa"
+    },
+    "health": {
+      "title": "Saúde dos agentes",
+      "window": "últimos 7 dias",
+      "all": "Todos os agentes",
+      "error": "Não foi possível carregar a saúde dos agentes.",
+      "empty": "Ainda não há agentes para avaliar. A saúde preenche-se quando as pessoas falam com os seus agentes.",
+      "unrated": "Os estados ainda não são calculados nesta instalação.",
+      "allClear": "Nenhum agente precisa de atenção neste momento.",
+      "needsLook": "A rever",
+      "allClearPartial": "Nenhum dos agentes avaliados até agora precisa de atenção. Outros agentes não foram avaliados.",
+      "alertsIncomplete": "Não foi possível carregar alguns alertas de saúde abertos, por isso a contagem pode estar abaixo do real.",
+      "openAlerts_one": "{{count}} alerta de saúde aberto",
+      "openAlerts_many": "{{count}} de alertas de saúde abertos",
+      "openAlerts_other": "{{count}} alertas de saúde abertos"
     }
   },
   "gdpr": {
@@ -6725,7 +6748,15 @@
       "lt": "é menor que",
       "lte": "é no máximo",
       "contains": "contém"
-    }
+    },
+    "sourceHealthShort": "Saúde dos agentes",
+    "sourceHealth": "A saúde de um agente piora",
+    "healthTrigger": {
+      "STATUS_CHANGE": "O seu estado piora",
+      "BURN_RATE": "As falhas consomem o orçamento de erros",
+      "CRITICAL_TREND": "Uma medida crítica piora de forma significativa"
+    },
+    "healthStatusesHint": "Avisar uma mudança de estado para (nenhum escolhido: ambos)"
   },
   "groupLearning": {
     "betToggle": "Registrar como aposta",
