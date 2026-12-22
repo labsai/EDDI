@@ -400,11 +400,25 @@
     "signA2A": "Sign group-conversation messages",
     "signA2ADesc": "Sign this agent's group-conversation messages with its newest signing key",
     "generateSigningKey": "Generate signing key",
-    "generateSigningKeyHint": "Creates a new Ed25519 key pair and saves it as a new agent version. The private key stays in the secrets vault; the agent signs with the newest key.",
+    "generateSigningKeyHint": "Creates a new key pair of the chosen algorithm and saves it as a new agent version. The private key stays in the secrets vault; the agent signs with the newest key. Ed25519 is classical; ML-DSA-65 and ML-DSA-87 are post-quantum, with signatures of about 4 KB and 6 KB. An algorithm weaker than the agent's newest key or its minimum is not offered. Upgrade every node of a cluster before generating the first ML-DSA key.",
     "generateSigningKeySaveFirst": "Save or discard your changes first: the key is saved as a new agent version.",
     "generateSigningKeyLatestOnly": "Open the latest version to generate a key.",
     "signingKeyGenerated": "Signing key v{{version}} generated and saved as a new agent version.",
     "revokeSigningKey": "Revoke",
+    "keyAlgorithm": "Signature algorithm",
+    "keySuperseded": "Superseded",
+    "supersedeSigningKey": "Supersede",
+    "supersedeSigningKeyConfirm": "Supersede signing key v{{version}}?",
+    "supersedeSigningKeyDesc": "Use this to retire a key that was not compromised, for example after moving to a stronger algorithm. Audit entries it signed stay verifiable and are reported as signed with a legacy key. In group conversations its signatures are refused after a short grace period, whatever time they claim, so finish running discussions first. Its private key is deleted from the vault once no deployed agent version signs with it. This cannot be undone. If the key may have leaked, revoke it instead.",
+    "signingKeySuperseded": "Signing key v{{version}} superseded.",
+    "minimumAlgorithm": "Minimum signature algorithm",
+    "minimumAlgorithmNone": "None",
+    "minimumAlgorithmDesc": "Signatures of this agent made with a weaker key are refused in group conversations and reported as a legacy key by audit verification, and no weaker key can be generated for it. Changing it saves a new agent version at once (administrators only). An agent that signs needs a key at least this strong first.",
+    "lowerMinimumAlgorithmConfirm": "Lower the minimum signature algorithm?",
+    "lowerMinimumAlgorithmDesc": "Signatures made with weaker keys of this agent are accepted again, and a weaker key can be generated for it. The change is saved as a new agent version and recorded in the audit ledger.",
+    "lowerMinimumAlgorithm": "Lower",
+    "minimumAlgorithmSet": "Minimum signature algorithm set to {{algorithm}}.",
+    "minimumAlgorithmRemoved": "Minimum signature algorithm removed.",
     "keyRevoked": "Revoked",
     "revokeSigningKeyConfirm": "Revoke signing key v{{version}}?",
     "revokeSigningKeyDesc": "Peers stop trusting every message signed with this key, whenever it was signed. Its private key is deleted from the vault (best effort: if the delete fails, revoking again retries it). This cannot be undone. Revoking the legacy v0 key removes it; a revoked versioned key stays listed, marked revoked. If it is the newest key, the agent stops signing, and every save with signing on is refused, until you generate a new one or turn signing off.",
@@ -2139,20 +2153,18 @@
     "loadError": "Couldn't load secrets",
     "allAgents": "All agents",
     "allowedAgents": "Allowed Agents",
-    "allowedAgentsHint": "Leave empty for all agents. Adding agent IDs helps track which agents use this secret.",
+    "allowedAgentsHint": "Leave empty to allow every agent. With agent IDs, only those agents may use this secret; under the default enforcement mode every other agent is refused it.",
     "allowedAgentsLabel": "Allowed Agents (optional)",
     "allowedAgentsPlaceholder": "Type agent ID and press Enter (empty = all agents)",
     "deleteKey": "Delete {{key}}",
-    "hideValue": "Hide value",
     "newValuePlaceholder": "New secret value…",
     "rotate": "Rotate",
     "rotateDesc": "Enter the new value. The existing references will continue to resolve to the updated value.",
     "rotateKey": "Rotate {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" rotated",
     "rotateTitle": "Rotate \"{{key}}\"",
-    "showValue": "Show value",
     "title": "Secrets Vault",
-    "description": "Manage encrypted secrets shared across all agents in a tenant. Values are never exposed.",
+    "description": "Manage the encrypted secrets of a tenant. Values are never exposed.",
     "tenantId": "Tenant ID",
     "refresh": "Load Secrets",
     "create": "Add Secret",
@@ -2174,7 +2186,7 @@
     "confirmDeleteMessage": "Are you sure you want to permanently delete \"{{key}}\"? Any agent configs using this secret will fail to resolve. This cannot be undone.",
     "empty": "No secrets found",
     "emptyHint": "No secrets stored for tenant \"{{tenant}}\" yet. Click \"Add Secret\" to create one.",
-    "scopeExplanation": "Secrets are scoped per tenant and shared across all agents. Reference them in configs with ${vault:keyName}. Access is controlled by configuration authorship — only admins who write the config decide which secrets to use.",
+    "scopeExplanation": "Secrets are scoped per tenant. Reference them in configs with ${vault:keyName}. Each secret names the agents that may use it (Allowed Agents) and the hosts it may be sent to; under the default enforcement mode an agent not on its list is refused it.",
     "creatingFor": "Storing in tenant \"{{tenant}}\" — available to all agents",
     "vaultUp": "Vault Online",
     "vaultDown": "Vault Offline",
@@ -2336,6 +2348,8 @@
     "verify": {
       "entryInvalid": "Signature does not match",
       "entryAgentSignatureInvalid": "Agent signature does not match",
+      "entryLegacyKey": "Legacy agent key",
+      "legacyAgentKeys": "Some agent signatures were made with a legacy key: one the agent has superseded, or one below the minimum algorithm now in force. They verify; the entries are marked.",
       "entryUnproven": "Not verified",
       "signatureCount": "{{count}} of {{total}} loaded entries carry a signature.",
       "loading": "Verifying signatures…",
@@ -2851,6 +2865,13 @@
       "finishedAt": "Finished",
       "cost": "Estimated cost",
       "stopReason": "How it ended",
+      "changeFeed": "Change feed",
+      "feedStarted": "Listed the whole source, and started reading its changes from before the listing",
+      "feedNotStarted": "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
+      "feedApplied": "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",
+      "feedAppliedThenListed": "Read the changes ({{changes}} in the feed), then listed the whole source: a listing was still owed, or the periodic one was due",
+      "feedReset": "The change cursor had expired or no longer matched the scope, so the whole source was listed from a new starting point",
+      "feedStopped": "Stopped reading changes after {{changes}} entries; the next run reads on from there, and nothing was treated as deleted",
       "ingested": "Ingested",
       "skipped": "Skipped",
       "removed": "Removed",
@@ -4004,7 +4025,13 @@
       "incident_one": "{{failureClass}}: {{count}} agent, {{from}} to {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agents, {{from}} to {{to}}",
       "loadMore": "Load more",
-      "emptyStatus": "Agent statuses are not calculated on this deployment yet, so a status filter matches no agent."
+      "emptyStatus": "Agent statuses are not calculated on this deployment yet, so a status filter matches no agent.",
+      "subtitle": "Which agents are doing their job, and which need you first.",
+      "loadError": "The agents' health could not be loaded.",
+      "noAgents": "No agents to show yet",
+      "noAgentsHint": "An agent appears here once you may view it; its health fills in as people talk to it.",
+      "emptyFiltered": "Choose another status, or clear the filter to see every agent.",
+      "statusesUncalculated": "Agent statuses are not calculated on this deployment yet."
     },
     "measures": {
       "agentFailureRate": "Agent-caused failures",
@@ -4029,7 +4056,8 @@
       "distinctUsers": "Distinct users",
       "returningUserShare": "Returning users",
       "turnsPerSession": "Turns per session",
-      "apdexWithT": "Response time (Apdex, T = {{t}})"
+      "apdexWithT": "Response time (Apdex, T = {{t}})",
+      "apdexNoT": "Response time (Apdex)"
     },
     "sections": {
       "reliability": "Reliability",
@@ -4106,7 +4134,9 @@
     },
     "markers": {
       "title": "Changes in this period"
-    }
+    },
+    "loadError": "The agent's health could not be loaded.",
+    "noTrendSection": "Trends appear once this section has data on at least two days."
   },
   "hitl": {
     "loadingApprovalDetails": "Loading approval details…",
@@ -4195,7 +4225,8 @@
     "argsViewFields": "Fields",
     "argsViewJson": "JSON",
     "argsViewRaw": "Raw",
-    "amendRedactedMarker": "The amended arguments still contain <REDACTED>. Replace it with the real value, or approve without amending: an amendment is sent exactly as written."
+    "amendRedactedMarker": "The amended arguments still contain <REDACTED>. Replace it with the real value, or approve without amending: an amendment is sent exactly as written.",
+    "sendOutTruncated": "The mail's text is longer than the preview shows; it cannot be approved unseen."
   },
   "hitlReview": {
     "approveEdited": "Approve with edits",
@@ -4259,6 +4290,20 @@
       "EXECUTION_INTERRUPTED": "Interrupted",
       "ERROR": "Error",
       "AWAITING_HUMAN": "Awaiting human"
+    },
+    "health": {
+      "title": "Agent health",
+      "window": "last 7 days",
+      "all": "All agents",
+      "error": "Agent health could not be loaded.",
+      "empty": "No agents to rate yet. Health fills in once people talk to your agents.",
+      "unrated": "Statuses are not calculated on this deployment yet.",
+      "allClear": "No agent needs attention right now.",
+      "needsLook": "Needs a look",
+      "allClearPartial": "None of the agents assessed so far needs attention. More agents were not assessed.",
+      "alertsIncomplete": "Some open health alerts could not be loaded, so the count may be too low.",
+      "openAlerts_one": "{{count}} open health alert",
+      "openAlerts_other": "{{count}} open health alerts"
     }
   },
   "gdpr": {
@@ -6201,8 +6246,15 @@
       "targetAddressNotReceived": "A target address must be one of the aliases or a plus-address of the mailbox address, so the mailbox receives it.",
       "targetAddressDuplicate": "Each target address can address one target only.",
       "targetAllowedSendersInvalid": "Each allowed sender of a target must be user@domain, *@domain or *@*.domain.",
+      "consultableUnknown": "Each target a target can consult must be the name of another target of this integration.",
+      "consultableSelf": "A target cannot consult its own agent.",
+      "consultableNotAgent": "Only agent targets can consult or be consulted; a group discussion consults its own members.",
+      "consultableTooMany": "A target can consult at most {{max}} other targets.",
+      "consultableDuplicate": "Each target a target can consult can be listed once only.",
+      "consultableObserver": "An observer cannot be consulted; only an addressable target can.",
       "smimeConnectionRequired": "Signing 'required' needs a signing connection: without one every outgoing mail would be held.",
-      "smimeConnectionInvalid": "A connection name has letters, digits, '.', '_' and '-' only."
+      "smimeConnectionInvalid": "A connection name has letters, digits, '.', '_' and '-' only.",
+      "smimeNeedsSmtpHost": "Signing applies to mail sent through the SMTP relay: set an SMTP host, or switch signing off."
     },
     "warning": {
       "openTrigger": "Saved, but anyone on the internet can make this agent run: there is no sender allowlist and unauthenticated mail is processed.",
@@ -6215,12 +6267,16 @@
       "ruleCallsRefused": "Saved. A target with an approval policy has rule-driven HTTP or MCP calls: a mail turn refuses them unless Read-only tools names them.",
       "readOnlyEverything": "Saved, but a Read-only tools pattern of a target with an approval policy matches every tool (such as *): no tool call of a mail turn waits for the email gate's approval. Name the read-only tools instead. The agent's own tool approvals still apply.",
       "mailboxNotLinked": "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
+      "consultNotEnabled": "Saved, but a target lists targets it can consult while its agent cannot delegate: turn on built-in tools and add converse_with_agent to the agent's built-in tools whitelist.",
+      "consultOwnerCannotUse": "Saved, but the integration's owner may not use the agent of a target it can consult, so that consultation is refused. An admin role or a team share does not count for mail; share the agent with the owner directly.",
       "smimeNoCertificate": "Saved, but mail goes out unsigned: S/MIME signing is on, and no SMIME_SIGNING connection is named. Add one under S/MIME signing, or switch signing off.",
       "smimeCertificateUnusable": "Saved, but the S/MIME certificate cannot sign this mailbox's mail (wrong address, missing key usage, expired, or an incomplete chain), so mail goes out unsigned.",
       "smimeCertificateExpiring": "Saved. The S/MIME certificate expires within 30 days: renew it and update the SMIME_SIGNING connection.",
       "smimeUntrustedChain": "Saved, but the S/MIME certificate does not lead to a publicly trusted root, so recipients' mail clients will show the signature as untrusted.",
       "replyReviewNoInternalDomains": "Saved. Reply review is set to external replies, but no internal domain is listed: every reply waits for review.",
       "anonymousTools": "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools.",
+      "addressedNeedsSignedTo": "Saved, but \"Only mail that addresses {{productName}}\" reads only the To a sender's mail provider signs. A first mail to the mailbox from a sender whose provider does not sign To is recorded as not addressed and gets no answer.",
+      "guardedPathForeignHost": "Saved, but an agent this integration targets has an HTTP call that writes to a path the email escalation guard protects, on another system's host. A turn started by a mail is refused that call when it runs.",
       "replyAudienceThread": "Saved. Replies are copied to the thread's allowed recipients: whatever the agent looks up reaches them too, and this integration keeps no long-term memory per person."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
@@ -6236,6 +6292,7 @@
     "repliesSection": "Replies",
     "smtpHost": "SMTP host",
     "smtpHostHint": "Required. The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.",
+    "smtpHostHintOptional": "The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.",
     "smtpPort": "SMTP port",
     "fromName": "Sender name",
     "fromNameHint": "Shown next to the mailbox address on every reply.",
@@ -6275,7 +6332,7 @@
     "actWhen": "Act on",
     "actWhenAddressed": "Only mail that addresses {{productName}}",
     "actWhenAlways": "Every mail",
-    "actWhenHint": "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings.",
+    "actWhenHint": "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings. Only the To a sender's mail provider signs counts: where a provider does not sign To, a first mail to the mailbox is not addressed and gets no answer.",
     "aliases": "Aliases",
     "aliasesHint": "Other addresses that deliver to this mailbox (an alias, a distribution list), comma-separated, at most 20. They count as the mailbox's own: mail to them addresses it, mail from them is ignored.",
     "targetMentions": "Mentions",
@@ -6302,10 +6359,14 @@
       "readOnlyHint": "Tool-approval patterns a mail may use without the email gate's approval, such as http.get:* or lookup_order. {{productName}} cannot tell what changes something: list only tools that do not. The agent's own tool approvals still apply.",
       "rejectedReplyLabel": "Reply when rejected",
       "rejectedReplyPlaceholder": "Your request was not approved.",
-      "rejectedReplyHint": "Sent in conversation mode only; trigger mode never replies."
+      "rejectedReplyHint": "Sent in conversation mode only; trigger mode never replies.",
+      "sendOutTarget": "Send-out target (this agent gets sendMail)",
+      "sendOutTargetHint": "For senders whose role allows send-out, when send-out is on: the agent may mail an allowed outbound recipient, each external send approved by a person."
     },
     "mailboxLinked": "This mailbox is linked to the connection.",
     "mailboxNotLinked": "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants.",
+    "targetConsultable": "Can consult",
+    "targetConsultableHint": "Names of other agent targets. When a mail this agent answers also names one of them (@legal), the agent may ask it and answer the thread itself. The consulted agent sees only the question, no memory of the sender, and the email channel sends no reply from its conversation. The agent needs converse_with_agent in its built-in tools.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM signs for your domain",
@@ -6338,6 +6399,7 @@
       "sendFailed": "The test mail could not be sent.",
       "sentSigned": "(sent S/MIME-signed)",
       "sentUnsigned": "(sent unsigned)",
+      "earlierSettings": "This test was started before the page was last saved or reloaded: it shows the settings saved when it was started, which may differ from the ones shown here.",
       "title": "Sending-health self-test"
     },
     "sendingSection": "Sending (SMTP)",
@@ -6414,6 +6476,36 @@
     "discard": "Discard",
     "unauthenticated": "unauthenticated mail",
     "otherSenders": "other authenticated senders"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "Apply or discard your changes to the send-out settings first: saving the channel would lose them.",
+    "loading": "Loading the send-out settings…",
+    "saved": "Send-out settings saved as version {{version}}.",
+    "nothingChanged": "Nothing changed.",
+    "conflict": "Someone changed this integration meanwhile. The settings were reloaded; check them and apply again.",
+    "title": "Send-out to third parties",
+    "summaryOn": "On: a send-out target may mail {{patterns}} allowed address patterns; every send outside the internal domains waits for a person's approval.",
+    "summaryOff": "Off: no agent of this integration can mail anyone but the sender.",
+    "enabled": "Allow send-out",
+    "recipients": "Outbound recipients (one per line)",
+    "recipientsHint": "The agent can never mail an address outside this list; prefer exact addresses over *@domain. The requester is copied by the engine, never by the agent.",
+    "internalDomains": "Internal domains (one per line)",
+    "approveInternal": "Approve internal sends",
+    "approve": {
+      "every": "Every send",
+      "new": "The first send to an address",
+      "never": "Never"
+    },
+    "maxPerDay": "Sends per day",
+    "maxPerDayInvalid": "A whole number from 1 to 500, or empty to keep the current cap.",
+    "replyWindow": "Answers accepted for",
+    "externalAlways": "A send to an address outside the internal domains is always approved by a person, bound to its recipient, subject and body.",
+    "copyRequester": "Copy the requester (Cc)",
+    "allowReplies": "Accept the recipient's answer (in its own conversation, without tools, held for approval)",
+    "saveFirst": "Save or discard your other changes first; the send-out settings are applied on their own.",
+    "reason": "Why (for the audit log)",
+    "apply": "Apply send-out changes",
+    "discard": "Discard"
   },
   "feedback": {
     "title": "Feedback",
@@ -6649,7 +6741,15 @@
       "lt": "is less than",
       "lte": "is at most",
       "contains": "contains"
-    }
+    },
+    "sourceHealthShort": "Agent health",
+    "sourceHealth": "An agent's health gets worse",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Its status gets worse",
+      "BURN_RATE": "Failures burn the error budget",
+      "CRITICAL_TREND": "A critical measure gets significantly worse"
+    },
+    "healthStatusesHint": "Report a status change into (none chosen: both)"
   },
   "groupLearning": {
     "betToggle": "File as a bet",

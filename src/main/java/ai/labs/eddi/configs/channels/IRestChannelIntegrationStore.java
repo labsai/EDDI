@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.channels.model.EmailLogView;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -124,7 +125,7 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "The mail log of an email integration, newest first: every mail it received or sent in the ledger's retention "
             + "(30 days by default), its state and, for a mail it did not act on, the reason (e.g. blocked:not_allowlisted). No subjects or "
-            + "bodies. Filters: direction (IN|OUT), kind (TRIGGER|REPLY|NOTIFY|NOTICE), state, reason (a whole reason category such as 'blocked' or 'loop', the reasonCategory of a row; anything else is a 400), "
+            + "bodies. Filters: direction (IN|OUT), kind (TRIGGER|REPLY|NOTIFY|NOTICE|SELF_TEST), state, reason (a whole reason category such as 'blocked' or 'loop', the reasonCategory of a row; anything else is a 400), "
             + "since/until (ISO-8601), limit (default 50, clamped to 1-200); pass nextCursor as 'after' for the next page. Needs edit access.")
     EmailLogView.Page readEmailLog(@PathParam("id") String id,
                                    @QueryParam("direction") String direction,
@@ -203,9 +204,12 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Operation(description = "Decide a held mail: {\"decision\": \"discard\" | \"runOnce\" | \"runAndAllow\", \"note\": \"...\"}. discard "
             + "drops it (review_discarded). runOnce runs it at the next poll, skipping only the checks that held it; it still meets the "
             + "target's approvalPolicy. runAndAllow also adds the exact sender address to the allowlist (a new version, audited, the note "
-            + "as reason): it needs edit access and an aligned DKIM pass of the sender. A mail released without one runs anonymously, with "
-            + "the target's readOnlyTools only, and never causes outgoing mail. 404 when the row is not held, 409 when it was decided "
-            + "meanwhile. Never callable from a conversation an email started. Audited.")
+            + "as reason; allowlistVersion in the result), unless the allowlist is empty or already admits the sender: then nothing is "
+            + "written, allowlistVersion is null and a warning says why. It needs edit access and an aligned DKIM pass of the sender. A mail "
+            + "released without one runs anonymously, with the target's readOnlyTools only, and never causes outgoing mail. 404 when the "
+            + "row is not held; 409 when the integration changed while deciding (nothing released, nothing written) or the mail was decided "
+            + "meanwhile (the message says whether the allowlist was written). Never callable from a conversation an email started. "
+            + "Audited.")
     Response decideHeldEmail(@PathParam("id") String id, @PathParam("rowId") String rowId, EmailHeldMailView.DecisionRequest request);
 
     @POST
@@ -246,4 +250,25 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
             + "reason. 409 with the current roles when expectedVersion is not the current version; 400 for a policy that would "
             + "widen, a role without a policy, or an invalid pattern. Needs edit access.")
     Response updateEmailRoles(@PathParam("id") String id, EmailSenderRoles.UpdateRequest request);
+
+    @GET
+    @Path("/{id}/email-send-out")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Read the send-out settings of an email integration's current version: {\"version\", \"sendOut\": "
+            + "{\"enabled\", \"outboundRecipients\", \"approveExternal\", \"approveInternal\", \"maxPerDay\", \"copyRequester\", "
+            + "\"allowReplies\", \"replyWindow\"}, \"internalDomains\": [...]}. A send-out agent may mail only an address on "
+            + "outboundRecipients; a send outside internalDomains is approved by a person every time. Needs view access.")
+    EmailSendOut.View readEmailSendOut(@PathParam("id") String id);
+
+    @PUT
+    @Path("/{id}/email-send-out")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Change the send-out settings and internal domains of an email integration without rewriting it; the "
+            + "sender roles are kept. A JSON merge patch: a field left out (or null) keeps its stored value, an empty list clears it. The body is {\"expectedVersion\", \"sendOut\": {...}, \"internalDomains\": [...], \"reason\"}. "
+            + "outboundRecipients (user@domain, *@domain, *@*.domain, at most 500) is required when enabled; approveExternal is fixed "
+            + "at 'every'; approveInternal is every, new or never; send-out needs conversation mode and a target with sendOutTarget. "
+            + "A change is a new version of the integration, audited with its reason. 409 with the current settings when "
+            + "expectedVersion is not the current version; 400 for an invalid setting. Needs edit access.")
+    Response updateEmailSendOut(@PathParam("id") String id, EmailSendOut.UpdateRequest request);
 }

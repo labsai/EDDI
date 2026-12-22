@@ -83,6 +83,8 @@ export const EMAIL_PORTS = ["993", "143"] as const;
 export const EMAIL_ACT_WHEN = ["always", "addressed"] as const;
 export const EMAIL_MAX_ALIASES = 20;
 export const EMAIL_MAX_MENTIONS_PER_TARGET = 10;
+/** Most targets one target may consult (`ChannelTarget.MAX_CONSULTABLE`). */
+export const EMAIL_MAX_CONSULTABLE_PER_TARGET = 10;
 export const EMAIL_IDENTITY_MODES = ["perSender", "integration"] as const;
 export const EMAIL_ATTACHMENT_MODES = ["drop", "metadata", "store"] as const;
 
@@ -136,13 +138,14 @@ export const EMAIL_MAX_TEMPLATE_CHARS = 4000;
 export const EMAIL_MAX_OWNER_ADDRESSES = 5;
 
 /**
- * A fresh email platformConfig: trigger mode, the fixed keys and `actWhen:
- * addressed` — a new mailbox stays quiet on threads it is only copied on. The
- * backend default stays `always`, so an existing integration never changes;
- * every other key is at its backend default.
+ * A fresh email platformConfig: trigger mode and the fixed keys; every other key
+ * is at its backend default. `actWhen` is not preselected: `addressed` counts
+ * only the `To` a sender's DKIM signature covers, so with a provider that does
+ * not sign `To` a first mail to the mailbox would be refused unanswered. The
+ * author chooses it knowingly, under the hint that says so.
  */
 export function initialEmailPlatformConfig(): Record<string, string> {
-  return { mode: "trigger", actWhen: "addressed", ...EMAIL_FIXED_KEYS };
+  return { mode: "trigger", ...EMAIL_FIXED_KEYS };
 }
 
 /**
@@ -244,7 +247,13 @@ export type EmailProblem =
   | "targetAddressInvalid"
   | "targetAddressNotReceived"
   | "targetAddressDuplicate"
-  | "targetAllowedSendersInvalid";
+  | "targetAllowedSendersInvalid"
+  | "consultableUnknown"
+  | "consultableSelf"
+  | "consultableNotAgent"
+  | "consultableTooMany"
+  | "consultableDuplicate"
+  | "consultableObserver";
 
 export function emailConfigProblems(pc: Record<string, string>): EmailProblem[] {
   const problems: EmailProblem[] = [];
@@ -316,17 +325,51 @@ export function isPlusAddressOf(value: string, base: string): boolean {
 }
 
 /** The email-only rule fields of a target. */
-export const EMAIL_TARGET_RULE_FIELDS = ["mentions", "addresses", "allowedSenders"] as const;
+export const EMAIL_TARGET_RULE_FIELDS = ["mentions", "addresses", "allowedSenders", "consultable"] as const;
+
+/** The parts of a target the email rule checks read. */
+export interface EmailRuleTarget {
+  name?: string;
+  type?: string;
+  targetId?: string;
+  observeMode?: boolean;
+  mentions?: string[];
+  addresses?: string[];
+  allowedSenders?: string[];
+  consultable?: string[];
+}
+
+/**
+ * The problems of a target's `consultable` list (email v2 plan §10.1): each
+ * entry names another AGENT target of the integration with a different agent.
+ */
+function consultableProblems(target: EmailRuleTarget, targets: readonly EmailRuleTarget[]): EmailProblem[] {
+  const names = (target.consultable ?? []).map((n) => n.trim()).filter((n) => n.length > 0);
+  if (names.length === 0) return [];
+  const problems: EmailProblem[] = [];
+  if (names.length > EMAIL_MAX_CONSULTABLE_PER_TARGET) problems.push("consultableTooMany");
+  if (target.type === "GROUP") problems.push("consultableNotAgent");
+  const seen = new Set<string>();
+  for (const name of names) {
+    const key = name.toLowerCase();
+    if (seen.has(key)) problems.push("consultableDuplicate");
+    seen.add(key);
+    const other = targets.find((candidate) => (candidate.name ?? "").toLowerCase() === key);
+    if (!other) problems.push("consultableUnknown");
+    else if (other === target || (other.targetId && other.targetId === target.targetId)) problems.push("consultableSelf");
+    else if (other.type === "GROUP") problems.push("consultableNotAgent");
+    else if (other.observeMode) problems.push("consultableObserver");
+  }
+  return problems;
+}
 
 /**
  * The problems of the targets' email rules (`mentions`, `addresses`,
- * `allowedSenders`) against the integration's `address` and `aliases` — the
- * backend's save-time rules, so the user hears before the round trip.
+ * `allowedSenders`, `consultable`) against the integration's `address` and
+ * `aliases` and the other targets — the backend's save-time rules, so the user
+ * hears before the round trip.
  */
-export function emailTargetProblems(
-  targets: readonly { mentions?: string[]; addresses?: string[]; allowedSenders?: string[] }[],
-  pc: Record<string, string>,
-): EmailProblem[] {
+export function emailTargetProblems(targets: readonly EmailRuleTarget[], pc: Record<string, string>): EmailProblem[] {
   const problems: EmailProblem[] = [];
   const address = (pc.address ?? "").trim();
   const aliases = new Set(splitList(pc.aliases).map((a) => a.toLowerCase()));
@@ -348,6 +391,7 @@ export function emailTargetProblems(
       addresses.add(value);
     }
     if (!(target.allowedSenders ?? []).every((s) => isSenderPattern(s.trim()))) problems.push("targetAllowedSendersInvalid");
+    problems.push(...consultableProblems(target, targets));
   }
   return [...new Set(problems)];
 }
@@ -356,7 +400,9 @@ export function emailTargetProblems(
  * `target` without its email-only fields — what a save of any other channel
  * type sends, since the backend refuses them there.
  */
-export function withoutEmailTargetRules<T extends { mentions?: string[]; addresses?: string[]; allowedSenders?: string[] }>(target: T): T {
+export function withoutEmailTargetRules<T extends { mentions?: string[]; addresses?: string[]; allowedSenders?: string[]; consultable?: string[] }>(
+  target: T,
+): T {
   const next = { ...target };
   for (const field of EMAIL_TARGET_RULE_FIELDS) delete next[field];
   return next;
@@ -375,15 +421,34 @@ export interface EmailControlLike {
 }
 
 /** Problem codes of an `emailControl`; mirrors the backend's save-time rules. */
-export type EmailControlProblem = "smimeConnectionRequired" | "smimeConnectionInvalid";
+export type EmailControlProblem = "smimeConnectionRequired" | "smimeConnectionInvalid" | "smimeNeedsSmtpHost";
 
 const CONNECTION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-export function emailControlProblems(control: EmailControlLike | null | undefined): EmailControlProblem[] {
+/** The bare name of a name or `${connection:name}`, as the backend reads the field. */
+function bareConnectionName(value: string): string {
+  const name = value.trim();
+  const open = "${connection:";
+  return name.startsWith(open) && name.endsWith("}") ? name.slice(open.length, -1).trim() : name;
+}
+
+/**
+ * @param smtpHost the integration's SMTP host, when the caller knows it: a signing
+ *   connection needs one (signing applies to mail sent through the relay), in
+ *   trigger mode as well, where the host is otherwise optional.
+ */
+export function emailControlProblems(
+  control: EmailControlLike | null | undefined,
+  smtpHost?: string,
+): EmailControlProblem[] {
   const problems: EmailControlProblem[] = [];
   const connection = (control?.smime?.connection ?? "").trim();
-  if (connection && !CONNECTION_NAME_RE.test(connection)) problems.push("smimeConnectionInvalid");
+  const valid = connection !== "" && CONNECTION_NAME_RE.test(bareConnectionName(connection));
+  if (connection && !valid) problems.push("smimeConnectionInvalid");
   if (smimeSign(control) === "required" && !connection) problems.push("smimeConnectionRequired");
+  if (valid && smimeSign(control) !== false && smtpHost !== undefined && smtpHost.trim() === "") {
+    problems.push("smimeNeedsSmtpHost");
+  }
   return problems;
 }
 

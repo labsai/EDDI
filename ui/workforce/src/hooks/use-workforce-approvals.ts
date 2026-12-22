@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { listAllGroupPendingApprovals, listPendingApprovals, type PendingApprovalSummary } from "@eddi/app-kit/lib/api/hitl";
-import { useAuth } from "@eddi/app-kit/hooks/use-auth";
+import { useAuth, useCan } from "@eddi/app-kit/hooks/use-auth";
 import { useEventDrivenInterval } from "@eddi/app-kit/hooks/use-user-events";
 import { approvalItems, type ApprovalItem } from "@/lib/workforce-approvals";
 
@@ -38,15 +38,19 @@ const FALLBACK_POLL_MS = 30_000;
 export function useWorkforceApprovals(): { items: ApprovalItem[]; mine: ApprovalItem[]; toReview: ApprovalItem[] } {
   const { user, method } = useAuth();
   const refetchInterval = useEventDrivenInterval(FALLBACK_POLL_MS);
+  // Both endpoints admit exactly the roles that may decide an approval.
+  const mayList = useCan("approvals.decide");
   const regular = useQuery<PendingApprovalSummary[]>({
     queryKey: ["pending-approvals", { limit: LIMIT }],
     queryFn: () => listPendingApprovals(LIMIT),
     refetchInterval,
+    enabled: mayList,
   });
   const group = useQuery<PendingApprovalSummary[]>({
     queryKey: ["all-group-pending-approvals", { limit: LIMIT }],
     queryFn: () => listAllGroupPendingApprovals(LIMIT),
     refetchInterval,
+    enabled: mayList,
   });
   // With auth off there is one anonymous user, and everything is theirs.
   const username = method === "none" ? null : (user?.username ?? null);

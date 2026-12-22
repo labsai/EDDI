@@ -175,7 +175,12 @@ public interface IEmailMessageLedger {
          * test is open and {@code DONE} once the mail came back, with the result in
          * {@code lastError} (see {@code EmailSelfTestResult}).
          */
-        SELF_TEST
+        SELF_TEST,
+        /**
+         * A mail a send-out agent sent to a third party (email plan v3 §10), with the
+         * requester who asked for it; its own approval, never a reply.
+         */
+        SENDOUT
     }
 
     /** Where a message is in its life. */
@@ -310,6 +315,11 @@ public interface IEmailMessageLedger {
      *            joined by {@code +} — or null. Its own field, so deferrals and the
      *            approval gate, which rewrite {@code lastError}, never lose it;
      *            changed only by {@link #transitionReview}
+     * @param requester
+     *            {@link Kind#SENDOUT} only: the normalised address of the
+     *            authenticated sender who asked for the send — found by
+     *            {@link #findByRecipient} and erased by {@link #deleteByRecipient}
+     *            like the recipient; null on every other row
      * @param heldAt
      *            inbound rows held for review: when the mail was held (the daily
      *            caps count by it), or null
@@ -317,7 +327,24 @@ public interface IEmailMessageLedger {
     record LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId, String sourceRef,
             String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken, String providerId,
             String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey, String approvalState, String contentHash,
-            Boolean signed, String authVerdict, String review, Instant heldAt) {
+            Boolean signed, String authVerdict, String review, Instant heldAt, String requester) {
+
+        /** A row with no requester (every row but a send-out). */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey,
+                String approvalState, String contentHash, Boolean signed, String authVerdict, String review, Instant heldAt) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, approvalState, contentHash, signed, authVerdict,
+                    review, heldAt, (String) null);
+        }
+
+        /** This row with {@code requester} ({@link Kind#SENDOUT}). */
+        public LedgerEntry withRequester(String requester) {
+            return new LedgerEntry(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state,
+                    attempts, nextAttemptAt, claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, approvalState,
+                    contentHash, signed, authVerdict, review, heldAt, requester);
+        }
 
         /** A row whose review, if any, records no hold time, and of no thread. */
         public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
@@ -414,7 +441,8 @@ public interface IEmailMessageLedger {
             return new LedgerEntry(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state,
                     attempts, nextAttemptAt, claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey,
                     other == null ? null : other.approvalState(), other == null ? null : other.contentHash(), signed,
-                    other == null ? null : other.authVerdict(), other == null ? null : other.review(), other == null ? null : other.heldAt());
+                    other == null ? null : other.authVerdict(), other == null ? null : other.review(), other == null ? null : other.heldAt(),
+                    requester);
         }
 
         public LedgerEntry {
@@ -745,6 +773,13 @@ public interface IEmailMessageLedger {
     List<ReplyRecipient> findReplyRecipientsByAddress(String address);
 
     /**
+     * Whether a {@link Kind#SENDOUT} row of {@code integrationId} to
+     * {@code recipient} (normalised) reached {@link State#SENT} — whether an
+     * internal address is new to send-out ({@code approveInternal: new}).
+     */
+    boolean hasSentOut(String integrationId, String recipient);
+
+    /**
      * How many {@code kind} rows of {@code conversationId} were created at or after
      * {@code since} and not {@link State#SUPPRESSED} — the per-thread reply budget
      * ({@code maxRepliesPerThreadPerHour}), counted cluster-wide.
@@ -760,13 +795,61 @@ public interface IEmailMessageLedger {
      */
     long countByThreadSince(String integrationId, String threadKey, Kind kind, Instant since);
 
-    /** Rows addressed to {@code recipient} (normalised), for GDPR export. */
+    /**
+     * Rows addressed to {@code recipient} (normalised), or naming it as the
+     * requester of a send-out, for GDPR export.
+     */
     List<LedgerEntry> findByRecipient(String recipient);
+
+    /**
+     * The claim token {@link #deleteByRecipient} leaves on a send-out row it
+     * stripped: if the send was still in flight, the sender records the outcome
+     * under it, with no provider reply and no error text.
+     */
+    String ERASED_CLAIM = "erased";
+
+    /**
+     * The idempotency key of a stripped send-out row starts with this, followed by
+     * the digest of its call, {@code :} and the row id.
+     */
+    String ERASED_SENDOUT_KEY = "sendout-erased:";
+
+    /**
+     * A send-out row's idempotency key. {@code callDigest} names the call and
+     * {@code mailDigest} what it sends; only the first survives an erasure, so it
+     * must not be derived from the recipient or the content.
+     */
+    static String sendOutKey(String callDigest, String mailDigest) {
+        return "sendout:" + callDigest + ":" + mailDigest;
+    }
+
+    /**
+     * The key {@link #deleteByRecipient} leaves on the stripped row {@code rowId}.
+     */
+    static String erasedSendOutKey(String idempotencyKey, String rowId) {
+        String[] parts = idempotencyKey.split(":", -1);
+        return ERASED_SENDOUT_KEY + (parts.length > 1 ? parts[1] : "") + ":" + rowId;
+    }
+
+    /**
+     * Whether an erasure stripped a send-out row of {@code integrationId} for the
+     * call {@code callDigest}: that call was handled and is not sent again.
+     */
+    boolean hasErasedSendOut(String integrationId, String callDigest);
 
     /**
      * Removes rows addressed to {@code recipient} (normalised), with their reply
      * recipients, and every reply recipient entry of that address on other rows —
-     * for GDPR erasure.
+     * and rows naming it as the requester of a send-out — for GDPR erasure.
+     * <p>
+     * {@link Kind#SENDOUT} rows are stripped instead of removed: they carry the
+     * daily cap and the at-most-once record of their call, and the mail of a
+     * {@link State#PENDING} one may be on its way. Recipient, requester and
+     * provider reply are cleared, the error cut to its category, the key replaced
+     * by {@link #erasedSendOutKey} and the claim by {@link #ERASED_CLAIM}.
+     * Retention removes them. The erasure does not wait for a send.
+     *
+     * @return rows removed plus rows stripped
      */
     long deleteByRecipient(String recipient);
 
@@ -776,6 +859,23 @@ public interface IEmailMessageLedger {
      * leaves these out unless asked, and the outcome counts never include them.
      */
     String MARKER_REASON = "signature_seen";
+
+    /**
+     * The {@code sourceRef} of a self-test slot row ({@link Kind#SELF_TEST}): one
+     * of the hourly self-test limit's slots, claimed by a unique key. Bookkeeping,
+     * not a mail — the mail log leaves these out like the signature markers (a real
+     * self-test mail's row holds a token hash there and is listed).
+     */
+    String SELF_TEST_SLOT_SOURCE = "slot";
+
+    /**
+     * Whether {@code row} is bookkeeping rather than a mail: a signature marker or
+     * a self-test slot. The mail log and the Message-ID lookup leave these out.
+     */
+    static boolean isBookkeeping(LedgerEntry row) {
+        return row != null && (MARKER_REASON.equals(row.lastError())
+                || row.kind() == Kind.SELF_TEST && SELF_TEST_SLOT_SOURCE.equals(row.sourceRef()));
+    }
 
     /** The most rows one {@link #findByIntegration} page returns. */
     int MAX_PAGE = 200;
@@ -875,7 +975,9 @@ public interface IEmailMessageLedger {
      * @param after
      *            continue after this row
      * @param includeMarkers
-     *            also list signature marker rows ({@link #MARKER_REASON})
+     *            also list bookkeeping rows: signature markers
+     *            ({@link #MARKER_REASON}) and self-test slots
+     *            ({@link #SELF_TEST_SLOT_SOURCE})
      */
     record LedgerQuery(Direction direction, Kind kind, State state, String reasonCategory, Instant since, Instant until, int limit, Cursor after,
             boolean includeMarkers) {
@@ -907,7 +1009,7 @@ public interface IEmailMessageLedger {
                     && (state == null || row.state() == state)
                     && (reasonCategory == null || inCategory(row.lastError(), reasonCategory))
                     && (since == null || !row.createdAt().isBefore(since)) && (until == null || row.createdAt().isBefore(until))
-                    && (includeMarkers || !MARKER_REASON.equals(row.lastError()));
+                    && (includeMarkers || !isBookkeeping(row));
         }
     }
 

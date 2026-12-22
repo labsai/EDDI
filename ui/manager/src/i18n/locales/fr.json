@@ -371,11 +371,25 @@
     "signA2A": "Signer les messages des conversations de groupe",
     "signA2ADesc": "Signe les messages de cet agent dans les conversations de groupe avec sa clé de signature la plus récente",
     "generateSigningKey": "Générer une clé de signature",
-    "generateSigningKeyHint": "Crée une nouvelle paire de clés Ed25519 et l'enregistre comme nouvelle version de l'agent. La clé privée reste dans le coffre de secrets ; l'agent signe avec la clé la plus récente.",
+    "generateSigningKeyHint": "Crée une nouvelle paire de clés de l'algorithme choisi et l'enregistre comme nouvelle version de l'agent. La clé privée reste dans le coffre de secrets ; l'agent signe avec la clé la plus récente. Ed25519 est classique ; ML-DSA-65 et ML-DSA-87 sont post-quantiques, avec des signatures d'environ 4 Ko et 6 Ko. Un algorithme plus faible que la clé la plus récente de l'agent ou que son minimum n'est pas proposé. Mettez à jour tous les nœuds d'un cluster avant de générer la première clé ML-DSA.",
     "generateSigningKeySaveFirst": "Enregistrez ou annulez d'abord vos modifications : la clé est enregistrée comme nouvelle version de l'agent.",
     "generateSigningKeyLatestOnly": "Ouvrez la dernière version pour générer une clé.",
     "signingKeyGenerated": "Clé de signature v{{version}} générée et enregistrée comme nouvelle version de l'agent.",
     "revokeSigningKey": "Révoquer",
+    "keyAlgorithm": "Algorithme de signature",
+    "keySuperseded": "Remplacée",
+    "supersedeSigningKey": "Remplacer",
+    "supersedeSigningKeyConfirm": "Remplacer la clé de signature v{{version}} ?",
+    "supersedeSigningKeyDesc": "Sert à retirer une clé qui n'a pas été compromise, par exemple après le passage à un algorithme plus fort. Les entrées d'audit qu'elle a signées restent vérifiables et sont signalées comme signées avec une ancienne clé. Dans les conversations de groupe, ses signatures sont refusées après un court délai de grâce, quelle que soit l'heure qu'elles indiquent : terminez d'abord les discussions en cours. Sa clé privée est supprimée du coffre dès qu'aucune version déployée de l'agent ne signe plus avec elle. Cette action est irréversible. Si la clé a pu fuiter, révoquez-la plutôt.",
+    "signingKeySuperseded": "Clé de signature v{{version}} remplacée.",
+    "minimumAlgorithm": "Algorithme de signature minimal",
+    "minimumAlgorithmNone": "Aucun",
+    "minimumAlgorithmDesc": "Les signatures de cet agent faites avec une clé plus faible sont refusées dans les conversations de groupe et signalées comme ancienne clé par la vérification d'audit ; aucune clé plus faible ne peut être générée pour lui. Une modification enregistre aussitôt une nouvelle version de l'agent (administrateurs uniquement). Un agent qui signe doit d'abord avoir une clé au moins aussi forte.",
+    "lowerMinimumAlgorithmConfirm": "Abaisser l'algorithme de signature minimal ?",
+    "lowerMinimumAlgorithmDesc": "Les signatures faites avec des clés plus faibles de cet agent sont de nouveau acceptées, et une clé plus faible peut être générée pour lui. La modification est enregistrée comme nouvelle version de l'agent et consignée dans le registre d'audit.",
+    "lowerMinimumAlgorithm": "Abaisser",
+    "minimumAlgorithmSet": "Algorithme de signature minimal défini sur {{algorithm}}.",
+    "minimumAlgorithmRemoved": "Algorithme de signature minimal supprimé.",
     "keyRevoked": "Révoquée",
     "revokeSigningKeyConfirm": "Révoquer la clé de signature v{{version}} ?",
     "revokeSigningKeyDesc": "Les autres agents cesseront de faire confiance à tout message signé avec cette clé, quelle que soit sa date de signature. Sa clé privée est supprimée du coffre (dans la mesure du possible : si la suppression échoue, révoquer à nouveau la relance). Cette action est irréversible. Révoquer l'ancienne clé v0 la supprime ; une clé versionnée révoquée reste listée, marquée comme révoquée. S'il s'agit de la clé la plus récente, l'agent cesse de signer et chaque enregistrement avec la signature activée est refusé, jusqu'à ce que vous en génériez une nouvelle ou désactiviez la signature.",
@@ -2117,18 +2131,16 @@
     "loadError": "Impossible de charger les secrets",
     "allAgents": "Tous les agents",
     "allowedAgents": "Agents autorisés",
-    "allowedAgentsHint": "Laisser vide pour tous les agents. Ajouter des ID d'agents aide à suivre quels agents utilisent ce secret.",
+    "allowedAgentsHint": "Laisser vide pour l'autoriser à tous les agents. Avec des ID d'agents, seuls ces agents peuvent utiliser ce secret ; dans le mode d'application par défaut, il est refusé à tous les autres.",
     "allowedAgentsLabel": "Agents autorisés (facultatif)",
     "allowedAgentsPlaceholder": "Saisir un ID d'agent et appuyer sur Entrée (vide = tous les agents)",
     "deleteKey": "Supprimer {{key}}",
-    "hideValue": "Masquer la valeur",
     "newValuePlaceholder": "Nouvelle valeur du secret…",
     "rotate": "Rotation",
     "rotateDesc": "Saisissez la nouvelle valeur. Les références existantes continueront de pointer vers la valeur mise à jour.",
     "rotateKey": "Effectuer la rotation de {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" pivoté",
     "rotateTitle": "Effectuer la rotation de \"{{key}}\"",
-    "showValue": "Afficher la valeur",
     "title": "Coffre-fort des secrets",
     "description": "Gérer les secrets chiffrés dans le vault. Les valeurs ne sont jamais exposées.",
     "tenantId": "ID du locataire",
@@ -2154,7 +2166,7 @@
     "copyRef": "Copier la référence coffre-fort",
     "refCopied": "Copié : {{ref}}",
     "lastRotated": "Dernière rotation",
-    "scopeExplanation": "Les secrets sont limités par locataire et partagés entre tous les agents. Référencez-les avec ${vault:keyName}. L'accès est contrôlé par l'auteur de la configuration.",
+    "scopeExplanation": "Les secrets sont limités par locataire. Référencez-les avec ${vault:keyName}. Chaque secret nomme les agents autorisés à l'utiliser (Agents autorisés) et les hôtes auxquels il peut être envoyé ; dans le mode d'application par défaut, un agent absent de la liste se le voit refuser.",
     "creatingFor": "Stockage dans le locataire \"{{tenant}}\" — accessible à tous les agents",
     "vaultNotConfigured": "Le coffre-fort de secrets n'est pas configuré",
     "viewDocs": "Voir la documentation",
@@ -2281,6 +2293,8 @@
     "verify": {
       "entryInvalid": "La signature ne correspond pas",
       "entryAgentSignatureInvalid": "La signature de l'agent ne correspond pas",
+      "entryLegacyKey": "Ancienne clé d'agent",
+      "legacyAgentKeys": "Certaines signatures d'agent ont été faites avec une ancienne clé : une clé que l'agent a remplacée, ou une clé inférieure à l'algorithme minimal désormais en vigueur. Elles sont valides ; les entrées sont marquées.",
       "entryUnproven": "Non vérifié",
       "signatureCount": "{{count}} des {{total}} entrées chargées portent une signature.",
       "loading": "Vérification des signatures…",
@@ -2796,6 +2810,13 @@
       "finishedAt": "Terminée",
       "cost": "Coût estimé",
       "stopReason": "Comment elle s'est terminée",
+      "changeFeed": "Flux de modifications",
+      "feedStarted": "Toute la source a été listée, et la lecture de ses modifications commence à un point antérieur au listage",
+      "feedNotStarted": "La source entière a été listée, mais aucun point de départ pour lire ses modifications n'a pu être obtenu ; la prochaine exécution réessaiera",
+      "feedApplied": "Seules les modifications depuis la dernière exécution ont été lues ({{changes}} dans le flux) ; rien n'a été listé",
+      "feedAppliedThenListed": "Les modifications ont été lues ({{changes}} dans le flux), puis toute la source a été listée : un listage restait dû, ou le listage périodique était échu",
+      "feedReset": "Le curseur de modifications avait expiré ou ne correspondait plus au périmètre ; toute la source a donc été listée à partir d'un nouveau point de départ",
+      "feedStopped": "La lecture des modifications s'est arrêtée après {{changes}} entrées ; la prochaine exécution reprend à partir de là, et rien n'a été considéré comme supprimé",
       "ingested": "Ingérés",
       "skipped": "Ignorés",
       "removed": "Supprimés",
@@ -3998,7 +4019,13 @@
       "incident_many": "{{failureClass}} : {{count}} d'agents, du {{from}} au {{to}}",
       "incident_other": "{{failureClass}} : {{count}} agents, du {{from}} au {{to}}",
       "loadMore": "Charger plus",
-      "emptyStatus": "Les statuts des agents ne sont pas encore calculés sur ce déploiement : un filtre de statut ne correspond à aucun agent."
+      "emptyStatus": "Les statuts des agents ne sont pas encore calculés sur ce déploiement : un filtre de statut ne correspond à aucun agent.",
+      "subtitle": "Quels agents font leur travail, et lesquels ont besoin de vous d'abord.",
+      "loadError": "La santé des agents n'a pas pu être chargée.",
+      "noAgents": "Aucun agent à afficher pour le moment",
+      "noAgentsHint": "Un agent apparaît ici dès que vous pouvez le consulter ; sa santé se remplit à mesure que l'on converse avec lui.",
+      "emptyFiltered": "Choisissez un autre statut, ou retirez le filtre pour voir tous les agents.",
+      "statusesUncalculated": "Les statuts ne sont pas encore calculés sur ce déploiement."
     },
     "measures": {
       "agentFailureRate": "Échecs imputables à l'agent",
@@ -4023,7 +4050,8 @@
       "distinctUsers": "Utilisateurs distincts",
       "returningUserShare": "Utilisateurs récurrents",
       "turnsPerSession": "Tours par session",
-      "apdexWithT": "Temps de réponse (Apdex, T = {{t}})"
+      "apdexWithT": "Temps de réponse (Apdex, T = {{t}})",
+      "apdexNoT": "Temps de réponse (Apdex)"
     },
     "sections": {
       "reliability": "Fiabilité",
@@ -4101,7 +4129,9 @@
     },
     "markers": {
       "title": "Changements sur la période"
-    }
+    },
+    "loadError": "La santé de l'agent n'a pas pu être chargée.",
+    "noTrendSection": "Les tendances apparaissent dès que cette section a des données sur au moins deux jours."
   },
   "hitl": {
     "loadingApprovalDetails": "Chargement des détails d’approbation…",
@@ -4190,7 +4220,8 @@
     "argsViewFields": "Champs",
     "argsViewJson": "JSON",
     "argsViewRaw": "Brut",
-    "amendRedactedMarker": "Les arguments modifiés contiennent encore <REDACTED>. Remplacez-le par la vraie valeur, ou approuvez sans modification : une modification est envoyée telle quelle."
+    "amendRedactedMarker": "Les arguments modifiés contiennent encore <REDACTED>. Remplacez-le par la vraie valeur, ou approuvez sans modification : une modification est envoyée telle quelle.",
+    "sendOutTruncated": "Le texte du message est plus long que l'aperçu ; il ne peut pas être approuvé sans être vu."
   },
   "hitlReview": {
     "approveEdited": "Approuver avec modifications",
@@ -4254,6 +4285,21 @@
       "EXECUTION_INTERRUPTED": "Interrompue",
       "ERROR": "Erreur",
       "AWAITING_HUMAN": "En attente d'un humain"
+    },
+    "health": {
+      "title": "Santé des agents",
+      "window": "7 derniers jours",
+      "all": "Tous les agents",
+      "error": "La santé des agents n'a pas pu être chargée.",
+      "empty": "Aucun agent à évaluer pour l'instant. La santé se remplit dès que l'on converse avec vos agents.",
+      "unrated": "Les statuts ne sont pas encore calculés sur ce déploiement.",
+      "allClear": "Aucun agent n'a besoin d'attention pour le moment.",
+      "needsLook": "À examiner",
+      "allClearPartial": "Aucun des agents évalués jusqu'ici ne demande d'attention. D'autres agents n'ont pas été évalués.",
+      "alertsIncomplete": "Certaines alertes de santé ouvertes n'ont pas pu être chargées ; le nombre affiché peut être trop bas.",
+      "openAlerts_one": "{{count}} alerte de santé ouverte",
+      "openAlerts_many": "{{count}} d'alertes de santé ouvertes",
+      "openAlerts_other": "{{count}} alertes de santé ouvertes"
     }
   },
   "gdpr": {
@@ -6256,8 +6302,15 @@
       "targetAddressNotReceived": "Une adresse de cible doit être l'un des alias ou une adresse plus de la boîte, pour que la boîte la reçoive.",
       "targetAddressDuplicate": "Chaque adresse de cible ne peut adresser qu'une seule cible.",
       "targetAllowedSendersInvalid": "Chaque expéditeur autorisé d'une cible doit être user@domain, *@domain ou *@*.domain.",
+      "consultableUnknown": "Chaque cible qu'une cible peut consulter doit être le nom d'une autre cible de cette intégration.",
+      "consultableSelf": "Une cible ne peut pas consulter son propre agent.",
+      "consultableNotAgent": "Seules les cibles agent peuvent consulter ou être consultées ; une discussion de groupe consulte ses propres membres.",
+      "consultableTooMany": "Une cible peut consulter au plus {{max}} autres cibles.",
+      "consultableDuplicate": "Chaque cible qu'une cible peut consulter ne peut figurer qu'une seule fois.",
+      "consultableObserver": "Un observateur ne peut pas être consulté ; seule une cible adressable peut l'être.",
       "smimeConnectionRequired": "La signature « required » nécessite une connexion de signature : sans elle, chaque message sortant serait retenu.",
-      "smimeConnectionInvalid": "Un nom de connexion ne contient que des lettres, des chiffres, '.', '_' et '-'."
+      "smimeConnectionInvalid": "Un nom de connexion ne contient que des lettres, des chiffres, '.', '_' et '-'.",
+      "smimeNeedsSmtpHost": "La signature s'applique au courrier envoyé par le relais SMTP : renseignez un hôte SMTP ou désactivez la signature."
     },
     "warning": {
       "openTrigger": "Enregistré, mais n'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés et les e-mails non authentifiés sont traités.",
@@ -6270,12 +6323,16 @@
       "ruleCallsRefused": "Enregistré. Une cible avec une politique d'approbation a des appels HTTP ou MCP pilotés par des règles : un tour d'e-mail les refuse sauf si Outils en lecture seule les nomme.",
       "readOnlyEverything": "Enregistré, mais un motif d'Outils en lecture seule d'une cible avec une politique d'approbation correspond à tous les outils (comme *) : aucun appel d'outil d'un tour d'e-mail n'attend l'approbation de la porte e-mail. Nommez plutôt les outils en lecture seule. Les approbations d'outils propres à l'agent s'appliquent toujours.",
       "mailboxNotLinked": "Enregistré, mais la boîte n’est pas encore associée à sa connexion de boîte dédiée et ne peut donc pas être lue. Un administrateur l’associe sous Connexions → Autorisations de boîtes aux lettres.",
+      "consultNotEnabled": "Enregistré, mais une cible indique des cibles qu'elle peut consulter alors que son agent ne peut pas déléguer : activez les outils intégrés et ajoutez converse_with_agent à la liste blanche des outils intégrés de l'agent.",
+      "consultOwnerCannotUse": "Enregistré, mais le propriétaire de l'intégration ne peut pas utiliser l'agent d'une cible consultable : cette consultation est donc refusée. Un rôle d'administrateur ou un partage d'équipe ne compte pas pour les e-mails ; partagez l'agent directement avec le propriétaire.",
       "smimeNoCertificate": "Enregistré, mais les messages partent sans signature : la signature S/MIME est activée et aucune connexion SMIME_SIGNING n'est indiquée. Ajoutez-en une sous Signature S/MIME, ou désactivez la signature.",
       "smimeCertificateUnusable": "Enregistré, mais le certificat S/MIME ne peut pas signer les messages de cette boîte (mauvaise adresse, usage de clé manquant, expiré ou chaîne incomplète) : les messages partent donc sans signature.",
       "smimeCertificateExpiring": "Enregistré. Le certificat S/MIME expire dans moins de 30 jours : renouvelez-le et mettez à jour la connexion SMIME_SIGNING.",
       "smimeUntrustedChain": "Enregistré, mais le certificat S/MIME ne mène pas à une racine de confiance publique : les logiciels de messagerie des destinataires afficheront la signature comme non fiable.",
       "replyReviewNoInternalDomains": "Enregistré. La relecture porte sur les réponses externes, mais aucun domaine interne n'est indiqué : chaque réponse attend une relecture.",
       "anonymousTools": "Enregistré. Les courriels non authentifiés sont traités : ils s'exécutent anonymement avec tous les outils de l'agent cible. Un courriel non authentifié libéré après examen jamais — il est limité aux outils en lecture seule.",
+      "addressedNeedsSignedTo": "Enregistré, mais « Uniquement les e-mails adressés à {{productName}} » ne lit que le champ À signé par le fournisseur de messagerie de l'expéditeur. Un premier e-mail envoyé à la boîte par un expéditeur dont le fournisseur ne signe pas le champ À est enregistré comme non adressé et reste sans réponse.",
+      "guardedPathForeignHost": "Enregistré, mais un agent ciblé par cette intégration possède un appel HTTP qui écrit, sur l'hôte d'un autre système, dans un chemin protégé par la garde d'escalade des e-mails. Cet appel est refusé à l'exécution pour un tour déclenché par un e-mail.",
       "replyAudienceThread": "Enregistré. Les réponses sont copiées aux destinataires autorisés du fil : ce que l'agent consulte leur parvient aussi, et cette intégration ne garde aucune mémoire à long terme par personne."
     },
     "defaultTargetHint": "La cible par défaut reçoit chaque e-mail dont le plus-tag (invoices+urgent@…) ou l'objet ne correspond au déclencheur d'aucune autre cible. Vous pourrez ajouter d'autres cibles après la création.",
@@ -6291,6 +6348,7 @@
     "repliesSection": "Réponses",
     "smtpHost": "Hôte SMTP",
     "smtpHostHint": "Obligatoire. La liste d'autorisation de la connexion doit aussi contenir smtp://<host>:587 ou smtps://<host> ; les mêmes identifiants se connectent.",
+    "smtpHostHintOptional": "La liste d'autorisation de la connexion doit aussi contenir smtp://<host>:587 ou smtps://<host> ; les mêmes identifiants se connectent.",
     "smtpPort": "Port SMTP",
     "fromName": "Nom de l'expéditeur",
     "fromNameHint": "Affiché à côté de l'adresse de la boîte aux lettres dans chaque réponse.",
@@ -6330,7 +6388,7 @@
     "actWhen": "Agir sur",
     "actWhenAddressed": "Uniquement les e-mails adressés à {{productName}}",
     "actWhenAlways": "Tous les e-mails",
-    "actWhenHint": "Adressé : une réponse à un e-mail envoyé par {{productName}}, une mention d'une cible (@finance) dans le texte propre de l'expéditeur, ou la boîte nouvellement ajoutée en À. Tout le reste — la boîte seulement en Cc du fil de quelqu'un — est enregistré comme non adressé et ne déclenche rien. Un filtre anti-bruit : qui peut faire agir un agent reste décidé par les réglages des expéditeurs.",
+    "actWhenHint": "Adressé : une réponse à un e-mail envoyé par {{productName}}, une mention d'une cible (@finance) dans le texte propre de l'expéditeur, ou la boîte nouvellement ajoutée en À. Tout le reste — la boîte seulement en Cc du fil de quelqu'un — est enregistré comme non adressé et ne déclenche rien. Un filtre anti-bruit : qui peut faire agir un agent reste décidé par les réglages des expéditeurs. Seul le champ À signé par le fournisseur de messagerie de l'expéditeur compte : si un fournisseur ne signe pas le champ À, un premier e-mail envoyé à la boîte n'est pas considéré comme adressé et reste sans réponse.",
     "aliases": "Alias",
     "aliasesHint": "Autres adresses qui livrent dans cette boîte (un alias, une liste de diffusion), séparées par des virgules, 20 au plus. Elles comptent comme celles de la boîte : un e-mail qui leur est envoyé l'adresse, un e-mail venant d'elles est ignoré.",
     "targetMentions": "Mentions",
@@ -6357,10 +6415,14 @@
       "readOnlyHint": "Motifs d'approbation d'outils qu'un e-mail peut utiliser sans l'approbation de la porte e-mail, comme http.get:* ou lookup_order. {{productName}} ne sait pas ce qui modifie quelque chose : ne listez que des outils qui ne modifient rien. Les approbations d'outils propres à l'agent s'appliquent toujours.",
       "rejectedReplyLabel": "Réponse en cas de refus",
       "rejectedReplyPlaceholder": "Votre demande n'a pas été approuvée.",
-      "rejectedReplyHint": "Envoyée en mode conversation uniquement ; le mode déclencheur ne répond jamais."
+      "rejectedReplyHint": "Envoyée en mode conversation uniquement ; le mode déclencheur ne répond jamais.",
+      "sendOutTarget": "Cible d'envoi (cet agent reçoit sendMail)",
+      "sendOutTargetHint": "Pour les expéditeurs dont le rôle autorise l'envoi, envoi activé : l'agent peut écrire à un destinataire autorisé, chaque envoi externe approuvé par une personne."
     },
     "mailboxLinked": "Cette boîte est associée à la connexion.",
     "mailboxNotLinked": "Cette boîte n’est pas encore associée à la connexion et ne peut donc pas être lue. Associez-la sous Connexions → Autorisations de boîtes aux lettres.",
+    "targetConsultable": "Peut consulter",
+    "targetConsultableHint": "Noms d'autres cibles agent. Quand un e-mail auquel cet agent répond en nomme aussi une (@legal), l'agent peut la consulter et répond lui-même au fil. L'agent consulté ne voit que la question, aucune mémoire de l'expéditeur, et le canal e-mail n'envoie aucune réponse depuis sa conversation. L'agent a besoin de converse_with_agent dans ses outils intégrés.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM signe pour votre domaine",
@@ -6393,6 +6455,7 @@
       "sendFailed": "Le message de test n'a pas pu être envoyé.",
       "sentSigned": "(envoyé signé S/MIME)",
       "sentUnsigned": "(envoyé sans signature)",
+      "earlierSettings": "Ce test a été lancé avant le dernier enregistrement ou rechargement de la page : il reflète les paramètres enregistrés à son lancement, qui peuvent différer de ceux affichés ici.",
       "title": "Autotest de l'état d'envoi"
     },
     "sendingSection": "Envoi (SMTP)",
@@ -6469,6 +6532,36 @@
     "discard": "Annuler",
     "unauthenticated": "courriel non authentifié",
     "otherSenders": "autres expéditeurs authentifiés"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "Appliquez ou annulez d'abord vos modifications des réglages d'envoi sortant : enregistrer le canal les perdrait.",
+    "loading": "Chargement des paramètres d'envoi…",
+    "saved": "Paramètres d'envoi enregistrés comme version {{version}}.",
+    "nothingChanged": "Rien n'a changé.",
+    "conflict": "Quelqu'un a modifié cette intégration entre-temps. Les paramètres ont été rechargés ; vérifiez-les et appliquez-les à nouveau.",
+    "title": "Envoi à des tiers",
+    "summaryOn": "Activé : une cible d'envoi peut écrire à {{patterns}} modèles d'adresse autorisés ; chaque envoi hors des domaines internes attend l'approbation d'une personne.",
+    "summaryOff": "Désactivé : aucun agent de cette intégration ne peut écrire à quelqu'un d'autre que l'expéditeur.",
+    "enabled": "Autoriser l'envoi",
+    "recipients": "Destinataires sortants (un par ligne)",
+    "recipientsHint": "L'agent ne peut jamais écrire à une adresse hors de cette liste ; préférez des adresses exactes à *@domaine. Le demandeur est mis en copie par le moteur, jamais par l'agent.",
+    "internalDomains": "Domaines internes (un par ligne)",
+    "approveInternal": "Approuver les envois internes",
+    "approve": {
+      "every": "Chaque envoi",
+      "new": "Le premier envoi à une adresse",
+      "never": "Jamais"
+    },
+    "maxPerDay": "Envois par jour",
+    "maxPerDayInvalid": "Un nombre entier de 1 à 500, ou vide pour garder la limite actuelle.",
+    "replyWindow": "Réponses acceptées pendant",
+    "externalAlways": "Un envoi à une adresse hors des domaines internes est toujours approuvé par une personne, lié à son destinataire, son objet et son corps.",
+    "copyRequester": "Mettre le demandeur en copie (Cc)",
+    "allowReplies": "Accepter la réponse du destinataire (dans sa propre conversation, sans outils, retenue pour approbation)",
+    "saveFirst": "Enregistrez ou annulez d'abord vos autres modifications ; les paramètres d'envoi s'appliquent à part.",
+    "reason": "Pourquoi (pour le journal d'audit)",
+    "apply": "Appliquer les modifications d'envoi",
+    "discard": "Annuler"
   },
   "feedback": {
     "title": "Avis",
@@ -6704,7 +6797,15 @@
       "lt": "est inférieur à",
       "lte": "est au plus",
       "contains": "contient"
-    }
+    },
+    "sourceHealthShort": "Santé des agents",
+    "sourceHealth": "La santé d'un agent se dégrade",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Son statut se dégrade",
+      "BURN_RATE": "Les échecs consomment le budget d'erreurs",
+      "CRITICAL_TREND": "Une mesure critique se dégrade nettement"
+    },
+    "healthStatusesHint": "Signaler un changement de statut vers (aucun choisi : les deux)"
   },
   "groupLearning": {
     "betToggle": "Enregistrer comme pari",

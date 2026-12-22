@@ -240,8 +240,10 @@ audit trail → server log → the configuration that produced it. Follow
   internal recipients matching its allowed-recipient patterns, and those conversations keep no long-term memory). Its credential is a
   connection name whose allowlist names the IMAP (and SMTP) origin, and the result's `warnings`
   (`email.open-trigger`, `email.tools-without-approvals`, `email.ai-disclosure-disabled`,
-  `email.honor-reply-to`, `email.reply-audience-thread`, `email.smime-no-certificate`, `email.smime-certificate-expiring`) are
-  worth relaying. Mail it sends is S/MIME-signed when `emailControl.smime.connection` names an
+  `email.honor-reply-to`, `email.reply-audience-thread`, `email.smime-no-certificate`, `email.smime-certificate-expiring`,
+  `email.consult-not-enabled`, `email.consult-owner-cannot-use`) are worth relaying. A target's `consultable`
+  lets its agent consult another target's agent that a mail names (`@legal`); the consulted agent runs
+  memory-less, and the email channel sends no reply from its conversation. Mail it sends is S/MIME-signed when `emailControl.smime.connection` names an
   `SMIME_SIGNING` connection and signing is not switched off (`sign: false` sends it unsigned; `sign: "required"` holds mail rather than send it unsigned). To check
   that the provider DKIM-signs the domain, run `run_email_self_test` (no token: start; then call it
   again with the returned token for the findings). Where a helpdesk already owns the mailbox, use a
@@ -267,6 +269,14 @@ audit trail → server log → the configuration that produced it. Follow
   with roles active, unauthenticated mail is "anonymous" and gets no tools (with no roles or
   policies configured it has no tool ceiling at all). Same `CONFLICT` and email-origin rules
   as the sender lists.
+  Send-out to third parties: `list_email_send_out` gives the version, `sendOut` and
+  `internalDomains`; `update_email_send_out` merges a patch (omitted fields kept, `[]` clears) with that
+  `expectedVersion`, a `sendOut` JSON and a `reason`. A send-out agent (a target with
+  `sendOutTarget: true`) can mail only addresses on `outboundRecipients` — prefer exact
+  addresses — and every send outside `internalDomains` waits for a person's approval of the
+  exact recipient, subject and body (`list_pending_approvals`, `resume_conversation`). Only a
+  sender whose role has `sendOut: true` gets the `sendMail` tool. Never widen
+  `outboundRecipients` unless the user asked for exactly that address or domain.
   Reply review (conversation mode, `emailControl.replyReview`: `never`, `always`, `firstContact`,
   `external` with `emailControl.internalDomains`) holds a reply before it is sent. `get_approval_status`
   shows it as a top-level `replyReview: true` and the reply as the first `approvalContext` item,

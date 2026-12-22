@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { Toaster } from "sonner";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,11 +10,16 @@ import { NavigationGuardDialog } from "@eddi/app-kit/components/shared/navigatio
 import { Link, Route, RouterProvider, Routes, createMemoryRouter, useNavigate } from "react-router-dom";
 import { ChannelDetailPage } from "@/pages/channel-detail";
 
-const guard = vi.hoisted(() => ({ allowNextNavigation: vi.fn() }));
+const guard = vi.hoisted(() => ({ allowNextNavigation: vi.fn(), dirty: false }));
 vi.mock("@eddi/app-kit/hooks/use-unsaved-changes-guard", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@eddi/app-kit/hooks/use-unsaved-changes-guard")>();
   return {
     ...actual,
+    // What the page last asked the guard to protect.
+    useUnsavedChangesGuard: (dirty: boolean) => {
+      guard.dirty = dirty;
+      return actual.useUnsavedChangesGuard(dirty);
+    },
     allowNextNavigation: () => {
       guard.allowNextNavigation();
       actual.allowNextNavigation();
@@ -422,6 +427,115 @@ describe("ChannelDetailPage", () => {
     await waitFor(() => {
       expect(saved?.defaultTargetName).toBe("renamed");
     });
+  });
+
+  it("keeps the form on screen after a save while the new version loads, and when that load fails", async () => {
+    let releaseV2: () => void = () => {};
+    const v2Gate = new Promise<void>((resolve) => {
+      releaseV2 = resolve;
+    });
+    server.use(
+      http.put("*/channelstore/channels/:id", () =>
+        HttpResponse.json({ location: "/channelstore/channels/ch1?version=2" }, { status: 200 }),
+      ),
+      // Version 1 falls through to the default handler; version 2 is slow, then fails.
+      http.get("*/channelstore/channels/ch1", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") !== "2") return undefined;
+        await v2Gate;
+        return HttpResponse.json({ message: "unavailable" }, { status: 503 });
+      }),
+    );
+    renderChannelDetail("ch1", 1);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("save-channel-btn"));
+    // The URL has moved to version 2 and its GET is still pending: the form stays.
+    await waitFor(() => {
+      expect(screen.queryByTestId("channel-detail-loading")).not.toBeInTheDocument();
+      expect(screen.getByTestId("save-channel-btn")).toBeInTheDocument();
+    });
+    releaseV2();
+    // The failed load of the saved version is a notice over the form, not an error page.
+    await waitFor(() => {
+      expect(screen.getByTestId("channel-detail-refetch-error")).toBeInTheDocument();
+    }, { timeout: 5000 });
+    expect(screen.queryByTestId("channel-detail-error")).not.toBeInTheDocument();
+    expect(screen.getByTestId("save-channel-btn")).toBeInTheDocument();
+  });
+
+  it("keeps what was typed while the saved version loads, and leaves it unsaved for the guard", async () => {
+    let releaseV2: () => void = () => {};
+    let v2Served = false;
+    let putServed = false;
+    const v2Gate = new Promise<void>((resolve) => {
+      releaseV2 = resolve;
+    });
+    server.use(
+      http.put("*/channelstore/channels/:id", () => {
+        putServed = true;
+        return HttpResponse.json({ location: "/channelstore/channels/ch1?version=2" }, { status: 200 });
+      }),
+      // Version 2 is slow, then answers with the stored document (the default handler).
+      http.get("*/channelstore/channels/ch1", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") !== "2") return undefined;
+        await v2Gate;
+        v2Served = true;
+        return undefined;
+      }),
+    );
+    renderChannelDetail("ch1", 1);
+    const user = userEvent.setup();
+    const nameInput = await screen.findByTestId("channel-name-input");
+    const savedName = (nameInput as HTMLInputElement).value;
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => {
+      expect(putServed).toBe(true);
+      expect(screen.getByTestId("channel-name-input")).toBeInTheDocument();
+      expect(guard.dirty).toBe(false);
+    });
+    // The save answered; its version is still loading. The user goes on typing.
+    await user.type(screen.getByTestId("channel-name-input"), " renamed");
+    await user.type(screen.getByTestId("target-trigger-input-0"), "half-typed");
+    expect(guard.dirty).toBe(true);
+
+    releaseV2();
+    // Once the saved version has loaded the typed text is still there, and still unsaved.
+    await waitFor(() => expect(v2Served).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(screen.getByTestId("channel-name-input")).toHaveValue(`${savedName} renamed`);
+    expect(screen.getByTestId("target-trigger-input-0")).toHaveValue("half-typed");
+    expect(guard.dirty).toBe(true);
+  });
+
+  it("keeps a half-typed trigger when the saved version loads over an unchanged draft", async () => {
+    let releaseV2: () => void = () => {};
+    let v2Requested = false;
+    let v2Served = false;
+    const v2Gate = new Promise<void>((resolve) => {
+      releaseV2 = resolve;
+    });
+    server.use(
+      http.put("*/channelstore/channels/:id", () =>
+        HttpResponse.json({ location: "/channelstore/channels/ch1?version=2" }, { status: 200 }),
+      ),
+      http.get("*/channelstore/channels/ch1", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") !== "2") return undefined;
+        v2Requested = true;
+        await v2Gate;
+        v2Served = true;
+        return undefined;
+      }),
+    );
+    renderChannelDetail("ch1", 1);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("save-channel-btn"));
+    // The URL has moved to version 2 and its GET is pending: the form is up.
+    await waitFor(() => expect(v2Requested).toBe(true));
+    await user.type(await screen.findByTestId("target-trigger-input-0"), "half-typed");
+
+    releaseV2();
+    await waitFor(() => expect(v2Served).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(screen.getByTestId("target-trigger-input-0")).toHaveValue("half-typed");
   });
 
   it("lets the navigation after a delete through the unsaved-changes guard", async () => {
@@ -904,6 +1018,99 @@ describe("ChannelDetailPage — email integration", () => {
     expect(requests).toBe(0);
   });
 
+  it("keeps an S/MIME reset made while the saved version loads, and leaves it unsaved", async () => {
+    const signed = {
+      ...emailChannel,
+      platformConfig: { ...emailChannel.platformConfig, smtpHost: "smtp.example.com" },
+      emailControl: { smime: { sign: "required", connection: "mailbox-smime" } },
+    };
+    let releaseV2: () => void = () => {};
+    let putServed = false;
+    let v2Served = false;
+    const v2Gate = new Promise<void>((resolve) => {
+      releaseV2 = resolve;
+    });
+    installHandlers(
+      http.put("*/channelstore/channels/:id", () => {
+        putServed = true;
+        return HttpResponse.json({ location: "/channelstore/channels/mail1?version=2" }, { status: 200 });
+      }),
+      http.get("*/channelstore/channels/:id", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "2") {
+          await v2Gate;
+          v2Served = true;
+        }
+        return HttpResponse.json(signed);
+      }),
+    );
+    renderChannelDetail("mail1", 1);
+    // The page guard (sender and role editors on this page ask the guard too, so the
+    // beforeunload answer is what tells the page apart).
+    const unloadGuardActive = () => {
+      const ev = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-smime-sign")).toHaveValue("required"));
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => {
+      expect(putServed).toBe(true);
+      expect(screen.getByTestId("email-smime-sign")).toBeInTheDocument();
+      expect(unloadGuardActive()).toBe(false);
+    });
+    // While version 2 loads, S/MIME goes back to its defaults: the page drops emailControl.
+    await user.selectOptions(screen.getByTestId("email-smime-sign"), "true");
+    fireEvent.change(screen.getByTestId("email-smime-connection"), { target: { value: "" } });
+    await waitFor(() => expect(unloadGuardActive()).toBe(true));
+
+    releaseV2();
+    await waitFor(() => expect(v2Served).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(screen.getByTestId("email-smime-sign")).toHaveValue("true");
+    expect(screen.getByTestId("email-smime-connection")).toHaveValue("");
+    expect(unloadGuardActive()).toBe(true);
+  });
+
+  it("is not 'changed' after the S/MIME controls go back to their defaults on an integration without emailControl", async () => {
+    useEmailChannel();
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-smime-sign")).toBeInTheDocument());
+    const unloadGuardActive = () => {
+      const ev = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect(unloadGuardActive()).toBe(false);
+
+    await user.selectOptions(screen.getByTestId("email-smime-sign"), "required");
+    await waitFor(() => expect(unloadGuardActive()).toBe(true));
+    await user.selectOptions(screen.getByTestId("email-smime-sign"), "true");
+    await waitFor(() => expect(unloadGuardActive()).toBe(false));
+  });
+
+  it("accepts a signing connection written as ${connection:name}, and asks for an SMTP host to sign with", async () => {
+    let requests = 0;
+    useEmailChannel();
+    installHandlers(
+      http.put("*/channelstore/channels/:id", () => {
+        requests += 1;
+        return new HttpResponse(null, { status: 200 });
+      }),
+    );
+    renderChannelDetail("mail1", 1, true);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-smime-connection")).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId("email-smime-connection"), { target: { value: "$" + "{connection:mailbox-smime}" } });
+    expect(screen.queryByTestId("email-problem-smimeConnectionInvalid")).toBeNull();
+    // the integration has no SMTP host: a signing connection cannot apply
+    expect(screen.getByTestId("email-problem-smimeNeedsSmtpHost")).toBeInTheDocument();
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(screen.getAllByText(/set an SMTP host, or switch signing off/).length).toBeGreaterThan(0));
+    expect(requests).toBe(0);
+  });
+
   it("refuses to save an email integration the backend would reject, without a request", async () => {
     let requests = 0;
     useEmailChannel();
@@ -935,7 +1142,7 @@ describe("ChannelDetailPage — switching the channel type", () => {
     expect(screen.getByTestId("email-platform-fields")).toBeInTheDocument();
     await user.click(screen.getByText("Raw Configuration"));
     const raw = () => JSON.parse(screen.getByText(/"channelType"/).textContent ?? "{}") as { platformConfig: Record<string, string> };
-    expect(raw().platformConfig).toEqual({ mode: "trigger", actWhen: "addressed", transport: "imap" });
+    expect(raw().platformConfig).toEqual({ mode: "trigger", transport: "imap" });
 
     await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
     expect(raw().platformConfig).toEqual({});

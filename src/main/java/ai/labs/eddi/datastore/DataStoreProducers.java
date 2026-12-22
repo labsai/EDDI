@@ -52,6 +52,9 @@ import ai.labs.eddi.engine.audit.AuditStore;
 import ai.labs.eddi.datastore.mongo.MongoDocumentJobStore;
 import ai.labs.eddi.datastore.postgres.PostgresDocumentJobStore;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import ai.labs.eddi.engine.documents.library.team.ITeamLibrarySettingsStore;
+import ai.labs.eddi.engine.documents.library.team.MongoTeamLibrarySettingsStore;
+import ai.labs.eddi.engine.documents.library.team.PostgresTeamLibrarySettingsStore;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.MongoDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.PostgresDocumentSpendStore;
@@ -588,6 +591,13 @@ public class DataStoreProducers {
     @ApplicationScoped
     public IWorkspaceSettingsStore workspaceSettingsStore(Instance<MongoWorkspaceSettingsStore> mongo,
                                                           Instance<PostgresWorkspaceSettingsStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public ITeamLibrarySettingsStore teamLibrarySettingsStore(Instance<MongoTeamLibrarySettingsStore> mongo,
+                                                              Instance<PostgresTeamLibrarySettingsStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

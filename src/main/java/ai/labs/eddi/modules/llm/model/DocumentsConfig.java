@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.model;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * The {@code documents} block of an LLM task: how the agent treats PDF
@@ -655,13 +656,126 @@ public class DocumentsConfig {
     }
 
     /**
-     * The modality bridge (audio transcription, image description for models that
-     * cannot take the medium). The design names only the block
-     * ({@code "bridge": null} = off); its fields arrive with the package that ships
-     * it. Until then the block itself is the key: any value is refused at save as
-     * not available.
+     * The modality bridge: for a model that cannot take a medium, a figure of a
+     * document is described by a configured vision model and an embedded audio file
+     * is transcribed by a configured transcription model, and the text stands where
+     * the medium would. {@code null} — and a block that names neither model — is
+     * off: no bridge model is ever called.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class Bridge {
+        /**
+         * The vision chat model that describes figures; {@code null} = not described.
+         */
+        private ImageModel images;
+        /** The transcription model; {@code null} = not transcribed. */
+        private AudioModel audio;
+        /** Dollars the bridge may spend in one conversation turn. */
+        private Double maxCostPerTurn;
+
+        public ImageModel getImages() {
+            return images;
+        }
+
+        public void setImages(ImageModel images) {
+            this.images = images;
+        }
+
+        public AudioModel getAudio() {
+            return audio;
+        }
+
+        public void setAudio(AudioModel audio) {
+            this.audio = audio;
+        }
+
+        public Double getMaxCostPerTurn() {
+            return maxCostPerTurn;
+        }
+
+        public void setMaxCostPerTurn(Double maxCostPerTurn) {
+            this.maxCostPerTurn = maxCostPerTurn;
+        }
+
+        /**
+         * One bridge model: a provider {@code type} and its {@code parameters}, as an
+         * LLM task names its own. A credential in the parameters must be a vault
+         * reference ({@code ${vault:…}}); a literal one is refused at save.
+         */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public static class Model {
+            /** The provider type. */
+            private String type;
+            /** The provider's parameters (model name, endpoint, credential reference). */
+            private Map<String, String> parameters;
+
+            public String getType() {
+                return type;
+            }
+
+            public void setType(String type) {
+                this.type = type;
+            }
+
+            public Map<String, String> getParameters() {
+                return parameters;
+            }
+
+            public void setParameters(Map<String, String> parameters) {
+                this.parameters = parameters;
+            }
+        }
+
+        /** The vision chat model: any chat provider {@code type}. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public static class ImageModel extends Model {
+            /** Dollars per million input tokens; else the price catalog's. */
+            private Double inputPricePer1M;
+            /** Dollars per million output tokens; else the price catalog's. */
+            private Double outputPricePer1M;
+            /** The longest description, in output tokens. */
+            private Integer maxOutputTokens;
+
+            public Double getInputPricePer1M() {
+                return inputPricePer1M;
+            }
+
+            public void setInputPricePer1M(Double inputPricePer1M) {
+                this.inputPricePer1M = inputPricePer1M;
+            }
+
+            public Double getOutputPricePer1M() {
+                return outputPricePer1M;
+            }
+
+            public void setOutputPricePer1M(Double outputPricePer1M) {
+                this.outputPricePer1M = outputPricePer1M;
+            }
+
+            public Integer getMaxOutputTokens() {
+                return maxOutputTokens;
+            }
+
+            public void setMaxOutputTokens(Integer maxOutputTokens) {
+                this.maxOutputTokens = maxOutputTokens;
+            }
+        }
+
+        /**
+         * The transcription model: {@code type} {@code openai} or {@code azure-openai}.
+         */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public static class AudioModel extends Model {
+            /** Dollars per minute of audio; unset = unpriced. */
+            private Double pricePerMinute;
+
+            public Double getPricePerMinute() {
+                return pricePerMinute;
+            }
+
+            public void setPricePerMinute(Double pricePerMinute) {
+                this.pricePerMinute = pricePerMinute;
+            }
+        }
     }
 }

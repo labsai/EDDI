@@ -98,7 +98,12 @@ export function OperatorActivation({
     if (selfUrl?.baseUrl) setApiBaseUrl(selfUrl.baseUrl);
   }, [selfUrl, apiBaseUrlTouched, initial.apiBaseUrl, apiBaseUrl]);
   const [environment, setEnvironment] = useState(initial.environment);
-  const [authMode, setAuthMode] = useState<OperatorAuthMode>(initial.authMode);
+  // With authentication on, "No credentials" cannot work (every tool call would be
+  // refused, and the form blocks it), so the safe choice is preselected instead of
+  // the stored default: the form used to open on the one option it then warned about.
+  const [authMode, setAuthMode] = useState<OperatorAuthMode>(() =>
+    method === "keycloak" && initial.authMode === "none" ? "caller-identity" : initial.authMode,
+  );
 
   const providerConfig = getProviderConfig(provider);
   const needsKey = providerConfig?.needsKey ?? true;

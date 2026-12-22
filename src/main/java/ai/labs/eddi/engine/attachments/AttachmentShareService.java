@@ -352,6 +352,62 @@ public class AttachmentShareService {
      */
     public ShareResult share(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
                              String targetConversationId, ShareReason reason, SharePolicy policy, ShareParties parties) {
+        return run(sourceConversationId, listing, selectors, targetConversationId, reason, policy, parties, true);
+    }
+
+    /**
+     * Every check of {@link #share}, for a target that does not exist yet: the
+     * files that would be shared (each with its part resolved to pages) and the
+     * ones refused, with the same texts. Nothing is granted, counted, metered or
+     * audited — the caller hands the vetted references to the code that creates the
+     * target and grants them, then reports what arrived through
+     * {@link #recordDelivered}. The per-turn cap counts this call's vetted files
+     * too, so a call never vets more than the turn has left.
+     * <p>
+     * For {@code delegate_to_group}: the group conversation is created, and its
+     * files granted, inside the discussion start
+     * ({@code GroupAttachmentBinder#materializeAttachments}, which checks again
+     * that the source can read each reference).
+     *
+     * @param reason
+     *            the path the files are about to take
+     */
+    public ShareResult vet(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
+                           ShareReason reason, SharePolicy policy) {
+        return run(sourceConversationId, listing, selectors, null, reason, policy, ShareParties.UNKNOWN, false);
+    }
+
+    /**
+     * Counts, meters and audits files that {@link #vet} admitted and the target's
+     * own code has since granted to {@code targetConversationId} — the half of
+     * {@link #share} that follows the grant.
+     *
+     * @param delivered
+     *            the vetted files that reached the target
+     */
+    public void recordDelivered(String sourceConversationId, String targetConversationId, ShareReason reason,
+                                List<ShareResult.Shared> delivered, SharePolicy policy, ShareParties parties) {
+        if (delivered == null || reason == null) {
+            return;
+        }
+        for (ShareResult.Shared s : delivered) {
+            if (s == null || s.selector() == null) {
+                continue;
+            }
+            if (policy != null) {
+                policy.sharesThisTurn().increment();
+            }
+            if (meterRegistry != null) {
+                meterRegistry.counter(SHARED_METER, "path", reason.tag()).increment();
+            }
+            audit(sourceConversationId, targetConversationId, reason,
+                    new ConversationListing.Entry(s.fileName(), s.selector(), s.mimeType(), s.sizeBytes(), false, s.selector().storageRef()),
+                    parties != null ? parties : ShareParties.UNKNOWN);
+        }
+    }
+
+    private ShareResult run(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
+                            String targetConversationId, ShareReason reason, SharePolicy policy, ShareParties parties, boolean grant) {
         List<ShareResult.Shared> shared = new ArrayList<>();
         List<ShareResult.Refused> refused = new ArrayList<>();
         if (selectors == null || selectors.isEmpty()) {
@@ -362,8 +418,8 @@ public class AttachmentShareService {
         Refusal callRefusal = null;
         if (store == null || reason == null || policy == null) {
             callRefusal = Refusal.UNAVAILABLE;
-        } else if (isBlank(sourceConversationId) || isBlank(targetConversationId)
-                || sourceConversationId.equals(targetConversationId)) {
+        } else if (isBlank(sourceConversationId)
+                || grant && (isBlank(targetConversationId) || sourceConversationId.equals(targetConversationId))) {
             callRefusal = Refusal.TARGET;
         } else if (!sourceConversationId.equals(list.conversationId())) {
             // A listing built for another conversation (or the empty one) holds
@@ -425,7 +481,8 @@ public class AttachmentShareService {
             }
             // Check now, count after the grant: safe because the tool calls of a turn
             // run one at a time (TurnCounter), so nothing races the slot in between.
-            if (policy.sharesThisTurn().get() >= policy.maxSharesPerTurn()) {
+            // A vetting call counts nothing yet, so its own admitted files count here.
+            if (policy.sharesThisTurn().get() + (grant ? 0 : sharedByThisCall) >= policy.maxSharesPerTurn()) {
                 refuse(refused, name, Refusal.SHARES_PER_TURN);
                 continue;
             }
@@ -470,6 +527,12 @@ public class AttachmentShareService {
             }
             if (!allowsMimeTypes(policy, list, e)) {
                 refuse(refused, name, Refusal.MIME_TYPE);
+                continue;
+            }
+            if (!grant) {
+                // Vetted only: the target's own code grants it and recordDelivered counts it.
+                sharedByThisCall++;
+                shared.add(new ShareResult.Shared(effective, e.displayName(), e.mimeType(), e.sizeBytes()));
                 continue;
             }
             String root = e.rootRef();

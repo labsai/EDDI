@@ -41,6 +41,7 @@ import { EmailMailLog } from "@/components/channels/email-mail-log";
 import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
 import { EmailSenderRolesEditor } from "@/components/channels/email-sender-roles";
 import { NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/lib/email-sender-edits";
+import { EmailSendOutEditor } from "@/components/channels/email-send-out";
 import {
   EMAIL_TARGET_RULE_FIELDS,
   emailConfigProblems,
@@ -71,6 +72,23 @@ let targetKeySeq = 0;
 function nextTargetKey(): string {
   targetKeySeq += 1;
   return `target-${targetKeySeq}`;
+}
+
+/**
+ * Keys for the cards of a re-seeded draft: a target already on screen keeps its
+ * key, and with it its card's local state (a half-typed trigger, collapsed or
+ * not).
+ */
+function keysFor(shown: ChannelTarget[], keys: string[], next: ChannelTarget[]): string[] {
+  const free = new Set(shown.map((_, i) => i));
+  const claim = (matches: (target: ChannelTarget) => boolean) => {
+    const found = [...free].find((i) => matches(shown[i]!));
+    if (found === undefined) return undefined;
+    free.delete(found);
+    return keys[found];
+  };
+  const exact = next.map((target) => claim((other) => JSON.stringify(other) === JSON.stringify(target)));
+  return next.map((target, i) => exact[i] ?? claim((other) => !!target.name && other.name === target.name) ?? nextTargetKey());
 }
 
 function TargetCard({
@@ -294,6 +312,26 @@ function EmailApprovalFields({
         </p>
       </div>
 
+      <div className="space-y-1">
+        <label className="flex items-center gap-2 text-xs font-medium">
+          <input
+            type="checkbox"
+            data-testid={`target-send-out-${index}`}
+            checked={target.sendOutTarget === true}
+            onChange={(e) => {
+              const next = { ...target };
+              if (e.target.checked) next.sendOutTarget = true;
+              else delete next.sendOutTarget;
+              onUpdate(next);
+            }}
+          />
+          {t("emailChannel.approval.sendOutTarget", "Send-out target (this agent gets sendMail)")}
+        </label>
+        <p className="text-xs text-muted-foreground">
+          {t("emailChannel.approval.sendOutTargetHint", "For senders whose role allows send-out, when send-out is on: the agent may mail an allowed outbound recipient, each external send approved by a person.")}
+        </p>
+      </div>
+
       {policy !== "none" && (
         <>
           <div className="space-y-1">
@@ -403,7 +441,7 @@ export function ChannelDetailPage() {
   } = useResolvedVersion(["channels"], id, searchParams.get("version"), getChannelCurrentVersion);
   const version = resolvedVersion ?? 1;
 
-  const { data: config, isLoading, isError, error, refetch } = useChannel(resolvedVersion !== undefined ? id! : "", version);
+  const { data: config, isError, error, refetch } = useChannel(resolvedVersion !== undefined ? id! : "", version);
   // Edit access, for the targeted edits (sender roles) that need it: the backend
   // refuses them anyway, this only keeps a viewer from being offered them.
   const { data: channelDescriptors } = useChannelDescriptors(50, 0, config?.name ?? "", resolvedVersion !== undefined && config !== undefined);
@@ -450,6 +488,7 @@ export function ChannelDetailPage() {
   // Role edits typed into the roles editor but not applied: a channel Save would
   // unmount that editor while the page re-seeds, and they would be lost.
   const [rolesUnapplied, setRolesUnapplied] = useState(false);
+  const [sendOutUnapplied, setSendOutUnapplied] = useState(false);
   const [senderDraft, setSenderDraft] = useState<{ id: string; edits: SenderEdits } | null>(null);
   const senderEdits = senderDraft !== null && senderDraft.id === id ? senderDraft.edits : NO_SENDER_EDITS;
   const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) => {
@@ -489,6 +528,10 @@ export function ChannelDetailPage() {
   const routeRef = useRef(`${id}@${version}`);
   routeRef.current = `${id}@${version}`;
   const seedGeneration = useRef(0);
+  // The version this page's own save wrote while the draft equalled what it sent:
+  // the form stays editable while that version loads, so its seed must keep what
+  // was typed meanwhile.
+  const savedVersionKey = useRef<string | null>(null);
   useEffect(() => {
     const key = `${id}@${version}`;
     // Not while a versionless link resolves: `version` is a placeholder 1 then.
@@ -501,21 +544,37 @@ export function ChannelDetailPage() {
       // A newer version than the one the sender change wrote contains that change too.
       const adopts = pendingSenderVersion !== null && version >= pendingSenderVersion;
       if (!sameChannel || adopts) setPendingSender(null);
-      // Either way the form is seeded again: a save sent before this must not touch it.
-      seedGeneration.current += 1;
+      // Either way the form is seeded again: a save sent before this must not touch it,
+      // unless the seed is the load of the version this page's own save wrote: that is the
+      // same document, and a later save in flight must still follow its returned version.
+      if (savedVersionKey.current !== key) seedGeneration.current += 1;
       const previous = baselineRef.current;
-      if (sameChannel && adopts && previous !== null) {
-        // The version a sender-list change wrote: every field takes its stored value,
-        // except one the user edited on this page since it was seeded.
+      // The version this page just saved, and something was typed while it loaded.
+      const editedWhileLoading =
+        savedVersionKey.current === key && previous !== null && draftRef.current !== null && JSON.stringify(draftRef.current) !== previous;
+      const ownSave = savedVersionKey.current === key;
+      // Cleared on every seed: a marker left from a version never seeded would else merge
+      // edits made on another version into it when the user returns.
+      savedVersionKey.current = null;
+      // The cards on screen, for the keys of the seeded ones: kept only when this page's own
+      // save or sender change wrote the version, never across channels or a version switch.
+      const shown = sameChannel && (ownSave || adopts) ? (draftRef.current?.targets ?? []) : [];
+      const reseedKeys = (next: ChannelTarget[]) => setTargetKeys((keys) => keysFor(shown, keys, next));
+      if (sameChannel && (adopts || editedWhileLoading) && previous !== null) {
+        // The version a sender-list change wrote, or the one this page's save wrote
+        // while the user kept typing: every field takes its stored value, except one
+        // the user edited on this page since it was seeded (or saved). The baseline is
+        // the stored version, so those edits stay unsaved for the guard.
         const base = JSON.parse(previous) as typeof config;
-        setDraft((prev) => prev ? adoptStoredVersion(prev, base, config) : { ...config });
+        const merged = draftRef.current ? adoptStoredVersion(draftRef.current, base, config) : { ...config };
+        setDraft(merged);
         setBaseline(JSON.stringify(config));
-        setTargetKeys(config.targets.map(() => nextTargetKey()));
+        reseedKeys(merged.targets);
         return;
       }
       setDraft({ ...config });
       setBaseline(JSON.stringify(config));
-      setTargetKeys(config.targets.map(() => nextTargetKey()));
+      reseedKeys(config.targets);
     }
   }, [config, id, version, resolvedVersion, pendingSenderVersion]);
 
@@ -561,6 +620,10 @@ export function ChannelDetailPage() {
       toast.error(t("emailRoles.unappliedBlocksSave", "Apply or discard your changes to the sender roles first: saving the channel would lose them."));
       return;
     }
+    if (sendOutUnapplied) {
+      toast.error(t("emailSendOut.unappliedBlocksSave", "Apply or discard your changes to the send-out settings first: saving the channel would lose them."));
+      return;
+    }
     // Bot token and signing secret are references only. A plaintext value is
     // returned verbatim by GET /channelstore/channels/{id} to anyone who can
     // read the channel and travels into every export; the backend only logs a
@@ -590,7 +653,7 @@ export function ChannelDetailPage() {
         toast.error(t("emailChannel.replyReview.internalDomainInvalid", "Enter a domain such as contoso.com, or *.contoso.com for its subdomains."));
         return;
       }
-      const controlProblems = emailControlProblems(draft.emailControl);
+      const controlProblems = emailControlProblems(draft.emailControl, draft.platformConfig?.smtpHost ?? "");
       if (controlProblems.length > 0) {
         toast.error(emailControlProblemMessage(controlProblems[0]!, t));
         return;
@@ -644,8 +707,15 @@ export function ChannelDetailPage() {
         // reseed that never comes.
         if (editedSinceSent) {
           seededFor.current = `${id}@${newVersion}`;
-          setDraftKey(`${id}@${newVersion}`);
+        } else {
+          savedVersionKey.current = `${id}@${newVersion}`;
         }
+        // Either way the draft on screen IS the new version: keep the form up
+        // while that version loads, and a failed load of it shows the refetch
+        // notice over the form instead of replacing the page with an error. When
+        // nothing was typed during the PUT, the effect above still reseeds the
+        // form from the stored document once that version arrives, as before.
+        setDraftKey(`${id}@${newVersion}`);
         setSearchParams({ version: String(newVersion) }, { replace: true });
       }
       if (!editedSinceSent && toSave !== draft) setDraft(toSave);
@@ -782,7 +852,10 @@ export function ChannelDetailPage() {
     );
   }
 
-  if (isLoading || !draft || !draftIsCurrent) {
+  // Not `isLoading`: after this page's own save the draft already belongs to the
+  // new version, whose first fetch is still loading, and the form stays up. A
+  // first load has no draft yet, and another channel or version is not current.
+  if (!draft || !draftIsCurrent) {
     return (
       <div className="space-y-6" data-testid="channel-detail-loading">
         <div className="h-8 w-48 bg-muted rounded animate-pulse" />
@@ -908,11 +981,35 @@ export function ChannelDetailPage() {
                       setSearchParams({ version: String(newVersion) }, { replace: true });
                     }}
                   />
+                  {/* So are the send-out settings. */}
+                  <EmailSendOutEditor
+                    key={`${id}-send-out`}
+                    integrationId={id}
+                    canEdit={access.canEdit}
+                    disabled={isDirty}
+                    onUnappliedChange={setSendOutUnapplied}
+                    onChanged={(newVersion) => {
+                      if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
+                      setPendingSender({ id, version: newVersion });
+                      setSearchParams({ version: String(newVersion) }, { replace: true });
+                    }}
+                  />
                 </>
               ) : undefined
             }
             emailControl={draft.emailControl}
-            onEmailControlChange={(emailControl) => setDraft((prev) => prev ? { ...prev, emailControl } : prev)}
+            onEmailControlChange={(emailControl) =>
+              setDraft((prev) => {
+                if (!prev) return prev;
+                if (emailControl) return { ...prev, emailControl };
+                // Back at every default: drop the key rather than store null, so an
+                // integration saved without emailControl is not "changed" against its
+                // baseline (the backend omits null fields).
+                const next = { ...prev };
+                delete next.emailControl;
+                return next;
+              })
+            }
           />
         ) : null}
         {isEmail && (

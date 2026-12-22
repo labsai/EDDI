@@ -17,12 +17,15 @@ import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.utils.LogSanitizer;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -319,7 +322,56 @@ public final class DocumentParts {
      * records the window's outcome, so such a window is unfinished, not complete.
      */
     public static Optional<List<int[]>> unreadWindows(IAttachmentStore store, String rootRef, String conversationId, int first, int last) {
+        Optional<WindowStates> states = windowStates(store, rootRef, conversationId, first, last);
+        if (states.isEmpty() || !states.get().unconfirmed().isEmpty()) {
+            return Optional.empty();
+        }
         List<int[]> unread = new ArrayList<>();
+        for (int[] range : states.get().unread()) {
+            unread.add(new int[]{Math.max(first, range[0]), Math.min(last, range[1])});
+        }
+        unread.sort(Comparator.comparingInt(range -> range[0]));
+        return Optional.of(unread);
+    }
+
+    /**
+     * What a job recorded about each window, by {@link #windowUnit}.
+     *
+     * @param unread
+     *            windows recorded as unread
+     * @param unconfirmed
+     *            windows with a text part and no readable scan part: their outcome
+     *            is not known
+     */
+    public record WindowOutcomes(Set<String> unread, Set<String> unconfirmed) {
+    }
+
+    /**
+     * The outcomes of the windows that overlap pages {@code first..last}; empty
+     * when the parts cannot be read, so no window's outcome is known.
+     */
+    public static Optional<WindowOutcomes> windowOutcomes(IAttachmentStore store, String rootRef, String conversationId, int first,
+                                                          int last) {
+        return windowStates(store, rootRef, conversationId, first, last).map(states -> new WindowOutcomes(
+                units(states.unread()), units(states.unconfirmed())));
+    }
+
+    private static Set<String> units(List<int[]> ranges) {
+        Set<String> units = new HashSet<>();
+        for (int[] range : ranges) {
+            units.add(windowUnit(range[0], range[1]));
+        }
+        return units;
+    }
+
+    private record WindowStates(List<int[]> unread, List<int[]> unconfirmed) {
+    }
+
+    /** The windows overlapping {@code first..last} that are not plainly read. */
+    private static Optional<WindowStates> windowStates(IAttachmentStore store, String rootRef, String conversationId, int first,
+                                                       int last) {
+        List<int[]> unread = new ArrayList<>();
+        List<int[]> unconfirmed = new ArrayList<>();
         try {
             Set<String> scanned = new HashSet<>();
             for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
@@ -331,23 +383,142 @@ public final class DocumentParts {
                 if (window.isEmpty() || window.get().firstPage() != range[0] || window.get().lastPage() != range[1]) {
                     continue;
                 }
-                scanned.add(range[0] + "-" + range[1]);
+                scanned.add(windowUnit(range[0], range[1]));
                 if (window.get().unread()) {
-                    unread.add(new int[]{Math.max(first, range[0]), Math.min(last, range[1])});
+                    unread.add(range);
                 }
             }
             for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.TEXT_PART, conversationId)) {
                 int[] range = range(part.filename(), "text-");
-                if (range != null && range[1] >= first && range[0] <= last && !scanned.contains(range[0] + "-" + range[1])) {
-                    return Optional.empty();
+                if (range != null && range[1] >= first && range[0] <= last && !scanned.contains(windowUnit(range[0], range[1]))) {
+                    unconfirmed.add(range);
                 }
             }
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("A document's scan parts could not be read: %s", LogSanitizer.sanitize(e.getMessage()));
             return Optional.empty();
         }
-        unread.sort(Comparator.comparingInt(range -> range[0]));
-        return Optional.of(unread);
+        return Optional.of(new WindowStates(unread, unconfirmed));
+    }
+
+    // ------------------------------------------------------------------ streamed
+    // reading
+
+    /**
+     * A stored text part of a root, by its page range and its stored size — what a
+     * reader needs to decide whether to open it at all.
+     *
+     * @param storageRef
+     *            the part's reference, read as the conversation that listed it
+     * @param firstPage
+     *            the first page the part covers
+     * @param lastPage
+     *            the last page the part covers
+     * @param sizeBytes
+     *            the part's stored size
+     */
+    public record TextPartRef(String storageRef, int firstPage, int lastPage, long sizeBytes) {
+    }
+
+    /** Receives the text blocks of a text part, in their stored order. */
+    @FunctionalInterface
+    public interface TextVisitor {
+
+        /** One text block of page {@code page}; never a note. */
+        void text(int page, String text);
+
+        /** The stored text of page {@code page} is not all of the page's text. */
+        default void clipped(int page) {
+        }
+    }
+
+    /**
+     * The text parts a job stored for a root, by their file names, ordered by first
+     * page and then last page; nothing is loaded. A part whose name does not name a
+     * window is left out.
+     *
+     * @throws AttachmentStoreException
+     *             when the conversation may not read the root
+     */
+    public static List<TextPartRef> textParts(IAttachmentStore store, String rootRef, String conversationId) throws AttachmentStoreException {
+        List<TextPartRef> parts = new ArrayList<>();
+        for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.TEXT_PART, conversationId)) {
+            int[] range = range(part.filename(), "text-");
+            if (range != null) {
+                parts.add(new TextPartRef(part.storageRef(), range[0], range[1], part.sizeBytes()));
+            }
+        }
+        parts.sort(Comparator.comparingInt(TextPartRef::firstPage).thenComparingInt(TextPartRef::lastPage));
+        return List.copyOf(parts);
+    }
+
+    /**
+     * Reads one stored text part from a stream, one block at a time, and hands each
+     * text block of a page inside the part's range to {@code visitor}; notes are
+     * skipped, except that a page's clipped-text note is reported as
+     * {@link TextVisitor#clipped}. The whole part is never held: only the block
+     * being read.
+     * <p>
+     * The envelope is checked before any block is handed on — its version, and a
+     * unit and page range that match {@code part} — so a part that is not what its
+     * name says yields nothing.
+     *
+     * @return {@code false} when the part is not a readable text part of that range
+     *         (nothing was handed on then)
+     * @throws IOException
+     *             when the stream fails or ends early
+     */
+    public static boolean readText(InputStream in, TextPartRef part, TextVisitor visitor) throws IOException {
+        try (JsonParser parser = JSON.getFactory().createParser(in)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                return false;
+            }
+            Integer version = null;
+            String unit = null;
+            Integer first = null;
+            Integer last = null;
+            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                String field = parser.currentName();
+                JsonToken value = parser.nextToken();
+                switch (field) {
+                    case "version" -> version = value == JsonToken.VALUE_NUMBER_INT ? parser.getIntValue() : null;
+                    case "unit" -> unit = value == JsonToken.VALUE_STRING ? parser.getText() : null;
+                    case "firstPage" -> first = value == JsonToken.VALUE_NUMBER_INT ? parser.getIntValue() : null;
+                    case "lastPage" -> last = value == JsonToken.VALUE_NUMBER_INT ? parser.getIntValue() : null;
+                    case "blocks" -> {
+                        // The writer puts the header first; a part whose blocks come before a
+                        // header that names this window is not read at all.
+                        if (!header(version, unit, first, last, part)) {
+                            return false;
+                        }
+                        if (value == JsonToken.VALUE_NULL) {
+                            continue;
+                        }
+                        if (value != JsonToken.START_ARRAY) {
+                            return false;
+                        }
+                        while (parser.nextToken() == JsonToken.START_OBJECT) {
+                            StoredBlock block = JSON.readValue(parser, StoredBlock.class);
+                            if (block == null || block.text() == null || block.page() < first || block.page() > last) {
+                                continue;
+                            }
+                            if (!StoredBlock.NOTE.equals(block.kind())) {
+                                visitor.text(block.page(), block.text());
+                            } else if (block.text().startsWith(PdfStructureExtractor.NOTE_PAGE_CLIPPED)) {
+                                visitor.clipped(block.page());
+                            }
+                        }
+                    }
+                    default -> parser.skipChildren();
+                }
+            }
+            return header(version, unit, first, last, part);
+        }
+    }
+
+    private static boolean header(Integer version, String unit, Integer first, Integer last, TextPartRef part) {
+        return version != null && version == VERSION && first != null && last != null && first == part.firstPage()
+                && last == part.lastPage() && windowUnit(first, last).equals(unit);
     }
 
     /** The page range a part's file name names, or null. */

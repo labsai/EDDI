@@ -67,6 +67,7 @@ class AgentOrchestratorBuiltInToolWiringTest {
         // follow-up tests continue a conversation owned by the memory's user.
         var ownSnapshot = new ConversationMemorySnapshot();
         ownSnapshot.setUserId("user-1");
+        ownSnapshot.setAgentId("agent-b");
         lenient().when(conversationService.getConversationMemorySnapshot(anyString())).thenReturn(ownSnapshot);
         lenient().when(conversationService.startConversation(any(), anyString(), any(), any()))
                 .thenReturn(new ConversationResult("conv-callee", null));

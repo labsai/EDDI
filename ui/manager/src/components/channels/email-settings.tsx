@@ -129,7 +129,7 @@ export function EmailPlatformFields({
   const smimeConnection = emailControl?.smime?.connection ?? "";
   const setSmime = (patch: { sign?: true | false | "required"; connection?: string }) =>
     onEmailControlChange?.(withSmime(emailControl, { sign, connection: smimeConnection, ...patch }));
-  const controlProblems = new Set(emailControlProblems(emailControl));
+  const controlProblems = new Set(emailControlProblems(emailControl, pc.smtpHost ?? ""));
   const controlProblemFor = (...codes: EmailControlProblem[]) => {
     const code = codes.find((c) => controlProblems.has(c));
     return code ? (
@@ -401,7 +401,7 @@ export function EmailPlatformFields({
             <p className={hintClass}>
               {t(
                 "emailChannel.actWhenHint",
-                "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings.",
+                "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings. Only the To a sender's mail provider signs counts: where a provider does not sign To, a first mail to the mailbox is not addressed and gets no answer.",
               )}
             </p>
           </div>
@@ -441,7 +441,9 @@ export function EmailPlatformFields({
             <label htmlFor={`${uid}-smtp-host`} className={labelClass}>{t("emailChannel.smtpHost", "SMTP host")}</label>
             <Input id={`${uid}-smtp-host`} data-testid="email-smtp-host" value={pc.smtpHost ?? ""} onChange={(e) => set("smtpHost", e.target.value)} placeholder="smtp.office365.com" />
             <p className={hintClass}>
-              {t("emailChannel.smtpHostHint", "Required. The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.")}
+              {conversation
+                ? t("emailChannel.smtpHostHint", "Required. The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.")
+                : t("emailChannel.smtpHostHintOptional", "The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.")}
             </p>
             {problemFor("smtpHostRequired", "smtpHostIpLiteral", "smtpHostInvalid")}
           </div>
@@ -505,7 +507,7 @@ export function EmailPlatformFields({
                 <p className={hintClass}>
                   {t("emailChannel.smimeConnectionHint", "The name of an SMIME_SIGNING connection holding a certificate issued to the mailbox address; its allowlist must contain the SMTP origin.")}
                 </p>
-                {controlProblemFor("smimeConnectionRequired", "smimeConnectionInvalid")}
+                {controlProblemFor("smimeConnectionRequired", "smimeConnectionInvalid", "smimeNeedsSmtpHost")}
               </div>
             </div>
           </div>
@@ -867,6 +869,7 @@ export interface EmailTargetRuleValues {
   mentions?: string[];
   addresses?: string[];
   allowedSenders?: string[];
+  consultable?: string[];
 }
 
 /**
@@ -892,6 +895,7 @@ export function EmailTargetRules({
     mentions: (target.mentions ?? []).join(", "),
     addresses: (target.addresses ?? []).join(", "),
     allowedSenders: (target.allowedSenders ?? []).join(", "),
+    consultable: (target.consultable ?? []).join(", "),
   }));
   const update = (field: keyof EmailTargetRuleValues, value: string) => {
     setText((prev) => ({ ...prev, [field]: value }));
@@ -953,6 +957,23 @@ export function EmailTargetRules({
           {t(
             "emailChannel.targetAllowedSendersHint",
             "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead.",
+          )}
+        </p>
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={`${uid}-consultable`} className={labelClass}>{t("emailChannel.targetConsultable", "Can consult")}</label>
+        <Input
+          id={`${uid}-consultable`}
+          data-testid={`email-target-consultable-${index}`}
+          className="h-8 text-sm"
+          value={text.consultable}
+          onChange={(e) => update("consultable", e.target.value)}
+          placeholder="legal"
+        />
+        <p className={hintClass}>
+          {t(
+            "emailChannel.targetConsultableHint",
+            "Names of other agent targets. When a mail this agent answers also names one of them (@legal), the agent may ask it and answer the thread itself. The consulted agent sees only the question, no memory of the sender, and the email channel sends no reply from its conversation. The agent needs converse_with_agent in its built-in tools.",
           )}
         </p>
       </div>

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.library;
 
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import org.junit.jupiter.api.function.Executable;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -88,6 +90,47 @@ class DocumentLibraryServiceTest {
     private double refused(Reason reason) {
         var counter = meters.find(DocumentLibraryService.METER_REFUSED).tag("reason", reason.tag()).counter();
         return counter == null ? 0 : counter.count();
+    }
+
+    @Test
+    @DisplayName("a conversation whose stored mark says an A2A peer reached it saves nothing, whatever the turn's memory says")
+    void storedPeerMarkRefusesTheSave() throws Exception {
+        var conversations = mock(IConversationMemoryStore.class);
+        when(conversations.isA2aPeer(CONV)).thenReturn(true);
+        service.useConversationStore(conversations);
+
+        var refusal = assertThrows(DocumentLibraryService.LibraryRefusal.class,
+                () -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
+
+        assertTrue(refusal.getMessage().contains("A2A peer"), refusal.getMessage());
+        verify(store, never()).promote(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a mark stored after the turn started refuses listing, opening and removing too")
+    void storedPeerMarkRefusesTheReads() {
+        var conversations = mock(IConversationMemoryStore.class);
+        when(conversations.isA2aPeer(CONV)).thenReturn(true);
+        service.useConversationStore(conversations);
+
+        for (Executable read : List.<Executable>of(() -> service.list(caller(AGENT, CONV), null, null, 10),
+                () -> service.open(caller(AGENT, CONV), "mine/annual-report", Set.of()),
+                () -> service.remove(caller(AGENT, CONV), "mine/annual-report"))) {
+            var refusal = assertThrows(DocumentLibraryService.LibraryRefusal.class, read);
+            assertTrue(refusal.getMessage().contains("A2A peer"), refusal.getMessage());
+        }
+        verify(store, never()).listByOwner(anyString(), any(), anyBoolean(), anyInt(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a mark that cannot be read saves nothing")
+    void unreadablePeerMarkRefusesTheSave() {
+        var conversations = mock(IConversationMemoryStore.class);
+        when(conversations.isA2aPeer(CONV)).thenThrow(new IllegalStateException("down"));
+        service.useConversationStore(conversations);
+
+        assertThrows(DocumentLibraryService.LibraryRefusal.class,
+                () -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
     }
 
     @Nested
@@ -205,6 +248,16 @@ class DocumentLibraryServiceTest {
         }
 
         @Test
+        @DisplayName("WP-5a.4: the retention the agent's settings give is stored on the document")
+        void savesRetention() throws Exception {
+            LibraryEntry saved = service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf", true, null, 7);
+            assertEquals(7, saved.retentionDays());
+            assertEquals(7, store.getLibraryEntry(alice.ownerKey(), REPORT).orElseThrow().retentionDays());
+            LibraryEntry unlimited = service.save(caller(AGENT, CONV), MINUTES, Set.of(), null, null, "minutes.txt", true, null, 0);
+            assertEquals(0, unlimited.retentionDays());
+        }
+
+        @Test
         @DisplayName("global scope has no agent; a given title is kept and slugged, collisions get a suffix")
         void savesGlobalWithTitle() throws Exception {
             LibraryEntry first = service.save(caller(AGENT, CONV), REPORT, Set.of(), Scope.GLOBAL, "Board pack", "annual-report.pdf");
@@ -249,7 +302,8 @@ class DocumentLibraryServiceTest {
             assertDoesNotThrow(() -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
             var e = assertThrows(LibraryRefusal.class, () -> service.save(caller(AGENT, CONV), MINUTES, Set.of(), null, null, "m"));
             assertEquals(Reason.LIBRARY_FULL, e.reason());
-            assertEquals("The library is full: 1 of 1 documents. Remove a document first.", e.getMessage());
+            assertEquals("The library is full: 1 of 1 documents. A removed document counts until it is purged, after the grace period.",
+                    e.getMessage());
         }
 
         @Test

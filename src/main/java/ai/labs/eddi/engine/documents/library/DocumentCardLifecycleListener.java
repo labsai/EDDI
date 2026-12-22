@@ -38,7 +38,11 @@ public class DocumentCardLifecycleListener {
         this.cards = cards;
     }
 
-    void onRootDeleted(@Observes AttachmentRootDeleted event) {
+    /**
+     * Removes the card of the deleted document. Public so that the store contract
+     * (WP-5a.4) can deliver a real store's announcements to it, as CDI does.
+     */
+    public void onRootDeleted(@Observes AttachmentRootDeleted event) {
         if (event == null || event.scope() != OwnerScope.USER || event.rootRef() == null || event.ownerKey() == null
                 || event.ownerUserId() == null) {
             return;

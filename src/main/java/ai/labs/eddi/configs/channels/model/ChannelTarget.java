@@ -98,9 +98,14 @@ public class ChannelTarget {
     private List<String> mentions;
     private List<String> addresses;
     private List<String> allowedSenders;
+    private List<String> consultable;
+
+    /** Most names one target's {@code consultable} may hold. */
+    public static final int MAX_CONSULTABLE = 10;
     private ApprovalPolicy approvalPolicy;
     private List<String> readOnlyTools;
     private String rejectedReply;
+    private Boolean sendOutTarget;
 
     /**
      * {@link #getKind()} of a webhook target whose events are Agent Health business
@@ -274,6 +279,24 @@ public class ChannelTarget {
     }
 
     /**
+     * Email only: names of other targets of the same integration whose agent this
+     * target's agent may consult when a mail it runs with names one of them by
+     * address, plus-tag or mention (email v2 plan §10). The consulted agent answers
+     * {@code converseWithAgent} as tool output; this target's agent stays the only
+     * voice in the thread. Each name must be another {@code AGENT} target of the
+     * integration with a different agent; at most {@value #MAX_CONSULTABLE}.
+     *
+     * @since 6.8.0
+     */
+    public List<String> getConsultable() {
+        return consultable != null ? new ArrayList<>(consultable) : null;
+    }
+
+    public void setConsultable(List<String> consultable) {
+        this.consultable = consultable;
+    }
+
+    /**
      * Email integrations only: the email approval gate of this target (email plan
      * v3 §8.1). {@code null} means {@link ApprovalPolicy#NONE} — a configuration
      * stored before the field existed behaves as it did. Refused on other channel
@@ -320,6 +343,25 @@ public class ChannelTarget {
 
     public void setRejectedReply(String rejectedReply) {
         this.rejectedReply = rejectedReply;
+    }
+
+    /**
+     * Email integrations only: this AGENT target is a send-out target (email plan
+     * v3 §10): its agent gets the {@code sendMail} tool for a mail whose sender's
+     * role allows send-out, when {@code emailControl.sendOut} is enabled.
+     * {@code null} or {@code false}: an ordinary target.
+     */
+    public Boolean getSendOutTarget() {
+        return sendOutTarget;
+    }
+
+    public void setSendOutTarget(Boolean sendOutTarget) {
+        this.sendOutTarget = sendOutTarget;
+    }
+
+    /** Whether {@link #getSendOutTarget()} is {@code true}. */
+    public boolean sendsOut() {
+        return Boolean.TRUE.equals(sendOutTarget);
     }
 
     /**

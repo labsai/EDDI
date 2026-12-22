@@ -113,6 +113,7 @@ public class ConversationMemoryUtilities {
         snapshot.setOrigin(conversationMemory.getOrigin());
         snapshot.setEmailApprovalGate(conversationMemory.getEmailApprovalGate());
         snapshot.setToolCeiling(conversationMemory.getToolCeiling());
+        snapshot.setA2aPeer(conversationMemory.isA2aPeer() ? Boolean.TRUE : null);
 
         if (conversationMemory.getConversationId() != null) {
             snapshot.setConversationId(conversationMemory.getConversationId());
@@ -197,6 +198,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setOrigin(snapshot.getOrigin());
         conversationMemory.setEmailApprovalGate(snapshot.getEmailApprovalGate());
         conversationMemory.setToolCeiling(snapshot.getToolCeiling());
+        conversationMemory.setA2aPeer(Boolean.TRUE.equals(snapshot.getA2aPeer()));
         conversationMemory.setHitlPausedWorkflowId(snapshot.getHitlPausedWorkflowId());
         conversationMemory.setHitlPausedAbsoluteTaskIndex(snapshot.getHitlPausedAbsoluteTaskIndex());
         conversationMemory.setHitlPausedAt(snapshot.getHitlPausedAt());

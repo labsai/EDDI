@@ -24,6 +24,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
@@ -50,6 +51,8 @@ import ai.labs.eddi.engine.tenancy.QuotaRefusal;
 import ai.labs.eddi.modules.llm.impl.ToolBudgetEnforcement;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.engine.triggermanagement.model.AgentTriggerConfiguration;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -1362,7 +1365,8 @@ public class McpAdminTools {
             + "Useful for testing or one-off executions. Refused exactly as POST /schedulestore/schedules/{id}/fire refuses: "
             + "a HITL approval timeout or a conversation's continuation never (CONFLICT), a schedule that cannot be claimed "
             + "right now (CONFLICT, with its state), and an ingestion, email-poll, team-cadence or lesson schedule without EDIT "
-            + "on what it drives (FORBIDDEN). A fire past its bound answers TIMEOUT. Returns the fire result with conversation ID.")
+            + "on what it drives (FORBIDDEN), and the audit checkpoint and document library reaper schedules without eddi-admin "
+            + "(FORBIDDEN). A fire past its bound answers TIMEOUT. Returns the fire result with conversation ID.")
     @McpAudited(target = 0)
     public String fireScheduleNow(@ToolArg(description = "Schedule ID (required)") String scheduleId) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("fire_schedule_now"));
@@ -1501,7 +1505,11 @@ public class McpAdminTools {
             + "To before Cc), the address plus-tag, targets[].mentions (handles written as @handle in the sender's own text, never in "
             + "quotes or signatures; max 10 per target, unique), targets[].triggers as a subject word, then the default target. "
             + "targets[].allowedSenders (sender patterns) limits a target to matching authenticated senders on every path; others "
-            + "are refused blocked:target_not_allowed, never rerouted. mentions, addresses and allowedSenders are email-only. "
+            + "are refused blocked:target_not_allowed, never rerouted. targets[].consultable (names of other AGENT targets, max 10): "
+            + "when an authenticated mail run by this target's agent also names one of them by address, plus-tag or mention, and "
+            + "that target admits the sender, the agent may consult it with converse_with_agent (mail.consultRequested); it stays "
+            + "the only voice in the thread, and the consulted agent runs memory-less and the email channel sends no reply from its conversation. "
+            + "mentions, addresses, allowedSenders and consultable are email-only. "
             + "Email only, next to platformConfig: emailControl "
             + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>, minimumKey: \"any\" (default) | \"strong\" (RSA >= 3072 or P-384/P-521)}} — S/MIME-signs "
             + "the mail the integration sends; 'required' holds mail rather than send it unsigned; replyReview: never (default) | always | "
@@ -1526,7 +1534,7 @@ public class McpAdminTools {
             + "its endpoint path POST /integrations/webhook/{resourceId}, and save-time warnings (e.g. email.open-trigger, "
             + "email.tools-without-approvals, email.ai-disclosure-disabled, email.honor-reply-to, email.reply-audience-thread, "
             + "email.smime-no-certificate, email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain, "
-            + "email.smime-weak-key) when there are any.")
+            + "email.smime-weak-key, email.consult-not-enabled, email.consult-owner-cannot-use) when there are any.")
     public String createChannelIntegration(
                                            @ToolArg(description = "Full JSON configuration body (required)") String config) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("create_channel_integration"));
@@ -1633,6 +1641,10 @@ public class McpAdminTools {
                         + "(subject only to requireAuthentication)";
                 case "email.allowlist-broad" -> trimmed + ": an allowlist entry admits a whole public suffix (such as *@*.co.uk) or the "
                         + "integration's own domain; prefer exact addresses";
+                case "email.consult-not-enabled" -> trimmed + ": a target lists consultable targets, but its agent has no LLM task "
+                        + "with enableBuiltInTools and converse_with_agent in builtInToolsWhitelist, so it can never consult them";
+                case "email.consult-owner-cannot-use" -> trimmed + ": the integration's owner may not use a consulted target's agent "
+                        + "(an admin role and team shares do not count for a mail's turn), so that consultation is refused at run time";
                 case "email.approval-policy-none" -> trimmed + ": a target whose agent can act has approvalPolicy none, so mail turns "
                         + "run its tools under the agent's own toolApprovals only; consider approvalPolicy actions";
                 case "email.rule-calls-refused" -> trimmed + ": a target with an approvalPolicy has rule-driven httpcalls or mcpcalls; "
@@ -1771,6 +1783,18 @@ public class McpAdminTools {
         }
     }
 
+    /**
+     * Whether the JSON object {@code json} has {@code key} at its top level, even
+     * as null.
+     */
+    private static boolean hasTopLevelKey(String json, String key) {
+        try {
+            return new ObjectMapper().readTree(json).has(key);
+        } catch (JsonProcessingException e) {
+            return false;
+        }
+    }
+
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "update_email_roles", description = "Replace the sender roles and role policies of an email integration without "
             + "rewriting it. roles is JSON: {\"senderRoles\": [{\"role\": \"customer\", \"senders\": [\"*@customer.com\"]}], "
@@ -1799,7 +1823,8 @@ public class McpAdminTools {
                 return errorJson("roles must be a JSON object {senderRoles, rolePolicies}, or {} to remove every role");
             }
             EmailControl parsed = readCallerJson("roles", () -> configParser.parse(roles, EmailControl.class));
-            if (parsed != null && (parsed.getSmime() != null || parsed.getOnRefused() != null || parsed.getReview() != null)) {
+            if (parsed != null && (parsed.getSmime() != null || parsed.getOnRefused() != null || parsed.getReview() != null
+                    || hasTopLevelKey(roles, "sendOut"))) {
                 return errorJson("roles holds only senderRoles and rolePolicies; the rest of emailControl is not edited here");
             }
             var request = new EmailSenderRoles.UpdateRequest(expectedVersion, parsed == null ? null : parsed.getSenderRoles(),
@@ -1829,6 +1854,84 @@ public class McpAdminTools {
         }
     }
 
+    @Tool(name = "list_email_send_out", description = "Read the send-out settings of an email integration: {version, sendOut, "
+            + "internalDomains} of its current version. sendOut holds enabled, outboundRecipients (the only addresses a send-out "
+            + "agent may mail), approveExternal (always 'every'), approveInternal (every, new or never), maxPerDay, copyRequester, "
+            + "allowReplies and replyWindow. Pass the version to update_email_send_out as expectedVersion.")
+    public String listEmailSendOut(@ToolArg(description = "Email integration resource ID (required)") String integrationId) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_email_send_out"));
+        if (integrationId == null || integrationId.isBlank())
+            return errorJson("integrationId is required");
+        try {
+            var view = getRestStore(IRestChannelIntegrationStore.class).readEmailSendOut(integrationId);
+            var result = new LinkedHashMap<String, Object>();
+            result.put("integrationId", integrationId);
+            result.put("version", view.version());
+            result.put("sendOut", view.sendOut());
+            result.put("internalDomains", view.internalDomains());
+            return jsonSerialization.serialize(result);
+        } catch (Exception e) {
+            return toolFailure(LOGGER, "list_email_send_out", "Failed to read the send-out settings", e);
+        }
+    }
+
+    @McpAudited(refusalsOnly = true, target = 0)
+    @Tool(name = "update_email_send_out", description = "Change the send-out settings and internal domains of an email integration "
+            + "without rewriting it; the sender roles are kept. A merge patch: a field you leave out keeps its current value, an "
+            + "empty list [] clears it. sendOut is JSON, e.g. {\"outboundRecipients\": [\"*@customer.com\", \"jane@partner.com\"]} "
+            + "or {\"enabled\": false} to switch send-out off; its fields are enabled, outboundRecipients (the whole list, "
+            + "replaced), approveInternal (every, new, never), maxPerDay, copyRequester, allowReplies, replyWindow. internalDomains "
+            + "is comma-separated (the whole list, replaced), \"[]\" clears it. A send-out agent never mails an address outside "
+            + "outboundRecipients, and every send outside internalDomains waits for a person's approval. Prefer exact addresses. A "
+            + "change is a new version of the integration with an audit entry. A stale expectedVersion is refused with the current "
+            + "settings. Never callable from a conversation an email started.")
+    public String updateEmailSendOut(
+                                     @ToolArg(description = "Email integration resource ID (required)") String integrationId,
+                                     @ToolArg(description = "The version list_email_send_out returned (required)") Integer expectedVersion,
+                                     @ToolArg(description = "JSON merge patch of the sendOut object; omitted or {} changes nothing",
+                                              required = false) String sendOut,
+                                     @ToolArg(description = "Comma-separated internal domains replacing the list (example.com, *.example.com); omitted keeps them, [] clears them",
+                                              required = false) String internalDomains,
+                                     @ToolArg(description = "Why, for the audit trail", required = false) String reason) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_email_send_out"));
+        if (integrationId == null || integrationId.isBlank())
+            return errorJson("integrationId is required");
+        if (expectedVersion == null)
+            return errorJson("expectedVersion is required: read it with list_email_send_out");
+        try {
+            EmailControl.SendOut parsed = sendOut == null || sendOut.isBlank()
+                    ? null
+                    : readCallerJson("sendOut", () -> configParser.parse(sendOut, EmailControl.SendOut.class));
+            // Omitted keeps the stored domains; "[]" clears them.
+            List<String> domains = internalDomains == null || internalDomains.isBlank()
+                    ? null
+                    : "[]".equals(internalDomains.strip()) ? List.of() : commaSeparated(internalDomains);
+            var request = new EmailSendOut.UpdateRequest(expectedVersion, parsed, domains, reason);
+            Response response;
+            try {
+                response = getRestStore(IRestChannelIntegrationStore.class).updateEmailSendOut(integrationId, request);
+            } catch (WebApplicationException refused) {
+                if (refused.getResponse() == null || refused.getResponse().getStatus() != Response.Status.CONFLICT.getStatusCode()) {
+                    throw refused;
+                }
+                response = refused.getResponse();
+            }
+            Object body = entityOf(response);
+            if (response.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
+                return errorJson("expectedVersion " + expectedVersion + " is not the current version; nothing was changed. Read the "
+                        + "settings again with list_email_send_out and retry. Current: " + jsonSerialization.serialize(body), "CONFLICT", null);
+            }
+            var result = new LinkedHashMap<String, Object>();
+            result.put("integrationId", integrationId);
+            result.put("status", response.getStatus());
+            result.put("result", body);
+            putWarnings(result, response);
+            return resultJson("updated", result);
+        } catch (Exception e) {
+            return toolFailure(LOGGER, "update_email_send_out", "Failed to update the send-out settings", e);
+        }
+    }
+
     private static List<String> commaSeparated(String value) {
         if (value == null || value.isBlank()) {
             return List.of();
@@ -1846,6 +1949,32 @@ public class McpAdminTools {
      * The body of a response: read when it came over the loopback client, as built
      * when it did not.
      */
+    /**
+     * The text of a conflict answer (the store answers a 409 as
+     * {@code text/plain}), read once as text: through the loopback client the
+     * entity is a stream, and the Map-first read of {@link #entityOf} cannot take
+     * plain text. {@code null} when there is none.
+     */
+    private static String conflictTextOf(Response response) {
+        try {
+            if (response.hasEntity()) {
+                String text = response.readEntity(String.class);
+                if (text != null && !text.isBlank()) {
+                    return text;
+                }
+            }
+        } catch (RuntimeException e) {
+            // A server-built response (in-process, or a test): its entity is the object.
+            try {
+                Object entity = response.getEntity();
+                return entity == null ? null : entity.toString();
+            } catch (RuntimeException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private static Object entityOf(Response response) {
         try {
             if (response.hasEntity()) {
@@ -1935,8 +2064,10 @@ public class McpAdminTools {
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "decide_held_email", description = "Decide one mail an email integration held for review. decision: 'discard' drops it; "
             + "'runOnce' runs it at the next poll (it still meets the target's approvalPolicy); 'runAndAllow' also adds the exact sender "
-            + "address to the allowlist (a new version of the integration, audited, the note as reason) and needs edit access and an "
-            + "aligned DKIM pass (runAndAllowOffered in list_held_email). A mail released without an aligned pass runs anonymously, with the "
+            + "address to the allowlist (a new version of the integration, audited, the note as reason; allowlistVersion in the result) "
+            + "unless the allowlist is empty or already admits the sender, when it writes nothing and only releases the mail, with a "
+            + "warning. It needs edit access and an aligned DKIM pass (runAndAllowOffered in list_held_email). A conflict means nothing was "
+            + "released; its message says whether the allowlist was written. A mail released without an aligned pass runs anonymously, with the "
             + "target's readOnlyTools only, and never causes any outgoing mail. Audited. Never callable from a conversation an email "
             + "started.")
     public String decideHeldEmail(
@@ -1953,8 +2084,23 @@ public class McpAdminTools {
         if (decision == null || decision.isBlank())
             return errorJson("decision is required: discard, runOnce or runAndAllow");
         try {
-            Response response = getRestStore(IRestChannelIntegrationStore.class).decideHeldEmail(integrationId, rowId.trim(),
-                    new EmailHeldMailView.DecisionRequest(decision.trim(), note));
+            Response response;
+            try {
+                response = getRestStore(IRestChannelIntegrationStore.class).decideHeldEmail(integrationId, rowId.trim(),
+                        new EmailHeldMailView.DecisionRequest(decision.trim(), note));
+            } catch (WebApplicationException refused) {
+                if (refused.getResponse() == null || refused.getResponse().getStatus() != Response.Status.CONFLICT.getStatusCode()) {
+                    throw refused;
+                }
+                // A conflict is a decision answer, not a failure: nothing was released, and the
+                // message says whether the allowlist was written (a runAndAllow whose release
+                // was
+                // lost to another decision has changed the sender list), so the caller must be
+                // told.
+                String detail = conflictTextOf(refused.getResponse());
+                return errorJson("CONFLICT: nothing was released. " + (detail == null ? "The integration or the mail changed meanwhile." : detail)
+                        + " Read list_email_senders and list_held_email again before retrying.", "CONFLICT", null);
+            }
             var result = new LinkedHashMap<String, Object>();
             result.put("integrationId", integrationId);
             result.put("status", response.getStatus());

@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
@@ -81,6 +82,21 @@ class DocumentSettingsDefaultsTest {
         assertEquals("eddi.documents.library.max-cards-recalled", DocumentBounds.BOUND_PROPERTIES.get("library.maxCardsRecalled"));
         assertEquals("5", DocumentBounds.BOUND_DEFAULTS.get("library.maxCardsRecalled"));
         assertEquals(0, new BigDecimal("5").compareTo(DocumentBounds.current().boundFor("library.maxCardsRecalled").orElseThrow()));
+    }
+
+    // --- WP-5a.4 ---
+
+    @Test
+    @DisplayName("WP-5a.4: library.retentionDays is bounded by eddi.documents.library.retention-days.max (730); unlimited off; grace 30")
+    void libraryRetentionDefaults() {
+        assertEquals("eddi.documents.library.retention-days.max", DocumentBounds.BOUND_PROPERTIES.get("library.retentionDays"));
+        assertEquals("730", DocumentBounds.BOUND_DEFAULTS.get("library.retentionDays"));
+        assertEquals(0, new BigDecimal("730").compareTo(DocumentBounds.current().boundFor("library.retentionDays").orElseThrow()));
+        assertEquals("eddi.documents.library.retention.allow-unlimited", LibraryRetention.ALLOW_UNLIMITED_PROPERTY);
+        assertFalse(new DocumentSettings().libraryUnlimitedRetentionAllowed());
+        assertEquals("eddi.documents.library.removal-grace-days", LibraryRetention.REMOVAL_GRACE_DAYS_PROPERTY);
+        assertEquals(30, new DocumentSettings().libraryRemovalGraceDays());
+        assertEquals(LibraryRetention.RETENTION_DAYS_PROPERTY, "eddi.documents.library.retention-days");
     }
 
     // --- WP-2a.2 ---
@@ -331,6 +347,34 @@ class DocumentSettingsDefaultsTest {
         }
     }
 
+    // --- WP-4.4b ---
+
+    @Test
+    @DisplayName("searchDocument: 5 searches per turn and 64 MiB scanned per search unless the operator sets positive numbers")
+    void search() {
+        assertEquals("eddi.documents.tools.max-searches-per-turn", DocumentSettings.TOOLS_MAX_SEARCHES_PER_TURN);
+        assertEquals("eddi.documents.search.max-scan-bytes", DocumentSettings.SEARCH_MAX_SCAN_BYTES);
+        var cdi = new DocumentSettings();
+        for (DocumentSettings settings : List.of(DocumentSettings.none(), cdi)) {
+            assertEquals(5, settings.toolsMaxSearchesPerTurn());
+            assertEquals(64L * 1024 * 1024, settings.searchMaxScanBytes());
+        }
+        try {
+            System.setProperty(DocumentSettings.TOOLS_MAX_SEARCHES_PER_TURN, "2");
+            System.setProperty(DocumentSettings.SEARCH_MAX_SCAN_BYTES, "1048576");
+            assertEquals(2, cdi.toolsMaxSearchesPerTurn());
+            assertEquals(1_048_576L, cdi.searchMaxScanBytes());
+            assertEquals(5, DocumentSettings.none().toolsMaxSearchesPerTurn(), "explicit settings keep the defaults");
+            System.setProperty(DocumentSettings.TOOLS_MAX_SEARCHES_PER_TURN, "0");
+            System.setProperty(DocumentSettings.SEARCH_MAX_SCAN_BYTES, "lots");
+            assertEquals(5, cdi.toolsMaxSearchesPerTurn());
+            assertEquals(64L * 1024 * 1024, cdi.searchMaxScanBytes());
+        } finally {
+            System.clearProperty(DocumentSettings.TOOLS_MAX_SEARCHES_PER_TURN);
+            System.clearProperty(DocumentSettings.SEARCH_MAX_SCAN_BYTES);
+        }
+    }
+
     // --- WP-4.3a ---
 
     @Test
@@ -358,5 +402,13 @@ class DocumentSettingsDefaultsTest {
         } finally {
             System.clearProperty(DocumentJobLimits.MAX_CONCURRENT);
         }
+    }
+
+    @Test
+    void searchLimitsOfExplicitSettingsAreTheBuiltInDefaultsEvenWithoutBounds() {
+        var explicit = DocumentSettings.of(Map.of(), null);
+
+        assertEquals(DocumentSettings.DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN, explicit.toolsMaxSearchesPerTurn());
+        assertEquals(DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES, explicit.searchMaxScanBytes());
     }
 }

@@ -102,3 +102,13 @@ Repo `labsai/EDDI`, branch `fix/rag-phase-f-followups`. #1715 was queued and mer
 **Not tested:** midnight falling between the ceiling check and the write that follows it.
 
 **Left for a maintainer:** whether a website run already admitted should be retired when a save without source ids switches the source to a sitemap. Today it finishes, and the next complete sitemap listing reconciles what it added.
+
+## Phase F follow-ups merged with the Drive change feed (2026-12-22)
+
+`main` took #1713 (the change feed, deletions as work rows) while this branch was open. What the merge decided, in `IngestionPipeline`:
+
+- **A feed deletion is now a work row, and that row is the withdrawal.** Queued in place of the upsert, it also takes over a row a closed run left claimed. The withdrawal and hold logic of this branch (`cancelWork`, `holdBack`) now runs only for a deletion processed where it was listed, which a production run does not do; it stays for that path.
+- **A queued deletion keeps both sides' outcome rules:** every failure is retried with a backoff, a state-store outage is left to the drain, and the row is not withdrawn a second time.
+- **A citation that cannot be stored in the drain** drops the cursors (#1713) *and* retries the row (this branch). A persistent failure can therefore list in full once per retry, up to the attempt cap.
+- **A page that carries a deletion and fails to queue arms no continuation:** the upsert the deletion was to replace may still be queued, and a continuation lists nothing and would index it. Deletions of that page that did land wait for the next scheduled or manual run.
+- **A continuation is armed or withdrawn only by a run that still owns its source** (CodeRabbit's review of `68ceacd`). Continuations are named by knowledge base and source, so this narrows the window in which a stalled run cancels its successor's wake-up; it does not close it.

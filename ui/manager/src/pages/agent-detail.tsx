@@ -64,6 +64,8 @@ import {
   useDuplicateAgent,
   useGenerateAgentSigningKey,
   useRevokeAgentSigningKey,
+  useSupersedeAgentSigningKey,
+  useSetAgentMinimumSignatureAlgorithm,
   useAgentVersions,
   useUpdateAgent,
   useUpdateAgentDescriptor,
@@ -88,7 +90,7 @@ import { ExportAgentDialog } from "@/components/agents/export-agent-dialog";
 import { CompatibilityGenerationBadge } from "@/components/agents/compatibility-generation-badge";
 import { DeploymentImpactPanel } from "@/components/agents/deployment-impact-panel";
 import { useWorkflowDescriptors } from "@/hooks/use-workflows";
-import { openConversationsRefusal, parseResourceUri, type EnvironmentStatus, type Agent } from "@eddi/app-kit/lib/api/agents";
+import { openConversationsRefusal, parseResourceUri, type EnvironmentStatus, type Agent, type SignatureAlgorithm } from "@eddi/app-kit/lib/api/agents";
 import { useDeployWithGrants, isGrantFailure } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { deployFailureMessage, fixGrantAndRedeploy, reportDeployOutcome } from "@eddi/app-kit/lib/deploy-outcome";
 import { useLatestVersions } from "@/hooks/use-latest-versions";
@@ -257,6 +259,8 @@ export function AgentDetailPage() {
   const updateAgentMutation = useUpdateAgent();
   const generateSigningKeyMutation = useGenerateAgentSigningKey();
   const revokeSigningKeyMutation = useRevokeAgentSigningKey();
+  const supersedeSigningKeyMutation = useSupersedeAgentSigningKey();
+  const setMinimumAlgorithmMutation = useSetAgentMinimumSignatureAlgorithm();
   // Both endpoints are eddi-admin only: whoever can mint or retire a key decides
   // what signs as the agent.
   const mayGenerateSigningKey = useIsAdminOrUnknown();
@@ -334,7 +338,11 @@ export function AgentDetailPage() {
    * follows, so an edit made meanwhile would build a draft on the version
    * before it and hide the key change until that draft is saved or discarded.
    */
-  const keyChangePending = generateSigningKeyMutation.isPending || revokeSigningKeyMutation.isPending;
+  const keyChangePending =
+    generateSigningKeyMutation.isPending ||
+    revokeSigningKeyMutation.isPending ||
+    supersedeSigningKeyMutation.isPending ||
+    setMinimumAlgorithmMutation.isPending;
   /**
    * Each section's own `disabled`. A viewer's sections are disabled one by one,
    * not through the fieldset: a disabled fieldset also disables the headers
@@ -636,10 +644,10 @@ export function AgentDetailPage() {
   }
 
   /** Generates a signing key; the backend saves it as a new version, which the page then follows. */
-  async function handleGenerateSigningKey() {
+  async function handleGenerateSigningKey(algorithm: SignatureAlgorithm) {
     const agentId = id!;
     try {
-      const result = await generateSigningKeyMutation.mutateAsync({ id: agentId, version: resolvedVersion });
+      const result = await generateSigningKeyMutation.mutateAsync({ id: agentId, version: resolvedVersion, algorithm });
       const created = parseVersionFromLocation(result?.location);
       // The version belongs to the agent the key was made for: if the page has
       // moved to another agent meanwhile, following it would select a version
@@ -664,6 +672,37 @@ export function AgentDetailPage() {
       // As for generation: only follow the new version on the agent it belongs to.
       if (created !== null && currentIdRef.current === agentId) setVersion(created);
       toast.success(t("agentDetail.signingKeyRevoked", "Signing key v{{version}} revoked.", { version: keyVersion }));
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    }
+  }
+
+  /** Supersedes a signing key; the backend saves that as a new version, which the page then follows. */
+  async function handleSupersedeSigningKey(keyVersion: number) {
+    const agentId = id!;
+    try {
+      const result = await supersedeSigningKeyMutation.mutateAsync({ id: agentId, keyVersion, version: resolvedVersion });
+      const created = parseVersionFromLocation(result?.location);
+      // As for generation: only follow the new version on the agent it belongs to.
+      if (created !== null && currentIdRef.current === agentId) setVersion(created);
+      toast.success(t("agentDetail.signingKeySuperseded", "Signing key v{{version}} superseded.", { version: keyVersion }));
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    }
+  }
+
+  /** Sets the minimum signature algorithm; the backend saves that as a new version, which the page then follows. */
+  async function handleSetMinimumAlgorithm(algorithm: SignatureAlgorithm | "none") {
+    const agentId = id!;
+    try {
+      const result = await setMinimumAlgorithmMutation.mutateAsync({ id: agentId, algorithm, version: resolvedVersion });
+      const created = parseVersionFromLocation(result?.location);
+      if (created !== null && currentIdRef.current === agentId) setVersion(created);
+      toast.success(
+        algorithm === "none"
+          ? t("agentDetail.minimumAlgorithmRemoved", "Minimum signature algorithm removed.")
+          : t("agentDetail.minimumAlgorithmSet", "Minimum signature algorithm set to {{algorithm}}.", { algorithm }),
+      );
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
@@ -1291,9 +1330,11 @@ export function AgentDetailPage() {
         signingKeyAction={
           mayGenerateSigningKey
             ? {
-                onGenerate: () => void handleGenerateSigningKey(),
+                onGenerate: (algorithm) => void handleGenerateSigningKey(algorithm),
                 onRevoke: (keyVersion) => void handleRevokeSigningKey(keyVersion),
-                pending: generateSigningKeyMutation.isPending || revokeSigningKeyMutation.isPending,
+                onSupersede: (keyVersion) => void handleSupersedeSigningKey(keyVersion),
+                onSetMinimumAlgorithm: (algorithm) => void handleSetMinimumAlgorithm(algorithm),
+                pending: keyChangePending,
                 // The key lands as a new version of the CURRENT one: unsaved edits
                 // would then conflict with it, and an older version is refused.
                 disabledReason: isDirty

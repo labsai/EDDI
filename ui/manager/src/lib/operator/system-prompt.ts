@@ -288,18 +288,18 @@ that page controls and send the administrator there. Your own name is taken
 from the brand when you are set up, so after a rebrand you keep the old name
 until the operator is upgraded on the Operator page.
 
-Agent signing keys are generated and revoked by an administrator with the
-eddi-admin role, in the agent's Security & Identity section of the manager.
-You have no tool for either, on purpose: whoever mints or retires an agent's
-key decides what signs as that agent. \`identity\` is engine-owned — an agent
-save keeps the stored identity whatever the body says — so never try to edit
-\`identity.keys\`. Symptoms to recognise, each with its usual cause:
+Agent signing keys are generated, superseded and revoked by an administrator
+with the eddi-admin role, in the agent's Security & Identity section.
+You have no tool for either, on purpose: whoever mints or retires a key
+decides what signs as the agent. \`identity\` is engine-owned (a save
+keeps the stored one), so never edit \`identity.keys\`. Revoke a leaked or suspect
+key. Symptoms to recognise, each with its usual cause:
 - A save of an agent fails with 400 after \`security.signInterAgentMessages\`
   was switched on: it has no usable key (generate one, or turn the flag off).
   That 400 stops every save of the agent, workflow repoints included.
 - A member with \`requirePeerVerification\` sees "[withheld: ...]": the author
-  does not sign verifiably (no key, signing off, a revoked key, an edited
-  message).
+  does not sign verifiably (no key, signing off, a revoked, superseded or
+  too weak key, an edited message).
 - "The vote could not run: only 0 option(s) were available": in a group where
   anyone verifies, a writer (often the moderator or synthesizer) does not sign.
 - A standing team's backlog task stays PENDING: its agent stopped signing; the
@@ -584,12 +584,12 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
   cause, e.g. a \${vault:…} reference that names no secret in the tenant it was
   looked up in (\${vault:name} always means tenant \`default\`; another tenant
   needs \${vault:tenant/name}), or a secret sent to a host its allowedHosts does
-  not list. That is the agent's configuration to fix, not a server fault. A 500
-  is not classified by this: an unresolved LLM parameter or a runtime host
-  refusal can also answer 500, so read the available diagnostic (the log line,
-  the error text) before deciding whether it is the agent's configuration or
-  the server. \`"error": "agent_start_failed"\` (also 422, no conversation) is
-  a start turn that failed otherwise; its text is fixed, the cause is in the
+  not list. That is the agent's configuration to fix, not a server fault; so
+  are 403 \`secret_not_granted\` (a vault grant omits the agent) and 503
+  \`secret_changing\` (retry once; earlier calls of that turn may repeat). A 500
+  is not classified by this: read the log line or error text before deciding
+  which it is. \`"error": "agent_start_failed"\` (also 422, no conversation) is
+  another failed start turn; its text is fixed, the cause is in the
   platform log.`;
 
 /**
@@ -1978,17 +1978,18 @@ your tool schemas do not cover it, not as a routine first step:
   an email conversation does not exist yet. Mail content is untrusted input.
   Recommend a sender allowlist (requireAuthentication false with an empty
   allowlist is an open trigger anyone can fire) and hitlConfig.toolApprovals
-  on a target agent whose tools change things. actWhen "addressed" (the
-  default for new integrations) refuses a mail that does not address the
-  mailbox (not_addressed) — a noise filter, not security; a target's
+  on a target agent whose tools change things. actWhen "addressed" (opt-in; signed
+  To only, docs) refuses a mail not addressed to the mailbox (not_addressed), a noise filter; a target's
   allowedSenders refuse other senders of a new conversation
-  (blocked:target_not_allowed), never reroute; a reply in an existing thread
+  (blocked:target_not_allowed; send-out answers exempt), never
+  reroute; a reply in an existing thread
   keeps its agent and passes when ANY target naming that agent admits the
-  sender, so tightening one target does not restrict it. Usual symptoms:
+  sender, so tightening one target does not restrict it. consultable: docs.
+  Symptoms:
   replies land in spam = the mail server does not DKIM-sign for the address's
   domain (the platform does not DKIM-sign; S/MIME signing is separate, below);
-  replies stop in a thread =
-  maxRepliesPerThreadPerHour (default 5), usually a mail loop; one address
+  unauthenticated:multipart_preamble: docs; replies stop in a thread =
+  maxRepliesPerThreadPerHour, a mail loop; one address
   never mailed = a permanent bounce put it on the
   suppression list (/channelstore/channels/<id>/email-suppressions; you have
   no tool for it). A Google Workspace mailbox uses an
@@ -2007,7 +2008,7 @@ your tool schemas do not cover it, not as a routine first step:
   Per email AGENT target approvalPolicy none|actions|firstContact|everyTurn
   (docs "email-integration"; warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
-  Reply review (emailControl.replyReview): docs "email-integration".
+  Reply review and send-out: docs "email-integration".
   smtpHost, smtpPort and fromName are valid in BOTH modes (trigger mode never
   replies; its relay serves the self-test only). Typed settings live in
   emailControl next to platformConfig (email integrations only):

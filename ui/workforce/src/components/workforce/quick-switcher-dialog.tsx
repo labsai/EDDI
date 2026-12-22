@@ -5,6 +5,7 @@ import { Bot, Brain, Loader2, MessageSquare, MessageSquarePlus, Search, Users } 
 import { cn } from "@eddi/app-kit/lib/utils";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useDeployedAgents } from "@eddi/app-kit/hooks/use-chat";
+import { useAgentDisplayNames } from "@/hooks/use-agent-display-names";
 import { useWorkforceSessions } from "@/hooks/use-workforce-sessions";
 import { useConversationSearch, useSearchedSessions } from "@/hooks/use-conversation-search";
 import { MAX_CONVERSATION_SEARCH_LENGTH } from "@eddi/app-kit/lib/api/conversations";
@@ -42,6 +43,7 @@ export function QuickSwitcherDialog({ onClose }: { onClose: (restoreFocus: boole
   const [active, setActive] = useState(0);
   const { sessions } = useWorkforceSessions();
   const { data: agents } = useDeployedAgents();
+  const displayNames = useAgentDisplayNames();
   const search = useConversationSearch(query);
   const found = useSearchedSessions(search);
 
@@ -65,7 +67,7 @@ export function QuickSwitcherDialog({ onClose }: { onClose: (restoreFocus: boole
       ...(agents ?? []).map<SwitcherItem>((a) => ({
         id: `agent:${a.id}`,
         kind: "agent",
-        label: a.name || a.id,
+        label: displayNames.get(a.id) || a.name || a.id,
         detail: t("Workforce.switcher.chatWith", "Chat with this agent"),
         go: open(`/workforce/chat?agentId=${encodeURIComponent(a.id)}`),
       })),
@@ -88,7 +90,7 @@ export function QuickSwitcherDialog({ onClose }: { onClose: (restoreFocus: boole
         go: open(s.href),
       }));
     return [...shown, ...byTitle];
-  }, [sessions, agents, found, query, t, i18n.language, navigate, onClose]);
+  }, [sessions, agents, displayNames, found, query, t, i18n.language, navigate, onClose]);
 
   const current = Math.min(active, Math.max(items.length - 1, 0));
 

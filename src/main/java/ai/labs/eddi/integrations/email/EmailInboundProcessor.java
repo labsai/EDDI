@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.integrations.email.reply.EmailReplyRecipients;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.AgentNotReadyException;
@@ -38,6 +39,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.EmailReplyReview;
+import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.model.Deployment;
@@ -193,6 +195,12 @@ public class EmailInboundProcessor {
 
     /** How long a temporary authentication result may defer a mail. */
     static final Duration MAX_TEMPORARY_DEFERRAL = Duration.ofDays(1);
+
+    /**
+     * The refusal of a mail that is unauthenticated only because of a MIME preamble
+     * under an unsigned {@code Content-Type}.
+     */
+    static final String REASON_MULTIPART_PREAMBLE = "unauthenticated:multipart_preamble";
 
     static final Duration RETRY_SHORT = Duration.ofMinutes(5);
     static final Duration RETRY_BUDGET = Duration.ofMinutes(15);
@@ -416,6 +424,31 @@ public class EmailInboundProcessor {
         if (settings.isOwnAddress(sender) || SenderPatterns.matchesAny(sender, settings.senderBlocklist())) {
             return refuse(ctx, row, "blocked:blocklist", EmailMetrics.BLOCKED, now);
         }
+        // A send-out recipient's answer (email plan v3 §10.4) replaces the allowlist
+        // check, and no target's allowedSenders apply to it: the recipient is a third
+        // party that the send-out's approval chose. The loop, blocklist and
+        // authentication checks above and the replay check below still apply.
+        // The window is judged at the row's first receipt, not at this poll: an
+        // approval
+        // that releases the mail later must not expire an answer that arrived in time.
+        SendOutAnswer answer;
+        try {
+            answer = sendOutAnswer(ctx, parsed, sender, authenticated, row.createdAt());
+        } catch (RuntimeException e) {
+            // A failed lookup is not "no send-out": settling it as an ordinary refusal
+            // would lose a valid answer. The mail stays unmarked and is retried.
+            return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+        }
+        // The relay can deliver, and the recipient answer, before the send-out row
+        // says SENT. Judged as an ordinary mail now, that answer would be refused for
+        // good, so it waits while the row's send lease runs. A row still PENDING after
+        // that was never confirmed as sent and admits nobody.
+        if (answer != null && answer.root().state() == State.PENDING) {
+            if (answer.root().nextAttemptAt() != null && answer.root().nextAttemptAt().isAfter(now)) {
+                return defer(ctx, row, now.plus(RETRY_SHORT), "sendout_pending", EmailMetrics.DEFERRED, now);
+            }
+            answer = null;
+        }
         // 6b. The reviewable checks (v3 plan §7): the allowlist and the authentication
         // requirement, both evaluated. The mail is held for a reviewer when every
         // failing one is set to review; otherwise refused exactly as before. Everything
@@ -445,8 +478,16 @@ public class EmailInboundProcessor {
             authenticated = false;
         }
         boolean anonymousRelease = released && !authenticated;
+        // An anonymous release is no send-out answer: the lookup above ran on the
+        // stored
+        // verdict, and the identity the release downgraded to must not take the
+        // answer's
+        // path (its identity, role and correlation).
+        if (anonymousRelease) {
+            answer = null;
+        }
         List<String> failing = new ArrayList<>();
-        if (!settings.senderAllowlist().isEmpty() && !SenderPatterns.matchesAny(sender, settings.senderAllowlist())
+        if (answer == null && !settings.senderAllowlist().isEmpty() && !SenderPatterns.matchesAny(sender, settings.senderAllowlist())
                 && !releasedFor.contains(EmailReviewState.NOT_ALLOWLISTED)) {
             failing.add(EmailReviewState.NOT_ALLOWLISTED);
         }
@@ -466,9 +507,17 @@ public class EmailInboundProcessor {
             if (!released && reviewable(failing, settings)) {
                 return hold(ctx, row, failing, authentication, rawHash, sender, now);
             }
-            return failing.get(0).equals(EmailReviewState.NOT_ALLOWLISTED)
-                    ? refuse(ctx, row, "blocked:not_allowlisted", EmailMetrics.BLOCKED, now)
-                    : refuse(ctx, row, "unauthenticated:" + verdictId(authentication), EmailMetrics.UNAUTHENTICATED, now);
+            if (failing.get(0).equals(EmailReviewState.NOT_ALLOWLISTED)) {
+                return refuse(ctx, row, "blocked:not_allowlisted", EmailMetrics.BLOCKED, now);
+            }
+            if (SenderAuthenticator.REFUSAL_MULTIPART_PREAMBLE.equals(authentication.reason())) {
+                // Its own reason and outcome. Usually the sender's client wrote a MIME
+                // preamble and their provider does not sign Content-Type; a signed mail
+                // whose Content-Type was swapped looks the same, which is why it is
+                // refused. A retry changes nothing; the owner has to see it as such.
+                return refuse(ctx, row, REASON_MULTIPART_PREAMBLE, EmailMetrics.UNAUTHENTICATED_PREAMBLE, now);
+            }
+            return refuse(ctx, row, "unauthenticated:" + verdictId(authentication), EmailMetrics.UNAUTHENTICATED, now);
         }
         boolean keyedOnSignedId = !parsed.syntheticMessageId() && authentication.signedHeaders().covers("message-id");
         List<String> digests = authentication.signedHeaders().signatureDigests();
@@ -493,8 +542,13 @@ public class EmailInboundProcessor {
         // binds to the authenticated From of the signed view only, once the mail is
         // known not to be a replay. An unauthenticated mail is "anonymous" before any
         // pattern is looked at. A role only narrows what follows.
-        EmailSenderRoleResolver.Resolved role = EmailSenderRoleResolver.resolve(ctx.integration().getEmailControl(), sender, authenticated,
-                settings.maxTurnsPerSenderPerDay());
+        // A send-out recipient is not one of the integration's senders: no role of
+        // theirs applies. Their answer runs with no tools at all, every mail waiting
+        // for a person before the agent runs, and never with sendMail.
+        EmailSenderRoleResolver.Resolved role = answer != null
+                ? new EmailSenderRoleResolver.Resolved(SENDOUT_RECIPIENT_ROLE, null, Set.of(), settings.maxTurnsPerSenderPerDay(), null,
+                        ChannelTarget.ApprovalPolicy.EVERY_TURN, false)
+                : EmailSenderRoleResolver.resolve(ctx.integration().getEmailControl(), sender, authenticated, settings.maxTurnsPerSenderPerDay());
         if (role.refusal() != null) {
             return refuse(ctx, row, role.refusal(), EmailMetrics.BLOCKED, now);
         }
@@ -507,7 +561,7 @@ public class EmailInboundProcessor {
                 EmailTargetRouting.mentionHandles(ctx.integration()));
         Addressing addressing = EmailAddressing.evaluate(id, parsed, EmailAddressing.OwnAddresses.of(settings, ctx.integration()), ledger,
                 mentions);
-        if (settings.actWhen() == EmailChannelSettings.ActWhen.ADDRESSED && !addressing.addressed()) {
+        if (answer == null && settings.actWhen() == EmailChannelSettings.ActWhen.ADDRESSED && !addressing.addressed()) {
             return refuse(ctx, row, "not_addressed", EmailMetrics.NOT_ADDRESSED, now);
         }
 
@@ -517,7 +571,9 @@ public class EmailInboundProcessor {
         // agent's. A refusal there is final: no fallback to the default target, which
         // would turn it into a silent reroute.
         RouteDecision route = EmailTargetRouting.route(ctx.integration(), settings.address(), parsed, mentions);
-        ChannelTarget target = route.target();
+        // A send-out answer goes to the agent that sent the mail, never where the
+        // routing would put it.
+        ChannelTarget target = answer != null ? answer.target() : route.target();
         if (target == null || target.getTargetId() == null || target.getTargetId().isBlank()) {
             return refuse(ctx, row, "unroutable", EmailMetrics.UNROUTABLE, now);
         }
@@ -530,24 +586,30 @@ public class EmailInboundProcessor {
         // the sender, so its conversation must not carry the sender's long-term
         // memory: it runs as the thread's memory-less identity (email v2 plan §9.2).
         String threadRoot = threadRoot(parsed);
-        boolean threadAudience = settings.repliesToThread() && authenticated;
-        String userId = !authenticated || anonymousRelease
-                ? EmailUserIdentity.anonymous()
-                : threadAudience
-                        ? EmailUserIdentity.thread(id, threadRoot)
-                        : settings.identityMode() == EmailChannelSettings.IdentityMode.INTEGRATION
-                                ? EmailUserIdentity.integration(id)
-                                : EmailUserIdentity.perSender(id, sender);
+        boolean threadAudience = settings.repliesToThread() && authenticated && answer == null;
+        // A send-out answer runs as the send-out thread's own identity: never the
+        // requester's, whose conversation holds internal context and sendMail.
+        String userId = answer != null
+                ? EmailUserIdentity.sendOut(id, answer.root().messageId())
+                : !authenticated || anonymousRelease
+                        ? EmailUserIdentity.anonymous()
+                        : threadAudience
+                                ? EmailUserIdentity.thread(id, threadRoot)
+                                : settings.identityMode() == EmailChannelSettings.IdentityMode.INTEGRATION
+                                        ? EmailUserIdentity.integration(id)
+                                        : EmailUserIdentity.perSender(id, sender);
 
         // 11. Correlation (opt-in, authenticated senders only; sender is part of the
         // key, except under a thread audience, where the participant guard below
         // stands in for it). Keyed by the routed agent, so a mail routed elsewhere
         // starts that agent's own conversation rather than continuing this one.
-        String intent = settings.correlateThreads() && authenticated && target.getType() != ChannelTarget.TargetType.GROUP
-                ? threadAudience
-                        ? threadCorrelationIntent(id, target.getTargetId(), threadRoot)
-                        : correlationIntent(id, target.getTargetId(), threadRoot, sender)
-                : null;
+        String intent = answer != null
+                ? correlationIntent(id, target.getTargetId(), answer.root().messageId(), sender)
+                : settings.correlateThreads() && authenticated && target.getType() != ChannelTarget.TargetType.GROUP
+                        ? threadAudience
+                                ? threadCorrelationIntent(id, target.getTargetId(), threadRoot)
+                                : correlationIntent(id, target.getTargetId(), threadRoot, sender)
+                        : null;
         String existingConversation = null;
         // A row that already names a conversation was handed back after the
         // conversation was started (a failed turn submission, or the stranded sweep
@@ -560,12 +622,18 @@ public class EmailInboundProcessor {
             }
             if (recorded != null && recorded != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
                     && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
-                existingConversation = row.conversationId();
+                RecordedMatch match = recordedMatch(row.conversationId(), userId, answer != null);
+                if (match == RecordedMatch.UNREADABLE) {
+                    return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+                }
+                if (match == RecordedMatch.MATCHES) {
+                    existingConversation = row.conversationId();
+                }
             }
         }
         // A reply in a thread EDDI answered continues that conversation whatever the
         // route says: the conversation's agent stays its owner (see below).
-        if (existingConversation == null && settings.replies() && authenticated) {
+        if (answer == null && existingConversation == null && settings.replies() && authenticated) {
             String continued = continuedConversation(id, settings, parsed, sender);
             if (continued != null) {
                 ConversationState state = stateOf(continued);
@@ -628,7 +696,13 @@ public class EmailInboundProcessor {
             }
             if (state != null && state != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)
                     && (!threadAudience || mayRunRecorded(row.conversationId(), settings, sender))) {
-                existingConversation = row.conversationId();
+                RecordedMatch match = recordedMatch(row.conversationId(), userId, answer != null);
+                if (match == RecordedMatch.UNREADABLE) {
+                    return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+                }
+                if (match == RecordedMatch.MATCHES) {
+                    existingConversation = row.conversationId();
+                }
             }
         }
 
@@ -641,7 +715,17 @@ public class EmailInboundProcessor {
         // mail.route.redirectRefused.
         Map<String, Object> routeData = route.toMap();
         Owner owner = null;
-        if (existingConversation == null) {
+        if (answer != null) {
+            // The send-out thread's own conversation, of the agent that sent the mail.
+            // Deliberately no mayReach / ownerAdmits: a target's allowedSenders name the
+            // integration's own senders, and the one address the mail was sent to is a
+            // third party. The exact-recipient match, the empty tool ceiling and the
+            // pre-run hold bound what it can do.
+            owner = existingConversation == null ? null : ownerOf(existingConversation);
+            if (owner != null && owner.unreadable()) {
+                return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+            }
+        } else if (existingConversation == null) {
             if (!mayReach(target, sender, authenticated)) {
                 return refuse(ctx, row, "blocked:target_not_allowed", EmailMetrics.BLOCKED, now);
             }
@@ -650,10 +734,18 @@ public class EmailInboundProcessor {
             }
         } else {
             owner = ownerOf(existingConversation);
-            // Without the owner's agent its allowedSenders cannot be checked: when any
-            // target restricts its senders, the mail waits rather than skip the check.
+            // A conversation that cannot be read gives neither its agent nor what it has
+            // cost so far, and without that cost the turn's spend cannot be told apart
+            // from the conversation's whole cost: the mail waits — for as long as an
+            // unanswered DNS lookup may hold a mail, then it is refused. A conversation
+            // read without an agent holds the mail only when a target restricts its
+            // senders, whose allowedSenders could not be checked; otherwise there is
+            // nothing to check and the mail goes on.
             if (owner.unreadable() || (owner.agentId() == null && anyTargetRestrictsSenders(ctx.integration()))) {
-                return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+                if (row.createdAt().plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)) {
+                    return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+                }
+                return refuse(ctx, row, "blocked:owner_unreadable", EmailMetrics.BLOCKED, now);
             }
             if (!ownerAdmits(ctx.integration(), owner.agentId(), target, sender, authenticated)) {
                 return refuse(ctx, row, "blocked:target_not_allowed", EmailMetrics.BLOCKED, now);
@@ -670,16 +762,42 @@ public class EmailInboundProcessor {
                     || !ownerAdmits(ctx.integration(), owner.agentId(), target, sender, authenticated, role)) {
                 return refuse(ctx, row, "blocked:role_target_not_allowed", EmailMetrics.BLOCKED, now);
             }
-            if (owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())) {
-                routeData.put("redirectRefused", target.getName());
-                LOGGER.infof("Email integration %s: mail %s addressed target %s but continues conversation %s of another agent", sanitize(id),
-                        row.id(), sanitize(target.getName()), sanitize(existingConversation));
-            }
+        }
+        // 12b. Consultations (email v2 plan §10.1): other targets the mail named that
+        // the agent it runs with may consult. A named target it may not consult, on a
+        // continued conversation of another agent, stays mail.route.redirectRefused.
+        String runAgentId = existingConversation != null
+                ? owner.agentId()
+                : target.getType() == ChannelTarget.TargetType.AGENT ? target.getTargetId() : null;
+        // A role only narrows: a consulted agent runs its own tools and may be a target
+        // the role may not reach, so a role with a tool ceiling or a target list
+        // consults only targets it may reach, and never under a ceiling. The role is
+        // judged per candidate, before the one-per-agent selection, so a target it may
+        // not reach cannot take the slot of another target of the same agent.
+        boolean senderAuthenticated = authenticated;
+        LedgerEntry currentRow = row;
+        List<ChannelTarget> consults = role.toolCeiling() != null
+                ? new ArrayList<>()
+                : EmailConsults.requested(ctx.integration(), runAgentId, route, sender, authenticated,
+                        candidate -> role.allowsTarget(candidate) && !holdsBeforeRun(id, sender, senderAuthenticated, candidate, currentRow));
+        if (owner != null && owner.agentId() != null && route.source().explicit() && !owner.agentId().equals(target.getTargetId())
+                && consults.stream().noneMatch(consult -> consult.getName().equalsIgnoreCase(target.getName()))) {
+            routeData.put("redirectRefused", target.getName());
+            LOGGER.infof("Email integration %s: mail %s addressed target %s but continues conversation %s of another agent", sanitize(id),
+                    row.id(), sanitize(target.getName()), sanitize(existingConversation));
         }
         Map<String, Object> addressed = new LinkedHashMap<>();
         addressed.put(ADDRESSING_KEY, addressing.toMap());
         addressed.put(ROUTE_KEY, routeData);
         addressed.put(SENDER_ROLE_KEY, role.role());
+        if (!consults.isEmpty()) {
+            addressed.put(EmailConsults.CONSULT_REQUESTED_KEY, EmailConsults.toMaps(consults));
+            // Authenticated by construction (consults is empty otherwise): lets an
+            // integration-identity consultation be keyed to this address too.
+            addressed.put(EmailConsults.CONSULT_SENDER_KEY, sender);
+            LOGGER.infof("Email integration %s: mail %s may consult target(s) %s", sanitize(id), row.id(),
+                    sanitize(String.join(", ", consults.stream().map(ChannelTarget::getName).toList())));
+        }
         if (settings.replies() && authenticated) {
             // Who will read the answer, decided before the turn by the function every
             // send attempt applies again (email v2 plan §9.3), so the agent can write
@@ -725,9 +843,13 @@ public class EmailInboundProcessor {
             LOGGER.infof("Email integration %s: mail %s was routed to target '%s' but continues a conversation of target '%s', whose "
                     + "approval gate applies", sanitize(id), row.id(), sanitize(target.getName()), sanitize(gateTarget.getName()));
         }
-        ChannelTarget.ApprovalPolicy approvalPolicy = existingConversation == null && target.getType() == ChannelTarget.TargetType.GROUP
-                ? ChannelTarget.ApprovalPolicy.NONE
-                : gateTarget == null ? strictestPolicy(ctx.integration()) : gateTarget.effectiveApprovalPolicy();
+        // A send-out recipient's answer always waits for a person (email plan v3
+        // §10.4).
+        ChannelTarget.ApprovalPolicy approvalPolicy = answer != null
+                ? ChannelTarget.ApprovalPolicy.EVERY_TURN
+                : existingConversation == null && target.getType() == ChannelTarget.TargetType.GROUP
+                        ? ChannelTarget.ApprovalPolicy.NONE
+                        : gateTarget == null ? strictestPolicy(ctx.integration()) : gateTarget.effectiveApprovalPolicy();
         // The approval binds the mail that was held, not its Message-ID (which any mail
         // can carry): only a mail hashing as the held one did runs without a second
         // hold. Kept in its own field, so a deferral or a retry in between keeps it.
@@ -842,6 +964,12 @@ public class EmailInboundProcessor {
             }
             if (replyReview != null) {
                 context.put(EmailReplyReview.CONTEXT_KEY, replyReview);
+            }
+            // sendMail (email plan v3 §10), for this turn only: a send-out target, a
+            // sender whose role allows it, send-out enabled, an authenticated sender —
+            // and never a send-out recipient's answer.
+            if (grantsSendOut(ctx, target, role, authenticated, answer, existingConversation == null ? null : owner)) {
+                context.put(SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue(id, sender, row.id(), target.getTargetId()));
             }
             input = renderInput(settings.inputTemplate(), mailData(parsed, attachmentData, true, addressed));
             InputData inputData = new InputData(input, context);
@@ -1090,6 +1218,117 @@ public class EmailInboundProcessor {
         return known;
     }
 
+    /**
+     * The role name a send-out recipient's answer runs under (for
+     * {@code mail.senderRole}).
+     */
+    static final String SENDOUT_RECIPIENT_ROLE = "sendout-recipient";
+
+    /**
+     * A mail that answers a send-out (email plan v3 §10.4): the {@code SENDOUT} row
+     * it answers, and the target (the agent that sent it) it runs with.
+     */
+    record SendOutAnswer(LedgerEntry root, ChannelTarget target) {
+    }
+
+    /**
+     * The send-out this mail answers, or {@code null}. It answers one only when its
+     * {@code In-Reply-To} (or, failing that, the last id of its {@code References}
+     * that EDDI sent) is a {@code SENDOUT} row of this integration that was sent
+     * (or is still {@code PENDING}, which the caller waits for), its authenticated
+     * {@code From} is exactly that row's recipient, and it arrives within
+     * {@code replyWindow} of the send. Anyone else carrying the Message-ID — the
+     * requester answering all included — is an ordinary mail.
+     *
+     * @throws RuntimeException
+     *             when the ledger lookup fails: that is not "no match", and the
+     *             caller defers the mail
+     */
+    SendOutAnswer sendOutAnswer(IntegrationContext ctx, InboundMail mail, String sender, boolean authenticated, Instant now) {
+        if (!authenticated || sender == null) {
+            return null;
+        }
+        EmailSendOut.Effective sendOut = EmailSendOut.of(ctx.integration().getEmailControl());
+        if (!sendOut.enabled() || !sendOut.allowReplies()) {
+            return null;
+        }
+        List<String> candidates = new ArrayList<>();
+        if (mail.inReplyTo() != null && !mail.inReplyTo().isBlank()) {
+            candidates.add(mail.inReplyTo());
+        }
+        if (mail.references() != null) {
+            for (int i = mail.references().size() - 1; i >= 0; i--) {
+                candidates.add(mail.references().get(i));
+            }
+        }
+        LedgerEntry root = null;
+        for (String candidate : candidates) {
+            Optional<LedgerEntry> sent = ledger.findOutboundByMessageId(candidate);
+            if (sent.isPresent()) {
+                if (sent.get().kind() == Kind.SENDOUT && ctx.integrationId().equals(sent.get().integrationId())) {
+                    root = sent.get();
+                }
+                break;
+            }
+        }
+        if (root == null || root.state() != State.SENT && root.state() != State.PENDING || !sender.equals(root.recipient())
+                || root.createdAt().plus(sendOut.replyWindow()).isBefore(now)) {
+            return null;
+        }
+        String agentId = sendOutAgentOf(root);
+        if (agentId == null) {
+            return null;
+        }
+        // The agent must still be a target of the channel: a historical row does not
+        // keep alive a route the editor removed.
+        List<ChannelTarget> current = ctx.integration().getTargets();
+        if (current == null
+                || current.stream().noneMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.AGENT && agentId.equals(t.getTargetId()))) {
+            return null;
+        }
+        ChannelTarget target = new ChannelTarget();
+        target.setName(SENDOUT_RECIPIENT_ROLE);
+        target.setType(ChannelTarget.TargetType.AGENT);
+        target.setTargetId(agentId);
+        return new SendOutAnswer(root, target);
+    }
+
+    /**
+     * The agent a {@code SENDOUT} row was sent by: its source is
+     * {@code sendout:<agentId>} (no conversation id: the row names none).
+     */
+    static String sendOutAgentOf(LedgerEntry root) {
+        String source = root.sourceRef();
+        if (source == null || !source.startsWith("sendout:")) {
+            return null;
+        }
+        String rest = source.substring("sendout:".length());
+        int colon = rest.indexOf(':');
+        String agentId = colon < 0 ? rest : rest.substring(0, colon);
+        return agentId.isBlank() ? null : agentId;
+    }
+
+    /**
+     * Whether this mail turn gets {@code sendMail}: the target is a send-out target
+     * of an integration with send-out enabled, the sender is authenticated and
+     * their role allows send-out — and the mail is not a send-out recipient's
+     * answer. A mail that continues a conversation runs with that conversation's
+     * agent (its owner), whatever the route said: it gets the grant only when that
+     * owner is the send-out target's own agent.
+     *
+     * @param owner
+     *            the owner of the conversation the mail continues, or {@code null}
+     *            for a new conversation of {@code target}
+     */
+    static boolean grantsSendOut(IntegrationContext ctx, ChannelTarget target, EmailSenderRoleResolver.Resolved role, boolean authenticated,
+                                 SendOutAnswer answer, Owner owner) {
+        if (owner != null && (owner.agentId() == null || !owner.agentId().equals(target.getTargetId()))) {
+            return false;
+        }
+        return answer == null && authenticated && role.sendOut() && target.getType() == ChannelTarget.TargetType.AGENT && target.sendsOut()
+                && EmailSendOut.of(ctx.integration().getEmailControl()).enabled();
+    }
+
     /** The most of a held mail's text the approver is shown. */
     static final int HELD_MAIL_EXCERPT_CHARS = 2000;
     /** The most attachment names the approver is shown. */
@@ -1229,6 +1468,25 @@ public class EmailInboundProcessor {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether direct mail of {@code sender} to {@code candidate} would wait for
+     * approval before the agent runs. A consultation has nobody to wait with: it
+     * runs inside another agent's turn. So such a target is not requested at all,
+     * rather than run without the hold.
+     */
+    private boolean holdsBeforeRun(String integrationId, String sender, boolean authenticated, ChannelTarget candidate,
+                                   LedgerEntry current) {
+        ChannelTarget.ApprovalPolicy policy = candidate.effectiveApprovalPolicy();
+        boolean holds = policy == ChannelTarget.ApprovalPolicy.EVERY_TURN
+                || policy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT
+                        && isFirstContact(integrationId, sender, authenticated, candidate, current);
+        if (holds) {
+            LOGGER.infof("Email integration %s: mail %s cannot consult target %s: its approvalPolicy %s would hold this mail for approval, "
+                    + "and a consultation cannot wait", sanitize(integrationId), current.id(), sanitize(candidate.getName()), policy.json());
+        }
+        return holds;
     }
 
     /**
@@ -1891,6 +2149,30 @@ public class EmailInboundProcessor {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** Whether a recorded conversation may be reused by this attempt. */
+    private enum RecordedMatch {
+        MATCHES, MISMATCH, UNREADABLE
+    }
+
+    /**
+     * A recorded conversation serves a send-out answer only when it runs as exactly
+     * this answer's identity, and an ordinary mail never reuses a send-out answer's
+     * conversation (qualification as an answer can be lost between attempts). An
+     * unreadable owner is its own outcome: the caller defers the row, never reuses
+     * the conversation or starts a replacement during a store failure.
+     */
+    private RecordedMatch recordedMatch(String conversationId, String userId, boolean answer) {
+        Owner recorded = ownerOf(conversationId);
+        if (recorded.unreadable()) {
+            return RecordedMatch.UNREADABLE;
+        }
+        if (recorded.userId() == null) {
+            return RecordedMatch.MATCHES;
+        }
+        boolean matches = answer ? recorded.userId().equals(userId) : !recorded.userId().startsWith(EmailUserIdentity.SENDOUT_PREFIX);
+        return matches ? RecordedMatch.MATCHES : RecordedMatch.MISMATCH;
     }
 
     private Owner ownerOf(String conversationId) {

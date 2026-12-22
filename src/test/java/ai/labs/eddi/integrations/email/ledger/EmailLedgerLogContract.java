@@ -180,6 +180,27 @@ interface EmailLedgerLogContract {
     }
 
     @Test
+    @DisplayName("mail log: self-test slot rows are left out unless asked for; the self-test mail's own row is listed")
+    default void selfTestSlotsHidden() {
+        LedgerEntry testMail = row("int-1", Direction.OUT, Kind.SELF_TEST, State.SENT, null, T0);
+        String slotId = UUID.randomUUID().toString();
+        LedgerEntry slot = new LedgerEntry(slotId, "int-1", Kind.SELF_TEST, Direction.OUT, "<self-test-slot.1.0@eddi.invalid>", null,
+                IEmailMessageLedger.SELF_TEST_SLOT_SOURCE, "self-test-slot:int-1:1:0", null, State.DONE, 0, null, null, null, null, T0, T0,
+                T0.plus(Duration.ofHours(2)));
+        LedgerEntry reply = row("int-1", Direction.OUT, Kind.REPLY, State.SENT, null, T0.minusSeconds(1));
+        ledger().insertIfAbsent(testMail);
+        ledger().insertIfAbsent(slot);
+        ledger().insertIfAbsent(reply);
+
+        assertEquals(Set.of(testMail.id(), reply.id()), ids(ledger().findByIntegration("int-1", LedgerQuery.all(50))));
+        assertEquals(Set.of(testMail.id()),
+                ids(ledger().findByIntegration("int-1", new LedgerQuery(Direction.OUT, Kind.SELF_TEST, null, null, null, null, 50, null, false))),
+                "also under the SELF_TEST kind filter");
+        assertEquals(Set.of(testMail.id(), slot.id(), reply.id()),
+                ids(ledger().findByIntegration("int-1", new LedgerQuery(null, null, null, null, null, null, 50, null, true))));
+    }
+
+    @Test
     @DisplayName("outcome counts: inbound rows of one integration in [since, until), by state and reason category, markers excluded")
     default void countsByOutcome() {
         Instant dayStart = T0.minus(Duration.ofDays(1));

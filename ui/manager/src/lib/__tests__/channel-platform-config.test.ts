@@ -33,7 +33,7 @@ const SLACK = {
   signingSecret: "${vault:slack-signing}",
   hitlApprovalChannel: "C0999",
 };
-const FIXED = { mode: "trigger", actWhen: "addressed", transport: "imap" };
+const FIXED = { mode: "trigger", transport: "imap" };
 
 describe("platformConfigForType", () => {
   it("webhook → email keeps nothing but the fixed mode and transport", () => {
@@ -75,6 +75,33 @@ describe("platformConfigForType", () => {
   });
 });
 
+describe("adoptStoredVersion — the send-out settings are applied on their own", () => {
+  const cfg = (emailControl: Record<string, unknown>) => ({ name: "n", platformConfig: {} as Record<string, string>, emailControl });
+
+  it("keeps the stored recipients when another emailControl field was edited meanwhile", () => {
+    const base = cfg({ sendOut: { outboundRecipients: ["a@x.com", "b@x.com"] } });
+    const draft = cfg({ sendOut: { outboundRecipients: ["a@x.com", "b@x.com"] }, replyReview: { x: 1 } });
+    const stored = cfg({ sendOut: { outboundRecipients: ["a@x.com"] } });
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { emailControl: Record<string, unknown> };
+
+    expect(merged.emailControl.sendOut).toEqual({ outboundRecipients: ["a@x.com"] });
+    expect(merged.emailControl.replyReview).toEqual({ x: 1 });
+  });
+
+  it("keeps an internal-domains edit the user made since the seed, and adopts the stored list when it is untouched", () => {
+    const base = cfg({ internalDomains: ["a.com"], sendOut: { outboundRecipients: [] } });
+    const stored = cfg({ internalDomains: ["a.com", "stored.com"], sendOut: { outboundRecipients: ["x@y.com"] } });
+
+    const edited = adoptStoredVersion(cfg({ internalDomains: ["a.com", "mine.com"], sendOut: { outboundRecipients: [] } }), base, stored);
+    expect(edited.emailControl.internalDomains).toEqual(["a.com", "mine.com"]);
+    expect(edited.emailControl.sendOut).toEqual({ outboundRecipients: ["x@y.com"] });
+
+    const untouched = adoptStoredVersion(cfg({ internalDomains: ["a.com"], sendOut: { outboundRecipients: [] }, replyReview: { x: 1 } }), base, stored);
+    expect(untouched.emailControl.internalDomains).toEqual(["a.com", "stored.com"]);
+  });
+});
+
 describe("adoptStoredVersion", () => {
   const cfg = (host: string, lists: string, name = "n") => ({
     name,
@@ -101,6 +128,29 @@ describe("adoptStoredVersion", () => {
     const draft = { name: "n", platformConfig: { host: "old", senderAllowlist: "a@x.com" } as Record<string, string> };
     const stored = { name: "n", platformConfig: { host: "old", folder: "INBOX", senderAllowlist: "b@x.com" } as Record<string, string> };
     expect(adoptStoredVersion(draft, base, stored).platformConfig).toEqual({ host: "old", senderAllowlist: "b@x.com" });
+  });
+});
+
+describe("adoptStoredVersion removed fields", () => {
+  type Mail = { name?: string; emailControl?: Record<string, unknown>; platformConfig: Record<string, string> };
+  it("keeps a field the user removed out of the merge instead of bringing the stored one back", () => {
+    const base: Mail = { name: "n", emailControl: { smime: { sign: "required", connection: "a" } }, platformConfig: {} };
+    const draft: Mail = { name: "n", platformConfig: {} };
+    const stored: Mail = { name: "n", emailControl: { smime: { sign: "required", connection: "a" } }, platformConfig: {} };
+    const merged = adoptStoredVersion(draft, base, stored);
+    expect("emailControl" in merged).toBe(false);
+  });
+  it("still restores the stored sender roles when the S/MIME reset removed the whole control", () => {
+    const base: Mail = { emailControl: { smime: { connection: "a" } }, platformConfig: {} };
+    const draft: Mail = { platformConfig: {} };
+    const stored: Mail = { emailControl: { smime: { connection: "a" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } }, platformConfig: {} };
+    expect(adoptStoredVersion(draft, base, stored).emailControl).toEqual({ senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } });
+  });
+  it("takes a field the user did not touch from the store, also one the base lacked", () => {
+    const base: Mail = { platformConfig: {} };
+    const draft: Mail = { platformConfig: {} };
+    const stored: Mail = { name: "renamed", emailControl: { smime: { connection: "a" } }, platformConfig: {} };
+    expect(adoptStoredVersion(draft, base, stored)).toEqual(stored);
   });
 });
 
@@ -156,5 +206,17 @@ describe("adoptStoredVersion routing", () => {
     const merged = adoptStoredVersion(routed(["A", "B"], "A"), routed(["A", "B"], "A"), routed(["A"], "A"));
     expect(merged.targets.map((t) => t.name)).toEqual(["A"]);
     expect(merged.defaultTargetName).toBe("A");
+  });
+});
+
+describe("adoptStoredVersion — a channel type switched away from email", () => {
+  it("does not restore the stored emailControl into the non-email draft", () => {
+    const base = { name: "n", channelType: "email", platformConfig: {} as Record<string, string>, emailControl: { senderRoles: [{ role: "a" }] } };
+    const draft = { name: "n", channelType: "slack", platformConfig: {} as Record<string, string> };
+    const stored = { ...base, emailControl: { senderRoles: [{ role: "a" }, { role: "b" }] } };
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as Record<string, unknown>;
+
+    expect(merged).not.toHaveProperty("emailControl");
   });
 });

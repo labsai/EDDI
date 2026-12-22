@@ -12,6 +12,8 @@ import ai.labs.eddi.engine.alerts.AlertSchedules;
 import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
 import ai.labs.eddi.engine.documents.job.DocumentJobStoreException;
 import ai.labs.eddi.engine.documents.job.DocumentJobSweeper;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -223,6 +225,32 @@ class ScheduleFireExecutorTest {
         verify(scheduleStore).logFire(any());
 
         when(sweeper.sweep()).thenThrow(new DocumentJobStoreException("db down"));
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void documentLibraryReapRunsAsASystemJobBeforeTheCreatorCheckAndLogsOnlyWhenItDidSomething() throws Exception {
+        DocumentLibraryReaper reaper = mock(DocumentLibraryReaper.class);
+        setField(executor, "documentLibraryReaper", reaper);
+        var schedule = new ScheduleConfiguration();
+        schedule.setId("document-library");
+        schedule.setName(DocumentLibrarySchedules.SCHEDULE_NAME);
+        schedule.setMetadata(DocumentLibrarySchedules.reaperMetadata());
+
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(0, 0, 0, 0));
+        ScheduleFireLog idle = executor.fire(schedule, "node-1", 1);
+        assertEquals(FireStatus.COMPLETED.name(), idle.status());
+        verify(scheduleStore, never()).logFire(any());
+
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(2, 1, 0, 0));
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "node-1", 1).status());
+        verify(scheduleStore).logFire(any());
+
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(1, 0, 0, 1));
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status(), "a failed deletion or step");
+
+        when(reaper.reap()).thenThrow(new IllegalStateException("db down"));
         assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status());
         verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
     }

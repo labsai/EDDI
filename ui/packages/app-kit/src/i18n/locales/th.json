@@ -93,6 +93,7 @@
     "newConversation": "การสนทนาใหม่",
     "endConversation": "จบการสนทนา",
     "streaming": "สตรีมมิ่ง",
+    "streamingOffByAgent": "เอเจนต์นี้ตอบโดยไม่สตรีม",
     "thinking": "กำลังคิด...",
     "usingTools": "ใช้เครื่องมือ",
     "connectionError": "ข้อผิดพลาดในการเชื่อมต่อ กรุณาลองใหม่",
@@ -346,6 +347,10 @@
     "fullscreenDescription": "ตัวแก้ไขเต็มหน้าจอ กด Escape เพื่อปิด"
   },
   "secrets": {
+    "hideValue": "ซ่อนค่า",
+    "showValue": "แสดงค่า",
+    "multiLineValue": "ค่าหลายบรรทัด",
+    "multiLineValueHint": "(คงการขึ้นบรรทัดใหม่ เช่น คีย์และใบรับรอง PEM)",
     "createTitle": "เพิ่ม Secret",
     "keyNameLabel": "ชื่อคีย์",
     "keyNamePlaceholder": "เช่น apiKey, dbPassword",

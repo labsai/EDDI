@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
@@ -374,6 +375,10 @@ class ConversationServiceTest {
             conversationService.resolutionPrincipalContext = principals;
             conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
             assertTrue(handlers.getValue().isLibraryUser(), "a verified user");
+
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID,
+                    Map.of(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true")));
+            assertFalse(handlers.getValue().isLibraryUser(), "a verified user's conversation started for an A2A peer");
 
             when(principals.current()).thenReturn(new ResolutionPrincipal(USER_ID, Provenance.SELF_ASSERTED));
             conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);

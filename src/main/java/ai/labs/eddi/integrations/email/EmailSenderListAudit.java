@@ -55,6 +55,12 @@ public class EmailSenderListAudit {
     /** The action recorded for a sender-role change. */
     public static final String ROLES_ACTION = "EMAIL_SENDER_ROLES_CHANGED";
 
+    /** Task id of a send-out settings change entry. */
+    public static final String SEND_OUT_TASK_ID = "email.send-out";
+
+    /** Action of a send-out settings change entry. */
+    public static final String SEND_OUT_ACTION = "EMAIL_SEND_OUT_CHANGED";
+
     private final Instance<AuditLedgerService> ledger;
     private final Instance<GdprPseudonymizer> pseudonymizer;
     private final Instance<SecurityIdentity> identity;
@@ -152,6 +158,30 @@ public class EmailSenderListAudit {
                     Map.of("action", HELD_ACTION), output, null, null, List.of(HELD_ACTION), 0.0, Instant.now(), null, null));
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not write the held-mail audit entry of email integration %s: %s", LogSanitizer.sanitize(integrationId),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * One change of an integration's send-out settings (email plan v3 §10.2): the
+     * field names that changed and how many recipient patterns were added or
+     * removed — never a pattern, which can be an address. Never throws.
+     */
+    public void sendOutChanged(String integrationId, Integer previousVersion, Integer newVersion, List<String> changes, String reason) {
+        try {
+            if (ledger == null || !ledger.isResolvable() || !ledger.get().isEnabled()) {
+                return;
+            }
+            Map<String, Object> output = new LinkedHashMap<>();
+            output.put("integrationId", integrationId);
+            output.put("previousVersion", previousVersion);
+            output.put("version", newVersion);
+            output.put("changes", changes == null ? List.of() : List.copyOf(changes));
+            output.put("reason", scrubAddresses(reason));
+            ledger.get().submit(new AuditEntry(UUID.randomUUID().toString(), null, null, null, actor(), null, 0, SEND_OUT_TASK_ID, "email", 0,
+                    0, Map.of("action", SEND_OUT_ACTION), output, null, null, List.of(SEND_OUT_ACTION), 0.0, Instant.now(), null, null));
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not write the send-out audit entry of email integration %s: %s", LogSanitizer.sanitize(integrationId),
                     LogSanitizer.sanitize(e.getMessage()));
         }
     }
