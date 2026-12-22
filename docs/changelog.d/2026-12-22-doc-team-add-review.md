@@ -17,3 +17,10 @@
 
 - The binding uses the existing request-pinning mechanism (`ToolRequestResolver` fingerprint), not a new one.
 - Refusing the administrator-on-behalf add is deliberate: no current membership of the user can be read in that turn, and the approver's memberships must never stand in for it.
+
+## 🔧 fix(build): third-party license step no longer asks Central for descriptors; steadier health test (2026-12-22)
+
+**Repo:** EDDI (`feat/doc-team-add`) — unrelated to the team library; carried here because this branch was being pushed anyway.
+
+- `license-maven-plugin` `generate-third-party` (profile `license-gen`) sets `useRepositoryMissingFiles=false`. The lookup asked Maven Central for third-party descriptor artifacts that do not exist on every full build, and Central's HTTP 429 answers then failed the build. `THIRD-PARTY.txt` is unchanged and the step is much faster.
+- `HealthOutcomeEvaluatorPendingMarksTest.keepIsBounded` ran with the class's 100 ms shutdown grace although it only checks the bound, so a slow runner could assert before the write thread had run. It now uses a longer grace and waits for the write.
