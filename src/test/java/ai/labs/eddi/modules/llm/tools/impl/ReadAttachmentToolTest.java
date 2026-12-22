@@ -93,6 +93,36 @@ class ReadAttachmentToolTest {
     }
 
     @Test
+    void aNameTwoFilesShare_isRefusedWithTheirNumbers_andEachNumberReadsItsFile() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(
+                att("r1", "notes.txt", "text/plain", 5),
+                att("r2", "notes.txt ", "text/plain", 12)));
+        when(store.load("r1", CONV)).thenReturn("first".getBytes(StandardCharsets.UTF_8));
+        when(store.load("r2", CONV)).thenReturn("second".getBytes(StandardCharsets.UTF_8));
+
+        String refused = tool.readAttachment("notes.txt", 0);
+
+        assertTrue(refused.contains("ambiguous"), refused);
+        assertTrue(refused.contains("1: text/plain, 5 bytes"), refused);
+        assertTrue(refused.contains("2: text/plain, 12 bytes"), refused);
+        assertFalse(refused.contains("r1") || refused.contains("r2"), "no storage reference: " + refused);
+        verify(store, never()).load(any(), any());
+        assertTrue(tool.readAttachment("1", 0).contains("first"));
+        assertTrue(tool.readAttachment("2", 0).contains("second"));
+    }
+
+    @Test
+    void namesThatDifferOnlyInCase_anExactOneWins_anotherSpellingIsRefused() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(
+                att("r1", "Notes.txt", "text/plain", 5),
+                att("r2", "notes.txt", "text/plain", 12)));
+        when(store.load("r2", CONV)).thenReturn("second".getBytes(StandardCharsets.UTF_8));
+
+        assertTrue(tool.readAttachment("NOTES.TXT", 0).contains("ambiguous"));
+        assertTrue(tool.readAttachment("notes.txt", 0).contains("second"));
+    }
+
+    @Test
     void withheldFiles_areNeitherListedNorRead() throws Exception {
         var withheld = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV, Set.of("r-blocked"));
         when(store.listAccessible(CONV)).thenReturn(List.of(

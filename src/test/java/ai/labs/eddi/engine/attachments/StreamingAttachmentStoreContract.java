@@ -12,6 +12,8 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.blob.FaultInjectingBlobBackend;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
@@ -20,12 +22,16 @@ import ai.labs.eddi.testing.ChildJvm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -439,6 +445,44 @@ public interface StreamingAttachmentStoreContract {
         assertEquals(0, blobBackend().keyCount());
         assertEquals(0, pending.erase(user), "a re-run of the erasure succeeds");
         assertTrue(pending.notices(user, IGdprParticipant.Operation.ERASURE).isEmpty());
+    }
+
+    @Test
+    default void aLaterReaperPassWithNothingDueFinishesTheBytesAnEarlierPassCouldNot() throws Exception {
+        String ownerKey = LibraryIdentity.ownerKeyOf("user-6aba70011a25f8c0e2b2");
+        Attachment stored = streamLarge(CONVERSATION, STREAM_USER, LARGE);
+        store().promote(stored.storageRef(), CONVERSATION, new OwnerRef(OwnerScope.USER, ownerKey, "user-6aba70011a25f8c0e2b2"),
+                new LibraryMeta("Large", "large", null, null));
+        store().softRemove(ownerKey, stored.storageRef(), Instant.now().minus(Duration.ofDays(400)));
+        var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), new SimpleMeterRegistry(), Clock.systemUTC());
+        blobBackend().failDeletes(true);
+
+        assertEquals(1, reaper.reap().purged());
+        assertEquals(1, store().pendingTombstones(ownerKey), "the record is gone, the bytes are not");
+        assertEquals(1, blobBackend().keyCount());
+
+        blobBackend().failDeletes(false);
+        makeTombstonesDue();
+        assertTrue(reaper.reap().isEmpty(), "no document is due any more");
+        assertEquals(0, store().pendingTombstones(ownerKey));
+        assertEquals(0, blobBackend().keyCount());
+    }
+
+    @Test
+    default void aRetriedLibraryErasureReachesItsBackedOffTombstones() throws Exception {
+        String ownerKey = LibraryIdentity.ownerKeyOf("user-6aba70011a25f8c0e2b3");
+        Attachment stored = streamLarge(CONVERSATION, STREAM_USER, LARGE);
+        store().promote(stored.storageRef(), CONVERSATION, new OwnerRef(OwnerScope.USER, ownerKey, "user-6aba70011a25f8c0e2b3"),
+                new LibraryMeta("Large", "large", null, null));
+        blobBackend().failDeletes(true);
+        assertEquals(1, store().deleteByOwner(ownerKey));
+        assertEquals(1, store().pendingTombstones(ownerKey));
+
+        blobBackend().failDeletes(false);
+        // Not made due by the test: the erasure retry does that itself.
+        assertEquals(0, store().deleteByOwner(ownerKey));
+        assertEquals(0, store().pendingTombstones(ownerKey));
+        assertEquals(0, blobBackend().keyCount());
     }
 
     @Test

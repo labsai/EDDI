@@ -899,7 +899,7 @@ created, changed, disabled or deleted over REST (`400` for a body that claims th
 `409 SYSTEM_SCHEDULE` for the stored row); it can be fired by hand, and a pass that found nothing
 writes no fire log.
 
-Each fire, on whichever node holds the schedule's claim, runs two independent steps:
+Each fire, on whichever node holds the schedule's claim, runs three independent steps:
 
 1. **Retention.** Deletes the documents whose retention ran out: `eddi.documents.library.retention-days`
    (365) days after the document was last opened, or the shorter `documents.library.retentionDays` of
@@ -908,8 +908,11 @@ Each fire, on whichever node holds the schedule's claim, runs two independent st
    retention: the grace period decides for it.
 2. **Purge.** Deletes the documents removed (soft) more than `eddi.documents.library.removal-grace-days`
    (30) days ago. Until then a removed document can be restored.
+3. **Pending bytes.** Retries the due blob deletions: a document whose bytes its blob backend could not
+   delete leaves a tombstone, and this step finishes it even when nothing else is due and no file is
+   written or deleted. A tombstone that fails again backs off, by at most an hour, so it can skip a pass.
 
-Each step reads at most 10 batches of 100 documents per pass. Every document is read again just before
+Each step handles at most 10 batches of 100 per pass. Every document is read again just before
 it is deleted, and one opened, restored or removed again since it was listed is left alone. A deletion
 takes the document's derived views, the grants on it and its bytes, and removes its background jobs
 and memory card. A deletion that fails is logged and retried at the next pass; a step that fails does

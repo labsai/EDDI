@@ -197,7 +197,10 @@ starts or continues is marked as a peer conversation, for good and in the
 stored conversation: it is offered no library tool (one an A2A message starts
 also recalls no library card),
 and `POST /documentlibrary/documents` refuses its files (`409 A2A_CONVERSATION`),
-also when the same user later continues it over REST.
+also when the same user later continues it over REST. The mark is stored before
+the message's files are, so there is no moment at which a peer's file is in the
+conversation and can be saved; a message refused after that leaves the
+conversation marked.
 
 **URIs.** Under `inline-and-uri`, the server fetches the URI the peer named.
 That URI is chosen by a remote party, so the fetch goes through EDDI's outbound

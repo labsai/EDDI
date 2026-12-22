@@ -85,6 +85,13 @@ public interface IConversationService {
     void endConversation(String conversationId);
 
     /**
+     * Marks the conversation as one an A2A peer reached, ahead of the peer's turn:
+     * A2A stores a message's files before it runs, and a marked conversation's
+     * files never reach a document library. Never cleared.
+     */
+    void markA2aPeer(String conversationId);
+
+    /**
      * Reset the state of a stuck conversation (ERROR, EXECUTION_INTERRUPTED or
      * AWAITING_HUMAN) to READY — only while it is still in {@code expectedState},
      * as one compare-and-set, and the cache follows the store. Admin-only

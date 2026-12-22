@@ -76,6 +76,25 @@ class DocumentLibraryReaperTest {
     }
 
     @Test
+    @DisplayName("every pass sweeps pending blob deletions, batch by batch and bounded")
+    void sweepsPendingBytesBounded() {
+        when(store.sweepTombstones(DocumentLibraryReaper.BATCH)).thenReturn(DocumentLibraryReaper.BATCH);
+
+        assertTrue(reaper.reap().isEmpty());
+
+        verify(store, times(DocumentLibraryReaper.MAX_BATCHES)).sweepTombstones(DocumentLibraryReaper.BATCH);
+        verify(store, never()).deleteByOwner(anyString());
+    }
+
+    @Test
+    @DisplayName("a sweep that fails does not fail the pass")
+    void sweepFailureIsContained() {
+        when(store.sweepTombstones(anyInt())).thenThrow(new IllegalStateException("boom"));
+
+        assertTrue(reaper.reap().isEmpty());
+    }
+
+    @Test
     @DisplayName("expired documents are deleted under the owner key they were listed with")
     void deletesExpiredOfTheRightOwner() {
         LibraryEntry a = entry("ref-a", KEY_A, NOW.minus(Duration.ofDays(366)), null);

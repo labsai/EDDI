@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.library;
 
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -88,6 +89,31 @@ class DocumentLibraryServiceTest {
     private double refused(Reason reason) {
         var counter = meters.find(DocumentLibraryService.METER_REFUSED).tag("reason", reason.tag()).counter();
         return counter == null ? 0 : counter.count();
+    }
+
+    @Test
+    @DisplayName("a conversation whose stored mark says an A2A peer reached it saves nothing, whatever the turn's memory says")
+    void storedPeerMarkRefusesTheSave() throws Exception {
+        var conversations = mock(IConversationMemoryStore.class);
+        when(conversations.isA2aPeer(CONV)).thenReturn(true);
+        service.useConversationStore(conversations);
+
+        var refusal = assertThrows(DocumentLibraryService.LibraryRefusal.class,
+                () -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
+
+        assertTrue(refusal.getMessage().contains("A2A peer"), refusal.getMessage());
+        verify(store, never()).promote(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a mark that cannot be read saves nothing")
+    void unreadablePeerMarkRefusesTheSave() {
+        var conversations = mock(IConversationMemoryStore.class);
+        when(conversations.isA2aPeer(CONV)).thenThrow(new IllegalStateException("down"));
+        service.useConversationStore(conversations);
+
+        assertThrows(DocumentLibraryService.LibraryRefusal.class,
+                () -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
     }
 
     @Nested

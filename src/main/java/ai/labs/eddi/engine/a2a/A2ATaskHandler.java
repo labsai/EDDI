@@ -450,7 +450,9 @@ public class A2ATaskHandler {
             }
             // Stored before the task is saved: a refused file must not leave the task
             // recorded as working.
-            Map<String, Context> attachments = inboundFiles.store(request.files(), existing.conversationId(), principal);
+            List<A2AInboundFiles.Loaded> loaded = inboundFiles.load(request.files());
+            markPeerBeforeFiles(loaded, existing.conversationId());
+            Map<String, Context> attachments = inboundFiles.storeLoaded(loaded, existing.conversationId(), principal);
             A2ATaskRecord continued = new A2ATaskRecord(existing.taskId(), existing.contextId(), existing.conversationId(), agentId,
                     TaskState.working, null, null, text, Instant.now(), UUID.randomUUID().toString());
             try {
@@ -486,6 +488,7 @@ public class A2ATaskHandler {
         // leaves neither behind.
         Map<String, Context> attachments;
         try {
+            markPeerBeforeFiles(files, conversationId);
             attachments = inboundFiles.storeLoaded(files, conversationId, principal);
         } catch (InvalidA2ARequestException e) {
             if (started) {
@@ -516,6 +519,17 @@ public class A2ATaskHandler {
         } catch (RuntimeException e) {
             inboundFiles.discard(attachments, conversationId);
             throw e;
+        }
+    }
+
+    /**
+     * Marks the conversation as a peer conversation before a peer's file is stored
+     * in it: its turn marks it only later, and until then the file could be saved
+     * to a document library. The mark stays if the message is then refused.
+     */
+    private void markPeerBeforeFiles(List<A2AInboundFiles.Loaded> files, String conversationId) {
+        if (!files.isEmpty()) {
+            conversationService.markA2aPeer(conversationId);
         }
     }
 

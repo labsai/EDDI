@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.documents.library;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
@@ -219,6 +220,17 @@ public class DocumentLibraryService {
     /** CDI: the memory card writer (WP-5a.3). */
     @Inject
     Instance<DocumentCardWriter> cardWriterInstance;
+    /** CDI: asked whether an A2A peer reached the saving conversation. */
+    @Inject
+    Instance<IConversationMemoryStore> conversationStoreInstance;
+    /** Tests: that store, or {@code null} for none. */
+    private IConversationMemoryStore directConversationStore;
+
+    /** Tests: the conversation store {@link #save} asks for the A2A peer mark. */
+    public void useConversationStore(IConversationMemoryStore store) {
+        this.directConversationStore = store;
+    }
+
     /** Tests: the memory card writer, or {@code null} for none. */
     private DocumentCardWriter directCardWriter;
 
@@ -401,6 +413,31 @@ public class DocumentLibraryService {
     }
 
     /**
+     * Refuses a save from a conversation an A2A peer reached, by the stored mark: a
+     * turn's memory, loaded before a peer's message, does not carry it yet, while
+     * the peer's file is already listed. The mark is stored before the file.
+     */
+    private void requireNoA2aPeer(String conversationId) throws LibraryRefusal {
+        IConversationMemoryStore conversations = directConversationStore;
+        if (conversations == null && conversationStoreInstance != null && conversationStoreInstance.isResolvable()) {
+            conversations = conversationStoreInstance.get();
+        }
+        if (conversations == null || conversationId == null) {
+            return;
+        }
+        boolean peer;
+        try {
+            peer = conversations.isA2aPeer(conversationId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not check a conversation before a library save: %s", e.getClass().getSimpleName());
+            throw refuse(Reason.UNAVAILABLE, "The file could not be saved to the library right now.");
+        }
+        if (peer) {
+            throw refuse(Reason.NOT_OWNED, "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
+        }
+    }
+
+    /**
      * {@link #save(Caller, String, Set, Scope, String, String)}, saying whether the
      * document gets a memory card: the agent's {@code library.memoryCard}.
      *
@@ -438,6 +475,7 @@ public class DocumentLibraryService {
             throw refuse(Reason.WITHHELD, "This file was part of a message that was refused, so it cannot be saved to the library.");
         }
         IAttachmentStore store = requireStore();
+        requireNoA2aPeer(caller.conversationId());
         Scope effectiveScope = scope != null ? scope : Scope.SELF;
         String cleanTitle = sanitizeTitle(title);
         boolean fromFileName = cleanTitle.isEmpty();

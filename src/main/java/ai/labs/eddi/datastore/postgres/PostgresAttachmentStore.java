@@ -1810,8 +1810,25 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * check.
      */
     private void requireNoPendingBlobs(String ownerKey) {
-        if (pendingTombstones(ownerKey) == 0) {
+        if (!sweepOwnerTombstones(ownerKey)) {
             return;
+        }
+        long pending = pendingTombstones(ownerKey);
+        if (pending > 0) {
+            throw new IllegalStateException(
+                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
+                            .formatted(sanitize(ownerKey), pending));
+        }
+    }
+
+    /**
+     * Makes the owner's blob tombstones due and sweeps them, batch by batch.
+     *
+     * @return whether the owner had any tombstone to begin with
+     */
+    private boolean sweepOwnerTombstones(String ownerKey) {
+        if (pendingTombstones(ownerKey) == 0) {
+            return false;
         }
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(
@@ -1825,12 +1842,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // The owner's markers only, so those of others cannot use up the batch; until
             // it comes back short.
         }
-        long pending = pendingTombstones(ownerKey);
-        if (pending > 0) {
-            throw new IllegalStateException(
-                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
-                            .formatted(sanitize(ownerKey), pending));
-        }
+        return true;
     }
 
     /** Work run by {@link #inTransaction}. */
@@ -2830,6 +2842,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
         if (!roots.isEmpty()) {
             LOGGER.debugf("Deleted %d library documents", roots.size());
+        }
+        // A retried erasure reaches the owner's backed-off tombstones here, as on
+        // MongoDB.
+        if (storageRef == null) {
+            try {
+                sweepOwnerTombstones(ownerKey);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Sweeping the library owner's tombstones failed: %s", e.getClass().getSimpleName());
+            }
         }
         return roots.size();
     }

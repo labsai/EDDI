@@ -1495,6 +1495,11 @@ public class ConversationService implements IConversationService, UserErasurePar
     }
 
     @Override
+    public void markA2aPeer(String conversationId) {
+        conversationMemoryStore.markA2aPeer(conversationId);
+    }
+
+    @Override
     public void endConversation(String conversationId) {
         // Default actor for callers that cannot attribute (background/scheduled
         // cleanup, private group-member teardown). REST/admin callers pass an actor

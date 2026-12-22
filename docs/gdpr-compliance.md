@@ -502,7 +502,8 @@ each of their conversations, and every node drains its asynchronous writers — 
     through the library, not through the export
 22. **Library bytes still pending in a blob backend** (`libraryPendingBlobDeletes`) — **a failed step
     while any are pending**. When a blob backend cannot delete an object at once, the record is gone but a
-    tombstone remains, and the store's sweep retries the deletion. This participant runs after
+    tombstone remains, and the store's sweep retries the deletion (after other writes and deletes, and
+    hourly from the [`document-library-reaper`](scheduling.md#document-library-reaper)). This participant runs after
     `libraryDocuments` and checks how many of the user's library objects still await deletion. If any
     do, the step **fails**, exactly as the `attachments` step does for a conversation's pending blobs:
     `failedSteps` names `libraryPendingBlobDeletes`, the erasure is **not** `complete`, and it carries a

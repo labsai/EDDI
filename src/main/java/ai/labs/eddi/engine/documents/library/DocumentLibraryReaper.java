@@ -23,9 +23,9 @@ import java.util.Optional;
 import java.util.function.Function;
 
 /**
- * One maintenance pass over every personal library, run by the
+ * One maintenance pass over every library, run by the
  * {@value DocumentLibrarySchedules#SCHEDULE_NAME} system schedule through
- * {@code ScheduleFireExecutor} (WP-5a.4). Two independent steps, each in
+ * {@code ScheduleFireExecutor} (WP-5a.4). Three independent steps, each in
  * batches of {@value #BATCH}, at most {@value #MAX_BATCHES} batches a pass:
  * <ol>
  * <li><b>Retention:</b> deletes the documents whose retention ran out
@@ -34,7 +34,11 @@ import java.util.function.Function;
  * them — the grace period decides for it;</li>
  * <li><b>Purge:</b> deletes the soft-removed documents whose removal is older
  * than {@value LibraryRetention#REMOVAL_GRACE_DAYS_PROPERTY} days
- * ({@link IAttachmentStore#removedBefore}).</li>
+ * ({@link IAttachmentStore#removedBefore});</li>
+ * <li><b>Pending bytes:</b> retries the due blob tombstones
+ * ({@link IAttachmentStore#sweepTombstones}), so the bytes of a document
+ * deleted while its blob backend refused do not wait for another write or
+ * delete.</li>
  * </ol>
  * Every deletion goes through {@link IAttachmentStore#deleteLibraryDocument},
  * which takes the lineage, the grants and the bytes with it and announces the
@@ -49,8 +53,8 @@ import java.util.function.Function;
  * overlapping pass (a lease that ran out mid-pass) deletes nothing twice. A
  * failure on one document is logged and counted, and the step goes on; a batch
  * that deleted nothing ends its step, so a document that keeps failing never
- * makes a pass spin. Neither step can starve the other: each has its own batch
- * budget and its own error handling.
+ * makes a pass spin. No step can starve another: each has its own batch budget
+ * and its own error handling.
  * <p>
  * Meter: {@value #METER_REAPED}{@code {reason=expired|removed}} counts deleted
  * documents.
@@ -143,12 +147,35 @@ public class DocumentLibraryReaper {
             LOGGER.warnf("Library purge step failed; retried at the next pass: %s", e.getClass().getSimpleName());
             purged.failed++;
         }
+        sweepPendingBytes(store);
         Result result = new Result(expired.deleted, purged.deleted, expired.skipped + purged.skipped, expired.failed + purged.failed);
         if (!result.isEmpty()) {
             LOGGER.infof("Library reaper: %d expired and %d removed documents deleted, %d skipped, %d failed", result.expired(),
                     result.purged(), result.skipped(), result.failed());
         }
         return result;
+    }
+
+    /**
+     * Retries the blob deletions earlier passes (or anyone) could not finish. Only
+     * tombstones that are due: a failed one backs off, by at most an hour.
+     */
+    private void sweepPendingBytes(IAttachmentStore store) {
+        try {
+            int cleared = 0;
+            for (int batch = 0; batch < MAX_BATCHES; batch++) {
+                int swept = store.sweepTombstones(BATCH);
+                cleared += swept;
+                if (swept < BATCH) {
+                    break;
+                }
+            }
+            if (cleared > 0) {
+                LOGGER.infof("Library reaper: %d pending attachment blob deletions finished", cleared);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Sweeping pending attachment blob deletions failed; retried at the next pass: %s", e.getClass().getSimpleName());
+        }
     }
 
     private static final class Counts {

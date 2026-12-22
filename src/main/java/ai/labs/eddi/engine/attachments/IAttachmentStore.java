@@ -617,7 +617,8 @@ public interface IAttachmentStore {
      * more is deleted from its backend, and the tombstone with it; one a blob
      * references (an upload that did complete, a delete that did not) is kept and
      * only the tombstone goes. The stores also sweep a few after every delete and
-     * streamed upload, so nothing has to schedule this.
+     * streamed upload, and the hourly document-library reaper sweeps a bounded
+     * number, so an idle deployment finishes them too.
      *
      * @return the tombstones cleared
      */

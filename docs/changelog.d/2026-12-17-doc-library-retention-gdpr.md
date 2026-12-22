@@ -55,7 +55,7 @@ A document saved to a user's personal library now has a lifecycle: it expires, a
 
 ### Not verified / open
 
-- **F3 window:** an A2A message continuing a conversation that was not a peer conversation stores its files a moment before its turn marks the conversation; a REST save of exactly that file in between is not refused. A conversation A2A starts is marked before any file is stored. Cards already recalled into a REST-started conversation that A2A later continues stay in its properties.
+- **F3:** the window between a continuation storing its files and its turn marking the conversation is closed (review round 5 below). Cards already recalled into a REST-started conversation that A2A later continues stay in its properties.
 - **F2 live:** retention expiry (`expired`) was proven by the store contract on both databases, not live; the live run used `removal-grace-days=0` and a manual fire of the reaper.
 - **F1 live:** the replay had no derived MANIFEST view; views are covered by the contract on both databases.
 - [`attachments-guide.md`](../attachments-guide.md) and [`langchain.md`](../langchain.md) no longer say `listAttachments` does not number its files: after F6 the number is how two files of one name are told apart.
@@ -65,3 +65,8 @@ A document saved to a user's personal library now has a lifecycle: it expires, a
 - **Review fixes.** A delegated child of an A2A peer's conversation is now marked as a peer too (the mark rides on every delegated start and turn), so it gets no document library. A positive `library.retentionDays` clamped to an operator bound below one day no longer becomes the unlimited sentinel; the deployment's retention applies, with a warning. The reaper schedule is re-checked every 15 minutes, so a failed startup install recovers without a restart. The REST save keeps the deployment's retention (documented).
 
 - **Review round 4.** The reaper schedule's startup install and 15-minute re-check run through `OrgJobs` (`OrgEntryPointBindingTest`). Enabling, disabling or retrying the library reaper schedule now requires eddi-admin, like the audit checkpoint schedule: an editor could otherwise keep postponing the retention reaper by enabling it before each deadline. The GridFS library delete removes a document's views before its root, tells the memory cards and views of every document it did delete even when a later one fails, and sweeps the owner's blob tombstones on an erasure so the bytes do not wait for another write. `readAttachment` matches file names without surrounding white space, as the listing shows them.
+
+- **Review round 5.**
+  - The reaper pass now also retries the due blob tombstones (bounded, 10 batches of 100), so bytes left by a failed discard do not wait for another write or delete. A retried PostgreSQL library erasure makes the owner's backed-off tombstones due and sweeps them, as MongoDB already did. The GridFS library delete records a root's deletion before deleting its grants, so a failure there does not lose the announcement.
+  - `readAttachment` refuses a name several files share and offers their listing numbers, instead of returning the first.
+  - The A2A peer mark is stored before a message's files are (`IConversationMemoryStore.markA2aPeer`, a narrow write), and every full write and append keeps a stored mark, so a turn loaded earlier cannot remove it. `DocumentLibraryService.save` asks the store for it, which also covers a turn that was already running. A message refused after the mark leaves the conversation marked.

@@ -2886,8 +2886,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                         deleteFile(derived, retired);
                     }
                     deleteFile(root, retired);
-                    grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, ref));
+                    // Recorded before the grants go: with the root gone a retry no longer
+                    // finds it, so a failure there must not lose the announcement.
                     roots.add(rootDeleted(root, ref));
+                    grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, ref));
                 } catch (AttachmentStoreException e) {
                     throw new RuntimeException("Failed to delete library documents", e);
                 } finally {
