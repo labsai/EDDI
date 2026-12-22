@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer;
 import io.quarkus.runtime.StartupEvent;
@@ -28,6 +29,10 @@ public class PageRenderAvailability {
     private static final Logger LOGGER = Logger.getLogger(PageRenderAvailability.class);
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:PageRenderAvailability.onStart", this::startProbe);
+    }
+
+    private void startProbe() {
         Thread probe = new Thread(OrgPropagation.wrap((Runnable) () -> report(PdfPageRenderer::availability)), "eddi-pdf-render-probe");
         probe.setDaemon(true);
         probe.start();

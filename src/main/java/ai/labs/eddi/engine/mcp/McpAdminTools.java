@@ -1504,7 +1504,11 @@ public class McpAdminTools {
             + "To before Cc), the address plus-tag, targets[].mentions (handles written as @handle in the sender's own text, never in "
             + "quotes or signatures; max 10 per target, unique), targets[].triggers as a subject word, then the default target. "
             + "targets[].allowedSenders (sender patterns) limits a target to matching authenticated senders on every path; others "
-            + "are refused blocked:target_not_allowed, never rerouted. mentions, addresses and allowedSenders are email-only. "
+            + "are refused blocked:target_not_allowed, never rerouted. targets[].consultable (names of other AGENT targets, max 10): "
+            + "when an authenticated mail run by this target's agent also names one of them by address, plus-tag or mention, and "
+            + "that target admits the sender, the agent may consult it with converse_with_agent (mail.consultRequested); it stays "
+            + "the only voice in the thread, and the consulted agent runs memory-less and the email channel sends no reply from its conversation. "
+            + "mentions, addresses, allowedSenders and consultable are email-only. "
             + "Email only, next to platformConfig: emailControl "
             + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>, minimumKey: \"any\" (default) | \"strong\" (RSA >= 3072 or P-384/P-521)}} — S/MIME-signs "
             + "the mail the integration sends; 'required' holds mail rather than send it unsigned; replyReview: never (default) | always | "
@@ -1529,7 +1533,7 @@ public class McpAdminTools {
             + "its endpoint path POST /integrations/webhook/{resourceId}, and save-time warnings (e.g. email.open-trigger, "
             + "email.tools-without-approvals, email.ai-disclosure-disabled, email.honor-reply-to, email.reply-audience-thread, "
             + "email.smime-no-certificate, email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain, "
-            + "email.smime-weak-key) when there are any.")
+            + "email.smime-weak-key, email.consult-not-enabled, email.consult-owner-cannot-use) when there are any.")
     public String createChannelIntegration(
                                            @ToolArg(description = "Full JSON configuration body (required)") String config) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("create_channel_integration"));
@@ -1636,6 +1640,10 @@ public class McpAdminTools {
                         + "(subject only to requireAuthentication)";
                 case "email.allowlist-broad" -> trimmed + ": an allowlist entry admits a whole public suffix (such as *@*.co.uk) or the "
                         + "integration's own domain; prefer exact addresses";
+                case "email.consult-not-enabled" -> trimmed + ": a target lists consultable targets, but its agent has no LLM task "
+                        + "with enableBuiltInTools and converse_with_agent in builtInToolsWhitelist, so it can never consult them";
+                case "email.consult-owner-cannot-use" -> trimmed + ": the integration's owner may not use a consulted target's agent "
+                        + "(an admin role and team shares do not count for a mail's turn), so that consultation is refused at run time";
                 case "email.approval-policy-none" -> trimmed + ": a target whose agent can act has approvalPolicy none, so mail turns "
                         + "run its tools under the agent's own toolApprovals only; consider approvalPolicy actions";
                 case "email.rule-calls-refused" -> trimmed + ": a target with an approvalPolicy has rule-driven httpcalls or mcpcalls; "
@@ -1966,6 +1974,32 @@ public class McpAdminTools {
      * The body of a response: read when it came over the loopback client, as built
      * when it did not.
      */
+    /**
+     * The text of a conflict answer (the store answers a 409 as
+     * {@code text/plain}), read once as text: through the loopback client the
+     * entity is a stream, and the Map-first read of {@link #entityOf} cannot take
+     * plain text. {@code null} when there is none.
+     */
+    private static String conflictTextOf(Response response) {
+        try {
+            if (response.hasEntity()) {
+                String text = response.readEntity(String.class);
+                if (text != null && !text.isBlank()) {
+                    return text;
+                }
+            }
+        } catch (RuntimeException e) {
+            // A server-built response (in-process, or a test): its entity is the object.
+            try {
+                Object entity = response.getEntity();
+                return entity == null ? null : entity.toString();
+            } catch (RuntimeException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private static Object entityOf(Response response) {
         try {
             if (response.hasEntity()) {
@@ -2055,8 +2089,10 @@ public class McpAdminTools {
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "decide_held_email", description = "Decide one mail an email integration held for review. decision: 'discard' drops it; "
             + "'runOnce' runs it at the next poll (it still meets the target's approvalPolicy); 'runAndAllow' also adds the exact sender "
-            + "address to the allowlist (a new version of the integration, audited, the note as reason) and needs edit access and an "
-            + "aligned DKIM pass (runAndAllowOffered in list_held_email). A mail released without an aligned pass runs anonymously, with the "
+            + "address to the allowlist (a new version of the integration, audited, the note as reason; allowlistVersion in the result) "
+            + "unless the allowlist is empty or already admits the sender, when it writes nothing and only releases the mail, with a "
+            + "warning. It needs edit access and an aligned DKIM pass (runAndAllowOffered in list_held_email). A conflict means nothing was "
+            + "released; its message says whether the allowlist was written. A mail released without an aligned pass runs anonymously, with the "
             + "target's readOnlyTools only, and never causes any outgoing mail. Audited. Never callable from a conversation an email "
             + "started.")
     public String decideHeldEmail(
@@ -2073,8 +2109,23 @@ public class McpAdminTools {
         if (decision == null || decision.isBlank())
             return errorJson("decision is required: discard, runOnce or runAndAllow");
         try {
-            Response response = getRestStore(IRestChannelIntegrationStore.class).decideHeldEmail(integrationId, rowId.trim(),
-                    new EmailHeldMailView.DecisionRequest(decision.trim(), note));
+            Response response;
+            try {
+                response = getRestStore(IRestChannelIntegrationStore.class).decideHeldEmail(integrationId, rowId.trim(),
+                        new EmailHeldMailView.DecisionRequest(decision.trim(), note));
+            } catch (WebApplicationException refused) {
+                if (refused.getResponse() == null || refused.getResponse().getStatus() != Response.Status.CONFLICT.getStatusCode()) {
+                    throw refused;
+                }
+                // A conflict is a decision answer, not a failure: nothing was released, and the
+                // message says whether the allowlist was written (a runAndAllow whose release
+                // was
+                // lost to another decision has changed the sender list), so the caller must be
+                // told.
+                String detail = conflictTextOf(refused.getResponse());
+                return errorJson("CONFLICT: nothing was released. " + (detail == null ? "The integration or the mail changed meanwhile." : detail)
+                        + " Read list_email_senders and list_held_email again before retrying.", "CONFLICT", null);
+            }
             var result = new LinkedHashMap<String, Object>();
             result.put("integrationId", integrationId);
             result.put("status", response.getStatus());

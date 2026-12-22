@@ -66,15 +66,49 @@ class ConversationHitlServiceSendOutTimeoutTest {
 
     @Test
     @DisplayName("a sendMail pause recorded under another gate's reason is still a send-out: rejected after the expiry")
-    void detectedByToolName() {
+    void detectedBySource() {
         gate("none");
         sendOutPause(HitlTimeoutPolicy.AUTO_APPROVE);
-        memory.getHitlPendingToolCalls().getCalls().get(0).setGateReason("requireApproval: sendMail");
+        var call = memory.getHitlPendingToolCalls().getCalls().get(0);
+        call.setGateReason("requireApproval: sendMail");
+        call.setSource(SendOutGrant.TOOL_SOURCE);
 
         ConversationHitlService.applyEmailGateTimeout(memory, "PT72H");
 
         assertEquals(HitlTimeoutPolicy.AUTO_REJECT, memory.getHitlTimeoutPolicy());
         assertEquals("PT72H", memory.getHitlApprovalTimeout());
+    }
+
+    @Test
+    @DisplayName("a sendMail pause without a known source is taken for a send-out")
+    void missingSourceFailsClosed() {
+        for (String source : new String[]{null, "unknown"}) {
+            setUp();
+            gate("none");
+            sendOutPause(HitlTimeoutPolicy.WAIT_INDEFINITELY);
+            var call = memory.getHitlPendingToolCalls().getCalls().get(0);
+            call.setGateReason("requireApproval: sendMail");
+            call.setSource(source);
+
+            ConversationHitlService.applyEmailGateTimeout(memory, "PT72H");
+
+            assertEquals(HitlTimeoutPolicy.AUTO_REJECT, memory.getHitlTimeoutPolicy(), "source " + source);
+        }
+    }
+
+    @Test
+    @DisplayName("an agent's own HTTP tool named sendMail is no send-out: its approval keeps the agent's policy")
+    void otherToolOfTheSameName() {
+        memory = new ConversationMemory("conv3", "agent1", 1, "alice");
+        sendOutPause(HitlTimeoutPolicy.WAIT_INDEFINITELY);
+        var call = memory.getHitlPendingToolCalls().getCalls().get(0);
+        call.setGateReason("requireApproval: sendMail");
+        call.setSource("http");
+
+        ConversationHitlService.applyEmailGateTimeout(memory, "PT72H");
+
+        assertEquals(HitlTimeoutPolicy.WAIT_INDEFINITELY, memory.getHitlTimeoutPolicy());
+        assertEquals("PT1M", memory.getHitlApprovalTimeout());
     }
 
     @Test

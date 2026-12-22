@@ -802,9 +802,54 @@ public interface IEmailMessageLedger {
     List<LedgerEntry> findByRecipient(String recipient);
 
     /**
+     * The claim token {@link #deleteByRecipient} leaves on a send-out row it
+     * stripped: if the send was still in flight, the sender records the outcome
+     * under it, with no provider reply and no error text.
+     */
+    String ERASED_CLAIM = "erased";
+
+    /**
+     * The idempotency key of a stripped send-out row starts with this, followed by
+     * the digest of its call, {@code :} and the row id.
+     */
+    String ERASED_SENDOUT_KEY = "sendout-erased:";
+
+    /**
+     * A send-out row's idempotency key. {@code callDigest} names the call and
+     * {@code mailDigest} what it sends; only the first survives an erasure, so it
+     * must not be derived from the recipient or the content.
+     */
+    static String sendOutKey(String callDigest, String mailDigest) {
+        return "sendout:" + callDigest + ":" + mailDigest;
+    }
+
+    /**
+     * The key {@link #deleteByRecipient} leaves on the stripped row {@code rowId}.
+     */
+    static String erasedSendOutKey(String idempotencyKey, String rowId) {
+        String[] parts = idempotencyKey.split(":", -1);
+        return ERASED_SENDOUT_KEY + (parts.length > 1 ? parts[1] : "") + ":" + rowId;
+    }
+
+    /**
+     * Whether an erasure stripped a send-out row of {@code integrationId} for the
+     * call {@code callDigest}: that call was handled and is not sent again.
+     */
+    boolean hasErasedSendOut(String integrationId, String callDigest);
+
+    /**
      * Removes rows addressed to {@code recipient} (normalised), with their reply
      * recipients, and every reply recipient entry of that address on other rows —
      * and rows naming it as the requester of a send-out — for GDPR erasure.
+     * <p>
+     * {@link Kind#SENDOUT} rows are stripped instead of removed: they carry the
+     * daily cap and the at-most-once record of their call, and the mail of a
+     * {@link State#PENDING} one may be on its way. Recipient, requester and
+     * provider reply are cleared, the error cut to its category, the key replaced
+     * by {@link #erasedSendOutKey} and the claim by {@link #ERASED_CLAIM}.
+     * Retention removes them. The erasure does not wait for a send.
+     *
+     * @return rows removed plus rows stripped
      */
     long deleteByRecipient(String recipient);
 
@@ -814,6 +859,23 @@ public interface IEmailMessageLedger {
      * leaves these out unless asked, and the outcome counts never include them.
      */
     String MARKER_REASON = "signature_seen";
+
+    /**
+     * The {@code sourceRef} of a self-test slot row ({@link Kind#SELF_TEST}): one
+     * of the hourly self-test limit's slots, claimed by a unique key. Bookkeeping,
+     * not a mail — the mail log leaves these out like the signature markers (a real
+     * self-test mail's row holds a token hash there and is listed).
+     */
+    String SELF_TEST_SLOT_SOURCE = "slot";
+
+    /**
+     * Whether {@code row} is bookkeeping rather than a mail: a signature marker or
+     * a self-test slot. The mail log and the Message-ID lookup leave these out.
+     */
+    static boolean isBookkeeping(LedgerEntry row) {
+        return row != null && (MARKER_REASON.equals(row.lastError())
+                || row.kind() == Kind.SELF_TEST && SELF_TEST_SLOT_SOURCE.equals(row.sourceRef()));
+    }
 
     /** The most rows one {@link #findByIntegration} page returns. */
     int MAX_PAGE = 200;
@@ -913,7 +975,9 @@ public interface IEmailMessageLedger {
      * @param after
      *            continue after this row
      * @param includeMarkers
-     *            also list signature marker rows ({@link #MARKER_REASON})
+     *            also list bookkeeping rows: signature markers
+     *            ({@link #MARKER_REASON}) and self-test slots
+     *            ({@link #SELF_TEST_SLOT_SOURCE})
      */
     record LedgerQuery(Direction direction, Kind kind, State state, String reasonCategory, Instant since, Instant until, int limit, Cursor after,
             boolean includeMarkers) {
@@ -945,7 +1009,7 @@ public interface IEmailMessageLedger {
                     && (state == null || row.state() == state)
                     && (reasonCategory == null || inCategory(row.lastError(), reasonCategory))
                     && (since == null || !row.createdAt().isBefore(since)) && (until == null || row.createdAt().isBefore(until))
-                    && (includeMarkers || !MARKER_REASON.equals(row.lastError()));
+                    && (includeMarkers || !isBookkeeping(row));
         }
     }
 

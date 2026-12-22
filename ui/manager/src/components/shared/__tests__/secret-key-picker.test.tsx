@@ -293,7 +293,8 @@ describe("SecretKeyPicker", () => {
 
     // Fill form
     const dialog = screen.getByRole("dialog");
-    const inputs = dialog.querySelectorAll("input");
+    // The value's "Multi-line value" checkbox is not a text box.
+    const inputs = dialog.querySelectorAll("input:not([type=checkbox])");
     // Key, value, description, and the allowed-hosts box.
     expect(inputs).toHaveLength(4);
     await user.type(inputs[0]!, "new-api-key");
@@ -335,6 +336,32 @@ describe("SecretKeyPicker", () => {
 
     await waitFor(() => expect(payload).not.toBeNull());
     expect(payload!.allowedHosts).toEqual(["*"]);
+  });
+
+  // The S/MIME form's "Create new secret" opens this dialog; a PEM pasted into
+  // its password box lost every line break.
+  it("keeps the line breaks of a pasted PEM in Create new secret", async () => {
+    const pem = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----";
+    const user = userEvent.setup();
+    let payload: Record<string, unknown> | null = null;
+    server.use(
+      http.put("*/secretstore/secrets/default/smime-pem", async ({ request }) => {
+        payload = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ reference: "${vault:smime-pem}", tenantId: "default", keyName: "smime-pem" });
+      }),
+    );
+    renderWithProviders(<SecretKeyPicker value="" onChange={mockOnChange} />);
+    await user.click(await screen.findByTestId("secret-key-picker-vault-btn"));
+    await user.click(screen.getByTestId("vault-popup-create"));
+    await user.type(screen.getByTestId("create-secret-modal-key"), "smime-pem");
+    await user.click(screen.getByTestId("create-secret-modal-value"));
+    await user.paste(pem);
+    expect(screen.getByTestId("create-secret-modal-value").tagName).toBe("TEXTAREA");
+    await user.click(screen.getByTestId("create-secret-modal-hosts-mode-any"));
+    await user.click(screen.getByTestId("create-secret-modal-submit"));
+
+    await waitFor(() => expect(payload).not.toBeNull());
+    expect(payload!.value).toBe(pem);
   });
 
   it("prefills the destination from destinationUrl", async () => {

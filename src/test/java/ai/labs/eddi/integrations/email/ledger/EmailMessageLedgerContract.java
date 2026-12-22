@@ -960,7 +960,11 @@ interface EmailMessageLedgerContract {
 
         assertEquals(List.of(pending.id()), ledger().findByRecipient("staff@company.com").stream().map(LedgerEntry::id).toList(),
                 "the requester's export finds the row");
-        assertEquals(1, ledger().deleteByRecipient("staff@company.com"), "the requester's erasure removes it");
-        assertTrue(ledger().findById(pending.id()).isEmpty());
+        assertEquals(1, ledger().deleteByRecipient("staff@company.com"), "the requester's erasure strips it");
+        LedgerEntry stripped = ledger().findById(pending.id()).orElseThrow();
+        assertNull(stripped.requester());
+        assertNull(stripped.recipient());
+        assertNull(stripped.providerId());
+        assertTrue(ledger().findByRecipient("jane@customer.com").isEmpty());
     }
 }

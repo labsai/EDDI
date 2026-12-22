@@ -21,6 +21,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -188,5 +189,16 @@ class ConnectionResolverServiceIdentityTest {
         connection.getOauth().setClientId("99999999-2222-3333-4444-555555555555");
         assertThrows(ConnectionException.class, () -> resolver.proveServiceIdentity(REF, APP_ID, TOKEN_URL, SCOPE));
         verifyNoInteractions(accessTokenSupplier);
+    }
+
+    @Test
+    @DisplayName("the proof fingerprint changes with the client assertion algorithm, so a cached PS256 failure does not answer RS256")
+    void fingerprintFollowsTheAssertionAlgorithm() {
+        connection.getOauth().setClientAssertionAlgorithm("PS256");
+        String ps256 = ConnectionResolver.identityFingerprint(connection);
+        connection.getOauth().setClientAssertionAlgorithm("RS256");
+        String rs256 = ConnectionResolver.identityFingerprint(connection);
+        assertNotEquals(ps256, rs256);
+        assertEquals(rs256, ConnectionResolver.identityFingerprint(connection));
     }
 }

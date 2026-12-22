@@ -6,10 +6,10 @@ import { LlmDocumentsSection } from "@/components/editors/llm-documents-section"
 import type { LlmTask } from "@eddi/app-kit/components/editors/llm/types";
 
 /**
- * The page-rendering and table-image controls are built now but hidden until
- * WP-2b.4 appends `images.pageRender`, `images.renderDpi` and `tables.image` to
- * `live-keys.ts`. This file makes those keys live through a mock, so the
- * controls are tested before the day they are switched on.
+ * The page-rendering and table-image controls were built before WP-2b.4 made
+ * `images.pageRender`, `images.renderDpi` and `tables.image` live. The mock
+ * keeps them live here whatever `live-keys.ts` says, so these tests do not
+ * depend on that list.
  */
 vi.mock("@/lib/documents/live-keys", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/documents/live-keys")>();
@@ -41,8 +41,8 @@ async function openAdvanced(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByTestId("documents-advanced-toggle"));
 }
 
-describe("LlmDocumentsSection — controls waiting for WP-2b.4", () => {
-  it("renders page rendering, render DPI and tables-as-images once their keys are live", async () => {
+describe("LlmDocumentsSection — page rendering and table images", () => {
+  it("renders page rendering, render DPI and tables-as-images", async () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness initial={base} />);
     await openAdvanced(user);

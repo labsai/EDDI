@@ -46,9 +46,11 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -115,6 +117,8 @@ public class MemberTurnExecutor {
      * provider outage, an unreachable model, a failing pipeline task.
      */
     public static final String REASON_ERROR_STATE = "Agent failed to produce an answer (its conversation ended in ERROR)";
+    /** The member's conversation dropped the turn: it was busy. */
+    public static final String REASON_TURN_SKIPPED = "Agent did not process the turn (its conversation was busy)";
     /** A nested GROUP member's discussion failed or ended without an answer. */
     public static final String REASON_SUB_GROUP_FAILED = "Sub-group discussion failed";
     /** A nested GROUP member could not start: the depth limit. */
@@ -501,19 +505,26 @@ public class MemberTurnExecutor {
         if (gc.getOrigin() != null) {
             context.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, gc.getOrigin()));
         }
-
         // Share discussion attachments with this member on its first turn: grant the
         // member conversation access to group-owned blobs and inject attachment_*.
         // Later phases rely on extraction-in-history and the readAttachment tool.
         // A task turn with file parts (WP 3.1) is given exactly those parts — on any
         // turn, first or not — and not the discussion-wide set.
-        int undelivered = injectAttachments(gc, privateConvId, context, firstMemberTurn, taskAttachments);
+        // Shared files are marked delivered only once the member conversation accepted
+        // the turn.
+        List<AttachmentSelector> pendingMarks = new ArrayList<>();
+        int undelivered = injectAttachments(gc, privateConvId, context, firstMemberTurn, taskAttachments, pendingMarks);
         if (undelivered > 0) {
             // A task selects its parts on purpose: running it on a subset would
             // answer as if it had read all of them. Fail the turn instead.
             return handleAgentFailure(member, phaseIdx, phase, protocol, new IllegalStateException(REASON_PARTS_UNDELIVERED),
                     REASON_PARTS_UNDELIVERED, targetAgentId);
         }
+        // Files handed to this discussion, by delegate_to_group or by a member, keep
+        // their hop state: the member's share policy starts from the hops already
+        // travelled and the limit the files arrived with, not from 0 under its own.
+        // After the injection, so that every file it put in is covered.
+        GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
 
         inputData.setContext(context);
 
@@ -551,20 +562,14 @@ public class MemberTurnExecutor {
                 // turn, decided after the callback under onAgentFailure — never text
                 // standing in for an answer.
                 final boolean[] memberErrored = {false};
+                // The turn was dropped without consuming the input (the conversation was
+                // busy or paused by the time it ran): the snapshot is the persisted state,
+                // so there is no contribution and the shared files are still owed.
+                final boolean[] memberSkipped = {false};
 
                 Consumer<String> toolObserver = listener == null ? null : tool -> announceToolCall(member, tool, listener, cancellation);
-                ConversationResponseHandler memberHandler = snapshot -> {
-                    if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
-                        memberPaused[0] = true;
-                        pausedSnapshot[0] = snapshot;
-                    }
-
-                    String response = contextBuilder.extractResponse(snapshot);
-                    if (endedInErrorWithoutAnswer(snapshot, response)) {
-                        memberErrored[0] = true;
-                        response = null;
-                    }
-
+                // What the turn spent and created, booked whether it ran or was skipped.
+                Consumer<SimpleConversationMemorySnapshot> bookTurn = snapshot -> {
                     // This callback runs on a COORDINATOR thread, not the member-turn
                     // thread (conversationService.say hands the turn to
                     // conversationCoordinator.submitInOrder), so it can fire long after
@@ -606,8 +611,39 @@ public class MemberTurnExecutor {
                     }
                     // Outside the ledger's monitor by construction — see announceCost.
                     announceCost(gc, convKey, member.displayName(), listener);
+                };
+                ConversationResponseHandler memberHandler = new ConversationResponseHandler() {
+                    @Override
+                    public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                        // The turn was processed (not merely queued, and not skipped): only
+                        // now are the shared files it was given delivered.
+                        commitShareMarks(gc, convId, pendingMarks);
+                        if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                            memberPaused[0] = true;
+                            pausedSnapshot[0] = snapshot;
+                        }
 
-                    responseFuture.complete(response);
+                        String response = contextBuilder.extractResponse(snapshot);
+                        if (endedInErrorWithoutAnswer(snapshot, response)) {
+                            memberErrored[0] = true;
+                            response = null;
+                        }
+                        bookTurn.accept(snapshot);
+                        responseFuture.complete(response);
+                    }
+
+                    @Override
+                    public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                        // A pause left on the conversation is cancelled as usual. Its
+                        // tool call belongs to an earlier turn, so it is never resumed
+                        // for an answer here (no pausedSnapshot).
+                        if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                            memberPaused[0] = true;
+                        }
+                        memberSkipped[0] = true;
+                        bookTurn.accept(snapshot);
+                        responseFuture.complete(null);
+                    }
                 };
                 conversationService.say(DEFAULT_ENV, member.agentId(), convId, true, true, null, inputData, false,
                         toolObserver == null ? memberHandler : IConversationService.observing(toolObserver, memberHandler));
@@ -662,6 +698,17 @@ public class MemberTurnExecutor {
                     // RULE pause (needs a real human) or a TOOL_CALL graceful attempt
                     // that could not complete → existing SKIP + cancel handling.
                     return handleMemberPause(member, gc, convId, phaseIdx, phase, targetAgentId, listener);
+                }
+
+                // A skipped turn produced nothing: handled as a failed one.
+                if (memberSkipped[0]) {
+                    LOGGER.warnf("Agent %s did not process its group turn: its conversation was busy (group %s, conversation %s)",
+                            LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getGroupId()), LogSanitizer.sanitize(convId));
+                    if (protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.RETRY && retries < maxRetries) {
+                        retries++;
+                        continue;
+                    }
+                    return failedTurn(member, phaseIdx, phase, protocol, REASON_TURN_SKIPPED, targetAgentId);
                 }
 
                 // A failed member turn is a failure like an exception: RETRY retries
@@ -760,10 +807,14 @@ public class MemberTurnExecutor {
                         // ended one's total under the same key.
                         GroupCostLedger.retireConversation(gc, convKey, endedConvId);
                         privateConvId = startMemberConversation(gc, member, convKey);
-                        if (injectAttachments(gc, privateConvId, context, true, taskAttachments) > 0) {
+                        pendingMarks.clear();
+                        if (injectAttachments(gc, privateConvId, context, true, taskAttachments, pendingMarks) > 0) {
                             return handleAgentFailure(member, phaseIdx, phase, protocol, new IllegalStateException(REASON_PARTS_UNDELIVERED),
                                     REASON_PARTS_UNDELIVERED, targetAgentId);
                         }
+                        // Computed again for the new conversation: what the ended one had
+                        // shared reaches this one as another conversation's file.
+                        GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
                         LOGGER.infof("Member %s's conversation %s had ended; continuing in %s", LogSanitizer.sanitize(member.agentId()),
                                 LogSanitizer.sanitize(endedConvId), LogSanitizer.sanitize(privateConvId));
                         continue;
@@ -787,18 +838,69 @@ public class MemberTurnExecutor {
 
     /**
      * Grants and injects what this turn is given: a task's file parts when it has
-     * any, else the discussion's attachments on the member's first turn.
+     * any, else the discussion's attachments on the member's first turn, else the
+     * files other members shared with the discussion since this member's last turn
+     * (WP 3.4). A task turn with parts is given only those; shared files wait for
+     * the member's next other turn. Shared files never fail a turn.
      *
      * @return how many of a task's selected parts were not delivered
      */
     private int injectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context, boolean firstMemberTurn,
-                                  List<AttachmentSelector> taskAttachments) {
+                                  List<AttachmentSelector> taskAttachments, List<AttachmentSelector> pendingMarks) {
         if (!taskAttachments.isEmpty()) {
             return groupConversationService.grantAndInjectAttachments(gc, memberConvId, context, taskAttachments);
         } else if (firstMemberTurn) {
+            // The first turn is given every discussion file, the shared ones included:
+            // those shared so far are marked delivered (snapshot taken before the inject).
+            List<AttachmentSelector> sharedSoFar = GroupAttachmentBinder.memberShareSnapshot(gc);
+            Map<String, Context> beforeInjection = new LinkedHashMap<>(context);
             groupConversationService.grantAndInjectAttachments(gc, memberConvId, context);
+            // Only those this injection wrote (an entry left from an earlier attempt keeps
+            // its
+            // old Context object): a file whose grant failed is skipped by the binder and
+            // stays owed to this member. Intake counts every attachment_* entry, URL and
+            // inline ones and duplicates included, against max-per-turn, in this order, and
+            // drops the rest: only the storage references within that count are delivered.
+            int cap = groupConversationService != null ? groupConversationService.attachmentsMaxPerTurn() : 0;
+            Set<AttachmentSelector> acceptedSelectors = new LinkedHashSet<>();
+            int counted = 0;
+            for (Map.Entry<String, Context> entry : context.entrySet()) {
+                if (!entry.getKey().startsWith("attachment_")) {
+                    continue;
+                }
+                if (cap > 0 && counted >= cap) {
+                    break;
+                }
+                counted++;
+                Context c = entry.getValue();
+                if (c != null && c != beforeInjection.get(entry.getKey()) && c.getValue() instanceof Map<?, ?> m
+                        && m.get("storageRef") instanceof String ref) {
+                    // The whole selector, not the reference: a part of a file must not stand in
+                    // for the whole file, nor one part for another.
+                    acceptedSelectors.add(new AttachmentSelector(ref, fieldOf(m, "pages"), fieldOf(m, "unit"), fieldOf(m, "split")));
+                }
+            }
+            pendingMarks.addAll(sharedSoFar.stream().filter(s -> s != null && acceptedSelectors.contains(s)).toList());
+        } else if (groupConversationService != null) {
+            groupConversationService.deliverMemberShares(gc, memberConvId, context, pendingMarks);
         }
         return 0;
+    }
+
+    private static String fieldOf(Map<?, ?> value, String field) {
+        return value.get(field) instanceof String text && !text.isBlank() ? text : null;
+    }
+
+    private static void commitShareMarks(GroupConversation gc, String memberConvId, List<AttachmentSelector> pendingMarks) {
+        List<AttachmentSelector> marks;
+        synchronized (pendingMarks) {
+            if (pendingMarks.isEmpty()) {
+                return;
+            }
+            marks = List.copyOf(pendingMarks);
+            pendingMarks.clear();
+        }
+        GroupAttachmentBinder.markMemberSharesDelivered(gc, memberConvId, marks);
     }
 
     /**
@@ -1194,10 +1296,17 @@ public class MemberTurnExecutor {
             // The child discussion is created on this thread, which runs no turn: the
             // parent's taint is bound for it explicitly.
             int childTurns = claimedTurns != null ? claimedTurns : 0;
+            // A GROUP member shares nothing itself, so every member's share counts.
+            GroupAttachmentBinder.ShareHops hops = GroupAttachmentBinder.shareHops(gc, null);
             try {
                 subConversation = TurnOrigin.callWith(gc.getOrigin(),
-                        () -> groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                                attachments, remainingBudget, gc.getId(), parentToken, claimedTurns));
+                        () -> hops == null
+                                ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
+                                // The files this discussion was handed keep their hop state in its sub-groups.
+                                : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
+                                        hops.depth(), hops.max()));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {

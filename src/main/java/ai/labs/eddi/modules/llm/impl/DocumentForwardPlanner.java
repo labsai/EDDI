@@ -29,6 +29,15 @@ import java.util.function.ToLongFunction;
  * <th>Form</th>
  * </tr>
  * <tr>
+ * <td>whole stored file</td>
+ * <td>the blob is larger than {@code eddi.attachments.max-size-bytes} (it
+ * cannot be loaded), whatever the configuration; or {@code structure} is not
+ * {@code OFF} and the document is over {@code large.thresholdPages} or
+ * {@code large.thresholdBytes} — see {@link #card}</td>
+ * <td>{@link Form#CARD}: a short text in place of the document; the file is
+ * never read</td>
+ * </tr>
+ * <tr>
  * <td>whole file (no selector, or a selector without a part)</td>
  * <td>the model reads PDFs and the file fits the per-file and the remaining
  * per-request budget (or its size is not known)</td>
@@ -71,7 +80,9 @@ import java.util.function.ToLongFunction;
  * </table>
  * A part is never sent as the whole file: every outcome for a page range is the
  * range, as a PDF, as blocks or as text. A task with no {@code documents} block
- * (or {@code null} here) gets exactly the forms it got before blocks existed.
+ * (or {@code null} here) gets exactly the forms it got before blocks existed —
+ * except that a blob too large to load becomes a {@link Form#CARD}, which it
+ * could never be sent as anything else.
  *
  * @since 6.8.0
  */
@@ -100,7 +111,90 @@ public final class DocumentForwardPlanner {
          * all of them when they fit the budgets, else the first ones and a note naming
          * the rest.
          */
-        EXPAND
+        EXPAND,
+        /**
+         * A whole stored file too large to send: a short labelled text instead
+         * ({@code DocumentCard}) — name, size, pages, processing state and, when the
+         * agent has them, the document tools. The file is never loaded or opened.
+         */
+        CARD
+    }
+
+    /**
+     * What is known about a whole stored PDF before anything of it is read: its
+     * stored size, its recorded page count, and how large a blob may be to be
+     * loaded at all.
+     *
+     * @param sizeBytes
+     *            the blob's size as the store records it
+     * @param pageCount
+     *            the recorded page count; {@code null} when none is recorded (rows
+     *            stored before page counts were kept) — then only the size decides
+     * @param memoryGuardBytes
+     *            {@code eddi.attachments.max-size-bytes}: a blob above it cannot be
+     *            loaded; not positive means no such limit is known
+     */
+    public record Facts(long sizeBytes, Integer pageCount, long memoryGuardBytes) {
+    }
+
+    /**
+     * Whether a whole stored PDF goes as a {@link Form#CARD}. Exactly two cases:
+     * <ol>
+     * <li><b>opt-in</b> — the task's {@code structure} is not {@code OFF} and the
+     * document is over a threshold: more than {@code large.thresholdPages} pages
+     * (only when the page count is known: an unknown count is skipped, not guessed)
+     * or more than {@code large.thresholdBytes} bytes;</li>
+     * <li><b>hard limit</b> — the blob is larger than the memory guard, whatever
+     * the configuration ({@code documents} may be {@code null}).</li>
+     * </ol>
+     * Otherwise today's forms, unchanged: an agent that configured nothing sends an
+     * ordinary PDF of any page count as it always did.
+     *
+     * @param selector
+     *            the attachment's selector; {@code null} (not blob-backed) and a
+     *            part are never a card
+     */
+    public static boolean card(AttachmentSelector selector, Facts facts, EffectiveDocumentsConfig documents) {
+        if (selector == null || isPart(selector) || facts == null) {
+            return false;
+        }
+        if (facts.memoryGuardBytes() > 0 && facts.sizeBytes() > facts.memoryGuardBytes()) {
+            return true;
+        }
+        return hasDocumentTools(documents) && overThreshold(facts, documents.large());
+    }
+
+    /**
+     * Whether a document is over the task's large-document threshold: more pages
+     * than {@code thresholdPages} when the count is known, or more bytes than
+     * {@code thresholdBytes}.
+     */
+    static boolean overThreshold(Facts facts, EffectiveDocumentsConfig.Large large) {
+        if (facts == null || large == null) {
+            return false;
+        }
+        boolean pages = facts.pageCount() != null && facts.pageCount() > large.thresholdPages();
+        return pages || facts.sizeBytes() > large.thresholdBytes();
+    }
+
+    /**
+     * Whether the task has the document tools — the same switch that assembles
+     * them: {@code structure} is not {@code OFF}. A card names the tools only then.
+     */
+    public static boolean hasDocumentTools(EffectiveDocumentsConfig documents) {
+        return documents != null && documents.structure() != null && documents.structure() != EffectiveDocumentsConfig.Structure.OFF;
+    }
+
+    /**
+     * {@link #plan(AttachmentSelector, Capabilities, Sizes, EffectiveDocumentsConfig)},
+     * with the {@link #card} rule tried first.
+     */
+    public static Form plan(AttachmentSelector selector, Capabilities capabilities, Sizes sizes, EffectiveDocumentsConfig documents,
+                            Facts facts) {
+        if (card(selector, facts, documents)) {
+            return Form.CARD;
+        }
+        return plan(selector, capabilities, sizes, documents);
     }
 
     /**

@@ -13,8 +13,10 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -156,9 +158,50 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
 
     /**
      * The modality bridge; {@code null} in
-     * {@link EffectiveDocumentsConfig#bridge()} means off.
+     * {@link EffectiveDocumentsConfig#bridge()} means off. Off as well when it
+     * names neither model: then it would only cost a lookup per figure.
+     *
+     * @param images
+     *            the model that describes figures for a model without vision, or
+     *            {@code null}
+     * @param audio
+     *            the model that transcribes embedded audio for a model that hears
+     *            none, or {@code null}
+     * @param maxCostPerTurn
+     *            dollars the bridge may spend in one conversation turn
      */
-    public record Bridge() {
+    public record Bridge(Model images, Model audio, double maxCostPerTurn) {
+
+        /** The built-in {@code bridge.maxCostPerTurn}. */
+        public static final double DEFAULT_MAX_COST_PER_TURN = 0.25;
+
+        /** The built-in {@code bridge.images.maxOutputTokens}. */
+        public static final int DEFAULT_MAX_OUTPUT_TOKENS = 300;
+
+        /**
+         * One bridge model.
+         *
+         * @param type
+         *            the provider type
+         * @param parameters
+         *            the provider parameters, credentials as references; never
+         *            {@code null}
+         * @param inputPricePer1M
+         *            images: the designer's input price, or {@code null} (catalog)
+         * @param outputPricePer1M
+         *            images: the designer's output price, or {@code null} (catalog)
+         * @param maxOutputTokens
+         *            images: the longest description
+         * @param pricePerMinute
+         *            audio: dollars per minute, or {@code null} (unpriced)
+         */
+        public record Model(String type, Map<String, String> parameters, Double inputPricePer1M, Double outputPricePer1M, int maxOutputTokens,
+                Double pricePerMinute) {
+
+            public Model {
+                parameters = parameters == null ? Map.of() : Map.copyOf(parameters);
+            }
+        }
     }
 
     /**
@@ -255,8 +298,10 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
                 r.intValue("large.summary.maxParallelUnits", sm.getMaxParallelUnits(), 4),
                 r.doubleValue("large.summary.maxCostPerDocument", sm.getMaxCostPerDocument(), 5.00),
                 r.enumValue("large.summary.images", sm.getImages(), SummaryImages.class, SummaryImages.CAPTIONS));
-        var large = new Large(r.intValue("large.thresholdPages", lg.getThresholdPages(), 80),
-                r.longValue("large.thresholdBytes", lg.getThresholdBytes(), 10_485_760L),
+        // The thresholds' operator bound is also their default: an agent that sets
+        // none gets the operator's value, raised or lowered, without a clamp warning.
+        var large = new Large(r.intValue("large.thresholdPages", lg.getThresholdPages(), r.boundOr("large.thresholdPages", 80)),
+                r.longValue("large.thresholdBytes", lg.getThresholdBytes(), r.boundOr("large.thresholdBytes", 10_485_760L)),
                 r.boolValue("large.processOnUpload", lg.getProcessOnUpload(), false),
                 r.enumValue("large.onReady", lg.getOnReady(), OnReady.class, OnReady.NOTE), summary);
         Bridge bridge = r.bridge(c.getBridge());
@@ -290,6 +335,20 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
                 read = DocumentBounds.none();
             }
             this.bounds = read != null ? read : DocumentBounds.none();
+        }
+
+        /**
+         * The operator bound on {@code path}, rounded down, when there is one; else
+         * {@code builtIn}. For a key whose bound is also its default.
+         */
+        int boundOr(String path, int builtIn) {
+            return bounds.boundFor(path).map(b -> b.min(BigDecimal.valueOf(Integer.MAX_VALUE)).setScale(0, RoundingMode.FLOOR).intValueExact())
+                    .orElse(builtIn);
+        }
+
+        long boundOr(String path, long builtIn) {
+            return bounds.boundFor(path).map(b -> b.min(BigDecimal.valueOf(Long.MAX_VALUE)).setScale(0, RoundingMode.FLOOR).longValueExact())
+                    .orElse(builtIn);
         }
 
         private boolean live(String path, String textValue) {
@@ -452,6 +511,11 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
             return kept;
         }
 
+        /**
+         * Only a designer switches a bridge model on: an operator default may set the
+         * per-turn cost, never a model. A model the designer named is taken only when
+         * its keys are live and it has a type.
+         */
         Bridge bridge(DocumentsConfig.Bridge designer) {
             if (readDefault("bridge").isPresent()) {
                 ignoredDefault("bridge", "is a block, which an operator default cannot set,");
@@ -459,11 +523,63 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
             if (designer == null) {
                 return null;
             }
-            if (liveKeys.contains("bridge")) {
-                return new Bridge();
+            Bridge.Model images = bridgeModel("bridge.images", designer.getImages(), false);
+            Bridge.Model audio = bridgeModel("bridge.audio", designer.getAudio(), true);
+            double maxCost = doubleValue("bridge.maxCostPerTurn", designer.getMaxCostPerTurn(), Bridge.DEFAULT_MAX_COST_PER_TURN);
+            if (images == null && audio == null) {
+                return null;
             }
-            ignoredDesigner("bridge");
-            return null;
+            return new Bridge(images, audio, maxCost);
+        }
+
+        private Bridge.Model bridgeModel(String path, DocumentsConfig.Bridge.Model model, boolean audio) {
+            if (model == null) {
+                return null;
+            }
+            if (!liveKeys.contains(path + ".type") || !liveKeys.contains(path + ".parameters")) {
+                ignoredDesigner(path);
+                return null;
+            }
+            String type = model.getType() == null ? null : model.getType().strip();
+            if (type == null || type.isEmpty()) {
+                warnings.add("documents." + path + ".type is not set; that bridge model is off");
+                return null;
+            }
+            if (audio && !DocumentsConfigValidator.BRIDGE_AUDIO_TYPES.contains(type)) {
+                warnings.add("documents." + path + ".type names no transcription provider; that bridge model is off");
+                return null;
+            }
+            Map<String, String> parameters = new LinkedHashMap<>();
+            if (model.getParameters() != null) {
+                model.getParameters().forEach((k, v) -> {
+                    if (k != null && v != null) {
+                        parameters.put(k, v);
+                    }
+                });
+            }
+            Double in = model instanceof DocumentsConfig.Bridge.ImageModel im ? price(path + ".inputPricePer1M", im.getInputPricePer1M()) : null;
+            Double out = model instanceof DocumentsConfig.Bridge.ImageModel im ? price(path + ".outputPricePer1M", im.getOutputPricePer1M()) : null;
+            Double perMinute = model instanceof DocumentsConfig.Bridge.AudioModel am ? price(path + ".pricePerMinute", am.getPricePerMinute()) : null;
+            int maxOutput = model instanceof DocumentsConfig.Bridge.ImageModel im
+                    ? intValue(path + ".maxOutputTokens", im.getMaxOutputTokens(), Bridge.DEFAULT_MAX_OUTPUT_TOKENS)
+                    : 0;
+            return new Bridge.Model(type, parameters, in, out, maxOutput, perMinute);
+        }
+
+        /** A designer price: live, finite and not negative, else unset. */
+        private Double price(String path, Double designer) {
+            if (designer == null) {
+                return null;
+            }
+            if (!liveKeys.contains(path)) {
+                ignoredDesigner(path);
+                return null;
+            }
+            if (!Double.isFinite(designer) || designer < 0) {
+                warnings.add("documents." + path + " must not be negative; it is ignored");
+                return null;
+            }
+            return designer;
         }
 
         private double clamp(String path, double value, double fallback) {

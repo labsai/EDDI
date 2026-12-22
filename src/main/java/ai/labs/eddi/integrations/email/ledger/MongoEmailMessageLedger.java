@@ -28,6 +28,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Date;
@@ -624,17 +625,38 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean hasErasedSendOut(String integrationId, String callDigest) {
+        return rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_THREAD, "sendout"),
+                Filters.regex(F_IDEMPOTENCY, "^" + Pattern.quote(ERASED_SENDOUT_KEY + callDigest + ":")))).first() != null;
+    }
+
+    @Override
     public long deleteByRecipient(String recipient) {
+        Bson named = Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient));
+        Bson sendOut = Filters.eq(F_KIND, Kind.SENDOUT.name());
+        // Send-out rows are stripped, never removed: see the interface.
+        long stripped = 0;
+        for (Document row : rows.find(Filters.and(named, sendOut))) {
+            String id = row.getString(F_ID);
+            // A pipeline update: the category is cut from the error stored at the moment
+            // of the write, so a completion after the read above is not overwritten.
+            Document category = new Document("$cond", Arrays.asList(new Document("$eq", List.of(new Document("$type", "$" + F_ERROR), "string")),
+                    new Document("$arrayElemAt", List.of(new Document("$split", List.of("$" + F_ERROR, ":")), 0)), null));
+            Document strip = new Document(F_RECIPIENT, null).append(F_REQUESTER, null).append(F_PROVIDER, null).append(F_ERROR, category)
+                    .append(F_CLAIM, new Document("$literal", ERASED_CLAIM))
+                    .append(F_IDEMPOTENCY, new Document("$literal", IEmailMessageLedger.erasedSendOutKey(row.getString(F_IDEMPOTENCY), id)));
+            stripped += rows.updateOne(Filters.and(named, Filters.eq(F_ID, id)), List.of(new Document("$set", strip))).getModifiedCount();
+        }
+        Bson removable = Filters.and(named, Filters.ne(F_KIND, Kind.SENDOUT.name()));
         List<String> rowIds = new ArrayList<>();
-        for (Document document : rows.find(Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient)))
-                .projection(new Document(F_ID, 1))) {
+        for (Document document : rows.find(removable).projection(new Document(F_ID, 1))) {
             rowIds.add(document.getString(F_ID));
         }
         if (!rowIds.isEmpty()) {
             recipients.deleteMany(Filters.in(R_ROW, rowIds));
         }
         recipients.deleteMany(Filters.eq(R_ADDRESS, recipient));
-        return rows.deleteMany(Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient))).getDeletedCount();
+        return stripped + rows.deleteMany(removable).getDeletedCount();
     }
 
     @Override
@@ -663,6 +685,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         }
         if (!query.includeMarkers()) {
             filters.add(Filters.ne(F_ERROR, MARKER_REASON));
+            filters.add(Filters.nor(Filters.and(Filters.eq(F_KIND, Kind.SELF_TEST.name()), Filters.eq(F_SOURCE, SELF_TEST_SLOT_SOURCE))));
         }
         if (query.after() != null) {
             Date at = Date.from(query.after().createdAt());

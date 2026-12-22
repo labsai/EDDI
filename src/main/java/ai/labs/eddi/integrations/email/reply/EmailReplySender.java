@@ -6,6 +6,9 @@ package ai.labs.eddi.integrations.email.reply;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
+import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -20,8 +23,10 @@ import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.mail.MessageIds;
 import ai.labs.eddi.engine.mail.PlainTextMailRenderer.RenderedMail;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.integrations.email.EmailApprovalNotes;
@@ -65,6 +70,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -148,6 +154,7 @@ public class EmailReplySender {
     static final String THREAD_BUDGET = "THREAD_BUDGET: maxRepliesPerThreadPerHour reached";
     static final String NOT_CONVERSATION_MODE = "NOT_CONVERSATION_MODE: the integration no longer replies";
     static final String PAUSE_RESOLVED = "PAUSE_RESOLVED: the pause was decided before the notice went out";
+    static final String TRANSPORT_CHANGED = "TRANSPORT_CHANGED: the mailbox, the relay or the signing changed after the reply was composed";
     static final String CONTENT_UNAVAILABLE = "CONTENT_UNAVAILABLE: the reply cannot be rebuilt here";
     static final String RECIPIENT_REFUSED = "RECIPIENT_REFUSED: ";
 
@@ -218,6 +225,12 @@ public class EmailReplySender {
     private final EmailReplyComposer composer;
     private final EmailOwnerNotifier ownerNotifier;
     private final Instance<AuditLedgerService> auditLedger;
+    /**
+     * The agent store, for the {@code toolApprovals} of a pause persisted without
+     * its effective config; field-injected, absent in a sender built by hand.
+     */
+    @Inject
+    Instance<IAgentStore> agentStore;
     private final GdprPseudonymizer pseudonymizer;
     private final EmailMetrics metrics;
     private final Executor executor;
@@ -569,11 +582,14 @@ public class EmailReplySender {
         if (rejectedBeforeRun) {
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REJECTED, false, now);
         }
-        Optional<LedgerEntry> reply = resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name(), decisionKey)
-                .flatMap(request -> enqueue(request, now));
+        Optional<Request> notice = resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name(), decisionKey);
+        Optional<LedgerEntry> reply = notice.flatMap(request -> enqueue(request, now));
         if (reply.isPresent() && !rejectedBeforeRun && verdict == HitlVerdict.APPROVED && snapshot.getConversationState() != ConversationState.ERROR
                 && (AWAITING_HUMAN_NOTE.equals(inbound.lastError()) || RECOVERED_AWAITING_HUMAN_NOTE.equals(inbound.lastError()))
-                && answersWithAgentText(located.get(), snapshot)) {
+                // Read off the notice that was queued, not off a second read of the pause,
+                // which can succeed where the first failed: the neutral notice answers
+                // nothing.
+                && !notice.get().text().equals(resumeText(verdict.name(), snapshot.getConversationState(), null))) {
             // The turn ran after all and its answer has a reply row: an answered contact
             // now (firstContact). A refused or throttled reply is none. A mail whose reply
             // was reviewed becomes one only through its own approved REPLY
@@ -581,18 +597,6 @@ public class EmailReplySender {
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, null, false, now);
         }
         return reply;
-    }
-
-    /**
-     * Whether a resume notice to the mail of {@code located} carries the turn's
-     * answer ({@link #mayCarryAgentText}); a neutral notice answers nothing.
-     */
-    private static boolean answersWithAgentText(Located located, SimpleConversationMemorySnapshot snapshot) {
-        var outputs = snapshot.getConversationOutputs();
-        int step = EmailReplyThread.mailStep(outputs, located.inbound().messageId());
-        // A blank continuation is mailed as the neutral notice, which answers nothing.
-        String continuation = continuationOf(located.settings(), located.inbound(), outputs, step);
-        return continuation != null && !continuation.isBlank();
     }
 
     /**
@@ -1074,7 +1078,8 @@ public class EmailReplySender {
 
     private Optional<Request> pauseRequest(Located located, SimpleConversationMemorySnapshot snapshot, String pauseId) {
         LedgerEntry inbound = located.inbound();
-        var outputs = snapshot.getConversationOutputs();
+        // A tool pause's pending message names the gated tool: never mailed.
+        var outputs = senderOutputs(snapshot);
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
         if (step < 0) {
             // A pause before the mail's own turn (in CONVERSATION_START): the mail was
@@ -1091,7 +1096,7 @@ public class EmailReplySender {
         // A turn armed for reply review never mails what the agent wrote before its
         // review: the notice carries no output, only that the turn waits.
         String text = pauseNotice(
-                mayCarryAgentText(located.settings(), inbound, outputs.get(step)) ? EmailReplyThread.replyText(outputs, step) : null,
+                mayCarryAgentText(located.settings(), inbound, outputs, step) ? EmailReplyThread.replyText(outputs, step) : null,
                 reason);
         return Optional.of(new Request(inbound.integrationId(), located.settings(), inbound, inbound.conversationId(), snapshot.getUserId(),
                 EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.PAUSE, pauseId, text));
@@ -1111,8 +1116,15 @@ public class EmailReplySender {
     }
 
     private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict, String decisionKey) {
+        return resumeRequest(located, snapshot, verdict, decisionKey, false);
+    }
+
+    private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict, String decisionKey,
+                                            boolean strictRead) {
         LedgerEntry inbound = located.inbound();
-        var outputs = snapshot.getConversationOutputs();
+        // A continuation that paused again on another tool call ends in that pause's
+        // pending message, which names the tool: never mailed.
+        var outputs = senderOutputs(snapshot, strictRead);
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
         if (step < 0) {
             return Optional.empty();
@@ -1145,10 +1157,33 @@ public class EmailReplySender {
      * never this notice's to carry, so the notice stays neutral.
      */
     static String continuationOf(EmailChannelSettings settings, LedgerEntry inbound, List<? extends Map<String, Object>> outputs, int step) {
-        if (step < 0 || step != outputs.size() - 1 || !mayCarryAgentText(settings, inbound, outputs.get(step))) {
+        if (step < 0 || step != outputs.size() - 1 || !mayCarryAgentText(settings, inbound, outputs, step)) {
             return null;
         }
         return EmailReplyThread.lastText(outputs);
+    }
+
+    /**
+     * Whether a notice about the mail of step {@code step} may carry what the agent
+     * wrote: {@link #mayCarryAgentText(EmailChannelSettings, LedgerEntry, Map)},
+     * and the step is not the start of a conversation the approval gate held on an
+     * integration whose reply review is {@code firstContact}. Such a start step
+     * carries the held mail but is never armed for review, and whether the mail is
+     * a first contact is decided only when its own turn runs: what
+     * {@code CONVERSATION_START} wrote before a tool pause is part of the draft
+     * that turn's review will show, so a notice sent earlier must not mail it.
+     * {@code always} and {@code external} are already covered by the current
+     * settings ({@link #reviewNowRequired}).
+     */
+    static boolean mayCarryAgentText(EmailChannelSettings settings, LedgerEntry inbound, List<? extends Map<String, Object>> outputs, int step) {
+        Map<String, Object> stepOutput = outputs.get(step);
+        if (!mayCarryAgentText(settings, inbound, stepOutput)) {
+            return false;
+        }
+        // The start step is the only one without an input, and it carries a mail only
+        // when the approval gate held the conversation before it ran.
+        boolean heldStart = step == 0 && stepOutput.get("input") == null;
+        return !(heldStart && settings.replyReview() == EmailControl.ReplyReview.FIRST_CONTACT);
     }
 
     /**
@@ -1208,7 +1243,9 @@ public class EmailReplySender {
      * with several allowed senders has one conversation each, and counting per
      * conversation let it get that many times the cap. The conversation's own count
      * still applies as well: the thread key comes from {@code References}, which a
-     * sender can change, so it may only ever make the cap stricter.
+     * sender can change, so it may only ever make the cap stricter — and a reply
+     * joins a thread's count only for a sender who takes part in that thread
+     * ({@link #threadKeyOf}).
      */
     private boolean threadBudgetSpent(Request request, EmailChannelSettings settings, String threadKey, Instant now) {
         int cap = settings.maxRepliesPerThreadPerHour();
@@ -1220,6 +1257,50 @@ public class EmailReplySender {
             return true;
         }
         return request.conversationId() != null && ledger.countByConversationSince(request.conversationId(), Kind.REPLY, since) >= cap;
+    }
+
+    /**
+     * The thread a reply is counted under, or null when it counts for its
+     * conversation only. {@code References} is the sender's to write, so the root
+     * it names is taken only when this integration's ledger knows that message and
+     * the sender of the mail being answered takes part in its thread: otherwise any
+     * allowed sender could cite another thread's root and spend its hourly budget,
+     * so that the thread's own participants get no reply.
+     */
+    private String threadKeyOf(Request request) {
+        String root = EmailThreads.threadRoot(request.stepMail());
+        if (root == null || root.isBlank()) {
+            return null;
+        }
+        String sender = request.inbound().recipient();
+        if (!EmailThreads.startsThread(request.stepMail()) && (sender == null || !takesPartIn(request.integrationId(), root, sender))) {
+            return null;
+        }
+        return EmailThreads.threadKey(request.integrationId(), root);
+    }
+
+    /**
+     * Whether {@code sender} takes part in the thread whose root is the message
+     * {@code root}: the root is a mail this integration received from them or sent
+     * to them, or it belongs to a conversation that they started or that has sent
+     * them a reply. An id the ledger does not hold is nobody's thread here.
+     */
+    private boolean takesPartIn(String integrationId, String root, String sender) {
+        for (Direction direction : List.of(Direction.IN, Direction.OUT)) {
+            Optional<LedgerEntry> known = ledger.findByMessage(integrationId, direction, root);
+            if (known.isEmpty()) {
+                continue;
+            }
+            if (sender.equals(known.get().recipient())) {
+                return true;
+            }
+            String conversationId = known.get().conversationId();
+            if (conversationId != null && (ledger.hasSentReply(conversationId, sender)
+                    || ledger.findInboundTurn(conversationId, false).map(LedgerEntry::recipient).filter(sender::equals).isPresent())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1253,7 +1334,7 @@ public class EmailReplySender {
         String recipient = decision.recipient();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
         String sourceRef = sourceRef(request.inbound().id(), request.kind(), request.discriminator());
-        String threadKey = EmailThreads.threadKey(request.integrationId(), EmailThreads.threadRoot(request.stepMail()));
+        String threadKey = threadKeyOf(request);
         String refusal = null;
         String outcome = null;
         if (suppressions.isSuppressed(request.integrationId(), recipient)) {
@@ -1642,6 +1723,24 @@ public class EmailReplySender {
         }
     }
 
+    /** Whether the row's last attempt was held for its S/MIME signature. */
+    private static boolean heldForSignature(LedgerEntry row) {
+        return row.lastError() != null && row.lastError().startsWith("smime_unavailable");
+    }
+
+    /**
+     * A held group reply claimed where its content is not cached: released at once
+     * and left due, nothing spent, nobody notified again. Its retry time is not
+     * moved, so the node that wrote it, whose sweep is due as well, still gets the
+     * retry it was scheduled — a claim here must not push it out by an hour.
+     */
+    private void releaseHeld(LedgerEntry row, Instant now) {
+        if (ledger.hold(row.id(), row.claimToken(), now, row.lastError(), now)) {
+            LOGGER.debugf("Email integration %s: held group reply %s is not cached on this node; left due for the node that wrote it",
+                    sanitize(row.integrationId()), row.id());
+        }
+    }
+
     /** The end of a hold: FAILED, audited, the owners told. */
     private void expireHold(LedgerEntry row, EmailChannelSettings settings, String reason, Instant now) {
         String error = truncate(SMIME_HOLD_EXPIRED + " (held " + smimeMaxHold.toHours() + "h; " + reason + ")");
@@ -1671,6 +1770,10 @@ public class EmailReplySender {
     @Scheduled(every = "${eddi.email.reply.sweep-interval:30s}", delayed = "45s", identity = "email-reply-sweeper",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweep() {
+        OrgJobs.run("job:EmailReplySender.sweep", () -> sweepBound());
+    }
+
+    private void sweepBound() {
         sweep(Instant.now());
     }
 
@@ -1692,6 +1795,23 @@ public class EmailReplySender {
         return attempted;
     }
 
+    /**
+     * Whether {@code now} sends mail as the same mailbox through the relay and
+     * login {@code composed} did, and signs wherever {@code composed} was to: the
+     * content of a held group reply may go on only through the transport it was
+     * composed for.
+     */
+    static boolean sameTransport(EmailChannelSettings composed, EmailChannelSettings now) {
+        if (composed == null || now == null) {
+            return true;
+        }
+        String address = composed.address();
+        return (address == null ? now.address() == null : address.equalsIgnoreCase(now.address()))
+                && Objects.equals(composed.smtpOrigin(), now.smtpOrigin()) && Objects.equals(composed.connection(), now.connection())
+                && (!composed.wantsSignature() || now.wantsSignature())
+                && (composed.smimeSign() != EmailControl.SignMode.REQUIRED || now.smimeSign() == EmailControl.SignMode.REQUIRED);
+    }
+
     void retry(LedgerEntry row, Instant now) {
         Optional<EmailIntegration> integration = directory.find(row.integrationId());
         if (integration.isEmpty() || !integration.get().settings().replies()) {
@@ -1707,15 +1827,37 @@ public class EmailReplySender {
         }
         if (kind == ReplyKind.GROUP) {
             Request request = groupReplies.getIfPresent(row.id());
+            if (request == null && heldForSignature(row)) {
+                // Held for its signature, and its content lives only in the node that
+                // wrote it: another node's sweep (or this node after a restart) cannot
+                // send it, but failing it here would end a hold the owners were told
+                // lasts until the certificate is fixed. Released to wait again, without
+                // a new notice, so the writing node can send it; given up when the hold
+                // ends, as any held reply.
+                // The writing node gets its last retry at the end of the hold: a node
+                // without the content gives up only one retry interval after that.
+                if (now.isBefore(row.createdAt().plus(smimeMaxHold).plus(SMIME_HOLD))) {
+                    releaseHeld(row, now);
+                } else {
+                    expireHold(row, settings, row.lastError(), now);
+                }
+                return;
+            }
             if (request == null) {
                 failTerminal(row, settings, CONTENT_UNAVAILABLE, now);
+                return;
+            }
+            // The cached content was composed for the relay and the signing it was queued
+            // under: an administrator who moved the integration to another relay (or
+            // account), or relaxed signing, has not decided that old content goes there.
+            if (!sameTransport(request.settings(), settings)) {
+                failTerminal(row, settings, TRANSPORT_CHANGED, now);
                 return;
             }
             // What every other reply gets on a retry: the recipient is chosen again under
             // the current settings (honorReplyTo switched off since, say), a reply whose
             // recipient that changes or refuses is not sent, and the mail is rendered
-            // again - with the current address as its From, which the transport also
-            // uses for the envelope and the login - under the row's own Message-ID.
+            // again, with the current sender name, under the row's own Message-ID.
             EmailReplyRecipients.Decision decision = EmailReplyRecipients.decide(row.integrationId(), settings, request.inbound(),
                     request.stepMail(), request.userId(),
                     EmailReplyAudience.readEveryReply(ledger, row.conversationId(), request.inbound().id()));
@@ -1752,7 +1894,8 @@ public class EmailReplySender {
             case RESUME -> {
                 // <verdict>[.<decision>].<text hash>, as resumeDiscriminator wrote it
                 String[] parts = ref[2].split("\\.");
-                yield resumeRequest(located, snapshot, parts[0], parts.length == 3 ? parts[1] : null);
+                // strict: a read that failed once must leave the row retryable, not suppress it
+                yield resumeRequest(located, snapshot, parts[0], parts.length == 3 ? parts[1] : null, true);
             }
             default -> Optional.empty();
         };
@@ -1982,14 +2125,93 @@ public class EmailReplySender {
         }
     }
 
-    /** The pause reason the agent designer configured, when it is this pause. */
+    /**
+     * The conversation's outputs as a notice to the mail's sender may carry them:
+     * for a tool pause, without the pending message and the model's narration of
+     * the gated message ({@link EmailPauseNotice#withoutPauseText}). Read from the
+     * stored conversation, because the conversation read's names-only batch holds
+     * neither the effective config nor the narration; a batch persisted without its
+     * effective config is matched against the agent's own {@code toolApprovals}.
+     * When the stored conversation cannot be read, the paused step's text is left
+     * out.
+     */
+    List<ConversationOutput> senderOutputs(SimpleConversationMemorySnapshot snapshot) {
+        return senderOutputs(snapshot, false);
+    }
+
+    /**
+     * As {@link #senderOutputs(SimpleConversationMemorySnapshot)}; with
+     * {@code strict} a failed read of the stored conversation is thrown instead of
+     * answered with the fallback, for a retry that compares the rebuilt text with a
+     * queued row: the fallback text differs from the one queued, so the row would
+     * be suppressed for good by a read that only failed once.
+     */
+    List<ConversationOutput> senderOutputs(SimpleConversationMemorySnapshot snapshot, boolean strict) {
+        var outputs = snapshot.getConversationOutputs();
+        if (!EmailPauseNotice.isToolPause(snapshot.getHitlPauseType())) {
+            return outputs;
+        }
+        try {
+            ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(snapshot.getConversationId());
+            if (stored == null || stored.getHitlPendingToolCalls() == null) {
+                return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
+            }
+            // The two reads are not one: a reviewer may have approved this pause and the
+            // turn reached the next one in between. The stored batch then belongs to the
+            // other pause, and filtering this pause's step with it can leave the gated
+            // call's narration in the mail. Fail closed: the paused step's text is left
+            // out.
+            if (!Objects.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()), HitlDecision.pauseIdOf(snapshot.getHitlPausedAt()))) {
+                return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
+            }
+            var batch = stored.getHitlPendingToolCalls();
+            ToolApprovalsConfig agentToolApprovals = batch.getEffectiveToolApprovals() == null
+                    ? agentToolApprovals(stored.getAgentId(), stored.getAgentVersion(), strict)
+                    : null;
+            return EmailPauseNotice.withoutPauseText(outputs, snapshot.getHitlPauseType(), batch, agentToolApprovals);
+        } catch (Exception e) {
+            LOGGER.debugf("Conversation %s could not be read for its pause: %s", sanitize(snapshot.getConversationId()), e.getMessage());
+            if (strict) {
+                throw new IllegalStateException("Conversation " + snapshot.getConversationId() + " could not be read to rebuild its reply", e);
+            }
+            return EmailPauseNotice.withoutPausedStepText(outputs, snapshot.getHitlPauseType());
+        }
+    }
+
+    /**
+     * The agent version's own {@code toolApprovals}, or null when it cannot be read
+     * (thrown instead when {@code strict}).
+     */
+    private ToolApprovalsConfig agentToolApprovals(String agentId, Integer agentVersion, boolean strict) {
+        if (agentStore == null || !agentStore.isResolvable() || agentId == null || agentVersion == null) {
+            return null;
+        }
+        try {
+            AgentConfiguration agent = agentStore.get().read(agentId, agentVersion);
+            return agent == null || agent.getHitlConfig() == null ? null : agent.getHitlConfig().getToolApprovals();
+        } catch (Exception e) {
+            if (strict) {
+                throw new IllegalStateException("Agent " + agentId + " could not be read to rebuild a reply", e);
+            }
+            return null;
+        }
+    }
+
+    /**
+     * The pause reason the agent designer configured, when it is this pause — never
+     * one that names a gated tool ({@link EmailPauseNotice#senderReason}).
+     */
     private String pauseReason(String conversationId, String pauseId) {
         try {
             ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(conversationId);
             if (stored == null || !pauseId.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()))) {
                 return null;
             }
-            return stored.getHitlPauseReason();
+            var batch = stored.getHitlPendingToolCalls();
+            ToolApprovalsConfig agentToolApprovals = batch != null && batch.getEffectiveToolApprovals() == null
+                    ? agentToolApprovals(stored.getAgentId(), stored.getAgentVersion(), false)
+                    : null;
+            return EmailPauseNotice.senderReason(stored.getHitlPauseReason(), stored.getHitlPauseType(), batch, agentToolApprovals);
         } catch (Exception e) {
             return null;
         }

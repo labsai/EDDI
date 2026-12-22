@@ -126,7 +126,7 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "The mail log of an email integration, newest first: every mail it received or sent in the ledger's retention "
             + "(30 days by default), its state and, for a mail it did not act on, the reason (e.g. blocked:not_allowlisted). No subjects or "
-            + "bodies. Filters: direction (IN|OUT), kind (TRIGGER|REPLY|NOTIFY|NOTICE), state, reason (a whole reason category such as 'blocked' or 'loop', the reasonCategory of a row; anything else is a 400), "
+            + "bodies. Filters: direction (IN|OUT), kind (TRIGGER|REPLY|NOTIFY|NOTICE|SELF_TEST), state, reason (a whole reason category such as 'blocked' or 'loop', the reasonCategory of a row; anything else is a 400), "
             + "since/until (ISO-8601), limit (default 50, clamped to 1-200); pass nextCursor as 'after' for the next page. Needs edit access.")
     EmailLogView.Page readEmailLog(@PathParam("id") String id,
                                    @QueryParam("direction") String direction,
@@ -205,9 +205,12 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Operation(description = "Decide a held mail: {\"decision\": \"discard\" | \"runOnce\" | \"runAndAllow\", \"note\": \"...\"}. discard "
             + "drops it (review_discarded). runOnce runs it at the next poll, skipping only the checks that held it; it still meets the "
             + "target's approvalPolicy. runAndAllow also adds the exact sender address to the allowlist (a new version, audited, the note "
-            + "as reason): it needs edit access and an aligned DKIM pass of the sender. A mail released without one runs anonymously, with "
-            + "the target's readOnlyTools only, and never causes outgoing mail. 404 when the row is not held, 409 when it was decided "
-            + "meanwhile. Never callable from a conversation an email started. Audited.")
+            + "as reason; allowlistVersion in the result), unless the allowlist is empty or already admits the sender: then nothing is "
+            + "written, allowlistVersion is null and a warning says why. It needs edit access and an aligned DKIM pass of the sender. A mail "
+            + "released without one runs anonymously, with the target's readOnlyTools only, and never causes outgoing mail. 404 when the "
+            + "row is not held; 409 when the integration changed while deciding (nothing released, nothing written) or the mail was decided "
+            + "meanwhile (the message says whether the allowlist was written). Never callable from a conversation an email started. "
+            + "Audited.")
     Response decideHeldEmail(@PathParam("id") String id, @PathParam("rowId") String rowId, EmailHeldMailView.DecisionRequest request);
 
     @POST

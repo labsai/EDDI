@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.connections.oauth.CredentialEndpointAllowlist;
 import ai.labs.eddi.connections.settings.ConnectionSettingsRules;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.integrations.openai.OpenAiCompatConfig;
 import ai.labs.eddi.secrets.ISecretProvider;
 import io.quarkus.runtime.StartupEvent;
@@ -89,6 +90,10 @@ public class ConnectionStartupGuard {
     // CDI requires the @Observes parameter for event discovery; not read directly
     void onStart(@Observes
     @Priority(CONNECTIONS_GUARD_PRIORITY) StartupEvent event) {
+        OrgJobs.run("startup:ConnectionStartupGuard.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         if (!connectionsConfig.isEnabled()) {
             return;
         }

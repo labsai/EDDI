@@ -1,11 +1,12 @@
 import { useTranslation } from "react-i18next";
-import { Lock, ListTree, Wand2 } from "lucide-react";
+import { LineChart, Lock, ListTree, Wand2 } from "lucide-react";
 import type { HealthQuery, HealthSection } from "@eddi/app-kit/lib/api/health";
 import { useHealthSeries } from "./use-agent-health";
 import { Button, Card, CardContent, CardHeader, CardTitle, ErrorState, Skeleton } from "./deps";
 import { drillForMeasure, drillForResolution, type DrillFilter } from "./drill";
-import { formatMeasureValue, formatShortDate, sectionTitle } from "./format";
+import { formatMeasureValue, sectionTitle } from "./format";
 import { MeasureCard } from "./measure-card";
+import { sparklineGeometry } from "./sparkline-geometry";
 
 export interface SectionCardProps {
   agentId: string;
@@ -16,7 +17,11 @@ export interface SectionCardProps {
   onMapOutcomes: () => void;
 }
 
-/** One section: its measures with their trends, or the access message when restricted. */
+/**
+ * One section: its measures with their trends, or the access message when restricted. When no
+ * measure of the section has enough days for a trend (a young agent, a 7-day period with one busy
+ * day) the section says so once, instead of every measure repeating the same line.
+ */
 export function SectionCard({ agentId, sectionId, section, query, onDrill, onMapOutcomes }: SectionCardProps) {
   const { t } = useTranslation();
   const measures = section.measures ?? [];
@@ -26,9 +31,14 @@ export function SectionCard({ agentId, sectionId, section, query, onDrill, onMap
     query,
     !section.restricted,
   );
+  const anyTrend = measures.some((m) => {
+    const points = series.byMeasure.get(m.id);
+    return points !== undefined && sparklineGeometry(points, series.markers).filled >= 2;
+  });
+  const trendsLoaded = !series.isLoading && series.byMeasure.size > 0;
 
   return (
-    <Card data-testid={`health-section-${sectionId}`}>
+    <Card className="overflow-hidden" data-testid={`health-section-${sectionId}`}>
       <CardHeader className="flex-row items-center justify-between space-y-0 pb-0">
         <CardTitle className="text-base">{sectionTitle(t, sectionId)}</CardTitle>
         {sectionId === "effectiveness" && section.coverage !== undefined && section.coverage !== null && (
@@ -53,7 +63,7 @@ export function SectionCard({ agentId, sectionId, section, query, onDrill, onMap
               <MeasureCard
                 key={m.id}
                 measure={m}
-                points={series.byMeasure.get(m.id)}
+                points={anyTrend ? series.byMeasure.get(m.id) : undefined}
                 markers={series.markers}
                 onResolutionDrill={sectionId === "effectiveness" ? (key) => onDrill(drillForResolution(key)) : undefined}
                 actions={
@@ -83,19 +93,11 @@ export function SectionCard({ agentId, sectionId, section, query, onDrill, onMap
             <ErrorState message={t("health.seriesError", "Some trends could not be loaded.")} error={series.error} onRetry={series.retry} />
           </div>
         )}
-        {/* The dashed lines on the trends, in words: reachable by keyboard and touch, not just a tooltip. */}
-        {!section.restricted && series.markers.length > 0 && measures.length > 0 && (
-          <div className="text-xs text-muted-foreground" data-testid="health-marker-list">
-            <p className="font-medium">{t("health.markers.title", "Changes in this period")}</p>
-            <ul className="mt-0.5 space-y-0.5">
-              {series.markers.map((m) => (
-                <li key={m.id}>
-                  {/* The UTC day, as on the sparkline, which places a marker by its instant's UTC day. */}
-                  <span className="tabular-nums">{formatShortDate(m.at.slice(0, 10))}</span>: {m.label}
-                </li>
-              ))}
-            </ul>
-          </div>
+        {!section.restricted && measures.length > 0 && trendsLoaded && !anyTrend && (
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="health-section-no-trend">
+            <LineChart className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("health.noTrendSection", "Trends appear once this section has data on at least two days.")}
+          </p>
         )}
       </CardContent>
     </Card>

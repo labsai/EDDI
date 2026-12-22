@@ -2097,18 +2097,16 @@
     "loadError": "无法加载密钥",
     "allAgents": "所有智能体",
     "allowedAgents": "允许的智能体",
-    "allowedAgentsHint": "留空表示所有智能体。添加智能体 ID 有助于跟踪哪些智能体使用此 Secret。",
+    "allowedAgentsHint": "留空表示允许所有智能体。填写智能体 ID 后，只有这些智能体可以使用此 Secret；在默认的强制模式下，其他智能体都会被拒绝。",
     "allowedAgentsLabel": "允许的智能体（可选）",
     "allowedAgentsPlaceholder": "输入智能体 ID 并按 Enter（留空 = 所有智能体）",
     "deleteKey": "删除 {{key}}",
-    "hideValue": "隐藏值",
     "newValuePlaceholder": "新的 Secret 值…",
     "rotate": "轮换",
     "rotateDesc": "输入新值。现有引用将继续解析为更新后的值。",
     "rotateKey": "轮换 {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" 已轮换",
     "rotateTitle": "轮换 \"{{key}}\"",
-    "showValue": "显示值",
     "title": "密钥库",
     "description": "管理 Vault 中的加密 Secrets。值不会被泄露。",
     "tenantId": "租户 ID",
@@ -2134,7 +2132,7 @@
     "copyRef": "复制金钥引用",
     "refCopied": "已复制: {{ref}}",
     "lastRotated": "最后轮换",
-    "scopeExplanation": "密钥在租户级别内有效，所有智能体均可访问。配置中通过 ${vault:keyName} 引用。访问权限由编写配置的人控制。",
+    "scopeExplanation": "Secrets 按租户划分。在配置中使用 ${vault:keyName} 引用。每个 Secret 都列出可以使用它的智能体（允许的智能体）以及可以发送到的主机；在默认的强制模式下，不在列表中的智能体会被拒绝。",
     "creatingFor": "存储在租户“{{tenant}}”中 — 对所有智能体可见",
     "vaultNotConfigured": "密钥保险库尚未配置",
     "viewDocs": "查看文档",
@@ -3963,7 +3961,13 @@
       "incident_other": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}",
       "loadMore": "加载更多",
       "incident_one": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}",
-      "emptyStatus": "此部署尚未计算智能体状态，因此状态筛选不会匹配任何智能体。"
+      "emptyStatus": "此部署尚未计算智能体状态，因此状态筛选不会匹配任何智能体。",
+      "subtitle": "哪些代理运行良好，哪些需要你优先处理。",
+      "loadError": "无法加载代理的健康状况。",
+      "noAgents": "暂无可显示的代理",
+      "noAgentsHint": "一旦你有权查看某个代理，它就会出现在这里；随着用户与它对话，其健康数据会逐步填充。",
+      "emptyFiltered": "选择其他状态，或清除筛选以查看所有代理。",
+      "statusesUncalculated": "此部署尚未计算状态。"
     },
     "measures": {
       "agentFailureRate": "智能体导致的故障",
@@ -3988,7 +3992,8 @@
       "distinctUsers": "独立用户",
       "returningUserShare": "回访用户",
       "turnsPerSession": "每会话回合数",
-      "apdexWithT": "响应时间（Apdex，T = {{t}}）"
+      "apdexWithT": "响应时间（Apdex，T = {{t}}）",
+      "apdexNoT": "响应时间（Apdex）"
     },
     "sections": {
       "reliability": "可靠性",
@@ -4065,7 +4070,9 @@
     },
     "markers": {
       "title": "此时间段内的变更"
-    }
+    },
+    "loadError": "无法加载该代理的健康状况。",
+    "noTrendSection": "本部分至少有两天的数据后才会显示趋势。"
   },
   "hitl": {
     "loadingApprovalDetails": "正在加载审批详情…",
@@ -4219,6 +4226,20 @@
       "EXECUTION_INTERRUPTED": "已中断",
       "ERROR": "错误",
       "AWAITING_HUMAN": "等待人工"
+    },
+    "health": {
+      "title": "代理健康",
+      "window": "最近 7 天",
+      "all": "所有代理",
+      "error": "无法加载代理健康状况。",
+      "empty": "暂无可评估的代理。用户与代理对话后，健康数据会逐步填充。",
+      "unrated": "此部署尚未计算状态。",
+      "allClear": "目前没有需要关注的代理。",
+      "needsLook": "需要查看",
+      "allClearPartial": "目前已评估的代理都无需关注。还有更多代理未被评估。",
+      "alertsIncomplete": "部分未处理的健康告警无法加载，因此显示的数量可能偏低。",
+      "openAlerts_one": "{{count}} 条未处理的健康告警",
+      "openAlerts_other": "{{count}} 条未处理的健康告警"
     }
   },
   "gdpr": {
@@ -5132,6 +5153,10 @@
     "certificateThumbprintHeader": "指纹头",
     "thumbprintS256": "x5t#S256 — SHA-256（Entra 默认）",
     "thumbprintSha1": "x5t — SHA-1 指纹",
+    "clientAssertionAlgorithm": "签名算法",
+    "assertionAlgRs256": "RS256 — PKCS#1 v1.5（默认）",
+    "assertionAlgPs256": "PS256 — RSASSA-PSS",
+    "clientAssertionAlgorithmHint": "客户端断言的签名方式。两者使用同一个 RSA 密钥。如果身份提供方要求，请选择 PS256。",
     "serviceAccountEmail": "服务账号（签发者）",
     "serviceAccountEmailHint": "例如 agent@project.iam.gserviceaccount.com。如果私钥是 JSON 密钥文件则可选，因为该文件会写明自己的账号。",
     "audience": "断言受众（可选）",
@@ -6198,8 +6223,15 @@
       "targetAddressNotReceived": "目标地址必须是某个别名或邮箱地址的加号地址，这样邮箱才能收到。",
       "targetAddressDuplicate": "每个目标地址只能对应一个目标。",
       "targetAllowedSendersInvalid": "目标的每个允许发件人必须是 user@domain、*@domain 或 *@*.domain。",
+      "consultableUnknown": "目标可咨询的每个目标都必须是此集成中另一个目标的名称。",
+      "consultableSelf": "目标不能咨询它自己的代理。",
+      "consultableNotAgent": "只有代理目标可以咨询或被咨询；群组讨论咨询的是它自己的成员。",
+      "consultableTooMany": "一个目标最多可咨询 {{max}} 个其他目标。",
+      "consultableDuplicate": "每个可咨询的目标只能列出一次。",
+      "consultableObserver": "不能咨询观察者；只能咨询可被点名的目标。",
       "smimeConnectionRequired": "签名设为 'required' 时需要一个签名连接：否则所有外发邮件都会被暂扣。",
-      "smimeConnectionInvalid": "连接名称只能包含字母、数字、'.'、'_' 和 '-'。"
+      "smimeConnectionInvalid": "连接名称只能包含字母、数字、'.'、'_' 和 '-'。",
+      "smimeNeedsSmtpHost": "签名适用于通过 SMTP 中继发送的邮件：请填写 SMTP 主机，或关闭签名。"
     },
     "warning": {
       "openTrigger": "已保存，但互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未经验证的邮件也会被处理。",
@@ -6212,12 +6244,16 @@
       "ruleCallsRefused": "已保存。一个带审批策略的目标包含规则驱动的 HTTP 或 MCP 调用：除非只读工具中列出，否则邮件轮次会拒绝它们。",
       "readOnlyEverything": "已保存，但一个带审批策略的目标的只读工具模式匹配所有工具（如 *）：邮件轮次的任何工具调用都不会等待邮件关卡的审批。请改为列出只读工具。智能体自身的工具审批仍然有效。",
       "mailboxNotLinked": "已保存，但该邮箱尚未关联到其专用邮箱连接，因此无法读取。管理员可在\"连接 → 邮箱授权\"中关联它。",
+      "consultNotEnabled": "已保存，但某个目标列出了可咨询的目标，而它的代理无法委派：请开启内置工具，并将 converse_with_agent 加入该代理的内置工具白名单。",
+      "consultOwnerCannotUse": "已保存，但集成的所有者无权使用某个可咨询目标的代理，因此该咨询会被拒绝。管理员角色或团队共享对邮件不计入；请直接将该代理共享给所有者。",
       "smimeNoCertificate": "已保存，但邮件将不签名发出：S/MIME 签名已开启，但未指定 SMIME_SIGNING 连接。请在 S/MIME 签名中添加一个，或关闭签名。",
       "smimeCertificateUnusable": "已保存，但 S/MIME 证书无法为此邮箱的邮件签名（地址错误、缺少密钥用途、已过期或证书链不完整），因此邮件将不签名发出。",
       "smimeCertificateExpiring": "已保存。S/MIME 证书将在 30 天内过期：请续期并更新 SMIME_SIGNING 连接。",
       "smimeUntrustedChain": "已保存，但 S/MIME 证书无法追溯到公开受信任的根证书，因此收件人的邮件客户端会将签名显示为不受信任。",
       "replyReviewNoInternalDomains": "已保存。回复审核设置为外部回复，但未列出内部域：每条回复都需要审核。",
       "anonymousTools": "已保存。未验证的邮件会被处理：它会以匿名方式使用目标代理的全部工具运行。从审核中放行的未验证邮件不会——它仅限只读工具。",
+      "addressedNeedsSignedTo": "已保存，但“仅处理发给 {{productName}} 的邮件”只读取发件人邮件服务商签名的“收件人”。如果发件人的服务商不对“收件人”签名，其发往该邮箱的第一封邮件会被记录为未寻址，且不会得到回复。",
+      "guardedPathForeignHost": "已保存，但此集成指向的某个智能体有一个 HTTP 调用，会在其他系统的主机上写入受邮件升级防护保护的路径。由邮件启动的轮次在运行时会被拒绝执行该调用。",
       "replyAudienceThread": "已保存。回复会抄送给会话中允许的收件人：代理查到的内容也会传给他们，并且此集成不为每个人保留长期记忆。"
     },
     "defaultTargetHint": "默认目标接收所有加号标签（invoices+urgent@…）或主题都不匹配其他目标触发词的邮件。创建后可以添加更多目标。",
@@ -6233,6 +6269,7 @@
     "repliesSection": "回复",
     "smtpHost": "SMTP 主机",
     "smtpHostHint": "必填。连接的允许列表还必须包含 smtp://<host>:587 或 smtps://<host>；使用同一凭据登录。",
+    "smtpHostHintOptional": "连接的允许列表还必须包含 smtp://<host>:587 或 smtps://<host>；使用同一凭据登录。",
     "smtpPort": "SMTP 端口",
     "fromName": "发件人名称",
     "fromNameHint": "在每封回复中显示在邮箱地址旁边。",
@@ -6272,7 +6309,7 @@
     "actWhen": "处理范围",
     "actWhenAddressed": "仅处理发给 {{productName}} 的邮件",
     "actWhenAlways": "所有邮件",
-    "actWhenHint": "已寻址：回复 {{productName}} 发出的邮件、发件人本人正文中提及某个目标（@finance），或邮箱新近出现在“收件人”中。其他情况（例如邮箱只在别人会话的“抄送”中）会被记录为未寻址，不执行任何操作。这只是噪音过滤：谁能让代理执行操作，仍由发件人设置决定。",
+    "actWhenHint": "已寻址：回复 {{productName}} 发出的邮件、发件人本人正文中提及某个目标（@finance），或邮箱新近出现在“收件人”中。其他情况（例如邮箱只在别人会话的“抄送”中）会被记录为未寻址，不执行任何操作。这只是噪音过滤：谁能让代理执行操作，仍由发件人设置决定。只有发件人邮件服务商签名的“收件人”才算数：如果服务商不对“收件人”签名，发往该邮箱的第一封邮件不会被视为已寻址，也不会得到回复。",
     "aliases": "别名",
     "aliasesHint": "投递到此邮箱的其他地址（别名、通讯组），用逗号分隔，最多 20 个。它们视为邮箱自身的地址：发往它们的邮件即为寻址此邮箱，来自它们的邮件会被忽略。",
     "targetMentions": "提及",
@@ -6305,6 +6342,8 @@
     },
     "mailboxLinked": "此邮箱已关联到该连接。",
     "mailboxNotLinked": "此邮箱尚未关联到该连接，因此无法读取。请在\"连接 → 邮箱授权\"中关联。",
+    "targetConsultable": "可咨询",
+    "targetConsultableHint": "其他代理目标的名称。当此代理回复的邮件同时点名其中一个（@legal）时，代理可以向它咨询，并由自己回复该邮件线程。被咨询的代理只看到问题，看不到发件人的任何记忆，且邮件渠道不会从其对话发送任何回复。代理的内置工具中需要有 converse_with_agent。",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM 以您的域名签名",
@@ -6337,6 +6376,7 @@
       "sendFailed": "无法发送测试邮件。",
       "sentSigned": "（已带 S/MIME 签名发送）",
       "sentUnsigned": "（未签名发送）",
+      "earlierSettings": "此测试在页面上次保存或重新加载之前启动：它反映的是启动时保存的设置，可能与此处显示的不同。",
       "title": "发送健康自检"
     },
     "sendingSection": "发送（SMTP）",
@@ -6807,7 +6847,15 @@
       "lt": "小于",
       "lte": "至多为",
       "contains": "包含"
-    }
+    },
+    "sourceHealthShort": "代理健康",
+    "sourceHealth": "代理的健康状况变差",
+    "healthTrigger": {
+      "STATUS_CHANGE": "状态变差",
+      "BURN_RATE": "失败正在消耗错误预算",
+      "CRITICAL_TREND": "关键指标显著变差"
+    },
+    "healthStatusesHint": "报告状态变为（未选择时：两者）"
   },
   "groupLearning": {
     "betToggle": "作为押注创建",

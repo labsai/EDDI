@@ -352,6 +352,12 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
                 && !r.createdAt().isBefore(since) && r.state() != State.SUPPRESSED).count();
     }
 
+    /** Test hook: empties this ledger; whoever holds it sees it empty. */
+    public synchronized void clear() {
+        rows.clear();
+        recipients.clear();
+    }
+
     /**
      * Test hook: replaces a row as it is (to simulate an earlier state or a crash).
      */
@@ -365,13 +371,27 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public synchronized boolean hasErasedSendOut(String integrationId, String callDigest) {
+        return rows.values().stream().anyMatch(r -> integrationId.equals(r.integrationId())
+                && r.idempotencyKey().startsWith(ERASED_SENDOUT_KEY + callDigest + ":"));
+    }
+
+    @Override
     public synchronized long deleteByRecipient(String recipient) {
+        List<LedgerEntry> sendOuts = rows.values().stream()
+                .filter(r -> (recipient.equals(r.recipient()) || recipient.equals(r.requester())) && r.kind() == Kind.SENDOUT).toList();
+        for (LedgerEntry r : sendOuts) {
+            store(new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
+                    IEmailMessageLedger.erasedSendOutKey(r.idempotencyKey(), r.id()), null, r.state(), r.attempts(), r.nextAttemptAt(),
+                    ERASED_CLAIM, null, IEmailMessageLedger.reasonCategory(r.lastError()), r.createdAt(), r.updatedAt(), r.expiresAt(),
+                    r.threadKey(), r.signed()));
+        }
         List<String> rowIds = rows.values().stream().filter(r -> recipient.equals(r.recipient()) || recipient.equals(r.requester()))
                 .map(LedgerEntry::id).toList();
         recipients.values().removeIf(r -> recipient.equals(r.address()) || rowIds.contains(r.rowId()));
         int before = rows.size();
         rows.values().removeIf(r -> recipient.equals(r.recipient()) || recipient.equals(r.requester()));
-        return before - rows.size();
+        return sendOuts.size() + before - rows.size();
     }
 
     /** Every row, for assertions. */

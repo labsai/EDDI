@@ -26,7 +26,7 @@ export function ExportButtons({ agentId, period, disabled }: { agentId: string; 
   };
   const noteId = useId();
   return (
-    <div className="flex flex-col items-end gap-0.5">
+    <div className="flex flex-col items-start gap-1">
       <div className="inline-flex gap-1" role="group" aria-label={t("health.export.label", "Export")} aria-describedby={noteId}>
         {(["json", "csv"] as const).map((format) => (
           <Button key={format} size="sm" variant="outline" disabled={busy !== null || disabled} onClick={() => void run(format)} data-testid={`health-export-${format}`}>

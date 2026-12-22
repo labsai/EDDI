@@ -912,18 +912,45 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean hasErasedSendOut(String integrationId, String callDigest) {
+        String sql = "SELECT 1 FROM " + TABLE
+                + " WHERE integration_id = ? AND thread_key = 'sendout' AND starts_with(idempotency_key, ?) LIMIT 1";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setString(2, ERASED_SENDOUT_KEY + callDigest + ":");
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read email ledger rows", e);
+        }
+    }
+
+    @Override
     public long deleteByRecipient(String recipient) {
+        String named = "(recipient = ? OR requester = ?)";
+        // Send-out rows are stripped, never removed: see the interface.
         try (Connection connection = connection();
+                PreparedStatement strip = connection.prepareStatement("UPDATE " + TABLE
+                        + " SET recipient = NULL, requester = NULL, provider_id = NULL, last_error = split_part(last_error, ':', 1), "
+                        + "claim_token = ?, idempotency_key = ? || split_part(idempotency_key, ':', 2) || ':' || id WHERE " + named
+                        + " AND kind = 'SENDOUT'");
                 PreparedStatement children = connection.prepareStatement("DELETE FROM " + RECIPIENTS_TABLE + " WHERE address = ? OR row_id IN "
-                        + "(SELECT id FROM " + TABLE + " WHERE recipient = ? OR requester = ?)");
-                PreparedStatement statement = connection.prepareStatement("DELETE FROM " + TABLE + " WHERE recipient = ? OR requester = ?")) {
+                        + "(SELECT id FROM " + TABLE + " WHERE " + named + " AND kind <> 'SENDOUT')");
+                PreparedStatement statement = connection
+                        .prepareStatement("DELETE FROM " + TABLE + " WHERE " + named + " AND kind <> 'SENDOUT'")) {
+            strip.setString(1, ERASED_CLAIM);
+            strip.setString(2, ERASED_SENDOUT_KEY);
+            strip.setString(3, recipient);
+            strip.setString(4, recipient);
+            int stripped = strip.executeUpdate();
             children.setString(1, recipient);
             children.setString(2, recipient);
             children.setString(3, recipient);
             children.executeUpdate();
             statement.setString(1, recipient);
             statement.setString(2, recipient);
-            return statement.executeUpdate();
+            return stripped + statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to delete email ledger rows", e);
         }
@@ -967,6 +994,8 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
         if (!query.includeMarkers()) {
             sql.append(" AND (last_error IS NULL OR last_error <> ?)");
             parameters.add(MARKER_REASON);
+            sql.append(" AND (kind <> 'SELF_TEST' OR source_ref IS NULL OR source_ref <> ?)");
+            parameters.add(SELF_TEST_SLOT_SOURCE);
         }
         if (query.after() != null) {
             sql.append(" AND (created_at < ? OR (created_at = ? AND id COLLATE \"C\" < ?))");

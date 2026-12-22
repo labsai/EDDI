@@ -121,8 +121,9 @@ Rules are written in the Manager under **Alerts** (rule editor and event inbox),
 
 | Field | Default | Meaning |
 | --- | --- | --- |
+| `enabled` | `false` | A rule saved without `enabled: true` is stored disabled and never fires |
 | `scope` | — | `allAgents: true`, or `agentIds` (at most 100) |
-| `source` | — | `RATING`, `CONVERSATION_ERROR` or `OUTPUT_MATCH` |
+| `source` | — | `RATING`, `CONVERSATION_ERROR`, `OUTPUT_MATCH` or `HEALTH` |
 | `condition` | — | See below; a rule that sets another source's fields is refused |
 | `delivery` | `[]` | Up to 5 Slack / webhook targets. The Manager inbox is always a target |
 | `throttle.windowMinutes` | `60` | 1–1440. Fixed windows aligned to the epoch |
@@ -500,5 +501,5 @@ most 10,000 of each, without naming anybody else.
 - `HEALTH` burn windows are whole UTC days (the rollup keeps daily rows), so a
   burst of failures within one hour is diluted by the rest of the day and may not
   reach 2×; `CONVERSATION_ERROR` rules are the tool for single bad turns.
-  The Manager's rule editor does not offer the `HEALTH` source yet; create such
-  rules over REST (`POST /alerts/rules`).
+  The Manager's rule editor offers `HEALTH` as "An agent's health gets worse"
+  (triggers, and the statuses of a status change); the inbox filters by it too.

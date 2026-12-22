@@ -104,6 +104,41 @@ class EmailSmimeCertificateMonitorTest {
     }
 
     @Test
+    @DisplayName("an integration deleted, or that stops signing, has its days-left gauge withdrawn at the next scan")
+    @SuppressWarnings("unchecked")
+    void aDeletedOrUnsignedIntegrationClearsTheGauge() throws Exception {
+        ConnectionResolver resolver = mock(ConnectionResolver.class);
+        String pem = SmimeTestCertificates.pem(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid("invoices@contoso.com")));
+        when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any(), any()))
+                .thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
+        Instance<ConnectionResolver> resolvers = mock(Instance.class);
+        when(resolvers.isResolvable()).thenReturn(true);
+        when(resolvers.get()).thenReturn(resolver);
+        var signing = EmailInboundProcessorTest.integration(Map.of("smtpHost", "smtp.contoso.com"));
+        signing.setEmailControl(new EmailControl(new EmailControl.Smime(null, "cert")));
+        var unsigned = EmailInboundProcessorTest.integration(Map.of("smtpHost", "smtp.contoso.com"));
+        unsigned.setEmailControl(new EmailControl(new EmailControl.Smime(EmailControl.SignMode.FALSE, "cert")));
+        EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+        when(directory.scan()).thenReturn(List.of(new EmailIntegration(ID, signing, EmailChannelSettings.from(signing))),
+                List.of(new EmailIntegration(ID, unsigned, EmailChannelSettings.from(unsigned))),
+                List.of(new EmailIntegration(ID, signing, EmailChannelSettings.from(signing))), List.of());
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        var monitor = new EmailSmimeCertificateMonitor(directory, new EmailSmimeSigning(resolvers), mock(EmailOwnerNotifier.class), registry);
+
+        monitor.check(Instant.now());
+        assertNotNull(registry.find("eddi.email.smime.certificate.days_left").tag("integration", ID).gauge());
+
+        monitor.check(Instant.now()); // sign: false now
+        assertNull(registry.find("eddi.email.smime.certificate.days_left").tag("integration", ID).gauge());
+
+        monitor.check(Instant.now()); // signing again
+        assertNotNull(registry.find("eddi.email.smime.certificate.days_left").tag("integration", ID).gauge());
+
+        monitor.check(Instant.now()); // deleted
+        assertNull(registry.find("eddi.email.smime.certificate.days_left").tag("integration", ID).gauge());
+    }
+
+    @Test
     @DisplayName("a healthy certificate tells nobody")
     void healthy() throws Exception {
         EmailOwnerNotifier notifier = mock(EmailOwnerNotifier.class);

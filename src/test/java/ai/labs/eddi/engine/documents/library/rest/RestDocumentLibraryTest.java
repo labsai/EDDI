@@ -194,10 +194,10 @@ class RestDocumentLibraryTest {
             add(ALICE_CONV, PDF, "global", null);
             authorization = false;
 
-            assertEquals(404, status(() -> rest.listDocuments(null, null, null, null, null)));
-            assertEquals(404, status(() -> rest.readDocument(PDF)));
-            assertEquals(404, status(() -> rest.downloadDocument(PDF, null)));
-            assertEquals(404, status(() -> rest.removeDocument(PDF)));
+            assertEquals(404, status(() -> rest.listDocuments(null, null, null, null, null, null)));
+            assertEquals(404, status(() -> rest.readDocument(PDF, null)));
+            assertEquals(404, status(() -> rest.downloadDocument(PDF, null, null)));
+            assertEquals(404, status(() -> rest.removeDocument(PDF, null)));
             assertEquals(404, status(() -> add(ALICE_CONV, NOTES, null, null)));
             assertFalse(store.libraryEntries().containsKey(NOTES));
             assertNull(store.libraryEntries().get(PDF).removedAt());
@@ -210,25 +210,25 @@ class RestDocumentLibraryTest {
             System.setProperty(LibraryIdentity.ALLOW_SELF_ASSERTED, "true");
 
             assertEquals(201, add(ALICE_CONV, PDF, "global", null).getStatus());
-            assertEquals(1, rest.listDocuments(null, null, null, null, null).total());
+            assertEquals(1, rest.listDocuments(null, null, null, null, null, null).total());
         }
 
         @Test
         @DisplayName("a request without a principal has no library")
         void noPrincipal() {
             principal = null;
-            assertEquals(404, status(() -> rest.listDocuments(null, null, null, null, null)));
+            assertEquals(404, status(() -> rest.listDocuments(null, null, null, null, null, null)));
         }
 
         @Test
         @DisplayName("every 404 carries the same body, whatever the reason")
         void oneNotFound() {
             add(ALICE_CONV, PDF, "global", null);
-            var unknown = assertThrows(WebApplicationException.class, () -> rest.readDocument("6560a1b2c3d4e5f6a7b8ffff"));
+            var unknown = assertThrows(WebApplicationException.class, () -> rest.readDocument("6560a1b2c3d4e5f6a7b8ffff", null));
             principal = "bob";
-            var foreign = assertThrows(WebApplicationException.class, () -> rest.readDocument(PDF));
+            var foreign = assertThrows(WebApplicationException.class, () -> rest.readDocument(PDF, null));
             principal = null;
-            var nobody = assertThrows(WebApplicationException.class, () -> rest.readDocument(PDF));
+            var nobody = assertThrows(WebApplicationException.class, () -> rest.readDocument(PDF, null));
             for (var e : List.of(unknown, foreign, nobody)) {
                 assertEquals(404, e.getResponse().getStatus());
                 assertEquals(Map.of("error", "Not found", "code", "NOT_FOUND"), e.getResponse().getEntity());
@@ -413,24 +413,24 @@ class RestDocumentLibraryTest {
         @Test
         @DisplayName("pages through the library; total counts every match")
         void pages() {
-            var first = rest.listDocuments(null, null, null, 0, 2);
+            var first = rest.listDocuments(null, null, null, 0, 2, null);
             assertEquals(2, first.items().size());
             assertEquals(3, first.total());
-            var second = rest.listDocuments(null, null, null, 2, 2);
+            var second = rest.listDocuments(null, null, null, 2, 2, null);
             assertEquals(1, second.items().size());
             assertEquals(3, second.total());
-            assertEquals(0, rest.listDocuments(null, null, null, 10, 2).items().size());
+            assertEquals(0, rest.listDocuments(null, null, null, 10, 2, null).items().size());
         }
 
         @Test
         @DisplayName("the limit is clamped to eddi.rest.listing.max-limit, a missing one is 50, a negative offset is 0")
         void clamps() {
-            var huge = rest.listDocuments(null, null, null, -5, Integer.MAX_VALUE);
+            var huge = rest.listDocuments(null, null, null, -5, Integer.MAX_VALUE, null);
             assertEquals(PageBounds.maxLimit(), huge.limit());
             assertEquals(0, huge.offset());
             assertEquals(3, huge.items().size());
-            assertEquals(IRestDocumentLibrary.DEFAULT_LIMIT, rest.listDocuments(null, null, null, null, null).limit());
-            assertEquals(IRestDocumentLibrary.DEFAULT_LIMIT, rest.listDocuments(null, null, null, null, 0).limit());
+            assertEquals(IRestDocumentLibrary.DEFAULT_LIMIT, rest.listDocuments(null, null, null, null, null, null).limit());
+            assertEquals(IRestDocumentLibrary.DEFAULT_LIMIT, rest.listDocuments(null, null, null, null, 0, null).limit());
         }
 
         @Test
@@ -454,38 +454,38 @@ class RestDocumentLibraryTest {
             var bigRest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
                     DocumentSettings.of(Map.of(), null), jobs);
 
-            var page = bigRest.listDocuments(null, "no-such-title", null, null, null);
+            var page = bigRest.listDocuments(null, "no-such-title", null, null, null, null);
 
             assertEquals(0, page.total());
             assertTrue(page.truncated(), "the search covered only what was scanned");
-            assertFalse(rest.listDocuments(null, null, null, null, null).truncated());
+            assertFalse(rest.listDocuments(null, null, null, null, null, null).truncated());
         }
 
         @Test
         @DisplayName("query matches title, name or file name; scope filters")
         void filters() {
-            assertEquals(List.of(NOTES), refs(rest.listDocuments(null, "MEETING", null, null, null)));
-            assertEquals(List.of(PDF), refs(rest.listDocuments(null, "annual-report.pdf", null, null, null)));
-            assertEquals(List.of(SVG), refs(rest.listDocuments("self", null, null, null, null)));
-            assertEquals(2, rest.listDocuments("global", null, null, null, null).total());
-            assertEquals(400, status(() -> rest.listDocuments("team", null, null, null, null)));
+            assertEquals(List.of(NOTES), refs(rest.listDocuments(null, "MEETING", null, null, null, null)));
+            assertEquals(List.of(PDF), refs(rest.listDocuments(null, "annual-report.pdf", null, null, null, null)));
+            assertEquals(List.of(SVG), refs(rest.listDocuments("self", null, null, null, null, null)));
+            assertEquals(2, rest.listDocuments("global", null, null, null, null, null).total());
+            assertEquals(400, status(() -> rest.listDocuments("team", null, null, null, null, null)));
         }
 
         @Test
         @DisplayName("removed documents are listed only on request")
         void removed() {
-            rest.removeDocument(PDF);
-            assertFalse(refs(rest.listDocuments(null, null, null, null, null)).contains(PDF));
-            assertTrue(refs(rest.listDocuments(null, null, true, null, null)).contains(PDF));
+            rest.removeDocument(PDF, null);
+            assertFalse(refs(rest.listDocuments(null, null, null, null, null, null)).contains(PDF));
+            assertTrue(refs(rest.listDocuments(null, null, true, null, null, null)).contains(PDF));
         }
 
         @Test
         @DisplayName("another user sees an empty library, not alice's")
         void anotherUser() {
             principal = "bob";
-            assertEquals(0, rest.listDocuments(null, null, true, null, null).total());
+            assertEquals(0, rest.listDocuments(null, null, true, null, null, null).total());
             principal = "admin";
-            assertEquals(0, rest.listDocuments(null, null, true, null, null).total());
+            assertEquals(0, rest.listDocuments(null, null, true, null, null, null).total());
         }
 
         private List<String> refs(LibraryDocumentPage page) {
@@ -507,47 +507,47 @@ class RestDocumentLibraryTest {
         @Test
         @DisplayName("removal is soft, repeatable, and undone by restore")
         void softRemoveAndRestore() {
-            var removed = rest.removeDocument(PDF);
+            var removed = rest.removeDocument(PDF, null);
             assertNotNull(removed.removedAt());
             assertNotNull(store.libraryEntries().get(PDF), "nothing is deleted");
-            assertEquals(removed.removedAt(), rest.removeDocument(PDF).removedAt(), "removing again changes nothing");
-            assertNotNull(rest.readDocument(PDF).removedAt(), "a removed document can still be read");
+            assertEquals(removed.removedAt(), rest.removeDocument(PDF, null).removedAt(), "removing again changes nothing");
+            assertNotNull(rest.readDocument(PDF, null).removedAt(), "a removed document can still be read");
 
-            assertNull(rest.restoreDocument(PDF).removedAt());
-            assertNull(rest.restoreDocument(PDF).removedAt(), "restoring again changes nothing");
+            assertNull(rest.restoreDocument(PDF, null).removedAt());
+            assertNull(rest.restoreDocument(PDF, null).removedAt(), "restoring again changes nothing");
         }
 
         @Test
         @DisplayName("another user cannot read, remove or restore it")
         void anotherUser() {
             principal = "bob";
-            assertEquals(404, status(() -> rest.readDocument(PDF)));
-            assertEquals(404, status(() -> rest.removeDocument(PDF)));
+            assertEquals(404, status(() -> rest.readDocument(PDF, null)));
+            assertEquals(404, status(() -> rest.removeDocument(PDF, null)));
             principal = "alice";
-            rest.removeDocument(PDF);
+            rest.removeDocument(PDF, null);
             principal = "bob";
-            assertEquals(404, status(() -> rest.restoreDocument(PDF)));
+            assertEquals(404, status(() -> rest.restoreDocument(PDF, null)));
             assertNotNull(store.libraryEntries().get(PDF).removedAt());
         }
 
         @Test
         @DisplayName("expiresAt is the last opening plus the deployment's retention")
         void expires() {
-            var view = rest.readDocument(PDF);
+            var view = rest.readDocument(PDF, null);
             assertEquals(view.lastAccessedAt().plus(Duration.ofDays(365)), view.expiresAt());
         }
 
         @Test
         @DisplayName("processingState is the newest job's state, else none")
         void processingState() {
-            assertEquals("none", rest.readDocument(PDF).processingState());
+            assertEquals("none", rest.readDocument(PDF, null).processingState());
             DocumentJobService service = mock(DocumentJobService.class);
             DocumentJob job = mock(DocumentJob.class);
             when(job.state()).thenReturn(DocumentJob.State.RUNNING);
             when(service.statusOfRoot(PDF)).thenReturn(List.of(job));
             when(jobs.isResolvable()).thenReturn(true);
             when(jobs.get()).thenReturn(service);
-            assertEquals("running", rest.readDocument(PDF).processingState());
+            assertEquals("running", rest.readDocument(PDF, null).processingState());
         }
 
         @Test
@@ -557,7 +557,7 @@ class RestDocumentLibraryTest {
             when(service.statusOfRoot(any())).thenThrow(new IllegalStateException("job store down"));
             when(jobs.isResolvable()).thenReturn(true);
             when(jobs.get()).thenReturn(service);
-            var page = rest.listDocuments(null, null, null, null, null);
+            var page = rest.listDocuments(null, null, null, null, null, null);
             assertEquals(1, page.items().size());
             assertNull(page.items().get(0).processingState());
         }
@@ -586,7 +586,7 @@ class RestDocumentLibraryTest {
         @Test
         @DisplayName("200: the whole document, as an attachment, nosniff")
         void whole() throws Exception {
-            Response response = rest.downloadDocument(PDF, null);
+            Response response = rest.downloadDocument(PDF, null, null);
             assertEquals(200, response.getStatus());
             assertSafeHeaders(response, "annual-report.pdf");
             assertEquals("application/pdf", response.getMediaType().toString());
@@ -597,7 +597,7 @@ class RestDocumentLibraryTest {
         @Test
         @DisplayName("an SVG is never rendered: attachment, nosniff and a sandbox CSP")
         void svg() throws Exception {
-            Response response = rest.downloadDocument(SVG, null);
+            Response response = rest.downloadDocument(SVG, null, null);
             assertSafeHeaders(response, "drawing.svg");
             assertArrayEquals(SVG_BYTES, body(response));
         }
@@ -606,7 +606,7 @@ class RestDocumentLibraryTest {
         @CsvSource({"bytes=0-3,0,3", "bytes=9-,9,25", "bytes=-6,20,25", "bytes=20-1000,20,25", "BYTES=1-1,1,1", "bytes=-1000,0,25"})
         @DisplayName("206: one range, with its Content-Range and the safe headers")
         void range(String header, long start, long end) throws Exception {
-            Response response = rest.downloadDocument(PDF, header);
+            Response response = rest.downloadDocument(PDF, header, null);
             assertEquals(206, response.getStatus());
             assertSafeHeaders(response, "annual-report.pdf");
             assertEquals("bytes " + start + "-" + end + "/" + PDF_BYTES.length, response.getHeaderString("Content-Range"));
@@ -619,7 +619,7 @@ class RestDocumentLibraryTest {
         @ValueSource(strings = {"bytes=26-", "bytes=26-30", "bytes=-0", "bytes=99999999999999999999-"})
         @DisplayName("416: a range past the end, with bytes */size and the safe headers")
         void unsatisfiable(String header) {
-            Response response = rest.downloadDocument(PDF, header);
+            Response response = rest.downloadDocument(PDF, header, null);
             assertEquals(416, response.getStatus());
             assertEquals("bytes */" + PDF_BYTES.length, response.getHeaderString("Content-Range"));
             assertSafeHeaders(response, "annual-report.pdf");
@@ -631,7 +631,7 @@ class RestDocumentLibraryTest {
                 "bytes=1"})
         @DisplayName("several ranges or a malformed header: the whole document")
         void ignored(String header) throws Exception {
-            Response response = rest.downloadDocument(PDF, header);
+            Response response = rest.downloadDocument(PDF, header, null);
             assertEquals(200, response.getStatus());
             assertSafeHeaders(response, "annual-report.pdf");
             assertArrayEquals(PDF_BYTES, body(response));
@@ -649,31 +649,31 @@ class RestDocumentLibraryTest {
             var goneRest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
                     DocumentSettings.of(Map.of(), null), jobs);
 
-            assertEquals(404, status(() -> goneRest.downloadDocument(PDF, null)));
+            assertEquals(404, status(() -> goneRest.downloadDocument(PDF, null, null)));
         }
 
         @Test
         @DisplayName("a removed document cannot be downloaded until restored")
         void removed() {
-            rest.removeDocument(PDF);
-            assertEquals(404, status(() -> rest.downloadDocument(PDF, null)));
-            rest.restoreDocument(PDF);
-            assertEquals(200, rest.downloadDocument(PDF, null).getStatus());
+            rest.removeDocument(PDF, null);
+            assertEquals(404, status(() -> rest.downloadDocument(PDF, null, null)));
+            rest.restoreDocument(PDF, null);
+            assertEquals(200, rest.downloadDocument(PDF, null, null).getStatus());
         }
 
         @Test
         @DisplayName("another user's document, and a conversation file, are 404")
         void notTheCallers() {
             principal = "bob";
-            assertEquals(404, status(() -> rest.downloadDocument(PDF, null)));
-            assertEquals(404, status(() -> rest.downloadDocument(BOBS, null)), "a conversation's file is no library document");
+            assertEquals(404, status(() -> rest.downloadDocument(PDF, null, null)));
+            assertEquals(404, status(() -> rest.downloadDocument(BOBS, null, null)), "a conversation's file is no library document");
         }
 
         @Test
         @DisplayName("a download is not an opening: retention does not restart")
         void doesNotTouch() throws Exception {
             Instant before = store.libraryEntries().get(PDF).lastAccessedAt();
-            body(rest.downloadDocument(PDF, null));
+            body(rest.downloadDocument(PDF, null, null));
             assertEquals(before, store.libraryEntries().get(PDF).lastAccessedAt());
         }
 
@@ -726,14 +726,14 @@ class RestDocumentLibraryTest {
             add(ALICE_CONV, PDF, "self", "Annual Report");
             String ownerKey = LibraryIdentity.ownerKeyOf("alice");
 
-            JsonNode one = mapper.valueToTree(rest.readDocument(PDF));
+            JsonNode one = mapper.valueToTree(rest.readDocument(PDF, null));
             assertTrue(VIEW_KEYS.containsAll(keys(one)), keys(one).toString());
-            JsonNode page = mapper.valueToTree(rest.listDocuments(null, null, null, null, null));
+            JsonNode page = mapper.valueToTree(rest.listDocuments(null, null, null, null, null, null));
             assertEquals(Set.of("items", "offset", "limit", "total", "truncated"), keys(page));
             for (JsonNode item : page.get("items")) {
                 assertTrue(VIEW_KEYS.containsAll(keys(item)), keys(item).toString());
             }
-            String json = mapper.writeValueAsString(rest.listDocuments(null, null, true, null, null));
+            String json = mapper.writeValueAsString(rest.listDocuments(null, null, true, null, null, null));
             assertFalse(json.contains(ownerKey), "the owner key never leaves the server");
             assertFalse(json.contains("ownerKey") || json.contains("tenant"), json);
         }

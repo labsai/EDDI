@@ -18,11 +18,14 @@ import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
+import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.EgressGate;
@@ -30,6 +33,8 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -39,6 +44,7 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
@@ -70,7 +76,10 @@ import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.output.TokenUsage;
 import dev.langchain4j.service.tool.ToolExecutor;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
+import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.modules.llm.tools.GroupDiscussionLauncher;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import jakarta.inject.Inject;
@@ -84,6 +93,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 
 import java.util.*;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
@@ -339,6 +349,21 @@ class AgentOrchestrator implements IAgentOrchestrator {
     volatile DocumentStructureService documentStructureService;
 
     /**
+     * Where the background reading of a large document stands, for the document
+     * tools; null under direct construction, where the tools read documents in the
+     * turn as before.
+     */
+    @Inject
+    volatile DocumentProcessing documentProcessing;
+
+    /**
+     * The search behind {@code searchDocument}; null under direct construction,
+     * where the tool searches without counting a meter.
+     */
+    @Inject
+    volatile LexicalDocumentSearch lexicalDocumentSearch;
+
+    /**
      * The personal document library, for the library tools
      * ({@link LibraryToolsProvider}). Field-injected for the same reason as the
      * stores above; null under direct construction, where the library tools are
@@ -423,6 +448,15 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile CallerIdentityContext callerIdentityContext;
+
+    /**
+     * Starts the discussions of {@code delegate_to_group}. An {@link Instance},
+     * resolved when the tools are built: the group service reaches this class
+     * through the conversation pipeline, so it is never needed while either bean is
+     * created. Null under direct construction, where the tool is never offered.
+     */
+    @Inject
+    volatile Instance<GroupConversationService> groupConversationService;
 
     /**
      * The per-user cap on sub-agents created outside a group discussion.
@@ -1008,6 +1042,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
                 new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
+                new GroupShareToolsProvider(liveDiscussionRegistry, agentGroupStore, attachmentShareService, attachmentStore, documentSettings,
+                        maxAttachmentsPerTurn),
                 documentToolsProvider(), libraryToolsProvider(), new AttachmentToolsProvider(contextual)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);
@@ -1322,7 +1358,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
             // before it, as in buildToolSetup.
             documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
             libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
-            addReadAttachmentToolIfEnabled(tools, memory);
+            addReadAttachmentToolIfEnabled(tools, memory, task);
             return tools;
         }
 
@@ -1413,7 +1449,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // come just before it, as in buildToolSetup, and so do the library tools.
         documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
         libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
-        addReadAttachmentToolIfEnabled(tools, memory);
+        addReadAttachmentToolIfEnabled(tools, memory, task);
 
         return tools;
     }
@@ -1470,7 +1506,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
      * field-injected and still null when this class's constructor runs.
      */
     private ContextualToolsProvider contextualToolsProvider() {
-        return new ContextualToolsProvider(userMemoryStore, attachmentStore, attachmentTextExtractor, liveDiscussionRegistry, guardrailService);
+        return new ContextualToolsProvider(userMemoryStore, attachmentStore, attachmentTextExtractor, liveDiscussionRegistry, guardrailService)
+                .withDocumentSettings(documentSettings);
     }
 
     /**
@@ -1479,7 +1516,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
      * field-injected.
      */
     private DocumentToolsProvider documentToolsProvider() {
-        return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings);
+        return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings)
+                .withProcessing(documentProcessing).withSearch(lexicalDocumentSearch);
     }
 
     /**
@@ -1502,8 +1540,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         contextualToolsProvider().addConversationRecallToolIfEnabled(tools, task, memory);
     }
 
-    private void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory) {
-        contextualToolsProvider().addReadAttachmentToolIfEnabled(tools, memory);
+    private void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task) {
+        contextualToolsProvider().addReadAttachmentToolIfEnabled(tools, memory, task);
     }
 
     /**
@@ -1526,12 +1564,52 @@ class AgentOrchestrator implements IAgentOrchestrator {
                         ? (agentId, principal) -> guard.principalMayUse(agentId, principal,
                                 caller != null && caller.isAdminActingAs(principal))
                         : null,
-                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn))
+                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn),
+                guard != null ? guard::ownerOf : null)
                 .withDescriptorStore(documentDescriptorStore)
                 .withChangeContext(configChangeContext)
-                .withAuthoringCheck(subAgentAuthoringCheck(llmProviderAuthorPolicy, identityContext));
+                .withAuthoringCheck(subAgentAuthoringCheck(llmProviderAuthorPolicy, identityContext))
+                .withGroupLauncher(groupDiscussionLauncher(groupConversationService, identityContext));
         provider.standaloneAgents = standaloneDynamicAgents;
         return provider;
+    }
+
+    /**
+     * The launcher {@code delegate_to_group} starts its discussions with, or
+     * {@code null} when no group service is available. The work it prepares runs on
+     * the tool's worker thread carrying what the tool's own thread carries: the
+     * caller's identity and the turn's origin taint, as a nested group does
+     * ({@code MemberTurnExecutor}). The discussion runs under its own cost ceiling.
+     */
+    static GroupDiscussionLauncher groupDiscussionLauncher(Instance<GroupConversationService> services,
+                                                           CallerIdentityContext identityContext) {
+        if (services == null || !services.isResolvable()) {
+            return null;
+        }
+        GroupConversationService service = services.get();
+        return new GroupDiscussionLauncher() {
+            @Override
+            public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
+                                                       GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                                       String sourceConversationId, int shareDepth, int shareDepthMax) {
+                String origin = TurnOrigin.current();
+                Callable<GroupConversation> work = () -> TurnOrigin.callWith(origin, () -> service.discussDelegated(groupId, question, userId,
+                        depth, listener, attachments, sourceConversationId, shareDepth, shareDepthMax));
+                return identityContext != null ? identityContext.propagate(work) : work;
+            }
+
+            @Override
+            public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
+                                                       GroupDiscussionEventListener listener, List<Attachment> attachments,
+                                                       String sourceConversationId) {
+                return prepare(groupId, question, userId, depth, listener, attachments, sourceConversationId, -1, -1);
+            }
+
+            @Override
+            public int maxDepth() {
+                return service.maxDepth();
+            }
+        };
     }
 
     /**

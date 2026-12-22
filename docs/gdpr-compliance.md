@@ -53,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -312,7 +312,8 @@ each of their conversations, and every node drains its asynchronous writers — 
     [email-integration.md](email-integration.md#personal-data)). While one cannot
     be deleted, the email ledger step keeps the rows that point at it. The reply
     copies themselves (`email_reply_recipients`) go with the ledger rows. All of it is
-    **permanently deleted**. Each reports under its own step name
+    **permanently deleted**, except the rows of [email send-outs](email-integration.md#personal-data), which are
+    kept with both addresses cleared so that the daily send cap and at-most-once sending hold. Each reports under its own step name
     (`userDirectory`, `workspaceNotifications`, `a2aTasks`, `emailLedger`, `emailSuppressions`, `emailIdentities`).
     The exception is the `groupOutcomes` participant: team outcome events describe a team's work, so
     they are **kept** and the principal that posted one is replaced by the ledger's pseudonym.
@@ -418,6 +419,28 @@ each of their conversations, and every node drains its asynchronous writers — 
     10,000; past that the section says `"truncated": true`. During a rolling upgrade a node of the
     previous release has no `configChanges` participant: re-run such an erasure once every node is
     upgraded. See [Configuration change history](config-change-history.md)
+
+    **Configuration ownership** (`configurationOwnership`) — **pseudonymized** the same way, by the
+    `configurationOwnership` participant, so that a configuration's descriptor does not undo what the
+    change log just did: on every configuration descriptor, current and historic versions and
+    soft-deleted ones alike, on MongoDB (`descriptors`, `descriptors.history`) and PostgreSQL
+    (`resources`, `resources_history`), the erased user as `ownerId`, as a personal space
+    (`spaceId` `user:<id>` becomes `user:<pseudonym>`), as the subject of a share and as the person
+    who granted one is replaced by the keyed pseudonym the change log uses, and `accessIndex` is
+    rebuilt from the result. The configuration stays, and so does everyone else's access to it:
+    administrators still read, edit and deploy it, a team resource stays in its team space, a shared
+    or published one stays shared or published. Only the erased user's own access ends. Rows are
+    rewritten in place, with no new version and no change-log row, and each only while it still
+    holds what the pass read. The pass looks the rows up again until a round rewrites nothing, so a
+    row written while it runs is rewritten when a later look-up sees it; after five rounds that still
+    found work the step fails (`configurationOwnership` in `failedSteps`) and the erasure is to be
+    re-run. The pass does not lock out other writers: **a descriptor written after its last look-up
+    keeps what that write carried, even when the erasure reports success.** That includes an edit,
+    rename, share or delete that started from a copy read before the rewrite and finished after that
+    look-up, which can put the name back on a current or a historic version, and a configuration
+    created for, or shared with, the erased user at that moment. Erase while the user can no longer
+    sign in and nobody is changing their configurations, or run the erasure again afterwards: a
+    repeat rewrites what it finds. The count is `additionalDeleted.configurationOwnership`.
 20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
     the conversation id, session number, agent and version, origin, times, counts, the session's
