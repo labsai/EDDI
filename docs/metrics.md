@@ -1635,14 +1635,16 @@ eddi_provider_throttle_wait_seconds         # Waits sat out on an embedding prov
 Every `eddi_ingestion_*` meter a run records (all but the three `files` meters) carries `knowledgeBase`,
 `source` and `sourceType` (`web`, `upload`, …). `budget_exhausted` adds `scope`: `sourceMonthly`
 (the source's `maxCostPerMonthUsd`) or `tenantMonthly` (the tenant's budget). A throttled or
-budget-stopped run is not a failure: its stop reason says which, and the next run resumes. A budget
-stop deletes nothing; a run whose queued downloads were throttled after a complete listing still
+budget-stopped run is not a failure: its stop reason says which, and the next run resumes. An
+incomplete listing authorizes no deletion by absence, whatever stopped it. A budget stop or a throttle
+met in the drain does not undo the reconciliation of the complete listing before it: such a run still
 removes what that listing no longer saw.
 
 The cursor resets also carry a `reason`:
 `invalid` (the provider rejected the cursor, so the partition was listed again in the same
 run), `resync` (`fullResyncEveryDays` passed), `partition_removed` (the source stopped listing
-a partition), `drain-failure` (a queued document could not be settled after the feed moved past it, so the next run lists in full), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
+a partition), `removal_pending` (a complete listing could not remove a deleted document, so the
+next listing starts in full to retry; a vault refusal of the store key counts too. A steady rate means one document's removal keeps failing, and every listing starts in full until it succeeds), `drain-failure` (a queued document could not be settled after the feed moved past it, so the next run lists in full), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
 held on every run has a document that fails transiently each time; see
 [rag.md](rag.md#source-connectors-for-contributors).
 

@@ -1154,8 +1154,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         // A closed run moves no cursor: the source row's fence is released with it,
         // as PostgreSQL's fence (which reads the run's status) is by the update above.
         // By run id only — a later run that claimed the row has stamped its own.
-        translating("release a finished run's cursors", () -> sources.updateOne(
-                Filters.eq(FIELD_FENCING_RUN_ID, run.runId()), Updates.unset(FIELD_FENCING_RUN_ID)));
+        try {
+            translating("release a finished run's cursors", () -> sources.updateOne(
+                    Filters.eq(FIELD_FENCING_RUN_ID, run.runId()), Updates.unset(FIELD_FENCING_RUN_ID)));
+        } catch (RuntimeException e) {
+            // The run is closed; its claims are still released below. The leftover fence
+            // lets this closed run's cursor saves through until the next claim of the
+            // source overwrites it (takeOwnership), so it is a warning, not debug.
+            LOGGER.warnf(e, "Could not release the cursor fence of finished run %s; the next claim of the source "
+                    + "replaces it", LogSanitizer.sanitize(run.runId()));
+        }
         if (result.getMatchedCount() == 0) {
             // The run was reaped while it was still working. Its own result is
             // discarded — the reaper already declared it dead, and a second run may
@@ -1575,6 +1583,28 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.unset(FIELD_CLAIMED_BY),
                         Updates.unset(FIELD_CLAIM_UNTIL)))
                 .getModifiedCount());
+    }
+
+    @Override
+    public boolean cancelWork(String sourceId, String documentId, String runId) {
+        return translating("withdraw the work of a deleted document", () -> documents.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_DOCUMENT_ID, documentId),
+                        Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.or(Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name()),
+                                // Inherited from a closed run whose claim was never released:
+                                // the drain would take it over, so it is withdrawn too.
+                                Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
+                                        Filters.ne(FIELD_CLAIMED_BY, runId)))),
+                Updates.combine(
+                        Updates.unset(FIELD_WORK_STATE),
+                        Updates.unset(FIELD_WORK_PAYLOAD),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount() > 0);
     }
 
     @Override

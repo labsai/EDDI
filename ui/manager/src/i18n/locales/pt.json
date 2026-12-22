@@ -2742,7 +2742,7 @@
       "maxUrls": "Máx. de páginas",
       "maxUrlsHint": "Páginas lidas por execução, no máximo 5000",
       "maxCostPerMonth": "Limite mensal de custo (USD)",
-      "maxCostPerMonthHint": "Uma execução para antes do embedding que o ultrapassaria; vazio significa sem limite para esta fonte",
+      "maxCostPerMonthHint": "Uma execução para antes do embedding que o ultrapassaria; vazio significa sem limite para esta fonte. Só se aplica quando o modelo de embedding tem preço (costPerMillionTokens ou o catálogo de preços)",
       "noCeiling": "Sem limite",
       "sitemapUrlsSitemapHint": "Obrigatório, separados por vírgulas. O site é a origem do primeiro mapa; os mapas do robots.txt e os índices também são lidos",
       "switchTypeTitleOther": "Alterar o tipo desta fonte?",
@@ -2843,12 +2843,12 @@
       "stopCancelled": "Parou antes — cancelada, substituída ou atingiu o orçamento de fragmentos",
       "throttled": "Aguardando (limite de taxa)",
       "throttledCount": "{{waiting}} aguardando",
-      "stopThrottled": "Pausado pela cota do provedor. A limitação só interrompe a incorporação; o restante é retomado depois e nada falha por isso. Se a listagem estava completa, os documentos que saíram da fonte ou do seu escopo foram removidos",
-      "stopThrottledUntil": "Pausado pelo limite de taxa do provedor — ele aceita solicitações novamente a partir de {{time}}. A limitação só interrompe a incorporação; o restante é retomado depois e nada falha por isso. Se a listagem estava completa, os documentos que saíram da fonte ou do seu escopo foram removidos",
+      "stopThrottled": "Pausado por um limite de taxa da fonte ou do provedor de incorporação. O trabalho restante é retomado depois e nada falha por isso. Uma listagem completa ainda assim removeu os documentos ausentes pelo número de execuções configurado ou fora de um escopo alterado",
+      "stopThrottledUntil": "Pausado por um limite de taxa — a fonte ou o provedor de incorporação aceita solicitações novamente a partir de {{time}}. O trabalho restante é retomado depois e nada falha por isso. Uma listagem completa ainda assim removeu os documentos ausentes pelo número de execuções configurado ou fora de um escopo alterado",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "Em pausa: um limite mensal de custo foi atingido; o restante aguarda uma execução posterior e nada foi tratado como excluído"
+      "stopBudgetExhausted": "Em pausa: um limite mensal de custo foi atingido; o restante aguarda uma execução posterior. Uma listagem completa ainda assim removeu os documentos ausentes pelo número de execuções configurado ou fora de um escopo alterado"
     },
     "schedule": {
       "presetCustom": "Cron personalizado…",
