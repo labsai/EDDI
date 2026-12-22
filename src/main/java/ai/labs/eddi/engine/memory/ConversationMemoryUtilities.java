@@ -1014,6 +1014,8 @@ public class ConversationMemoryUtilities {
         // Approver-facing card context (draft, sources, tool arguments): served by
         // approval-status to the roles that may decide, never by the raw read.
         snapshot.setHitlApprovalContext(null);
+        // Where the record is stored, not part of the conversation.
+        snapshot.setOrgId(null);
         redactRevisionCandidateTranscripts(snapshot.getConversationSteps());
         redactRevisionCandidateTranscripts(snapshot.getRedoCache());
         return snapshot;
@@ -1181,6 +1183,8 @@ public class ConversationMemoryUtilities {
         if (snapshot != null) {
             // Served to the approver, but through the current filter like the arguments.
             snapshot.setHitlApprovalContext(ApprovalContextViews.reRedacted(snapshot.getHitlApprovalContext()));
+            // Where the record is stored, not part of the conversation.
+            snapshot.setOrgId(null);
         }
         if (snapshot == null || snapshot.getHitlPendingToolCalls() == null) {
             return snapshot;

@@ -1038,10 +1038,6 @@ public class RestConversationStore implements IRestConversationStore {
             // here, which JAX-RS renders as 204 No Content — indistinguishable from a
             // conversation that exists and happens to be empty.
             var snapshot = redactRawPendingToolCallsForRead(requireSnapshot(conversationId));
-            // Storage metadata, not part of the conversation: left out of the response, as
-            // null properties are. The snapshot was loaded for this request and is not
-            // written back.
-            snapshot.setOrgId(null);
             // The compiled system prompt (audit:compiled_prompt) is the agent's
             // configuration, which a caller who may only USE the agent must not read —
             // the detailed view and MCP read_audit_trail withhold it on the same terms.

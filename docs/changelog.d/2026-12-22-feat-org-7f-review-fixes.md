@@ -48,8 +48,9 @@ marked below.
     has the statements for all 16 tables, and [connections.md](../connections.md) and
     [architecture.md](../architecture.md) point to them. `OrgColumnUpgradeDocsTest` compares the
     documented statements with the ones the stores run.
-- **The raw conversation log leaves `orgId` out.** Stamping had added the field to that response, the
-  one visible change in single mode. The stored conversation keeps it.
+- **Conversation responses leave `orgId` out.** Stamping had added the field to the raw conversation log
+  and to the full approval status (REST and MCP), the visible changes in single mode. The stored
+  conversation keeps it.
 - **`OrgStoreAccessGuardTest`** also sees a class that reaches a database only through a
   `java.sql.Connection`, a `MongoDatabase` or a `MongoClient`, and a planted test covers each way in.
   Six classes came to light and are listed: `PersistenceModule`, `MongoResourceStorageFactory`,
