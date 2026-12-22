@@ -41,6 +41,8 @@ import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -79,6 +81,17 @@ class IngestionPipelineCursorTest {
         boolean failSeen;
         /** A successor took the source over: the run's fenced clear matches nothing. */
         boolean runLost;
+        /** Makes every stored cursor read as a listing begun long ago. */
+        boolean cursorsAged;
+
+        @Override
+        public synchronized List<PartitionCursor> cursors(String sourceId) {
+            var stored = super.cursors(sourceId);
+            return !cursorsAged
+                    ? stored
+                    : stored.stream().map(cursor -> new PartitionCursor(cursor.partitionId(), cursor.cursor(), Instant.EPOCH,
+                            cursor.updatedAt())).toList();
+        }
 
         @Override
         public synchronized boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
@@ -98,6 +111,9 @@ class IngestionPipelineCursorTest {
         @Override
         public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
                                                String runId) {
+            if (runLost) {
+                return false;
+            }
             outstandingAtSave.add(workCounts(sourceId, Instant.now()).outstanding());
             return super.saveCursor(sourceId, partitionId, cursor, listingStartedAt, runId);
         }
@@ -177,6 +193,8 @@ class IngestionPipelineCursorTest {
         final Map<String, List<List<Entry>>> pages = new HashMap<>();
         List<Partition> partitions = List.of(Partition.IMPLICIT);
         final Set<String> transientIds = new HashSet<>();
+        /** Documents whose download now has no text at all. */
+        final Set<String> blankIds = new HashSet<>();
         final Set<String> failingPartitions = new HashSet<>();
         /** Partitions whose stored cursor the provider no longer accepts. */
         final Set<String> expiredCursors = new HashSet<>();
@@ -269,6 +287,9 @@ class IngestionPipelineCursorTest {
             }
             if (transientIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Transient("timeout"));
+            }
+            if (blankIds.contains(item.documentId())) {
+                return new SourceDocument(item.documentId(), new Content.Text(""), null, null, false, Map.of());
             }
             return new SourceDocument(item.documentId(),
                     new Content.FileBytes(("Text of " + item.documentId()).getBytes(StandardCharsets.UTF_8),
@@ -747,6 +768,40 @@ class IngestionPipelineCursorTest {
         run(feed);
 
         assertEquals("1", storedCursor("default"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"partition removed", "resync due", "cursor no longer valid"})
+    @DisplayName("a run that lost the source clears nothing of its successor's checkpoint")
+    void aLostRunKeepsTheSuccessorsCheckpoint(String reason) {
+        var feed = new Feed().page("default", Entry.upsert("a")).page("gone", Entry.upsert("g"));
+        feed.partitions = List.of(new Partition("default", null), new Partition("gone", null));
+        run(feed);
+        assertEquals("1", storedCursor("gone"));
+        switch (reason) {
+            case "partition removed" -> feed.partitions = List.of(new Partition("default", null));
+            case "resync due" -> stateStore.cursorsAged = true;
+            default -> feed.expiredCursors.add("gone");
+        }
+        stateStore.runLost = true;
+
+        run(feed);
+
+        assertEquals("1", storedCursor("gone"));
+    }
+
+    @Test
+    @DisplayName("a refused removal of a document that now has no text keeps its work queued")
+    void aRefusedWithdrawalKeepsTheWork() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.upsert("a"));
+        feed.blankIds.add("a");
+        embeddingStore.withRefusedRemoval();
+
+        run(feed);
+
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding());
     }
 
     @Test

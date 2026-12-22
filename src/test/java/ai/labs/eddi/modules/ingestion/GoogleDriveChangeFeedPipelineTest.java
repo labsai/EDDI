@@ -85,12 +85,36 @@ class GoogleDriveChangeFeedPipelineTest {
         boolean reconciliationFails;
         /** Another run has taken the source over. */
         boolean superseded;
+        /** The source is taken over while the missing documents are counted. */
+        boolean supersededWhileCounting;
+        /** The source is taken over right after the listing's cursor is stored. */
+        boolean supersededAtCursorSave;
+        int withdrawals;
+
+        @Override
+        public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
+                                               String runId) {
+            boolean saved = super.saveCursor(sourceId, partitionId, cursor, listingStartedAt, runId);
+            superseded |= supersededAtCursorSave;
+            return saved;
+        }
+
+        @Override
+        public synchronized int cancelUnlistedWork(String sourceId, String runId) {
+            withdrawals++;
+            return super.cancelUnlistedWork(sourceId, runId);
+        }
 
         @Override
         public synchronized List<DocumentState> bumpAndFindMissing(String sourceId, String runId, int threshold) {
             if (reconciliationFails) {
                 reconciliationFails = false;
                 throw new IngestionStateStoreException("the database went away", new RuntimeException());
+            }
+            if (supersededWhileCounting) {
+                // A successor restamped the rows: the old run's count matches nothing.
+                superseded = true;
+                return List.of();
             }
             return super.bumpAndFindMissing(sourceId, runId, threshold);
         }
@@ -646,6 +670,29 @@ class GoogleDriveChangeFeedPipelineTest {
         run();
 
         assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), String.valueOf(lastRun()));
+    }
+
+    @Test
+    @DisplayName("a run superseded while counting does not record the changed scope as applied")
+    void aSupersededRunDoesNotApplyTheScope() {
+        backfill();
+        String applied = stateStore.scopeSignature(key()).orElseThrow();
+        config.setFolders(List.of(DriveFolder.ofPath("Sales")));
+        stateStore.supersededWhileCounting = true;
+
+        run();
+
+        assertEquals(applied, stateStore.scopeSignature(key()).orElseThrow());
+    }
+
+    @Test
+    @DisplayName("a run superseded before its reconciliation withdraws no queued work")
+    void aSupersededRunWithdrawsNothing() {
+        stateStore.supersededAtCursorSave = true;
+
+        run();
+
+        assertEquals(0, stateStore.withdrawals);
     }
 
     @Test
