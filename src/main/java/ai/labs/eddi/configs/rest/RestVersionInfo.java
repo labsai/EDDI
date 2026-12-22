@@ -4,12 +4,14 @@
  */
 package ai.labs.eddi.configs.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.IRestVersionInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.patch.ConfigJsonPatcher;
 import ai.labs.eddi.engine.security.spaces.AccessScope;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.utils.PageBounds;
@@ -316,8 +318,33 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
      * administrators, whom {@code seesEverything()} admits.
      */
     public Response delete(String id, Integer version, boolean permanent) {
+        return delete(id, version, permanent, false);
+    }
+
+    /**
+     * {@link #delete(String, Integer, boolean)} with the in-use guard's override.
+     *
+     * @param force
+     *            delete a workflow an agent lists, or a configuration a workflow
+     *            uses, anyway (the endpoint's {@code force} query parameter)
+     */
+    public Response delete(String id, Integer version, boolean permanent, boolean force) {
         accessGuard.requireAccess(id, AccessLevel.OWN, resourceTypeLabel);
         version = validateParameters(id, version);
+        if (permanent) {
+            // Before the in-use check, which needs the live version to be the one
+            // addressed (see below): a stale claim is refused with nothing touched.
+            requireCurrentVersion(id, version);
+        }
+        // 409 while an agent still lists this workflow or a workflow step still points
+        // at this configuration, unless force. Refused before anything is touched. A
+        // permanent delete removes every stored version, so all of them are checked,
+        // not only those up to the version the request names.
+        // The newest version is read only when the check will run (a guarded type, no
+        // force): a store error there must not fail a delete that never needed it.
+        boolean checked = !force && resourceURI != null && ResourceInUseGuard.isGuarded(resourceURI);
+        ResourceInUseGuard.requireUnusedOrForced(resourceURI, id, permanent && checked ? newestStoredVersion(id, version) : version, permanent,
+                force);
 
         try {
             if (permanent) {
@@ -327,15 +354,15 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
                 // &permanent=true from a stale tab erase a resource that is at v2,
                 // with no 409 anywhere, which is precisely the check the soft path
                 // gets for free from HistorizedResourceStore.delete. Refuse the stale
-                // claim before anything is destroyed.
-                requireCurrentVersion(id, version);
+                // claim before anything is destroyed (checked above, before the in-use
+                // check).
                 resourceStore.deleteAllPermanently(id);
                 // Flagged at the DESCRIPTOR's current version, not at the version the
                 // request addressed: descriptors outlive the resource (see below), so
                 // flagging a history row left the current descriptor saying
                 // deleted=false and the listing still showing a resource whose every
                 // version had just been erased.
-                markDescriptorDeleted(id, currentDescriptorVersion(id, version));
+                markDescriptorDeleted(id, currentDescriptorVersion(id, version), ChangeKind.DELETE_PERMANENT);
             } else {
                 resourceStore.delete(id, version);
                 // Resolved the same way as the permanent branch, and for the same
@@ -345,7 +372,7 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
                 // row flagged while the CURRENT v4 row stayed deleted=false — the
                 // phantom listing this flagging exists to remove, surviving on the soft
                 // path because only the permanent one resolved the descriptor.
-                markDescriptorDeleted(id, currentDescriptorVersion(id, version));
+                markDescriptorDeleted(id, currentDescriptorVersion(id, version), ChangeKind.DELETE);
             }
             return Response.ok().build();
         } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {
@@ -383,6 +410,30 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
         }
         if (!current.getVersion().equals(version)) {
             throw RestUtilities.createConflictException(resourceURI, current);
+        }
+    }
+
+    /**
+     * The newest version of {@code id} the store holds, a soft-deleted one
+     * included: what {@code deleteAllPermanently} would remove up to. After a soft
+     * delete the history can hold versions above the one a request names.
+     * {@code null} when nothing is stored (nothing to check);
+     * {@code addressedVersion} for a store that cannot say.
+     *
+     * @throws jakarta.ws.rs.WebApplicationException
+     *             503 {@code IN_USE_CHECK_FAILED} when the store cannot answer, as
+     *             for a failed in-use lookup: without the bound there is no check
+     */
+    Integer newestStoredVersion(String id, Integer addressedVersion) {
+        if (!(resourceStore instanceof AbstractResourceStore<?> store)) {
+            return addressedVersion;
+        }
+        try {
+            return store.getNewestVersionIncludingDeleted(id);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        } catch (RuntimeException e) {
+            throw ResourceInUseGuard.newestVersionUnknown(resourceURI, id, e);
         }
     }
 
@@ -430,12 +481,14 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
      * error response.
      * </p>
      */
-    private void markDescriptorDeleted(String id, Integer version) {
+    private void markDescriptorDeleted(String id, Integer version, ChangeKind kind) {
         try {
             DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(id, version);
-            if (descriptor != null && !descriptor.isDeleted()) {
+            // A permanent delete of a resource that was soft-deleted before still
+            // writes, so that it is recorded: the flag is already set, the change is not.
+            if (descriptor != null && (!descriptor.isDeleted() || kind == ChangeKind.DELETE_PERMANENT)) {
                 descriptor.setDeleted(true);
-                documentDescriptorStore.setDescriptor(id, version, descriptor);
+                documentDescriptorStore.setDescriptor(id, version, descriptor, kind);
             }
         } catch (Exception e) {
             // id is a path parameter and the store message quotes it back, so both are

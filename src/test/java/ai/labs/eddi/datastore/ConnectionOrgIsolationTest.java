@@ -109,6 +109,9 @@ class ConnectionOrgIsolationTest extends MongoTestBase {
                 assertTrue(store.claimRefresh(tenant, "crm", principal, "acme-claimant", Duration.ofMinutes(1)), "the owner claims a refresh");
                 return null;
             });
+            // The claim advanced the version, so the conditional writes below carry the
+            // version, token and claimant that would match if they were not scoped.
+            long version = OrgContext.callAs(ACME, () -> store.find(tenant, "crm", principal).orElseThrow().getVersion());
             OrgContext.callAs(BETA, () -> {
                 assertTrue(store.find(tenant, "crm", principal).isEmpty(), "find");
                 assertTrue(store.findByPrincipal(tenant, principal).isEmpty(), "find by principal");
@@ -119,8 +122,8 @@ class ConnectionOrgIsolationTest extends MongoTestBase {
                 assertFalse(store.claimRefresh(tenant, "crm", principal, "beta-claimant", Duration.ofMinutes(1)), "claim a refresh");
                 store.releaseRefresh(tenant, "crm", principal, "acme-claimant");
                 var stolen = grant(tenant, principal, "beta-token", "beta-iv");
-                assertFalse(store.completeRefresh(stolen, 1L), "complete a refresh");
-                assertFalse(store.updateSealedTokens(stolen, 1L), "re-seal");
+                assertFalse(store.completeRefresh(stolen, version, "acme-iv", "acme-claimant"), "complete a refresh");
+                assertFalse(store.updateSealedTokens(stolen, version), "re-seal");
                 assertThrows(RuntimeException.class, () -> store.upsert(stolen), "an upsert on the same key is refused");
                 assertFalse(store.deleteIfSealedWith(tenant, "crm", principal, "acme-iv"), "delete if sealed with");
                 assertFalse(store.delete(tenant, "crm", principal), "delete");

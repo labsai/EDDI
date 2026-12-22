@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
@@ -17,6 +18,7 @@ import ai.labs.eddi.configs.migration.V6RenameMigration;
 import ai.labs.eddi.configs.migration.WorkspaceAccessIndexMigration;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.deployment.mongo.DeploymentStore;
 import ai.labs.eddi.engine.cluster.ClusterConfig;
 import ai.labs.eddi.engine.cluster.events.ClusterEvent;
@@ -53,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -70,6 +73,7 @@ class AgentDeploymentManagementClusterTest {
     private IDeploymentStore deploymentStore;
     private IAgentFactory agentFactory;
     private AgentDeploymentManagement management;
+    private V6RenameMigration v6RenameMigration;
     /** Runs what is submitted on the calling thread, unless a test re-stubs it. */
     private ExecutorService executor;
 
@@ -85,9 +89,10 @@ class AgentDeploymentManagementClusterTest {
         });
         when(runtime.getExecutorService()).thenReturn(executor);
         when(runtime.getScheduledExecutorService()).thenReturn(mock(ScheduledExecutorService.class));
+        v6RenameMigration = mock(V6RenameMigration.class);
         management = new AgentDeploymentManagement(deploymentStore, agentFactory, mock(IAgentStore.class), mock(IAgentsReadiness.class),
                 mock(IConversationMemoryStore.class), mock(IDocumentDescriptorStore.class), mock(IMigrationManager.class),
-                mock(V6RenameMigration.class), mock(V6QuteMigration.class), mock(ChannelConnectorMigration.class),
+                v6RenameMigration, mock(V6QuteMigration.class), mock(ChannelConnectorMigration.class),
                 mock(WorkspaceAccessIndexMigration.class), runtime, mock(IWorkflowStore.class), mock(IRuleSetStore.class), 30);
         IAgent ready = mock(IAgent.class);
         when(ready.getDeploymentStatus()).thenReturn(Deployment.Status.READY);
@@ -105,6 +110,7 @@ class AgentDeploymentManagementClusterTest {
         info.setEnvironment(Environment.production);
         info.setAgentId(agentId);
         info.setAgentVersion(1);
+        info.setDeploymentStatus(DeploymentInfo.DeploymentStatus.deployed);
         return info;
     }
 
@@ -112,7 +118,7 @@ class AgentDeploymentManagementClusterTest {
     @DisplayName("an agent deployed on another node is deployed here and returned once ready")
     void deploysOnDemand() throws Exception {
         clustered(true);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         AtomicInteger lookups = new AtomicInteger();
 
         String found = management.awaitClusterDeployment(Environment.production, "agent1",
@@ -127,7 +133,7 @@ class AgentDeploymentManagementClusterTest {
     @DisplayName("an agent deployed nowhere answers at once, without deploying anything")
     void notDeployedAnywhere() throws Exception {
         clustered(true);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("other")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("other")));
 
         long start = System.nanoTime();
         assertNull(management.awaitClusterDeployment(Environment.production, "agent1", () -> "never", Duration.ofSeconds(5)));
@@ -136,10 +142,24 @@ class AgentDeploymentManagementClusterTest {
     }
 
     @Test
+    @DisplayName("a version missing here while the migrations are owed answers at once: nothing would deploy it during the wait")
+    void missingWhileMigrationsAreOwedDoesNotWait() throws Exception {
+        clustered(true);
+        when(v6RenameMigration.isPending()).thenReturn(true);
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of());
+
+        long start = System.nanoTime();
+        assertNull(management.awaitClusterDeployment(Environment.production, "agent1", () -> null, Duration.ofSeconds(5)));
+        assertTrue(System.nanoTime() - start < Duration.ofSeconds(2).toNanos(), "an undeployable version must not cost the full wait");
+        verify(agentFactory, never()).deployAgent(any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("the wait is bounded")
     void boundedWait() throws Exception {
         clustered(true);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
 
         long start = System.nanoTime();
         assertNull(management.awaitClusterDeployment(Environment.production, "agent1", () -> null, Duration.ofMillis(300)));
@@ -177,7 +197,7 @@ class AgentDeploymentManagementClusterTest {
     void onDemandDeployRunsInTheRequestersOrg() throws Exception {
         clustered(true);
         submitOffThread();
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         AtomicReference<Optional<OrgId>> bound = recordBindingOnDeploy();
 
         OrgContext.callAs(OrgId.DEFAULT,
@@ -204,7 +224,7 @@ class AgentDeploymentManagementClusterTest {
     @DisplayName("the deployment sweep binds as a background job")
     void theSweepBindsAsAJob() throws Exception {
         AtomicReference<Optional<OrgId>> bound = new AtomicReference<>();
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenAnswer(i -> {
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenAnswer(i -> {
             bound.set(OrgContext.current());
             return List.of();
         });
@@ -219,7 +239,7 @@ class AgentDeploymentManagementClusterTest {
     @DisplayName("an on-demand deploy deploys the requested agent only, not every agent this node is missing")
     void onDemandDeploysOnlyTheRequestedAgent() throws Exception {
         clustered(true);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                 .thenReturn(List.of(deployed("other"), deployed("agent1")));
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of());
 
@@ -234,7 +254,7 @@ class AgentDeploymentManagementClusterTest {
     @DisplayName("an on-demand deploy is not held behind a sweep that is deploying other agents")
     void onDemandIsNotHeldBehindARunningSweep() throws Exception {
         clustered(true);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                 .thenReturn(List.of(deployed("slow"), deployed("agent1")));
         CountDownLatch sweepDeploying = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -261,7 +281,7 @@ class AgentDeploymentManagementClusterTest {
     @DisplayName("a version whose deployment failed on this node is neither retried nor waited for: the sweep owns its retries")
     void aVersionThatFailedHereIsNotWaitedFor() throws Exception {
         clustered(true);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         IAgent failed = registered("agent1", 1, Deployment.Status.ERROR);
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(failed));
 
@@ -275,7 +295,7 @@ class AgentDeploymentManagementClusterTest {
     @DisplayName("a burst of requests submits one on-demand deploy, not one per request")
     void aBurstSubmitsOneDeploy() throws Exception {
         clustered(true);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of());
         List<Runnable> queued = new ArrayList<>();
         when(executor.submit(any(Runnable.class))).thenAnswer(inv -> {
@@ -300,7 +320,7 @@ class AgentDeploymentManagementClusterTest {
         clustered(true);
         IAgent served = registered("agent1", 1, Deployment.Status.READY);
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
         sweepAt(t0);
         verify(agentFactory, times(1)).deployAgent(Environment.production, "agent1", 1, null);
@@ -309,11 +329,11 @@ class AgentDeploymentManagementClusterTest {
         // registry loses the agent and the record flips, and no event reaches this
         // node.
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of());
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         sweepAt(t0.plusSeconds(10));
 
         // Deployed again by a request that reached another node.
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         management.clock = Clock.fixed(t0.plusSeconds(20), ZoneOffset.UTC);
         management.onRemoteDeploymentChange(new ClusterEvent(1, "e3", ClusterEvent.DEPLOYMENT_CHANGED, "n2", "b2", 0L, null,
                 Map.of("env", "production", "agentId", "agent1", "version", 1, "status", "deployed")));
@@ -327,7 +347,7 @@ class AgentDeploymentManagementClusterTest {
         clustered(true);
         IAgent served = registered("agent1", 1, Deployment.Status.READY);
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
 
         sweepAt(t0);
@@ -342,14 +362,14 @@ class AgentDeploymentManagementClusterTest {
     void anUndeployDuringTheRecordsReadIsNotReverted() throws Exception {
         AtomicReference<List<IAgent>> registry = new AtomicReference<>(List.of(registered("agent1", 1, Deployment.Status.READY)));
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenAnswer(inv -> registry.get());
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
         sweepAt(t0);
 
         // A REST undeploy drops the agent from the registry, then flips its record.
         // Here the registry drop lands after the sweep has read the record, which
         // therefore still says deployed.
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenAnswer(inv -> {
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenAnswer(inv -> {
             registry.set(List.of());
             return List.of(deployed("agent1"));
         });
@@ -363,7 +383,7 @@ class AgentDeploymentManagementClusterTest {
     void anUnreadableRegistryUntracksNothing() throws Exception {
         IAgent served = registered("agent1", 1, Deployment.Status.READY);
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
         sweepAt(t0);
 
@@ -379,7 +399,7 @@ class AgentDeploymentManagementClusterTest {
         clustered(true);
         IAgent served = registered("agent1", 1, Deployment.Status.READY);
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("slow")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("slow")));
         CountDownLatch sweepDeploying = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         doAnswer(inv -> {
@@ -440,15 +460,158 @@ class AgentDeploymentManagementClusterTest {
         when(served.getAgentId()).thenReturn("agent1");
         when(served.getAgentVersion()).thenReturn(1);
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
         sweepAt(t0);
 
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         sweepAt(t0.plusSeconds(10));
         verify(agentFactory, never()).undeployAgent(Environment.production, "agent1", 1);
         sweepAt(t0.plusSeconds(16));
         verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
+    }
+
+    @Test
+    @DisplayName("an agent whose own row cannot be read is not undeployed, nor while the confirmation read fails")
+    void anUnreadableRowIsNotARecordGone() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        // The row became unreadable: the lenient read leaves it out, and so would a
+        // strict read filtered on status in SQL (an unknown status is not 'deployed').
+        // The unfiltered confirmation read reports it as skipped.
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent1", 1, "PAUSED"))));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(20));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+
+        // The confirmation read fails outright: no information, still held.
+        when(deploymentStore.readReadableDeploymentInfos()).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        sweepAt(t0.plusSeconds(30));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+
+        // Readable again and genuinely gone: the pending absence is acted on.
+        doReturn(List.of()).when(deploymentStore).readReadableDeploymentInfos();
+        sweepAt(t0.plusSeconds(40));
+        verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
+    }
+
+    @Test
+    @DisplayName("an agent the lenient read missed but the strict read finds is not undeployed")
+    void aRecordTheStrictReadFindsIsNotGone() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(List.of(deployed("agent1")));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(20));
+        sweepAt(t0.plusSeconds(30));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("the confirmation read counts only deployed records: an undeployed one does not keep the agent")
+    void anUndeployedRecordInTheStrictReadIsGone() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        DeploymentInfo undeployedRecord = deployed("agent1");
+        undeployedRecord.setDeploymentStatus(DeploymentInfo.DeploymentStatus.undeployed);
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(List.of(undeployedRecord));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(16));
+        verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
+    }
+
+    @Test
+    @DisplayName("an unreadable row of another agent does not hold the undeploy of this one")
+    void anUnrelatedUnreadableRowDoesNotHoldTheUndeploy() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent2", 1, "deployed"),
+                        new ReadableDeploymentInfos.SkippedRow("production", "agent1", 2, "PAUSED"))));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(16));
+        verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
+    }
+
+    @Test
+    @DisplayName("an unreadable row holds only its own environment; one whose environment cannot be read holds them all")
+    void anUnreadableRowHoldsOnlyItsOwnEnvironment() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.test)).thenReturn(List.of(served));
+        DeploymentInfo inTest = deployed("agent1");
+        inTest.setEnvironment(Environment.test);
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(inTest));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        // test/agent1/1 is gone; the same agent version's production row cannot be
+        // read. That row is about production only: it does not hold the test removal.
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent1", 1, "PAUSED"))));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(16));
+        verify(agentFactory).undeployAgent(Environment.test, "agent1", 1);
+    }
+
+    @Test
+    @DisplayName("a row whose environment cannot be read holds its agent version in every environment")
+    void aRowWithAnUnreadableEnvironmentHoldsEveryEnvironment() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.test)).thenReturn(List.of(served));
+        DeploymentInfo inTest = deployed("agent1");
+        inTest.setEnvironment(Environment.test);
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(inTest));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("staging", "agent1", 1, "deployed"))));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(16));
+        sweepAt(t0.plusSeconds(30));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
     }
 
     @Test
@@ -459,7 +622,7 @@ class AgentDeploymentManagementClusterTest {
         when(served.getAgentId()).thenReturn("transient");
         when(served.getAgentVersion()).thenReturn(1);
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
         sweepAt(t0);
         sweepAt(t0.plusSeconds(10));
@@ -476,11 +639,11 @@ class AgentDeploymentManagementClusterTest {
         when(served.getAgentVersion()).thenReturn(1);
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
         // Recorded and deployed once ...
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
         sweepAt(t0);
         // ... undeployed (the record flips), then deployed again with autoDeploy=false.
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         management.noteUnrecordedDeployment(Environment.production, "agent1", 1);
 
         sweepAt(t0.plusSeconds(10));
@@ -495,7 +658,7 @@ class AgentDeploymentManagementClusterTest {
     void singleNode() throws Exception {
         clustered(false);
         assertNull(management.awaitClusterDeployment(Environment.production, "agent1", () -> "x", Duration.ofSeconds(5)));
-        verify(deploymentStore, never()).readDeploymentInfos(any());
+        verify(deploymentStore, never()).readReadableDeploymentInfos(any());
     }
     @Test
     @DisplayName("an unrecorded redeploy whose event overtook the undeploy event is not undeployed again by the sweep")
@@ -506,11 +669,11 @@ class AgentDeploymentManagementClusterTest {
         when(served.getAgentVersion()).thenReturn(1);
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
         // Recorded and deployed once ...
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
         Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
         sweepAt(t0);
         // ... redeployed elsewhere with autoDeploy=false, whose event arrives first ...
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         management.noteUnrecordedDeployment(Environment.production, "agent1", 1);
         // ... then the undeploy event of the recorded version; the transient deploy
         // runs again after it.

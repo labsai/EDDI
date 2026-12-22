@@ -27,8 +27,13 @@ import java.util.List;
  *            {@link Politeness#defaults()}
  * @param sitemapUrls
  *            sitemaps to seed from in addition to those robots.txt advertises
+ * @param sitemapOnly
+ *            fetch exactly the pages the sitemaps list: the seed is not a page,
+ *            and no link is followed. The seed still names the site (its host
+ *            scopes the crawl and its robots.txt is read)
  */
-public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politeness politeness, List<String> sitemapUrls) {
+public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politeness politeness, List<String> sitemapUrls,
+        boolean sitemapOnly) {
 
     public CrawlRequest {
         if (seedUrl == null || seedUrl.isBlank()) {
@@ -38,6 +43,11 @@ public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politenes
         limits = limits == null ? Limits.defaults() : limits;
         politeness = politeness == null ? Politeness.defaults() : politeness;
         sitemapUrls = sitemapUrls == null ? List.of() : List.copyOf(sitemapUrls);
+    }
+
+    /** A crawl that follows links from the seed. */
+    public CrawlRequest(String seedUrl, Scope scope, Limits limits, Politeness politeness, List<String> sitemapUrls) {
+        this(seedUrl, scope, limits, politeness, sitemapUrls, false);
     }
 
     /** A crawl that discovers sitemaps only through robots.txt. */
@@ -119,7 +129,7 @@ public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politenes
         public Limits {
             maxPages = maxPages > 0 ? maxPages : 200;
             maxFetchAttempts = maxFetchAttempts > 0 ? maxFetchAttempts : Math.max(maxPages * 3, maxPages);
-            maxBytesPerPage = maxBytesPerPage > 0 ? maxBytesPerPage : 5L * 1024 * 1024;
+            maxBytesPerPage = maxBytesPerPage > 0 ? Math.min(maxBytesPerPage, MAX_BYTES_PER_PAGE) : 5L * 1024 * 1024;
             maxTotalBytes = maxTotalBytes > 0 ? maxTotalBytes : 512L * 1024 * 1024;
             timeBudget = timeBudget == null || timeBudget.isZero() || timeBudget.isNegative()
                     ? Duration.ofMinutes(10)
@@ -128,6 +138,12 @@ public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politenes
                     ? Duration.ofSeconds(15)
                     : requestTimeout;
         }
+
+        /**
+         * The largest per-page cap honoured: a page is buffered in memory up to it.
+         * Matches {@code IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING}.
+         */
+        public static final long MAX_BYTES_PER_PAGE = 50L * 1024 * 1024;
 
         public static Limits defaults() {
             return new Limits(200, 600, 5L * 1024 * 1024, 512L * 1024 * 1024,

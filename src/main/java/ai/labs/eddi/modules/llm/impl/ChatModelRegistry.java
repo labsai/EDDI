@@ -13,8 +13,12 @@ import ai.labs.eddi.connections.ConnectionParameterGuard;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.modules.llm.impl.builder.ModelParameterCatalog;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.ResolvedCredentials;
+import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
+import ai.labs.eddi.secrets.VaultReferencePlacement;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.utils.EndpointParameters;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -32,9 +36,12 @@ import org.jboss.logging.Logger;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -169,6 +176,13 @@ public class ChatModelRegistry {
     ClusterConfig clusterConfig;
 
     /**
+     * Where the credentials handed to a client are recorded for by-value error
+     * scrubbing. Field-injected; null in tests built with {@code new}.
+     */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
+
+    /**
      * Which parameters each model version rejects or ignores. Loaded with the
      * registry, so a malformed catalog fails startup rather than a turn.
      */
@@ -196,6 +210,15 @@ public class ChatModelRegistry {
     }
 
     /**
+     * Task parameters that never reach a builder: the prompts, and settings the
+     * task itself consumes. Removed before the cache key is built, so they are
+     * neither resolved nor subject to {@link VaultReferencePlacement} — a prompt
+     * may quote reference-shaped text.
+     */
+    public static final Set<String> NON_MODEL_PARAMETERS = Set.of(KEY_INCLUDE_FIRST_AGENT_MESSAGE, "emptyInputPrompt", KEY_SYSTEM_MESSAGE, KEY_PROMPT,
+            KEY_LOG_SIZE_LIMIT, KEY_ADD_TO_OUTPUT, KEY_CONVERT_TO_OBJECT);
+
+    /**
      * Refuses the build when a referenced secret's {@code allowedHosts} does not
      * name a configured endpoint. Checked before the vault references are resolved,
      * so that a secret restricted to {@code api.openai.com} is never handed to a
@@ -205,32 +228,117 @@ public class ChatModelRegistry {
      * set is checked, not only the one the builder reads: which key that is depends
      * on the provider, so a configuration carrying an allowed {@code baseUrl} and
      * an attacker's {@code endpoint} must not pass on the strength of the one it
-     * does not use. A configuration with none uses the provider's own default
-     * endpoint, which an editor cannot choose — the check exists to stop an
-     * editor-chosen destination, not a vendor's.
+     * does not use. A configuration with none still has a destination: the
+     * provider's own default endpoint, which
+     * {@link ILanguageModelBuilder#defaultEndpoint} names and which is checked the
+     * same way. The editor chooses the provider {@code type}, so a vendor's fixed
+     * host is an editor-chosen destination too.
      *
      * @param params
      *            the builder parameters with global variables resolved and vault
      *            references still in place
      */
-    private void requireSecretsAllowedAt(String type, Map<String, String> params) {
+    private void requireSecretsAllowedAt(String type, ILanguageModelBuilder modelBuilder, Map<String, String> params) {
         for (Map.Entry<String, String> parameter : params.entrySet()) {
             String endpoint = parameter.getValue();
             if (EndpointParameters.isEndpointKey(parameter.getKey()) && endpoint != null && !endpoint.isBlank()) {
                 vaultHostAllowlist.requireAllowed(params, endpoint, "LLM provider '" + type + "'");
             }
         }
-        // The builder's own default. For most providers that is one fixed vendor host
-        // (nothing for an editor to choose), but a builder whose default an editor can
-        // steer — an OpenAI-compatible preset's region — names it, and it is held to
-        // the same check before anything is resolved. Checked even when an endpoint
-        // key is set: a key the builder does not read (an OpenAI-compatible preset
-        // reads only baseUrl) must not stand in for the URL it does use. A builder
-        // reports no default once the key it reads is set.
-        var builderProvider = languageModelApiConnectorBuilders.get(type);
-        String defaultEndpoint = builderProvider == null ? null : builderProvider.get().defaultEndpoint(params);
+        // The builder's own default: the vendor's fixed host, or the host a parameter
+        // selects (an OpenAI-compatible preset's region, Bedrock's region). Checked
+        // even when an endpoint key is set: a key the builder does not read (an
+        // OpenAI-compatible preset reads only baseUrl) must not stand in for the URL
+        // it does use. A builder reports no default once the key it reads is set.
+        // A fixed vendor host is not exempt: the editor picks the type, so a key
+        // restricted to one vendor must not go to another by switching the type and
+        // leaving the endpoint out. A secret without allowedHosts passes as before.
+        String defaultEndpoint = modelBuilder.defaultEndpoint(params);
         if (defaultEndpoint != null && !defaultEndpoint.isBlank()) {
             vaultHostAllowlist.requireAllowed(params, defaultEndpoint, "LLM provider '" + type + "'");
+        }
+    }
+
+    /**
+     * The parameters with every {@code ${vars:…}} expanded and every
+     * {@code ${vault:…}} still a reference: what the grant is checked against, what
+     * the model is cached under and what it is built from. Using one snapshot for
+     * all three binds a cached model to the credential it was checked for, so an
+     * edit that repoints a variable to another secret misses the cache instead of
+     * handing out a model built with the old one (#1179). Parameters that carry no
+     * reference at all skip the expansion.
+     */
+    private Map<String, String> expandVariables(Map<String, String> filteredParams) {
+        for (String value : filteredParams.values()) {
+            if (value != null && value.contains("${")) {
+                return globalVariableResolver.resolveAll(filteredParams);
+            }
+        }
+        return filteredParams;
+    }
+
+    /**
+     * Refuses {@code access} a model whose expanded parameters name a vault secret
+     * it is not granted. Runs before the cache lookup; see {@link #getOrCreate}.
+     */
+    private void requireGranted(String type, Map<String, String> expandedParams, SecretAccess access) {
+        secretResolver.requireGranted(builderParams(expandedParams), access, "LLM provider '" + type + "'");
+    }
+
+    /**
+     * Refuses the build when a vault reference sits in a parameter the builder does
+     * not treat as a credential — see {@link VaultReferencePlacement}. Runs after
+     * global variables are expanded (a variable may hold a reference) and before
+     * anything is resolved, so neither the model nor its telemetry ever sees the
+     * plaintext.
+     */
+    private static void requireReferencesInCredentialKeys(String type, ILanguageModelBuilder modelBuilder, Map<String, String> params) {
+        VaultReferencePlacement.require(params, modelBuilder.secretParameters(), "LLM provider '" + type + "'");
+    }
+
+    /**
+     * Resolves the vault references of {@code params} and puts the plaintext of
+     * each into {@code captured}, and the short members of a vaulted header or
+     * query map into {@code heldOnly}, at the point of substitution — see
+     * {@link SecretCapture}, shared with the embedding-model and store factories.
+     */
+    private Map<String, String> resolveCapturing(Map<String, String> params, List<String> captured, List<String> heldOnly,
+                                                 SecretAccess access) {
+        return SecretCapture.resolve(secretResolver, params, captured, heldOnly, Set.of(), access);
+    }
+
+    /**
+     * Remembers the plaintexts just handed to a client, so the task-error and
+     * fallback paths can scrub a provider error of them by value. See
+     * {@link ResolvedCredentials}.
+     */
+    private void recordCredentials(List<String> captured) {
+        if (resolvedCredentials != null) {
+            resolvedCredentials.record(captured);
+        }
+    }
+
+    /**
+     * Builds the model with the plaintexts it holds: every failure it raises is
+     * pinned to them ({@code ResolvedCredentials#pin}), so the task-error digest,
+     * the fallback summary and the lifecycle error output, each handed that
+     * failure, remove them — also after this model was evicted or its reference
+     * rotated, and without depending on when the model is collected.
+     * {@code heldOnly} — short members of a vaulted header or query map — is pinned
+     * and recorded against the model too, but never process-wide, so it withholds
+     * this model's failures and no other agent's.
+     */
+    private void recordCredentials(Object model, List<String> captured, List<String> heldOnly) {
+        if (resolvedCredentials != null) {
+            resolvedCredentials.record(model, captured);
+            resolvedCredentials.recordHeld(model, heldOnly);
+        }
+        List<String> held = new ArrayList<>(captured);
+        held.addAll(heldOnly);
+        if (model instanceof ObservableChatModel observable) {
+            observable.pinFailuresTo(resolvedCredentials, held);
+        } else if (model instanceof ObservableStreamingChatModel observable) {
+            observable.pinFailuresTo(resolvedCredentials, held);
         }
     }
 
@@ -312,15 +420,33 @@ public class ChatModelRegistry {
      * <p>
      * A freshly built model is published to the cache only if no invalidation raced
      * the build — see {@link #publishIfCurrent}.
+     * <p>
+     * The cache is keyed on the parameters with their global variables expanded and
+     * their vault references unresolved, so two agents whose configurations name
+     * the same key share one model, built with whichever asked first.
+     * {@code access} is therefore checked against every vault secret those
+     * parameters name BEFORE the lookup, on every call, hit or miss (#1179); a
+     * variable repointed to another secret is another key.
+     *
+     * @param access
+     *            the agent (or other caller) the model is for; see
+     *            {@link SecretAccess}
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
      */
-    public ChatModel getOrCreate(String type, Map<String, String> processedParams) throws UnsupportedLlmTaskException {
+    public ChatModel getOrCreate(String type, Map<String, String> processedParams, SecretAccess access) throws UnsupportedLlmTaskException {
 
         var filteredParams = filterParams(processedParams);
         var timeoutMs = filteredParams.get(KEY_TIMEOUT);
-        var logReq = processedParams.get(KEY_LOG_REQUESTS);
-        var logResp = processedParams.get(KEY_LOG_RESPONSES);
 
-        var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, filteredParams));
+        var expandedParams = expandVariables(filteredParams);
+        requireGranted(type, expandedParams, access);
+        var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));
+        // The logging flags as the cache key sees them: a "${vars:…}" flag and the
+        // literal it expands to share one cached model, so the model must honour the
+        // expanded value, not the raw reference (which parses as false).
+        var logReq = expandedParams.get(KEY_LOG_REQUESTS);
+        var logResp = expandedParams.get(KEY_LOG_RESPONSES);
 
         ChatModel cached = modelCache.get(cacheKey);
         if (cached != null) {
@@ -339,18 +465,24 @@ public class ChatModelRegistry {
         // it is being built.
         long generationAtBuildStart = invalidationGeneration.get();
 
-        // Resolve global variable references, then vault secrets (late-binding:
-        // after Qute, before builder.build())
-        var resolvedParams = globalVariableResolver.resolveAll(builderParams(filteredParams));
+        // Vault secrets of the expansion the grant was checked against and the model
+        // is cached under (late-binding: after Qute, before builder.build())
+        var resolvedParams = builderParams(expandedParams);
         ConnectionParameterGuard.rejectConnectionReferences(resolvedParams);
-        requireSecretsAllowedAt(type, resolvedParams);
-        resolvedParams = SecretResolver.requireResolved(secretResolver.resolveSecrets(resolvedParams), "LLM provider '" + type + "'");
-        resolvedParams = adaptToModel(type, resolvedParams);
         var modelBuilder = languageModelApiConnectorBuilders.get(type).get();
+        requireReferencesInCredentialKeys(type, modelBuilder, resolvedParams);
+        requireSecretsAllowedAt(type, modelBuilder, resolvedParams);
+        List<String> captured = new ArrayList<>();
+        List<String> heldOnly = new ArrayList<>();
+        resolvedParams = SecretResolver.requireResolved(resolveCapturing(resolvedParams, captured, heldOnly, access),
+                "LLM provider '" + type + "'");
+        recordCredentials(captured);
+        resolvedParams = adaptToModel(type, resolvedParams);
         modelBuilder.warnAboutUnrecognisedParameters(type, resolvedParams);
         var rawModel = modelBuilder.build(resolvedParams);
         var model = ObservableChatModel.wrap(rawModel, type, timeoutMs, logReq, logResp, telemetryListener,
                 telemetryProvider(type, resolvedParams));
+        recordCredentials(model, captured, heldOnly);
         publishIfCurrent(modelCache, cacheKey, model, generationAtBuildStart);
 
         return model;
@@ -370,14 +502,19 @@ public class ChatModelRegistry {
      * The lookup is a single {@code get} for the same reason as on the sync path —
      * a concurrent cache clear must never turn a hit into a {@code null} return,
      * which callers would mistake for "streaming unsupported".
+     * <p>
+     * {@code access} is checked before the lookup, as on the sync path.
      */
-    StreamingChatModel getOrCreateStreaming(String type, Map<String, String> processedParams) throws UnsupportedLlmTaskException {
-
-        var logReq = processedParams.get(KEY_LOG_REQUESTS);
-        var logResp = processedParams.get(KEY_LOG_RESPONSES);
+    StreamingChatModel getOrCreateStreaming(String type, Map<String, String> processedParams, SecretAccess access)
+            throws UnsupportedLlmTaskException {
 
         var filteredParams = filterParams(processedParams);
-        var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, filteredParams));
+        var expandedParams = expandVariables(filteredParams);
+        requireGranted(type, expandedParams, access);
+        var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));
+        // Expanded, as on the sync path, so the wrapper matches the cache key.
+        var logReq = expandedParams.get(KEY_LOG_REQUESTS);
+        var logResp = expandedParams.get(KEY_LOG_RESPONSES);
 
         StreamingChatModel cached = streamingModelCache.get(cacheKey);
         if (cached != null) {
@@ -395,18 +532,24 @@ public class ChatModelRegistry {
             // invalidation could make stale (see publishIfCurrent), as on the sync path.
             long generationAtBuildStart = invalidationGeneration.get();
 
-            // Resolve global variable references, then vault secrets (late-binding:
-            // after Qute, before builder.build())
-            var resolvedParams = globalVariableResolver.resolveAll(builderParams(filteredParams));
+            // Vault secrets of the expansion the grant was checked against and the model
+            // is cached under (late-binding: after Qute, before builder.build())
+            var resolvedParams = builderParams(expandedParams);
             ConnectionParameterGuard.rejectConnectionReferences(resolvedParams);
-            requireSecretsAllowedAt(type, resolvedParams);
-            resolvedParams = SecretResolver.requireResolved(secretResolver.resolveSecrets(resolvedParams), "LLM provider '" + type + "'");
-            resolvedParams = adaptToModel(type, resolvedParams);
             var modelBuilder = languageModelApiConnectorBuilders.get(type).get();
+            requireReferencesInCredentialKeys(type, modelBuilder, resolvedParams);
+            requireSecretsAllowedAt(type, modelBuilder, resolvedParams);
+            List<String> captured = new ArrayList<>();
+            List<String> heldOnly = new ArrayList<>();
+            resolvedParams = SecretResolver.requireResolved(resolveCapturing(resolvedParams, captured, heldOnly, access),
+                    "LLM provider '" + type + "'");
+            recordCredentials(captured);
+            resolvedParams = adaptToModel(type, resolvedParams);
             modelBuilder.warnAboutUnrecognisedParameters(type, resolvedParams);
             var rawModel = modelBuilder.buildStreaming(resolvedParams);
             var model = ObservableStreamingChatModel.wrap(rawModel, type, logReq, logResp, telemetryListener,
                     telemetryProvider(type, resolvedParams));
+            recordCredentials(model, captured, heldOnly);
             publishIfCurrent(streamingModelCache, cacheKey, model, generationAtBuildStart);
             return model;
         } catch (UnsupportedOperationException e) {
@@ -494,12 +637,7 @@ public class ChatModelRegistry {
      */
     private Map<String, String> filterParams(Map<String, String> processedParams) {
         var returnMap = new HashMap<>(processedParams);
-        returnMap.remove(KEY_INCLUDE_FIRST_AGENT_MESSAGE);
-        returnMap.remove(KEY_SYSTEM_MESSAGE);
-        returnMap.remove(KEY_PROMPT);
-        returnMap.remove(KEY_LOG_SIZE_LIMIT);
-        returnMap.remove(KEY_ADD_TO_OUTPUT);
-        returnMap.remove(KEY_CONVERT_TO_OBJECT);
+        NON_MODEL_PARAMETERS.forEach(returnMap::remove);
         normalizeTimeout(returnMap);
         return returnMap;
     }
@@ -663,12 +801,10 @@ public class ChatModelRegistry {
      * given vault reference forms (new and legacy prefixes) — or any
      * {@code ${vars:...}} reference.
      * <p>
-     * The cache key holds the parameters before global variables are expanded, so a
-     * vault reference reached through a variable is invisible here. A cache hit
-     * does not re-check {@code allowedHosts} either, so a model built that way
-     * would otherwise keep sending the secret to a host its new list excludes. Not
-     * knowing which secret a variable expands to, every variable-bearing model is
-     * evicted: a rebuild is cheap, a stale credentialed client is not.
+     * The cache key holds the parameters with global variables expanded, so a vault
+     * reference reached through a variable is matched here directly. A variable the
+     * expansion left unresolved still evicts its model: not knowing which secret it
+     * stands for, a rebuild is cheap and a stale credentialed client is not.
      */
     private <T> int evictMatching(Map<ModelCacheKey, T> cache, String... refs) {
         int count = 0;

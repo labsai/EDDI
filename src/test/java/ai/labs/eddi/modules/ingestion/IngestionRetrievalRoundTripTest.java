@@ -33,6 +33,7 @@ import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.llm.impl.RagContextProvider;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.KnowledgeBaseReference;
+import ai.labs.eddi.utils.RestUtilities;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -112,7 +113,7 @@ class IngestionRetrievalRoundTripTest {
 
         EmbeddingModel embeddingModel = new BagOfWordsEmbeddingModel();
         modelFactory = mock(EmbeddingModelFactory.class);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class)))
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any()))
                 .thenAnswer(invocation -> {
                     requestedRoles.add(invocation.getArgument(1));
                     return embeddingModel;
@@ -126,12 +127,15 @@ class IngestionRetrievalRoundTripTest {
             requestedKeys.add(key);
             return storesByKey.computeIfAbsent(key, ignored -> new InMemoryEmbeddingStore<>());
         };
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenAnswer(storeForKey);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenAnswer(storeForKey);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenAnswer(storeForKey);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenAnswer(storeForKey);
 
         var agentStore = mock(IAgentStore.class);
         var workflowStore = mock(IWorkflowStore.class);
         var resourceClientLibrary = mock(IResourceClientLibrary.class);
+        // The version a step pins is its configuration's current one.
+        lenient().when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
+                .thenAnswer(invocation -> RestUtilities.extractResourceId(invocation.getArgument(0)));
         var dataFactory = mock(IDataFactory.class);
         @SuppressWarnings("unchecked")
         IData<Object> data = mock(IData.class);

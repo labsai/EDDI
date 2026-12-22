@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.changes.DescriptorRetirement;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -19,10 +23,13 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupCostCeilingExceededException;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupExecutionException;
@@ -32,14 +39,16 @@ import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.memory.MemoryKeys;
-import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
+import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.Counter;
 import org.jboss.logging.Logger;
 
@@ -52,6 +61,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -102,6 +112,12 @@ public class GroupLifecycleOps {
             GroupConversationState.REJECTED,
             GroupConversationState.CANCELLED);
 
+    /** How much of the GROUP member's name a renamed carried artifact takes. */
+    private static final int MAX_CARRIED_LABEL_LENGTH = 60;
+
+    /** Bound on the suffixes tried for a carried artifact's free name. */
+    private static final int MAX_CARRIED_NAME_ATTEMPTS = 100;
+
     private final IGroupConversationStore conversationStore;
     private final IAgentGroupStore groupStore;
     private final IConversationService conversationService;
@@ -112,6 +128,13 @@ public class GroupLifecycleOps {
     /** Null where no blob store is configured (and in older test seams). */
     private final IAttachmentStore attachmentStore;
     private final Set<String> operationsInProgress;
+    /**
+     * Ids of conversations whose delete has begun on this node, and the monitor the
+     * delete's artifact sweep and a nested carry both take, so a carry cannot
+     * re-create artifacts the sweep already removed.
+     */
+    private final Set<String> deletesInProgress = ConcurrentHashMap.newKeySet();
+    private final Object artifactSweepLock = new Object();
     private final ConcurrentHashMap<String, DiscussionControlToken> discussionControls;
     private final GroupConversationService groupConversationService;
     private final Counter counterGroupFollowUp;
@@ -119,6 +142,16 @@ public class GroupLifecycleOps {
     private final Counter counterGroupClose;
     private final Counter counterGroupFailure;
     private GroupSigningGuard signingGuard;
+    /**
+     * Owns the outcome of each ephemeral agent's permanent delete from before it
+     * starts; {@code null} (direct-construction tests): the delete runs unrecorded.
+     */
+    private PendingSubAgentDeletes pendingDeletes;
+    /**
+     * The cluster lease manager behind each agent's guard ({@link SubAgentLocks});
+     * {@code null}: this node only.
+     */
+    private IConversationLeaseManager leaseManager;
 
     public GroupLifecycleOps(IGroupConversationStore conversationStore, IAgentGroupStore groupStore,
             IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
@@ -159,13 +192,47 @@ public class GroupLifecycleOps {
      * agent's answer with. Without it the follow-up sees the transcript as stored
      * and its answer is recorded unsigned.
      */
+    /**
+     * Flags an ephemeral agent's descriptor when the cleanup deletes it;
+     * {@code null} in tests.
+     */
+    private IDocumentDescriptorStore descriptorStore;
+
+    public void setDescriptorStore(IDocumentDescriptorStore descriptorStore) {
+        this.descriptorStore = descriptorStore;
+    }
+
     public void setSigningGuard(GroupSigningGuard signingGuard) {
         this.signingGuard = signingGuard;
+    }
+
+    /**
+     * Wires the pending-delete owner: each ephemeral agent's permanent delete first
+     * records an intent, so a failure or a crash part-way leaves it to the
+     * pending-delete sweep instead of to an administrator.
+     */
+    public void setPendingDeletes(PendingSubAgentDeletes pendingDeletes) {
+        this.pendingDeletes = pendingDeletes;
+    }
+
+    /**
+     * Wires the cluster lease manager behind each sub-agent's guard: the ephemeral
+     * cleanup undeploys and deletes an agent holding it, like
+     * {@code teardown_agent} and the pending-delete sweep. Without it the guard is
+     * this node's lock only.
+     */
+    public void setLeaseManager(IConversationLeaseManager leaseManager) {
+        this.leaseManager = leaseManager;
     }
 
     public GroupConversation readGroupConversation(String groupConversationId)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         return conversationStore.read(groupConversationId);
+    }
+
+    public GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return conversationStore.readFromPrimary(groupConversationId);
     }
 
     public void deleteGroupConversation(String groupConversationId)
@@ -181,6 +248,7 @@ public class GroupLifecycleOps {
             throw new GroupDiscussionException(
                     "Cannot delete: another operation is already in progress for this group conversation");
         }
+        deletesInProgress.add(groupConversationId);
         try {
             GroupConversation gc = conversationStore.read(groupConversationId);
             // H14b: deleting a RUNNING discussion must stop it. The guard above never
@@ -228,7 +296,14 @@ public class GroupLifecycleOps {
             // Ephemeral agent cleanup — deferred from executeDiscussion() to terminal
             // operations. Delete is terminal, so reclaim any dynamically-created agents
             // here; otherwise deleting a COMPLETED conversation would orphan them.
-            cleanupEphemeralAgentsForGroup(gc);
+            int pendingAgents = cleanupEphemeralAgentsForGroup(gc);
+            if (pendingAgents > 0) {
+                // Deleting the document would drop the only list that names them: they
+                // would stay deployed (or undeployed with their configuration) for good.
+                // Kept, the delete can be retried and runs this cleanup again.
+                throw new GroupDiscussionException(("Cannot delete yet: %d dynamically created agent(s) of this group conversation could not "
+                        + "be cleaned up right now; the conversation was kept — retry the delete").formatted(pendingAgents));
+            }
             // The discussion's shared attachments are blobs owned by THIS conversation
             // id. Left behind they were unreachable: no document points at them any
             // more, and the 1:1 attachment endpoints do not accept a group id. Unlike
@@ -238,11 +313,14 @@ public class GroupLifecycleOps {
             // I17: artifacts live in their own collection keyed by this conversation
             // — remove them with their discussion, before the document goes (while
             // the id is still provably a discussion the caller could delete).
-            deleteArtifactsForGroupConversation(groupConversationId);
+            synchronized (artifactSweepLock) {
+                deleteArtifactsForGroupConversation(groupConversationId);
+            }
             conversationStore.delete(groupConversationId);
         } catch (IResourceStore.ResourceNotFoundException e) {
             LOGGER.warnf("Group conversation %s not found for deletion", LogSanitizer.sanitize(groupConversationId));
         } finally {
+            deletesInProgress.remove(groupConversationId);
             operationsInProgress.remove(groupConversationId);
         }
     }
@@ -285,9 +363,16 @@ public class GroupLifecycleOps {
             }
 
             boolean success = false;
+            // The user's question as appended to the transcript; set once a member turn
+            // is about to run, so a failure knows it has spend to keep (see finally).
+            TranscriptEntry questionEntry = null;
+            int transcriptSizeBeforeQuestion = -1;
             try {
                 // Re-read after CAS to get the freshest transcript
                 gc = conversationStore.read(groupConversationId);
+                // A follow-up from a tainted turn taints the discussion (email plan v3
+                // §5.3), persisted with the follow-up below.
+                gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));
 
                 // Resolve targetAgentId — accept either agent ID or display name
                 String resolvedAgentId = targetAgentId;
@@ -323,9 +408,11 @@ public class GroupLifecycleOps {
                 String displayName = gc.getMemberDisplayNames().getOrDefault(resolvedAgentId, resolvedAgentId);
 
                 // Record the user's follow-up question on the transcript
-                gc.getTranscript().add(new TranscriptEntry(
+                transcriptSizeBeforeQuestion = gc.getTranscript().size();
+                questionEntry = new TranscriptEntry(
                         "user", "User", question, -1, "Follow-up",
-                        TranscriptEntryType.FOLLOW_UP, Instant.now(), null, resolvedAgentId));
+                        TranscriptEntryType.FOLLOW_UP, Instant.now(), null, resolvedAgentId);
+                gc.getTranscript().add(questionEntry);
 
                 // Call the agent's private conversation
                 InputData inputData = new InputData();
@@ -340,27 +427,38 @@ public class GroupLifecycleOps {
                 context.put("groupTranscript", new Context(Context.ContextType.object, followUpTranscript));
                 context.put("groupId", new Context(Context.ContextType.string, gc.getGroupId()));
                 context.put("groupConversationId", new Context(Context.ContextType.string, gc.getId()));
-                inputData.setContext(context);
+                inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
 
                 CompletableFuture<String> responseFuture = new CompletableFuture<>();
                 final GroupConversation followUpGc = gc;
                 final String costKey = resolvedAgentId;
+                // The member's pipeline failed (conversation ERROR, no output): the
+                // follow-up failed — reported as such, never recorded as an answer.
+                final boolean[] memberErrored = {false};
+                // As a phase turn (MemberTurnExecutor.executeAgentTurn): the member carries
+                // the chatting user's credentials only when an author saved the group.
+                boolean withhold = !groupConversationService.releasesCallerTokensOutsideLeg(gc);
+                final String memberAgentId = resolvedAgentId;
+                final String memberConversationId = privateConvId;
                 try {
-                    conversationService.say(DEFAULT_ENV, resolvedAgentId, privateConvId, true, true, null, inputData, false, snapshot -> {
-                        // The same bookkeeping as a phase turn (MemberTurnExecutor): the
-                        // tracking propagation is the only writer of createdAgentIds,
-                        // which close/delete cleanup undeploys from, and the cost harvest
-                        // keeps totalCost — and so the ceiling — honest.
-                        propagateDynamicAgentTracking(snapshot, followUpGc);
-                        GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
-                        // F6: the follow-up's spend goes to the team like a phase turn's.
-                        groupConversationService.chargeTeamBudget(followUpGc);
-                        String response = groupConversationService.extractResponse(snapshot);
-                        if ((response == null || response.isEmpty()) && snapshot != null
-                                && snapshot.getConversationState() == ConversationState.ERROR) {
-                            response = "[Agent failed to produce output — conversation entered ERROR state]";
-                        }
-                        responseFuture.complete(response);
+                    CallerIdentityContext.withCredentialsWithheldIf(withhold, () -> {
+                        conversationService.say(DEFAULT_ENV, memberAgentId, memberConversationId, true, true, null, inputData, false, snapshot -> {
+                            // The same bookkeeping as a phase turn (MemberTurnExecutor): the
+                            // tracking propagation is the only writer of createdAgentIds,
+                            // which close/delete cleanup undeploys from, and the cost harvest
+                            // keeps totalCost — and so the ceiling — honest.
+                            propagateDynamicAgentTracking(snapshot, followUpGc);
+                            GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
+                            // F6: the follow-up's spend goes to the team like a phase turn's.
+                            groupConversationService.chargeTeamBudget(followUpGc);
+                            String response = groupConversationService.extractResponse(snapshot);
+                            if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
+                                memberErrored[0] = true;
+                                response = null;
+                            }
+                            responseFuture.complete(response);
+                        });
+                        return null;
                     });
                 } catch (Exception e) {
                     throw new GroupExecutionException("Failed to call agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);
@@ -371,12 +469,39 @@ public class GroupLifecycleOps {
                 try {
                     response = responseFuture.get(timeoutSeconds, TimeUnit.SECONDS);
                 } catch (TimeoutException e) {
+                    // Stop the member's turn, as a timed-out phase turn is stopped
+                    // (MemberTurnExecutor.stopTimedOutAttempt). Left running, it kept
+                    // calling the model, and its spend and the agents it created landed
+                    // on this follow-up's copy of the discussion after that copy was
+                    // stored for the last time, so they never reached the stored one.
+                    try {
+                        conversationService.cancelConversation(privateConvId, ControlSignal.CANCEL_GRACEFUL, "system:group");
+                    } catch (Exception cancelFailure) {
+                        LOGGER.debugf("Could not cancel the timed-out follow-up turn of %s: %s", LogSanitizer.sanitize(resolvedAgentId),
+                                LogSanitizer.sanitize(cancelFailure.getMessage()));
+                    }
+                    // The stop is cooperative: give the turn a short, bounded time to settle, so
+                    // that the spend and the created agents its callback adds to this copy are
+                    // there when it is written below. A turn that outlasts the wait is not
+                    // covered: its late spend is lost to the stored discussion.
+                    try {
+                        responseFuture.get(Math.max(1, Math.min(MemberTurnExecutor.RETRY_DRAIN_SECONDS, timeoutSeconds)), TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    } catch (ExecutionException | TimeoutException stillRunning) {
+                        LOGGER.debugf("The timed-out follow-up turn of %s had not stopped when its discussion was stored",
+                                LogSanitizer.sanitize(resolvedAgentId));
+                    }
                     throw new GroupTimeoutException("Follow-up timed out for agent '%s'".formatted(resolvedAgentId), e);
                 } catch (ExecutionException | InterruptedException e) {
                     if (e instanceof InterruptedException) {
                         Thread.currentThread().interrupt();
                     }
                     throw new GroupExecutionException("Follow-up failed for agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);
+                }
+                if (memberErrored[0]) {
+                    throw new GroupExecutionException(
+                            "Follow-up failed for agent '%s': its conversation ended in ERROR without an answer".formatted(resolvedAgentId));
                 }
 
                 // Record the agent's response on the transcript, signed if the agent signs,
@@ -413,9 +538,36 @@ public class GroupLifecycleOps {
                 if (!success) {
                     // Restore COMPLETED state so the conversation remains usable.
                     // Wrap in try-catch to avoid masking the original exception.
+                    boolean bookkeepingPersisted = false;
+                    if (questionEntry != null) {
+                        // The failed turn may still have cost money or created agents, and
+                        // the callback already folded both into this document: keep them
+                        // (later ceilings and terminal cleanup read them), but not the
+                        // question — no answer was recorded for it. Conditional on the
+                        // run state, so a concurrent cancel or delete is never overwritten.
+                        try {
+                            // The question and any answer appended after it: neither stays.
+                            while (gc.getTranscript().size() > transcriptSizeBeforeQuestion) {
+                                gc.getTranscript().remove(gc.getTranscript().size() - 1);
+                            }
+                            gc.setState(GroupConversationState.COMPLETED);
+                            gc.setLastModified(Instant.now());
+                            conversationStore.updateIfState(gc, GroupConversationState.IN_PROGRESS);
+                            bookkeepingPersisted = true;
+                        } catch (IResourceStore.ResourceModifiedException
+                                | IGroupConversationStore.GroupConversationGoneException concurrent) {
+                            // Cancelled or deleted meanwhile: that state stands.
+                            bookkeepingPersisted = true;
+                        } catch (Exception writeEx) {
+                            LOGGER.warnf("Failed to persist follow-up bookkeeping for %s: %s",
+                                    LogSanitizer.sanitize(groupConversationId), writeEx.getMessage());
+                        }
+                    }
                     try {
-                        conversationStore.compareAndSetState(groupConversationId,
-                                GroupConversationState.IN_PROGRESS, GroupConversationState.COMPLETED);
+                        if (!bookkeepingPersisted) {
+                            conversationStore.compareAndSetState(groupConversationId,
+                                    GroupConversationState.IN_PROGRESS, GroupConversationState.COMPLETED);
+                        }
                     } catch (Exception recoveryEx) {
                         LOGGER.warnf("Failed to restore COMPLETED state after follow-up error for %s: %s",
                                 LogSanitizer.sanitize(groupConversationId), recoveryEx.getMessage());
@@ -451,14 +603,35 @@ public class GroupLifecycleOps {
                         "Cannot continue: conversation is not in COMPLETED state (current: %s)".formatted(gc.getState()));
             }
 
-            // Re-read after CAS
-            gc = conversationStore.read(groupConversationId);
+            // Re-read after CAS. The CAS already committed IN_PROGRESS and nothing else
+            // has changed yet, so a failed read hands the discussion back as COMPLETED:
+            // left alone it would stay IN_PROGRESS with no leg running, and every retry
+            // would be refused until startup crash recovery.
+            try {
+                gc = conversationStore.read(groupConversationId);
+            } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException | RuntimeException e) {
+                try {
+                    conversationStore.compareAndSetState(groupConversationId, GroupConversationState.IN_PROGRESS,
+                            GroupConversationState.COMPLETED);
+                } catch (Exception recoveryEx) {
+                    LOGGER.warnf("Failed to restore COMPLETED state after a failed re-read for %s: %s",
+                            LogSanitizer.sanitize(groupConversationId), recoveryEx.getMessage());
+                }
+                throw e;
+            }
+            // A continuation from a tainted turn taints the discussion for good (email
+            // plan v3 §5.3); every member turn of this round reads it from gc.
+            gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));
 
             // Increment round and append the new question. Persist the follow-up as the
             // run's resumeQuestion so that if a continuation round pauses at an HITL gate,
             // resumeDiscussion re-runs the remaining phases with THIS question rather than
             // the stale round-1 one. Uses a dedicated field (not originalQuestion, which
             // the UI shows as the conversation title) so continuations don't rewrite it.
+            // A document from before answered rounds were counted: pin its history from
+            // the record as it stands, before the next lines clear the evidence and the
+            // round number stops saying anything.
+            gc.establishAnswerHistory();
             gc.setRound(gc.getRound() + 1);
             // Mark where this round's transcript begins, BEFORE appending its
             // question. Everything that asks "what did this round conclude?" scopes
@@ -473,6 +646,10 @@ public class GroupLifecycleOps {
             // and had this round's dissents merged onto them.
             gc.setSynthesizedAnswer(null);
             gc.setDecision(null);
+            // The previous round's outcome goes in the same persisted write: a status
+            // read while round 2 is IN_PROGRESS must not report round 1's ANSWERED.
+            // answeredRounds is the discussion's history and stays.
+            DiscussionOutcomes.clear(gc);
             // I12: same defensive class as the two fields above — completion already
             // clears the facilitator's one-off phase divergence, but a continuation
             // must never run round N+1 against round N's inserted phases or count
@@ -486,6 +663,13 @@ public class GroupLifecycleOps {
             // for a DIFFERENT question, and the signed-acceptance indices in the
             // decision would even point at round 1's transcript entries.
             gc.setNegotiation(null);
+            // A COMPLETED discussion is never paused, so whatever pause bookkeeping it
+            // still carries belongs to an earlier round. A new round starts its turn
+            // counter at zero (executeDiscussion seeds it from pausedTurnCount) and its
+            // no-progress guard clean — also for a document stored before
+            // failConversation cleared these.
+            gc.setPausedTurnCount(0);
+            gc.setHitlLastPauseFingerprint(null);
             gc.setResumeQuestion(question);
             gc.getTranscript().add(new TranscriptEntry(
                     "user", "User", question, 0, "Question",
@@ -558,6 +742,31 @@ public class GroupLifecycleOps {
 
     public GroupConversation closeGroupConversation(String groupConversationId)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return close(groupConversationId, null, null);
+    }
+
+    /**
+     * The automatic close of a nested child discussion once its GROUP member's turn
+     * has read its answer. Closes it exactly as {@link #closeGroupConversation}
+     * does, except for its shared artifacts: they are carried up to
+     * {@code liveParent} instead of deleted, so a sub-group whose deliverable is an
+     * artifact hands it to the discussion that asked. Internal only — a close
+     * requested over REST or MCP still deletes them.
+     *
+     * @param liveParent
+     *            the parent's live instance: the monitor its artifact tools create
+     *            under, and where the carried artifacts are announced
+     * @param sourceLabel
+     *            the GROUP member's display name, used to rename a carried artifact
+     *            whose name the parent already uses
+     */
+    public GroupConversation closeNestedGroupConversation(String childGroupConversationId, GroupConversation liveParent, String sourceLabel)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return close(childGroupConversationId, liveParent, sourceLabel);
+    }
+
+    private GroupConversation close(String groupConversationId, GroupConversation carryArtifactsTo, String sourceLabel)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
 
         if (!operationsInProgress.add(groupConversationId)) {
             throw new GroupDiscussionException(
@@ -598,10 +807,18 @@ public class GroupLifecycleOps {
             // Ephemeral agent cleanup (deferred from executeDiscussion)
             cleanupEphemeralAgentsForGroup(gc);
 
-            // I17: close is a lifecycle end — the working artifacts go with it.
-            // Their durable trace is the transcript (accepted updates are announced
-            // there and a synthesis quotes what mattered), not the working copies.
-            deleteArtifactsForGroupConversation(groupConversationId);
+            if (carryArtifactsTo != null) {
+                // A nested child's artifacts are its answer as much as its synthesis
+                // is: they move up to the parent rather than going with the child.
+                // Only after the CLOSED transition, so a child that could not be
+                // closed keeps them; one that fails to move stays on the child.
+                carryArtifactsToParent(groupConversationId, carryArtifactsTo, sourceLabel);
+            } else {
+                // I17: close is a lifecycle end — the working artifacts go with it.
+                // Their durable trace is the transcript (accepted updates are announced
+                // there and a synthesis quotes what mattered), not the working copies.
+                deleteArtifactsForGroupConversation(groupConversationId);
+            }
 
             LOGGER.infof("Group conversation %s closed — member conversations ended, ephemeral agents cleaned up",
                     LogSanitizer.sanitize(groupConversationId));
@@ -656,6 +873,161 @@ public class GroupLifecycleOps {
         }
     }
 
+    /**
+     * Moves a closed nested child's shared artifacts to its parent: each keeps its
+     * id, content and history, takes the next version (so a write that began before
+     * the close fails its version check), and is re-pointed at the parent with
+     * {@code carriedFromGroupConversationId} naming the child. A name the parent
+     * already uses (artifact names are unique per discussion, case-insensitive) is
+     * suffixed with {@code sourceLabel}. Nothing is carried into a parent that
+     * already holds {@code ArtifactConfig.MAX_ARTIFACTS_LIMIT} artifacts, so its
+     * listing stays far within what the store returns in one page.
+     * <p>
+     * Best-effort, like the delete cascade: an artifact that cannot be moved stays
+     * on the closed child (readable there, removed with it) and is logged; nothing
+     * here fails the parent's turn. Runs under the parent's live instance, the
+     * monitor its artifact tools create under, so a parallel sibling's carry or a
+     * member's create cannot claim the same name.
+     */
+    private void carryArtifactsToParent(String childId, GroupConversation parent, String sourceLabel) {
+        if (sharedArtifactStore == null || parent.getId() == null) {
+            return;
+        }
+        try {
+            List<SharedArtifact> childArtifacts = sharedArtifactStore.listByGroupConversationId(childId);
+            if (childArtifacts.isEmpty()) {
+                return;
+            }
+            int moved = 0;
+            synchronized (parent) {
+                synchronized (artifactSweepLock) {
+                    // The parent may be being deleted: its delete sweeps the artifacts under
+                    // this same lock, so a carry that gets past this check lands before the
+                    // sweep (which then removes it) and one that does not stays on the child.
+                    if (!parentIsLive(parent.getId())) {
+                        LOGGER.warnf("Group conversation %s is gone or being deleted; the %d artifact(s) of nested child %s stay with the child",
+                                LogSanitizer.sanitize(parent.getId()), childArtifacts.size(), LogSanitizer.sanitize(childId));
+                        return;
+                    }
+                    List<SharedArtifact> parentArtifacts = sharedArtifactStore.listByGroupConversationId(parent.getId());
+                    // The comparison ArtifactTools.resolve makes (equalsIgnoreCase), not a
+                    // lower-cased
+                    // key: "I" and a dotless "\u0131" differ by lower-casing but resolve as one
+                    // name.
+                    Set<String> takenNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+                    for (SharedArtifact existing : parentArtifacts) {
+                        if (existing.getName() != null) {
+                            takenNames.add(existing.getName());
+                        }
+                    }
+                    int room = AgentGroupConfiguration.ArtifactConfig.MAX_ARTIFACTS_LIMIT - parentArtifacts.size();
+                    for (SharedArtifact artifact : childArtifacts) {
+                        if (room <= 0) {
+                            LOGGER.warnf(
+                                    "Group conversation %s holds the most artifacts it may; %d artifact(s) of nested child %s stay with the child",
+                                    LogSanitizer.sanitize(parent.getId()), childArtifacts.size() - moved, LogSanitizer.sanitize(childId));
+                            break;
+                        }
+                        String name = carriedArtifactName(artifact.getName(), sourceLabel, takenNames);
+                        if (name == null) {
+                            LOGGER.warnf("No free name for artifact %s of nested child %s; it stays with the child",
+                                    LogSanitizer.sanitize(artifact.getId()), LogSanitizer.sanitize(childId));
+                            continue;
+                        }
+                        long expectedVersion = artifact.getVersion();
+                        artifact.setGroupConversationId(parent.getId());
+                        artifact.setCarriedFromGroupConversationId(childId);
+                        artifact.setName(name);
+                        // The move takes a new version, so a member's turn that read the artifact
+                        // before the close and writes it after (endConversation does not wait for
+                        // in-flight turns) fails its version check instead of putting its stale
+                        // copy, and the child's id, back.
+                        artifact.setVersion(expectedVersion + 1);
+                        try {
+                            sharedArtifactStore.updateIfVersion(artifact, expectedVersion);
+                        } catch (Exception e) {
+                            LOGGER.warnf("Could not carry artifact %s of nested child %s to %s: %s", LogSanitizer.sanitize(artifact.getId()),
+                                    LogSanitizer.sanitize(childId), LogSanitizer.sanitize(parent.getId()), e.getMessage());
+                            continue;
+                        }
+                        takenNames.add(name);
+                        room--;
+                        moved++;
+                        parent.queueArtifactChange(new GroupConversation.ArtifactChange(artifact.getId(), name,
+                                artifact.getType() != null ? artifact.getType().name() : null, artifact.getVersion(),
+                                artifact.getLastEditorAgentId(), artifact.getStatus() != null ? artifact.getStatus().name() : null, true));
+                    }
+                }
+            }
+            if (moved > 0) {
+                LOGGER.infof("Carried %d shared artifact(s) of nested child %s to group conversation %s", moved,
+                        LogSanitizer.sanitize(childId), LogSanitizer.sanitize(parent.getId()));
+            }
+        } catch (Exception e) {
+            LOGGER.warnf("Could not carry the shared artifacts of nested child %s to %s: %s", LogSanitizer.sanitize(childId),
+                    LogSanitizer.sanitize(parent.getId()), e.getMessage());
+        }
+    }
+
+    /**
+     * True when the parent is not being deleted on this node and its document still
+     * exists.
+     */
+    private boolean parentIsLive(String parentId) {
+        if (deletesInProgress.contains(parentId)) {
+            return false;
+        }
+        try {
+            conversationStore.read(parentId);
+            return true;
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        } catch (Exception e) {
+            // A store that cannot answer must not decide for the parent: keep the artifacts
+            // on the child.
+            LOGGER.warnf("Could not confirm that group conversation %s is live: %s", LogSanitizer.sanitize(parentId), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * The name a carried artifact takes in the parent: its own, unless the parent
+     * already uses it (case-insensitive), then {@code "<name> (<sourceLabel>)"},
+     * then {@code "<name> (<sourceLabel> 2)"} and so on, cut to
+     * {@link SharedArtifact#MAX_NAME_LENGTH}. {@code null} when no free name turns
+     * up within a bounded number of tries.
+     */
+    static String carriedArtifactName(String name, String sourceLabel, Set<String> takenNames) {
+        String base = name == null || name.isBlank() ? "artifact" : name.trim();
+        if (base.length() <= SharedArtifact.MAX_NAME_LENGTH && !isTaken(takenNames, base)) {
+            return base;
+        }
+        String label = sourceLabel == null || sourceLabel.isBlank() ? "sub-group" : sourceLabel.trim();
+        if (label.length() > MAX_CARRIED_LABEL_LENGTH) {
+            label = label.substring(0, MAX_CARRIED_LABEL_LENGTH);
+        }
+        for (int attempt = 1; attempt <= MAX_CARRIED_NAME_ATTEMPTS; attempt++) {
+            String suffix = attempt == 1 ? " (" + label + ")" : " (" + label + " " + attempt + ")";
+            int keep = Math.min(base.length(), SharedArtifact.MAX_NAME_LENGTH - suffix.length());
+            String candidate = base.substring(0, keep) + suffix;
+            if (!isTaken(takenNames, candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether {@code name} equals one of {@code takenNames}, ignoring case as the
+     * artifact tools do.
+     */
+    private static boolean isTaken(Set<String> takenNames, String name) {
+        if (takenNames instanceof TreeSet<String> sorted && String.CASE_INSENSITIVE_ORDER.equals(sorted.comparator())) {
+            return sorted.contains(name);
+        }
+        return takenNames.stream().anyMatch(name::equalsIgnoreCase);
+    }
+
     public List<PendingApprovalSummary> listGroupPendingApprovals(String groupId, int limit)
             throws IResourceStore.ResourceStoreException {
         // Bounded summaries — never hand full transcripts to a listing endpoint.
@@ -699,59 +1071,186 @@ public class GroupLifecycleOps {
      * Called in the {@code executeDiscussion} finally block.
      */
     public void cleanupEphemeralAgents(GroupConversation gc, AgentGroupConfiguration config) {
+        cleanupEphemeralAgentsCountingPending(gc, config);
+    }
+
+    /**
+     * As {@link #cleanupEphemeralAgents}, and counts the agents left for a later
+     * cleanup: those whose guard could not be had or was lost, whose configuration
+     * could not be read, or whose undeploy or delete did not go through. An agent
+     * left alone on purpose (retained, another conversation's, the policy keeps it)
+     * is not counted.
+     *
+     * @return how many agents still need a cleanup
+     */
+    int cleanupEphemeralAgentsCountingPending(GroupConversation gc, AgentGroupConfiguration config) {
         List<String> createdIds = gc.getCreatedAgentIds();
         if (createdIds == null || createdIds.isEmpty()) {
-            return;
+            return 0;
         }
 
         var dynamicConfig = config.getDynamicAgents();
         LifecyclePolicy policy = dynamicConfig != null ? dynamicConfig.getLifecyclePolicy() : LifecyclePolicy.EPHEMERAL;
 
+        // 'keep-deployed': no cleanup
+        if (policy == LifecyclePolicy.KEEP_DEPLOYED) {
+            return 0;
+        }
+
+        int pending = 0;
         for (String agentId : createdIds) {
-            // 'agent-decides': skip retained agents
-            if (policy == LifecyclePolicy.AGENT_DECIDES && gc.getRetainedAgentIds().contains(agentId)) {
-                LOGGER.infof("Ephemeral cleanup: agent '%s' retained by creator — skipping", agentId);
-                continue;
-            }
-
-            // 'keep-deployed': no cleanup
-            if (policy == LifecyclePolicy.KEEP_DEPLOYED) {
-                continue;
-            }
-
             try {
-                // The created list alone used to decide a PERMANENT delete here, the
-                // same trust teardown_agent placed in it. The agent's own dynamicOrigin
-                // must name this discussion too (review #3):
-                // - names this discussion: the policy applies in full;
-                // - names another conversation/discussion: not ours — left alone;
-                // - no marker (created before markers existed, or never created by
-                // create_sub_agent at all) or unreadable: undeploy only, never delete.
-                OriginVerdict verdict = originVerdict(agentId, gc.getId());
-                if (verdict == OriginVerdict.FOREIGN) {
-                    LOGGER.warnf("Ephemeral cleanup: agent '%s' was not created by group conversation %s — leaving it alone",
-                            LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(gc.getId()));
-                    continue;
-                }
-                boolean shouldDelete = (policy == LifecyclePolicy.EPHEMERAL || policy == LifecyclePolicy.AGENT_DECIDES)
-                        && verdict == OriginVerdict.CREATED_HERE;
-                if (verdict == OriginVerdict.UNVERIFIED && policy != LifecyclePolicy.UNDEPLOY_ONLY) {
-                    LOGGER.warnf("Ephemeral cleanup: agent '%s' carries no verifiable dynamic origin — undeploying only, not deleting",
+                // Under the agent's guard, cluster-wide — the one teardown_agent, retain /
+                // unretain and the pending-delete sweep take: none of them runs beside this
+                // undeploy and delete on any node. Not to be had (held elsewhere, or the
+                // lease manager degraded): the agent is left as it is and stays tracked;
+                // the discussion's delete then refuses until a later attempt cleans it up.
+                Boolean done = SubAgentLocks.withGuard(leaseManager, agentId, held -> {
+                    if (!held.coordinated()) {
+                        LOGGER.warnf("Ephemeral cleanup: cluster lease of agent '%s' is unfenced (degraded) — left for a later cleanup",
+                                LogSanitizer.sanitize(agentId));
+                        return false;
+                    }
+                    try {
+                        return cleanupEphemeralAgentGuarded(agentId, gc, policy, held);
+                    } finally {
+                        // Inside the guard: only the holder clears what the holder marked.
+                        SubAgentLocks.clearTearingDown(agentId);
+                    }
+                }, () -> null);
+                if (done == null) {
+                    LOGGER.warnf("Ephemeral cleanup: agent '%s' is being changed elsewhere — left for a later cleanup",
                             LogSanitizer.sanitize(agentId));
                 }
-                agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
-                markDeploymentRecordsUndeployed(agentId);
-                LOGGER.infof("Ephemeral cleanup: undeployed agent '%s'", agentId);
-
-                if (shouldDelete) {
-                    agentStore.deleteAllPermanently(agentId);
-                    retireDeploymentRecords(agentId);
-                    LOGGER.infof("Ephemeral cleanup: deleted agent '%s'", agentId);
+                if (!Boolean.TRUE.equals(done)) {
+                    pending++;
                 }
             } catch (Exception e) {
                 LOGGER.warnf("Ephemeral cleanup failed for agent '%s': %s", agentId, e.getMessage());
+                pending++;
             }
         }
+        return pending;
+    }
+
+    /**
+     * One agent's ephemeral cleanup, holding its guard.
+     *
+     * @return {@code true} when nothing is left to do for the agent (cleaned up,
+     *         gone, or left alone on purpose); {@code false} when it needs a later
+     *         cleanup
+     */
+    private boolean cleanupEphemeralAgentGuarded(String agentId, GroupConversation gc, LifecyclePolicy policy, SubAgentLocks.Guard guard) {
+        // Origin and retain flag in one read from the primary, under the guard: a
+        // lagging secondary could still answer the version before a retain_agent
+        // stored retained=true. Unreadable decides nothing — not "not retained", not
+        // "no origin": the agent is left for a later cleanup.
+        IAgentStore.CurrentAgent current;
+        try {
+            current = agentStore.readCurrentOnPrimary(agentId);
+        } catch (Exception e) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' could not be read — left for a later cleanup: %s", LogSanitizer.sanitize(agentId),
+                    e.getMessage());
+            return false;
+        }
+        if (current == null || current.configuration() == null) {
+            // No configuration left (an earlier cleanup or teardown_agent deleted it):
+            // nothing to delete or decide. Dropped from the runtime once more, best
+            // effort, and done — a retry of the discussion's delete must not wait on an
+            // agent that no longer exists.
+            try {
+                agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Ephemeral cleanup: could not drop deleted agent '%s' from the runtime: %s", LogSanitizer.sanitize(agentId),
+                        e.getMessage());
+            }
+            return true;
+        }
+        AgentConfiguration.DynamicOrigin origin = current.configuration().getDynamicOrigin();
+        // The created list alone used to decide a PERMANENT delete here, the
+        // same trust teardown_agent placed in it. The agent's own dynamicOrigin
+        // must name this discussion too (review #3):
+        // - names this discussion: the policy applies in full;
+        // - names another conversation/discussion: not ours — left alone;
+        // - no marker (created before markers existed, or never created by
+        // create_sub_agent at all): undeploy only, never delete.
+        OriginVerdict verdict = origin == null
+                ? OriginVerdict.UNVERIFIED
+                : gc.getId() != null && gc.getId().equals(origin.getCreatedInGroupConversationId())
+                        ? OriginVerdict.CREATED_HERE
+                        : OriginVerdict.FOREIGN;
+        if (verdict == OriginVerdict.FOREIGN) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' was not created by group conversation %s — leaving it alone",
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(gc.getId()));
+            return true;
+        }
+        if (policy == LifecyclePolicy.AGENT_DECIDES) {
+            // The flag on the agent is the authority: retain_agent and unretain_agent
+            // write it at once, under this same guard, and the discussion's own list may
+            // lag behind either. The list decides only for an agent without the flag.
+            Boolean flag = origin != null ? origin.getRetained() : null;
+            if (flag != null ? flag : gc.getRetainedAgentIds().contains(agentId)) {
+                LOGGER.infof("Ephemeral cleanup: agent '%s' retained by creator — skipping", LogSanitizer.sanitize(agentId));
+                return true;
+            }
+        }
+        boolean shouldDelete = (policy == LifecyclePolicy.EPHEMERAL || policy == LifecyclePolicy.AGENT_DECIDES)
+                && verdict == OriginVerdict.CREATED_HERE;
+        if (verdict == OriginVerdict.UNVERIFIED && policy != LifecyclePolicy.UNDEPLOY_ONLY) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' carries no verifiable dynamic origin — undeploying only, not deleting",
+                    LogSanitizer.sanitize(agentId));
+        }
+        if (!guard.stillHeld()) {
+            LOGGER.warnf("Ephemeral cleanup: lost the lease of agent '%s' — left for a later cleanup", LogSanitizer.sanitize(agentId));
+            return false;
+        }
+        String intentId = PendingSubAgentDeletes.newIntentId();
+        boolean intentRecorded = false;
+        if (shouldDelete) {
+            // A retain_agent waiting for this guard on this node refuses once it gets it.
+            SubAgentLocks.markTearingDown(agentId);
+            if (pendingDeletes != null) {
+                // Write-ahead, before the first deployment change: whatever this cleanup
+                // cannot finish from here (a failure, a crash, a marker write that fails
+                // afterwards) the pending-delete sweep does. Not recorded, nothing changes.
+                if (!pendingDeletes.recordIntent(agentId, intentId, List.of(), true)) {
+                    LOGGER.warnf("Ephemeral cleanup: agent '%s' left as it is — its delete could not be recorded", LogSanitizer.sanitize(agentId));
+                    return false;
+                }
+                intentRecorded = true;
+                if (!guard.stillHeld()) {
+                    // Lost while the intent was written: no deployment write without the
+                    // guard. Nothing changed, so the intent goes.
+                    pendingDeletes.withdrawIntent(agentId, intentId);
+                    LOGGER.warnf("Ephemeral cleanup: lost the lease of agent '%s' — left for a later cleanup", LogSanitizer.sanitize(agentId));
+                    return false;
+                }
+            }
+        }
+        // The records first, the registry second: the deployment sweep deploys
+        // what is recorded deployed and not served, so a sweep running between a
+        // registry drop and the record write would deploy the agent again.
+        List<Integer> flipped = markDeploymentRecordsUndeployed(agentId);
+        try {
+            agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
+        } catch (RuntimeException e) {
+            // Still served: the records go back to deployed, or they would say
+            // undeployed for an agent that answers. Nothing is deleted either, so the
+            // intent goes.
+            restoreDeploymentRecords(agentId, flipped);
+            if (intentRecorded) {
+                pendingDeletes.withdrawIntent(agentId, intentId);
+            }
+            LOGGER.warnf("Ephemeral cleanup: could not undeploy agent '%s' — left for a later cleanup: %s", LogSanitizer.sanitize(agentId),
+                    e.getMessage());
+            return false;
+        }
+        LOGGER.infof("Ephemeral cleanup: undeployed agent '%s'", agentId);
+
+        if (!shouldDelete) {
+            return true;
+        }
+        return deleteEphemeralAgent(agentId, gc.getId(), guard, intentId, intentRecorded);
     }
 
     /** What an agent's {@code dynamicOrigin} says about who created it. */
@@ -760,59 +1259,63 @@ public class GroupLifecycleOps {
     }
 
     /**
-     * Reads the agent's current configuration and compares its
-     * {@code dynamicOrigin} with this discussion. Never throws: anything that
-     * cannot be read is {@link OriginVerdict#UNVERIFIED}, which the caller turns
-     * into "undeploy, never delete".
-     */
-    OriginVerdict originVerdict(String agentId, String groupConversationId) {
-        try {
-            IResourceStore.IResourceId current = agentStore.getCurrentResourceId(agentId);
-            AgentConfiguration configuration = current != null ? agentStore.read(agentId, current.getVersion()) : null;
-            AgentConfiguration.DynamicOrigin origin = configuration != null ? configuration.getDynamicOrigin() : null;
-            if (origin == null) {
-                return OriginVerdict.UNVERIFIED;
-            }
-            return groupConversationId != null && groupConversationId.equals(origin.getCreatedInGroupConversationId())
-                    ? OriginVerdict.CREATED_HERE
-                    : OriginVerdict.FOREIGN;
-        } catch (Exception e) {
-            LOGGER.debugf("Ephemeral cleanup: could not read agent '%s' to verify its origin: %s", LogSanitizer.sanitize(agentId),
-                    e.getMessage());
-            return OriginVerdict.UNVERIFIED;
-        }
-    }
-
-    /**
      * Load the group config and run ephemeral-agent cleanup for a terminal
-     * operation (close / delete). Tolerant of config-load failures.
+     * operation (close / delete).
+     *
+     * @return how many agents still need a cleanup; a group configuration that
+     *         cannot be read counts every created agent. A group configuration that
+     *         no longer exists cleans up nothing and counts nothing: no later
+     *         attempt could read its policy either, so the discussion is not held
+     *         back by it (its agents stay as they are; see the Group Conversations
+     *         guide)
      */
-    private void cleanupEphemeralAgentsForGroup(GroupConversation gc) {
+    private int cleanupEphemeralAgentsForGroup(GroupConversation gc) {
+        AgentGroupConfiguration config;
         try {
             IResourceStore.IResourceId currentGroupId = groupStore.getCurrentResourceId(gc.getGroupId());
-            if (currentGroupId != null) {
-                AgentGroupConfiguration config = groupStore.read(gc.getGroupId(), currentGroupId.getVersion());
-                cleanupEphemeralAgents(gc, config);
+            if (currentGroupId == null) {
+                return groupGone(gc);
             }
+            config = groupStore.read(gc.getGroupId(), currentGroupId.getVersion());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return groupGone(gc);
         } catch (Exception e) {
             LOGGER.warnf("Ephemeral agent cleanup failed for group conversation %s: %s",
                     LogSanitizer.sanitize(gc.getId()), e.getMessage());
+            return gc.getCreatedAgentIds() == null ? 0 : gc.getCreatedAgentIds().size();
         }
+        return cleanupEphemeralAgentsCountingPending(gc, config);
+    }
+
+    private static int groupGone(GroupConversation gc) {
+        if (gc.getCreatedAgentIds() != null && !gc.getCreatedAgentIds().isEmpty()) {
+            LOGGER.warnf("Ephemeral agent cleanup skipped for group conversation %s: its group no longer exists, so its lifecycle policy "
+                    + "is unknown — %d created agent(s) left as they are", LogSanitizer.sanitize(gc.getId()), gc.getCreatedAgentIds().size());
+        }
+        return 0;
     }
 
     /**
      * Marks the agent's {@code DEFAULT_ENV} deployment records undeployed, as a
      * REST undeploy does. The deployment sweep deploys what is recorded and no
      * longer served, so a record left saying deployed would undo this undeploy
-     * within about ten seconds. Never fatal.
+     * within about ten seconds. Called BEFORE the registry removal, for the same
+     * reason. Never fatal.
+     *
+     * @return the versions whose record this flipped, so a registry removal that
+     *         fails can put them back
      */
-    private void markDeploymentRecordsUndeployed(String agentId) {
+    private List<Integer> markDeploymentRecordsUndeployed(String agentId) {
+        List<Integer> flipped = new ArrayList<>();
         if (deploymentStore == null) {
-            return;
+            return flipped;
         }
         try {
             for (DeploymentInfo info : deploymentStore.readDeploymentInfos(DeploymentStatus.deployed)) {
                 if (info.getEnvironment() == DEFAULT_ENV && agentId.equals(info.getAgentId())) {
+                    // Listed before the write: the store commits it before announcing it,
+                    // so a throw after the commit still leaves it to be put back.
+                    flipped.add(info.getAgentVersion());
                     deploymentStore.setDeploymentInfo(DEFAULT_ENV.toString(), agentId, info.getAgentVersion(), DeploymentStatus.undeployed);
                 }
             }
@@ -820,22 +1323,124 @@ public class GroupLifecycleOps {
             LOGGER.warnf("Ephemeral cleanup: could not mark the deployment record(s) of agent '%s' undeployed: %s", LogSanitizer.sanitize(agentId),
                     e.getMessage());
         }
+        return flipped;
+    }
+
+    /** Puts back the records {@link #markDeploymentRecordsUndeployed} flipped. */
+    private void restoreDeploymentRecords(String agentId, List<Integer> versions) {
+        for (Integer version : versions) {
+            try {
+                deploymentStore.setDeploymentInfo(DEFAULT_ENV.toString(), agentId, version, DeploymentStatus.deployed);
+            } catch (Exception e) {
+                LOGGER.errorf("Ephemeral cleanup: agent '%s' version %d is still deployed, but its deployment record now says undeployed: %s",
+                        LogSanitizer.sanitize(agentId), version, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Permanently deletes an undeployed ephemeral agent, whose intent (if there is
+     * a pending-delete owner) {@link #cleanupEphemeralAgentGuarded} recorded before
+     * the undeploy. A delete that fails or stops part-way is then finished, or
+     * found never to have happened, by the pending-delete sweep; nothing is started
+     * once the agent's guard is lost.
+     *
+     * @return {@code true} when the configuration is gone (what is left of it is
+     *         the sweep's); {@code false} when it may still be there and the agent
+     *         needs a later cleanup
+     */
+    private boolean deleteEphemeralAgent(String agentId, String groupConversationId, SubAgentLocks.Guard guard, String intentId,
+                                         boolean intentRecorded) {
+        if (!guard.stillHeld()) {
+            // Nothing irreversible without the guard. Nothing to put back (the
+            // undeploy was decided), so the intent goes.
+            if (intentRecorded) {
+                pendingDeletes.withdrawIntent(agentId, intentId);
+            }
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' undeployed but not deleted — its lease was lost", LogSanitizer.sanitize(agentId));
+            return false;
+        }
+        try {
+            agentStore.deleteAllPermanently(agentId);
+        } catch (RuntimeException e) {
+            CurrentVersion current = currentVersionOnPrimary(agentId);
+            if (current == CurrentVersion.EXISTS) {
+                // Survived: undeployed, still tracked, and the discussion's delete waits
+                // for a later cleanup. The intent would only be dropped by the sweep.
+                if (intentRecorded) {
+                    pendingDeletes.withdrawIntent(agentId, intentId);
+                }
+                LOGGER.warnf("Ephemeral cleanup: agent '%s' undeployed but its delete failed — left for a later cleanup: %s",
+                        LogSanitizer.sanitize(agentId), e.getMessage());
+                return false;
+            }
+            if (current == CurrentVersion.UNREADABLE) {
+                // May be gone, may not: the intent stays and the sweep decides from the
+                // primary. Until then, a later cleanup tries again.
+                LOGGER.warnf("Ephemeral cleanup: delete of agent '%s' failed and its outcome could not be read: %s",
+                        LogSanitizer.sanitize(agentId), e.getMessage());
+                return false;
+            }
+            // A partial delete: the current version is gone (MongoDB removes it before
+            // the history). The intent hands the history to the sweep.
+            LOGGER.warnf("Ephemeral cleanup: delete of agent '%s' removed its configuration but then failed — the rest is retried in the "
+                    + "background: %s", LogSanitizer.sanitize(agentId), e.getMessage());
+            retireDescriptor(agentId, groupConversationId);
+            boolean recordsLeft = !retireDeploymentRecords(agentId);
+            if (pendingDeletes != null) {
+                pendingDeletes.record(agentId, true, recordsLeft);
+            }
+            return true;
+        }
+        retireDescriptor(agentId, groupConversationId);
+        boolean recordsLeft = !retireDeploymentRecords(agentId);
+        if (pendingDeletes != null) {
+            if (recordsLeft) {
+                pendingDeletes.record(agentId, false, true);
+            } else {
+                pendingDeletes.clearIntent(agentId, intentId);
+            }
+        }
+        LOGGER.infof("Ephemeral cleanup: deleted agent '%s'", agentId);
+        return true;
+    }
+
+    private void retireDescriptor(String agentId, String groupConversationId) {
+        ConfigChangeContext.run(ChangeContext.system("ephemeral cleanup of group conversation " + groupConversationId, null),
+                () -> DescriptorRetirement.retirePermanentlyDeleted(descriptorStore, agentId));
+    }
+
+    private enum CurrentVersion {
+        GONE, EXISTS, UNREADABLE
+    }
+
+    /** Whether the agent still has a current version, read from the primary. */
+    private CurrentVersion currentVersionOnPrimary(String agentId) {
+        try {
+            return agentStore.hasCurrentVersionOnPrimary(agentId) ? CurrentVersion.EXISTS : CurrentVersion.GONE;
+        } catch (Exception unreadable) {
+            return CurrentVersion.UNREADABLE;
+        }
     }
 
     /**
      * A deployment record left behind by a deleted ephemeral agent makes the
      * runtime retry a doomed redeploy. Never fatal — the agent is already gone
-     * either way, and the startup sweep in AgentDeploymentManagement retires
-     * anything missed here.
+     * either way, the pending-delete sweep retries it, and the startup sweep in
+     * AgentDeploymentManagement retires anything missed here.
+     *
+     * @return whether the records are gone
      */
-    private void retireDeploymentRecords(String agentId) {
+    private boolean retireDeploymentRecords(String agentId) {
         if (deploymentStore == null) {
-            return;
+            return true;
         }
         try {
             deploymentStore.deleteDeploymentInfos(agentId);
+            return true;
         } catch (Exception e) {
             LOGGER.warnf("Ephemeral cleanup: could not clear deployment record(s) for agent '%s': %s", agentId, e.getMessage());
+            return false;
         }
     }
 
@@ -872,7 +1477,20 @@ public class GroupLifecycleOps {
             expected = inMemoryState;
         }
 
-        gc.setState(GroupConversationState.FAILED);
+        // The round failed; the discussion fails only if no round of it ever answered
+        // (the same rule as a round that ends without an answer): an earlier answer
+        // keeps it COMPLETED — continuable once the provider is back, agents kept.
+        var priorOutcome = gc.getOutcome();
+        var priorOutcomeReason = gc.getOutcomeReason();
+        gc.setState(gc.hasAnsweredRound() ? GroupConversationState.COMPLETED : GroupConversationState.FAILED);
+        DiscussionOutcomes.failed(gc);
+        // The failed round's pause bookkeeping dies with it, as on a normal completion
+        // and in failDiscussionNoProgress. COMPLETED is continuable: a continuation
+        // seeds its turn counter from pausedTurnCount and would start with the
+        // round's budget already spent, and a stale fingerprint could trip the
+        // no-progress guard on the next round's first TASK pause.
+        gc.setPausedTurnCount(0);
+        gc.setHitlLastPauseFingerprint(null);
         gc.setLastModified(Instant.now());
         // Count the failure itself, never the outcome of the race — otherwise a lost
         // CAS
@@ -888,12 +1506,20 @@ public class GroupLifecycleOps {
             if (expected != null) {
                 gc.setState(expected);
             }
+            // The outcome goes back with the state: a returned object must not say
+            // CANCELLED next to a FAILED outcome the persisted record never got.
+            gc.setOutcome(priorOutcome);
+            gc.setOutcomeReason(priorOutcomeReason);
             LOGGER.infof("Not failing group conversation %s — it is already terminal (%s)",
                     LogSanitizer.sanitize(gc.getId()), expected);
             return;
         }
         try {
             conversationStore.updateIfState(gc, expected);
+            // Unlike the failure counter above, the unanswered meter counts the round
+            // only once its FAILED outcome is stored: a result a cross-pod cancel
+            // discarded is not an unanswered round.
+            DiscussionOutcomes.countUnanswered(gc);
         } catch (IResourceStore.ResourceModifiedException | IGroupConversationStore.GroupConversationGoneException e) {
             LOGGER.infof("Not failing group conversation %s — another writer made it terminal or deleted it",
                     LogSanitizer.sanitize(gc.getId()));

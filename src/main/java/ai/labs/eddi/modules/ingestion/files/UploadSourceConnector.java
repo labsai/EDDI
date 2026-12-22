@@ -17,8 +17,11 @@ import ai.labs.eddi.modules.ingestion.connector.SourceException;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
+import ai.labs.eddi.modules.ingestion.connector.WorkItem.Citation;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.IngestedFileStoreException;
+import org.jboss.logging.Logger;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.StoredFile;
+import ai.labs.eddi.utils.LogSanitizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -42,6 +45,8 @@ import java.util.Map;
 @ApplicationScoped
 public class UploadSourceConnector implements SourceConnector {
 
+    private static final Logger LOGGER = Logger.getLogger(UploadSourceConnector.class);
+
     static final String HINT_FILE_NAME = "fileName";
     static final String HINT_MIME_TYPE = "mimeType";
 
@@ -57,6 +62,12 @@ public class UploadSourceConnector implements SourceConnector {
         return IngestionSource.TYPE_UPLOAD;
     }
 
+    /** A file's title and link come from its stored name. */
+    @Override
+    public boolean reportsCitationAtDiscovery() {
+        return true;
+    }
+
     @Override
     public DiscoveryResult discover(DiscoveryContext context) {
         String sourceKey = context.source().sourceKey();
@@ -66,11 +77,12 @@ public class UploadSourceConnector implements SourceConnector {
         try {
             files = fileStore.list(sourceKey);
         } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not list the uploaded files of source %s", LogSanitizer.sanitize(sourceKey));
             // The store is unavailable, so this run learned nothing about which files
             // exist. Reported as an uncovered run: concluding "no files" here would
             // delete the whole knowledge base over a database blip.
             context.reportFailure(null, null, new SourceError.Transient(
-                    "The uploaded files of this source could not be listed: " + describe(e)));
+                    "The uploaded files of this source could not be listed; the storage reported an error (see the server log)"));
             return DiscoveryResult.of(StopReason.CANCELLED, Coverage.PARTIAL);
         }
 
@@ -92,7 +104,9 @@ public class UploadSourceConnector implements SourceConnector {
                 break;
             }
             read++;
-            context.accept(WorkItem.upsert(file.fileId(), file.contentHash(), context.partition(), hintsOf(file)));
+            Map<String, String> hints = hintsOf(file);
+            context.accept(WorkItem.upsert(file.fileId(), file.contentHash(), context.partition(), hints,
+                    citationOf(hints.getOrDefault(HINT_FILE_NAME, file.fileId()))));
         }
         return DiscoveryResult.of(stopReason,
                 stopReason == StopReason.COMPLETED ? Coverage.FULL_LISTING : Coverage.PARTIAL);
@@ -104,9 +118,13 @@ public class UploadSourceConnector implements SourceConnector {
         try {
             content = fileStore.load(context.sourceKey(), item.documentId()).orElse(null);
         } catch (IngestedFileStoreException e) {
+            LOGGER.warnf(e, "Could not load an uploaded file of source %s", LogSanitizer.sanitize(context.sourceKey()));
             // The bytes could not be fetched this time. Not evidence that the file is
             // gone: the listing just said it is there.
-            throw new SourceException(new SourceError.Transient(describe(e)), e);
+            // The cause is EDDI's own database driver's text: it stays on the exception
+            // (and so in the log), and the message that reaches a run record is fixed.
+            throw new SourceException(new SourceError.Transient("An uploaded file could not be read from storage this time; "
+                    + "the next run tries again"), e);
         }
         if (content == null) {
             // Deleted between the listing and the read. The next run sees it gone
@@ -117,8 +135,9 @@ public class UploadSourceConnector implements SourceConnector {
         String mimeType = item.hints().get(HINT_MIME_TYPE);
 
         Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put(SourceMetadataKeys.TITLE, titleOf(fileName));
-        metadata.put(SourceMetadataKeys.CITATION_URL, "file:" + fileName);
+        Citation citation = citationOf(fileName);
+        metadata.put(SourceMetadataKeys.TITLE, citation.title());
+        metadata.put(SourceMetadataKeys.CITATION_URL, citation.url());
         metadata.put(SourceMetadataKeys.PATH, fileName);
         metadata.put(SourceMetadataKeys.MIME_TYPE, mimeType);
         metadata.put(SourceMetadataKeys.PROVIDER, IngestionSource.TYPE_UPLOAD);
@@ -136,6 +155,15 @@ public class UploadSourceConnector implements SourceConnector {
         return stem.isBlank() ? fileName : stem;
     }
 
+    /**
+     * What a file's chunks are cited as, known from the listing — one rule for
+     * discovery and fetch, so a file stored again under another name gets its new
+     * citation without being read.
+     */
+    private static Citation citationOf(String fileName) {
+        return new Citation(titleOf(fileName), "file:" + fileName);
+    }
+
     private static Map<String, String> hintsOf(StoredFile file) {
         Map<String, String> hints = new HashMap<>();
         if (file.fileName() != null) {
@@ -145,10 +173,5 @@ public class UploadSourceConnector implements SourceConnector {
             hints.put(HINT_MIME_TYPE, file.mimeType());
         }
         return hints;
-    }
-
-    private static String describe(Throwable t) {
-        String message = t.getMessage();
-        return message == null || message.isBlank() ? t.getClass().getSimpleName() : message;
     }
 }

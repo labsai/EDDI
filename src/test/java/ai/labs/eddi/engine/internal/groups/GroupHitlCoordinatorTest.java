@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.OnHumanTimeout;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.HitlPauseType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.PendingHumanInput;
@@ -246,6 +247,22 @@ class GroupHitlCoordinatorTest {
         gc.setHitlTimeoutPolicy(HitlTimeoutPolicy.AUTO_REJECT);
         gc.setPausedAt(Instant.now());
         var coordinator = coordinator();
+        var meters = new SimpleMeterRegistry();
+        coordinator.setMeterRegistry(meters);
+        doThrow(new RuntimeException("store down")).when(scheduleStore).createSchedule(any());
+
+        assertDoesNotThrow(() -> coordinator.scheduleGroupHitlTimeout(gc));
+        assertEquals(1.0, meters.counter("eddi_hitl_timeout_arm_failures", "surface", "group").count(),
+                "a group timeout that could not be scheduled must be counted");
+    }
+
+    @Test
+    void scheduleGroupHitlTimeout_storeThrows_withoutMeterRegistry_stillSwallowed() throws Exception {
+        var gc = gc(GroupConversationState.AWAITING_APPROVAL);
+        gc.setHitlApprovalTimeout("PT10M");
+        gc.setHitlTimeoutPolicy(HitlTimeoutPolicy.AUTO_REJECT);
+        gc.setPausedAt(Instant.now());
+        var coordinator = coordinator(); // no setMeterRegistry: the registry is null
         doThrow(new RuntimeException("store down")).when(scheduleStore).createSchedule(any());
 
         assertDoesNotThrow(() -> coordinator.scheduleGroupHitlTimeout(gc));
@@ -889,6 +906,9 @@ class GroupHitlCoordinatorTest {
         assertEquals(TranscriptEntryType.SKIPPED, entry.type());
         assertTrue(entry.errorReason().contains("Hannah"), "the skip names WHO did not respond: " + entry.errorReason());
         assertTrue(entry.errorReason().contains("PT1H"), "and within WHAT window: " + entry.errorReason());
+        // the GDPR export reads this reason back as evidence of a person
+        assertTrue(entry.errorReason().startsWith(HumanTurnSkipReasons.TIMED_OUT_PREFIX), entry.errorReason());
+        assertTrue(HumanTurnSkipReasons.isHumanSkipReason(entry.errorReason()));
         assertEquals(2, gc.getResumePoint().speakerIdx(), "a skipped turn still advances past the speaker");
     }
 

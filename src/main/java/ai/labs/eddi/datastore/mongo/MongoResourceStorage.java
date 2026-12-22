@@ -122,8 +122,10 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
 
     /**
      * The same collections read with {@link ReadPreference#primary()}. The client
-     * default is {@code nearest()} (PersistenceModule), which can serve a lagging
-     * secondary. Indexes are not re-ensured: the source already did.
+     * default is primary too (PersistenceModule); callers that must see the latest
+     * write ask for this view explicitly, so they keep doing so if a default or a
+     * store ever reads from a secondary. Indexes are not re-ensured: the source
+     * already did.
      */
     @Override
     public IResourceStorage<T> primaryReads() {
@@ -424,14 +426,22 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     }
 
     @Override
-    public boolean setNumberField(String id, String fieldName, long value) {
+    public boolean raiseNumberField(String id, String fieldName, long value) {
         checkNotNull(id, "id");
         IResourceStorage.requireTopLevelFieldName(fieldName);
         if (!ObjectId.isValid(id)) {
             return false;
         }
-        // One updateOne $set on the live row: no read, and no other field is rewritten.
-        return currentCollection.updateOne(scoped(Filters.eq(ID_FIELD, new ObjectId(id))), Updates.set(fieldName, value)).getMatchedCount() > 0;
+        // One pipeline updateOne on the live row: no read, no other field rewritten.
+        // Not
+        // $max: it orders by BSON type, so a stored date or string would never be
+        // raised.
+        String current = "$" + fieldName;
+        Document keepOrRaise = new Document("$cond", List.of(
+                new Document("$and", List.of(new Document("$isNumber", current), new Document("$gt", List.of(current, value)))),
+                current, value));
+        return currentCollection.updateOne(scoped(Filters.eq(ID_FIELD, new ObjectId(id))),
+                List.of(new Document("$set", new Document(fieldName, keepOrRaise)))).getMatchedCount() > 0;
     }
 
     @Override
@@ -600,6 +610,18 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             return null;
         }
         return new Resource(document);
+    }
+
+    @Override
+    public IResource<T> readFromPrimary(String id, Integer version) {
+        if (!isStorableId(id)) {
+            return null;
+        }
+        Document query = new Document(ID_FIELD, new ObjectId(id));
+        query.put(VERSION_FIELD, version);
+
+        Document document = currentCollection.withReadPreference(ReadPreference.primary()).find(scoped(query)).first();
+        return document == null ? null : new Resource(document);
     }
 
     @Override
@@ -846,6 +868,23 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         historyCollection.deleteMany(scoped(historyRowsOf(id)));
     }
 
+    /**
+     * Checks the current collection on the primary, then removes the history rows.
+     * Two steps without a transaction: see
+     * {@link IResourceStorage#removeHistoryIfNoCurrentVersion}.
+     */
+    @Override
+    public boolean removeHistoryIfNoCurrentVersion(String id) {
+        if (!isStorableId(id)) {
+            return true;
+        }
+        if (primaryReads().getCurrentVersion(id) != -1) {
+            return false;
+        }
+        historyCollection.deleteMany(scoped(historyRowsOf(id)));
+        return true;
+    }
+
     @Override
     public IHistoryResource<T> readHistory(String id, Integer version) {
         if (!isStorableId(id)) {
@@ -934,6 +973,35 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     }
 
     @Override
+    public List<IResourceStore.IResourceId> findResourceIdsContainingAny(String jsonPath, Collection<String> values) {
+        if (values.isEmpty()) {
+            return new LinkedList<>();
+        }
+        // One query on the same field the single-value form filters, so the same
+        // index (where one exists on the path) serves it.
+        Document filter = new Document(jsonPath, new Document("$in", new ArrayList<>(values)));
+        List<IResourceStore.IResourceId> results = new LinkedList<>();
+        currentCollection.find(scoped(filter)).projection(Projections.include(VERSION_FIELD))
+                .forEach(doc -> results.add(createResourceId(doc.getObjectId(ID_FIELD).toString(), doc.getInteger(VERSION_FIELD))));
+        return results;
+    }
+
+    @Override
+    public List<IResourceStore.IResourceId> findHistoryResourceIdsContainingAny(String jsonPath, Collection<String> values) {
+        if (values.isEmpty()) {
+            return new LinkedList<>();
+        }
+        Document filter = new Document(jsonPath, new Document("$in", new ArrayList<>(values)));
+        List<IResourceStore.IResourceId> results = new LinkedList<>();
+        historyCollection.find(scoped(filter)).projection(Projections.include(ID_FIELD)).forEach(doc -> {
+            if (doc.get(ID_FIELD) instanceof Document idDoc) {
+                results.add(createResourceId(idDoc.getObjectId(ID_FIELD).toString(), idDoc.getInteger(VERSION_FIELD)));
+            }
+        });
+        return results;
+    }
+
+    @Override
     public List<IResourceStore.IResourceId> findHistoryResourceIdsContaining(String jsonPath, String value) {
         Document filter = new Document(jsonPath, new Document("$in", Collections.singletonList(value)));
 
@@ -968,6 +1036,16 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
                 } else if (queryFilter.getFilter() instanceof IResourceFilter.Contains contains) {
                     // An unanchored regex already finds the text anywhere; no .* wrapping.
                     filters.add(Filters.regex(queryFilter.getField(), StringUtilities.escapeRegexChars(contains.text())));
+                } else if (queryFilter.getFilter() instanceof IResourceFilter.IdIn idIn) {
+                    // The primary key, whatever field the filter names. Ids are stored as
+                    // ObjectIds; a string that is not one could never have been issued.
+                    List<ObjectId> objectIds = new ArrayList<>(idIn.ids().size());
+                    for (String id : idIn.ids()) {
+                        if (id != null && ObjectId.isValid(id)) {
+                            objectIds.add(new ObjectId(id));
+                        }
+                    }
+                    filters.add(Filters.in(ID_FIELD, objectIds));
                 } else if (queryFilter.getFilter() instanceof IResourceFilter.ContainsIgnoreCase contains) {
                     // Same literal (escaped) text, matched without regard to case.
                     filters.add(Filters.regex(queryFilter.getField(), StringUtilities.escapeRegexChars(contains.text()), "i"));

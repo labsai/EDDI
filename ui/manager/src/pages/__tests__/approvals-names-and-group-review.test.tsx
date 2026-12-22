@@ -148,21 +148,25 @@ describe("ApprovalsPage — reviewing a group pause", () => {
     const sent: { body: { decision?: { verdict?: string; note?: string } } | null } = { body: null };
     serve({ groups: [{ ...base, conversationId: "gc-1", groupId: "grp1" }] });
     server.use(
-      http.get("*/groups/grp1/conversations/gc-1", () =>
-        HttpResponse.json({
-          id: "gc-1",
-          groupId: "grp1",
-          state: "AWAITING_APPROVAL",
-          originalQuestion: "Should we ship on Friday?",
-          pausedPhaseName: "Synthesis",
-          pausedAt: base.pausedAt,
-          transcript: [
-            { speakerAgentId: "a", speakerDisplayName: "Ana", content: "Friday is risky.", phaseIndex: 0, phaseName: "Opinion", type: "OPINION", timestamp: "t", errorReason: null, targetAgentId: null },
-          ],
-        }),
-      ),
-      http.get("*/groups/:groupId/conversations/gc-1/approval-status", () =>
-        HttpResponse.json({ groupConversationId: "gc-1", state: "AWAITING_APPROVAL", pausedAt: base.pausedAt, pauseType: "RULE" }),
+      // As the backend answers a caller who holds only eddi-approver: the
+      // conversation read is closed to that role (403), and the approval
+      // status serves the whole discussion with detail=full while it awaits
+      // approval.
+      http.get("*/groups/grp1/conversations/gc-1", () => new HttpResponse(null, { status: 403 })),
+      http.get("*/groups/:groupId/conversations/gc-1/approval-status", ({ request }) =>
+        new URL(request.url).searchParams.get("detail") === "full"
+          ? HttpResponse.json({
+              id: "gc-1",
+              groupId: "grp1",
+              state: "AWAITING_APPROVAL",
+              originalQuestion: "Should we ship on Friday?",
+              pausedPhaseName: "Synthesis",
+              pausedAt: base.pausedAt,
+              transcript: [
+                { speakerAgentId: "a", speakerDisplayName: "Ana", content: "Friday is risky.", phaseIndex: 0, phaseName: "Opinion", type: "OPINION", timestamp: "t", errorReason: null, targetAgentId: null },
+              ],
+            })
+          : HttpResponse.json({ groupConversationId: "gc-1", state: "AWAITING_APPROVAL", pausedAt: base.pausedAt, pauseType: "RULE" }),
       ),
       http.post("*/groups/:groupId/conversations/:gcId/approve", async ({ request }) => {
         sent.body = (await request.json()) as typeof sent.body;
@@ -193,14 +197,17 @@ describe("ApprovalsPage — reviewing a group pause", () => {
     // particulars to decide from, so the row offers only Reject and Cancel.
     serve({ groups: [{ ...base, conversationId: "gc-1", groupId: "grp1" }] });
     server.use(
-      http.get("*/groups/grp1/conversations/gc-1", () =>
-        HttpResponse.json({
-          id: "gc-1",
-          groupId: "grp1",
-          state: "IN_PROGRESS",
-          originalQuestion: "Should we ship on Friday?",
-          transcript: [],
-        }),
+      http.get("*/groups/:groupId/conversations/gc-1/approval-status", ({ request }) =>
+        new URL(request.url).searchParams.get("detail") === "full"
+          ? HttpResponse.json({
+              id: "gc-1",
+              groupId: "grp1",
+              state: "IN_PROGRESS",
+              originalQuestion: "Should we ship on Friday?",
+              transcript: [],
+            })
+          : // The summary the shared mock answers: the pending list still names it.
+            HttpResponse.json({ state: "AWAITING_APPROVAL", pausedAt: base.pausedAt, pauseType: "PHASE" }),
       ),
     );
     renderWithProviders(<ApprovalsPage />);

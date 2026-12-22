@@ -6,8 +6,10 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.AuditKeyring;
+import ai.labs.eddi.engine.audit.AuditStoreInitializationException;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.audit.model.AuditEntryRef;
 import io.quarkus.arc.DefaultBean;
 
 import jakarta.enterprise.context.ApplicationScoped;
@@ -22,6 +24,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /**
  * PostgreSQL implementation of {@link IAuditStore}.
@@ -108,6 +111,8 @@ public class PostgresAuditStore implements IAuditStore {
      * fix. Dropping a constraint a column does not have is a no-op in PostgreSQL,
      * so these are idempotent and safe to run on every start.
      */
+    private static final String[] DROP_NOT_NULL_COLUMNS = {"conversation_id", "agent_id", "agent_version"};
+
     private static final String[] DROP_NOT_NULL_CONSTRAINTS = {
             "ALTER TABLE audit_ledger ALTER COLUMN conversation_id DROP NOT NULL",
             "ALTER TABLE audit_ledger ALTER COLUMN AGENT_ID DROP NOT NULL",
@@ -208,7 +213,7 @@ public class PostgresAuditStore implements IAuditStore {
 
     @Inject
     public PostgresAuditStore(Instance<DataSource> dataSourceInstance, IJsonSerialization jsonSerialization, Instance<AuditKeyring> keyring) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
         this.jsonSerialization = jsonSerialization;
         this.keyring = keyring;
     }
@@ -216,20 +221,35 @@ public class PostgresAuditStore implements IAuditStore {
     private synchronized void ensureSchema() {
         if (schemaInitialized)
             return;
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            stmt.execute(ADD_SEQUENCE_COLUMN); // idempotent upgrades for pre-existing ledgers
-            stmt.execute(ADD_AGENT_SIGNATURE_COLUMN);
-            for (String alter : DROP_NOT_NULL_CONSTRAINTS) {
-                stmt.execute(alter);
-            }
-            stmt.execute(CREATE_INDEX_CONV);
-            stmt.execute(CREATE_INDEX_CONV_SEQ);
-            stmt.execute(CREATE_INDEX_AGENT);
-            stmt.execute(CREATE_INDEX_TS);
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresAuditStore", stmt -> {
+                stmt.execute(CREATE_TABLE);
+                // Upgrades of a ledger an earlier release created. An ALTER TABLE takes an
+                // ACCESS
+                // EXCLUSIVE lock even when it changes nothing, which on a busy ledger queues
+                // behind
+                // every running query and blocks every query behind it - so it runs only when
+                // the
+                // column or constraint is actually missing.
+                if (PostgresSchema.columnMissing(stmt, "audit_ledger", "sequence")) {
+                    stmt.execute(ADD_SEQUENCE_COLUMN);
+                }
+                if (PostgresSchema.columnMissing(stmt, "audit_ledger", "agent_signature")) {
+                    stmt.execute(ADD_AGENT_SIGNATURE_COLUMN);
+                }
+                for (int i = 0; i < DROP_NOT_NULL_COLUMNS.length; i++) {
+                    if (PostgresSchema.columnHasNotNull(stmt, "audit_ledger", DROP_NOT_NULL_COLUMNS[i])) {
+                        stmt.execute(DROP_NOT_NULL_CONSTRAINTS[i]);
+                    }
+                }
+                stmt.execute(CREATE_INDEX_CONV);
+                stmt.execute(CREATE_INDEX_CONV_SEQ);
+                stmt.execute(CREATE_INDEX_AGENT);
+                stmt.execute(CREATE_INDEX_TS);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to initialize audit_ledger table", e);
+            throw new AuditStoreInitializationException("Failed to initialize audit_ledger table", e);
         }
         if (lateIndexBuildStarted.compareAndSet(false, true)) {
             indexBuildLauncher.accept(this::buildLateIndexesWithRetries);
@@ -329,6 +349,16 @@ public class PostgresAuditStore implements IAuditStore {
         return LATE_INDEXES.stream().map(index -> index[0]).toList();
     }
 
+    /**
+     * {@link PostgresText#text}: the function the sanitising data source applies to
+     * every text parameter of this store's statements, and whose result
+     * {@link PostgresText#json} leaves unchanged in the serialised payload.
+     */
+    @Override
+    public UnaryOperator<String> storableText() {
+        return PostgresText::text;
+    }
+
     @Override
     public void appendEntry(AuditEntry entry) {
         ensureSchema();
@@ -359,7 +389,15 @@ public class PostgresAuditStore implements IAuditStore {
     @Override
     public List<AuditEntry> getEntries(String conversationId, int skip, int limit) {
         ensureSchema();
-        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
+        return queryEntries(sql, conversationId, limit, skip);
+    }
+
+    @Override
+    public List<AuditEntry> getEntriesInChainOrder(String conversationId, int skip, int limit) {
+        ensureSchema();
+        // Served by idx_audit_conv_seq; id breaks the tie between unsequenced rows.
+        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE conversation_id = ? ORDER BY sequence DESC, id DESC LIMIT ? OFFSET ?";
         return queryEntries(sql, conversationId, limit, skip);
     }
 
@@ -368,7 +406,7 @@ public class PostgresAuditStore implements IAuditStore {
         ensureSchema();
         if (agentVersion != null) {
             String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger"
-                    + " WHERE AGENT_ID = ? AND AGENT_VERSION = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+                    + " WHERE AGENT_ID = ? AND AGENT_VERSION = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
             try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, agentId);
                 ps.setInt(2, agentVersion);
@@ -379,7 +417,7 @@ public class PostgresAuditStore implements IAuditStore {
                 throw new RuntimeException("Failed to query audit entries by agent", e);
             }
         } else {
-            String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE AGENT_ID = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+            String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger" + " WHERE AGENT_ID = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
             return queryEntries(sql, agentId, limit, skip);
         }
     }
@@ -401,6 +439,34 @@ public class PostgresAuditStore implements IAuditStore {
 
     @Override
     public long maxSequence(String conversationId) {
+        Long max = readMaxSequence(conversationId);
+        return max == null ? AuditEntry.UNSEQUENCED : max;
+    }
+
+    /**
+     * The same single {@code MAX(sequence)} read. {@link #NO_ENTRIES} is decided
+     * only by SQL NULL — no row for the conversation, because {@code sequence} is
+     * {@code NOT NULL DEFAULT -1} and a MAX over one or more rows is never NULL —
+     * and never by the value read: any negative maximum (-1 for rows that predate
+     * the column, or a corrupt or hand-edited row holding -2 or less) answers
+     * {@link AuditEntry#UNSEQUENCED}, so the ledger counts the rows instead of
+     * re-issuing positions from 0.
+     */
+    @Override
+    public long maxSequenceOrNoEntries(String conversationId) {
+        Long max = readMaxSequence(conversationId);
+        if (max == null) {
+            return NO_ENTRIES;
+        }
+        return max >= 0 ? max : AuditEntry.UNSEQUENCED;
+    }
+
+    /**
+     * {@code MAX(sequence)} for one conversation: null when it is SQL NULL (no
+     * row), {@link AuditEntry#UNSEQUENCED} when the driver returns no result row at
+     * all (an aggregate always returns one, so that is not "no rows" either).
+     */
+    private Long readMaxSequence(String conversationId) {
         ensureSchema();
         String sql = "SELECT MAX(sequence) FROM audit_ledger WHERE conversation_id = ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -410,7 +476,7 @@ public class PostgresAuditStore implements IAuditStore {
                     long max = rs.getLong(1);
                     // MAX over an empty set is SQL NULL, which getLong reports as 0 —
                     // indistinguishable from a real position 0 without wasNull().
-                    return rs.wasNull() ? AuditEntry.UNSEQUENCED : max;
+                    return rs.wasNull() ? null : max;
                 }
             }
             return AuditEntry.UNSEQUENCED;
@@ -450,7 +516,9 @@ public class PostgresAuditStore implements IAuditStore {
     public List<AuditEntry> getEntriesByUserId(String userId, int skip, int limit) {
         ensureSchema();
         String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger"
-                + " WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+        // id: a unique tie-breaker for the erasure sweep, which pages through this
+        // read; see AuditStore.getEntriesByUserId.
+                + " WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
         return queryEntries(sql, userId, limit, skip);
     }
 
@@ -458,10 +526,11 @@ public class PostgresAuditStore implements IAuditStore {
     public List<AuditEntry> getEntriesByTask(String taskId, String userId, int skip, int limit) {
         ensureSchema();
         if (userId == null) {
-            String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE task_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+            String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
             return queryEntries(sql, taskId, limit, skip);
         }
-        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
+        String sql = "SELECT " + SELECT_ALL
+                + " FROM audit_ledger WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, taskId);
             ps.setString(2, userId);
@@ -506,7 +575,7 @@ public class PostgresAuditStore implements IAuditStore {
         ps.setDouble(12, entry.cost());
         ps.setString(13, entry.hmac());
         ps.setTimestamp(14, entry.timestamp() != null ? Timestamp.from(entry.timestamp()) : Timestamp.from(Instant.now()));
-        ps.setString(15, jsonSerialization.serialize(data));
+        ps.setString(15, PostgresText.json(jsonSerialization.serialize(data)));
         ps.setLong(16, entry.sequence());
         ps.setString(17, entry.agentSignature());
     }
@@ -586,7 +655,7 @@ public class PostgresAuditStore implements IAuditStore {
                 + " WHERE id = ?::uuid AND hmac IS NOT DISTINCT FROM ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, redacted.userId());
-            ps.setString(2, jsonSerialization.serialize(data));
+            ps.setString(2, PostgresText.json(jsonSerialization.serialize(data)));
             ps.setString(3, redacted.hmac());
             ps.setString(4, redacted.agentSignature());
             ps.setString(5, redacted.id());
@@ -604,8 +673,11 @@ public class PostgresAuditStore implements IAuditStore {
      * pseudonym, as before.
      */
     @Override
-    public long pseudonymizeByUserId(String userId, String pseudonym) {
+    public long pseudonymizeByUserId(String rawUserId, String pseudonym) {
         ensureSchema();
+        // the keyed pseudonyms are derived from the id as the rows hold it — the form
+        // the ledger signed (see storableText) — not from the caller's spelling
+        String userId = PostgresText.text(rawUserId);
         Map<String, String> keyed = keyring != null && keyring.isResolvable() ? keyring.get().keyedPseudonymsFor(userId) : Map.of();
         String keyedSql = "UPDATE audit_ledger SET user_id = ? WHERE user_id = ? AND hmac LIKE ?";
         String sql = "UPDATE audit_ledger SET user_id = ? WHERE user_id = ?";
@@ -629,6 +701,60 @@ public class PostgresAuditStore implements IAuditStore {
             }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to pseudonymize audit entries for userId", e);
+        }
+    }
+
+    // === Checkpoints ===
+
+    /** A range on {@code idx_audit_ts}, read in index order. */
+    @Override
+    public List<AuditEntryRef> getEntryRefsByTimeRange(Instant fromInclusive, Instant toExclusive, int limit) {
+        ensureSchema();
+        String sql = "SELECT id, conversation_id, sequence, created_at, hmac, agent_signature FROM audit_ledger"
+                + " WHERE created_at >= ? AND created_at < ? ORDER BY created_at ASC LIMIT ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, Timestamp.from(fromInclusive));
+            ps.setTimestamp(2, Timestamp.from(toExclusive));
+            ps.setInt(3, Math.max(1, limit));
+            List<AuditEntryRef> result = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(new AuditEntryRef(rs.getString("id"), rs.getString("conversation_id"), rs.getLong("sequence"),
+                            rs.getTimestamp("created_at").toInstant(), rs.getString("hmac"), rs.getString("agent_signature")));
+                }
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read audit entries by time", e);
+        }
+    }
+
+    /**
+     * By primary key. An id that is not a UUID cannot be stored here, so it is left
+     * out of the query instead of failing the cast for the whole batch.
+     */
+    @Override
+    public List<AuditEntry> getEntriesByIds(Collection<String> ids) {
+        List<UUID> uuids = new ArrayList<>();
+        if (ids != null) {
+            for (String id : ids) {
+                try {
+                    uuids.add(UUID.fromString(id));
+                } catch (RuntimeException notAUuid) {
+                    // cannot be a row of this table
+                }
+            }
+        }
+        if (uuids.isEmpty()) {
+            return new ArrayList<>();
+        }
+        ensureSchema();
+        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE id = ANY(?)";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setArray(1, conn.createArrayOf("uuid", uuids.toArray()));
+            return readEntries(ps);
+        } catch (SQLException | IOException e) {
+            throw new RuntimeException("Failed to read audit entries by id", e);
         }
     }
 }

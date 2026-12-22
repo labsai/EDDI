@@ -6,11 +6,13 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
@@ -26,6 +28,7 @@ import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -53,7 +56,10 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.TurnCostMeter;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.quarkus.security.ForbiddenException;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -63,7 +69,13 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.time.Instant;
+import ai.labs.eddi.configs.groups.IGroupConversationStore;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -336,6 +348,253 @@ class ConversationServiceResumeTest {
         }
 
         @Test
+        @DisplayName("a decision sent straight to a member's conversation of a withheld group carries no credentials, as owner or as approver")
+        void resumeOfWithheldGroupMember_carriesNoCredentials() throws Exception {
+            // The group engine resumes a member on its own, withheld thread. A decision
+            // sent to the member's conversation itself arrives on a request thread that
+            // knows nothing of the group, and the resumed turn is still that member's.
+            CallerTokenChainPolicy policy = mock(CallerTokenChainPolicy.class);
+            doReturn(true).when(policy).isActive();
+            doAnswer(inv -> inv.getArgument(0)).when(policy).forNestedTurn(any());
+            doReturn(false).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
+            conversationService.callerTokenChainPolicy = policy;
+            // No leg of the discussion runs: it is established from the stored discussion.
+            IGroupConversationStore discussions = mock(IGroupConversationStore.class);
+            doReturn(storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.COMPLETED)).when(discussions).read("gc-1");
+            conversationService.groupConversationStore = discussions;
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+
+            for (String decider : List.of(USER_ID, "admin-approver")) {
+                var snapshot = createResumeSnapshot();
+                // As the stores hand it back: typed context entries (finishLoad).
+                snapshot.getConversationSteps().getLast().getWorkflows().getLast().getLifecycleTasks().add(new ResultSnapshot("context:groupId",
+                        new Context(Context.ContextType.string, "group-1"), null, new Date(), null, true));
+                snapshot.getConversationSteps().getLast().getWorkflows().getLast().getLifecycleTasks()
+                        .add(new ResultSnapshot("context:groupConversationId", new Context(Context.ContextType.string, "gc-1"), null,
+                                new Date(), null, true));
+                doReturn(snapshot).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+                IAgent agent = mock(IAgent.class);
+                IConversation conversation = mock(IConversation.class);
+                doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+                doReturn(conversation).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+                var callerDuringResume = new AtomicReference<CallerIdentity>();
+                var callerOfApprovedCall = new AtomicReference<CallerIdentity>();
+                var dispatchedDuringResume = new AtomicReference<CallerIdentity>();
+                var withheldDuringResume = new AtomicReference<Boolean>();
+                doAnswer(inv -> {
+                    callerDuringResume.set(callerIdentityContext.current());
+                    callerOfApprovedCall.set(callerIdentityContext.callAsApprover(callerIdentityContext::current));
+                    // What a turn or thread started from the resumed turn would carry.
+                    dispatchedDuringResume.set(callerIdentityContext.callAsApprover(callerIdentityContext::captureOrCurrent));
+                    withheldDuringResume.set(CallerIdentityContext.isCredentialsWithheld());
+                    return null;
+                }).when(conversation).resume(any());
+
+                callerIdentityContext.bind(new CallerIdentity("decider-token", decider, "https://eddi.example:443"));
+                @SuppressWarnings("unchecked")
+                ArgumentCaptor<Callable<Void>> callableCaptor = ArgumentCaptor.forClass(Callable.class);
+                HitlDecision decision = new HitlDecision();
+                decision.setVerdict(HitlVerdict.APPROVED);
+                try {
+                    conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+                    verify(conversationCoordinator, atLeastOnce()).submitInOrder(eq(CONVERSATION_ID), callableCaptor.capture());
+                    callerIdentityContext.clear();
+                    callableCaptor.getValue().call();
+                } finally {
+                    callerIdentityContext.clear();
+                }
+
+                assertEquals(Boolean.TRUE, withheldDuringResume.get(), decider + ": the resumed turn runs withheld");
+                assertFalse(CallerIdentityContext.isCredentialsWithheld(), "and the pooled thread is left as it was");
+                for (CallerIdentity seen : new CallerIdentity[]{callerDuringResume.get(), callerOfApprovedCall.get(),
+                        dispatchedDuringResume.get()}) {
+                    if (seen != null) {
+                        assertFalse(seen.hasToken(), decider + ": no binding of the resumed turn carries the token: " + seen);
+                        assertTrue(seen.credentialsWithheld(), decider + ": and it says the credentials were withheld");
+                        assertEquals(decider, seen.userId(), "the user id is kept");
+                    }
+                }
+                // The owner is the turn's caller; anyone else only the approver of its calls.
+                assertEquals(USER_ID.equals(decider), callerDuringResume.get() != null, decider);
+                assertNotNull(callerOfApprovedCall.get(), decider);
+            }
+
+            // A group that releases changes nothing: the owner's resume runs as them.
+            // It is asked about the stored discussion's roster, runtime joiners included.
+            doReturn(true).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
+            assertFalse(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")));
+            verify(policy, atLeastOnce()).groupReleasesCallerTokens(eq("group-1"),
+                    argThat(roster -> roster != null && roster.contains("joined-agent")));
+            doReturn(false).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")));
+            // A conversation of its own is never judged by a group.
+            assertFalse(conversationService.resumeRunsWithheld(new ConversationMemory(CONVERSATION_ID, AGENT_ID, AGENT_VERSION, USER_ID)));
+            // And a group that cannot be judged withholds.
+            doThrow(new IllegalStateException("store down")).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")));
+        }
+
+        /**
+         * The group would release whatever roster it is asked about, so every
+         * withholding here comes from the discussion not being established: an empty
+         * roster must never be assumed for a discussion that is not at hand.
+         */
+        @Test
+        @DisplayName("a member's resume is withheld unless its discussion, and so who joined it, can be established")
+        void resumeOfGroupMember_withheldUnlessTheDiscussionIsEstablished() throws Exception {
+            CallerTokenChainPolicy policy = mock(CallerTokenChainPolicy.class);
+            doReturn(true).when(policy).isActive();
+            doReturn(true).when(policy).groupReleasesCallerTokens(anyString(), anyCollection());
+            doReturn(true).when(policy).discussionReleasesCallerTokens(anyString(), any(), anyCollection());
+            conversationService.callerTokenChainPolicy = policy;
+            IGroupConversationStore discussions = mock(IGroupConversationStore.class);
+            conversationService.groupConversationStore = discussions;
+            conversationService.liveDiscussionRegistry = new LiveDiscussionRegistry();
+
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", null)), "the step names no discussion");
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "no such discussion is stored");
+
+            doReturn(storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.COMPLETED)).when(discussions).read("gc-1");
+            assertFalse(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "established: the group decides");
+
+            doReturn(storedDiscussion("gc-1", "group-2", GroupConversation.GroupConversationState.COMPLETED)).when(discussions).read("gc-1");
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "a discussion of another group");
+
+            var withoutThisMember = storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.COMPLETED);
+            withoutThisMember.getMemberConversationIds().clear();
+            doReturn(withoutThisMember).when(discussions).read("gc-1");
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "not one of its member conversations");
+
+            doReturn(storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.IN_PROGRESS)).when(discussions).read("gc-1");
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")),
+                    "a leg runs on another node: the stored roster may be behind the live one");
+
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(discussions).read("gc-1");
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "the discussion cannot be read");
+
+            conversationService.groupConversationStore = null;
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "no store to establish it from");
+
+            // The group was asked exactly once: for the one discussion that was
+            // established.
+            verify(policy, times(1)).groupReleasesCallerTokens(anyString(), anyCollection());
+        }
+
+        @Test
+        @DisplayName("while a leg runs here, a member's resume is judged by the live discussion and the configuration that leg executes")
+        void resumeOfGroupMember_judgedByTheLiveDiscussion() throws Exception {
+            CallerTokenChainPolicy policy = mock(CallerTokenChainPolicy.class);
+            doReturn(true).when(policy).isActive();
+            // The group's current version alone would release.
+            doReturn(true).when(policy).groupReleasesCallerTokens(anyString(), anyCollection());
+            conversationService.callerTokenChainPolicy = policy;
+            var governing = new AgentGroupConfiguration();
+            GroupConversation live = storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.IN_PROGRESS);
+            live.setGoverningConfig(governing);
+            var registry = new LiveDiscussionRegistry();
+            registry.register(live);
+            conversationService.liveDiscussionRegistry = registry;
+
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")),
+                    "the configuration the leg executes does not release");
+
+            doReturn(true).when(policy).discussionReleasesCallerTokens(eq("group-1"), same(governing),
+                    argThat(roster -> roster != null && roster.contains("joined-agent")));
+            assertFalse(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")));
+
+            live.setGroupId("group-2");
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "the live discussion is another group's");
+            verify(policy, never()).groupReleasesCallerTokens(anyString(), anyCollection());
+        }
+
+        /**
+         * A resume waits in the conversation's queue before it runs. What the group
+         * allows is decided again where the identities are bound, so a change that
+         * lands in between still withholds.
+         */
+        @Test
+        @DisplayName("the withholding is decided again where the identities are bound, after the resume was queued")
+        void resumeOfGroupMember_decidedAgainWhenBound() throws Exception {
+            CallerTokenChainPolicy policy = mock(CallerTokenChainPolicy.class);
+            doReturn(true).when(policy).isActive();
+            doAnswer(inv -> inv.getArgument(0)).when(policy).forNestedTurn(any());
+            // When the resume is queued the group releases.
+            doReturn(true).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
+            conversationService.callerTokenChainPolicy = policy;
+            IGroupConversationStore discussions = mock(IGroupConversationStore.class);
+            doReturn(storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.COMPLETED)).when(discussions).read("gc-1");
+            conversationService.groupConversationStore = discussions;
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+
+            var snapshot = createResumeSnapshot();
+            snapshot.getConversationSteps().getLast().getWorkflows().getLast().getLifecycleTasks().add(new ResultSnapshot("context:groupId",
+                    new Context(Context.ContextType.string, "group-1"), null, new Date(), null, true));
+            snapshot.getConversationSteps().getLast().getWorkflows().getLast().getLifecycleTasks()
+                    .add(new ResultSnapshot("context:groupConversationId", new Context(Context.ContextType.string, "gc-1"), null, new Date(),
+                            null, true));
+            doReturn(snapshot).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            doReturn(conversation).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            var callerDuringResume = new AtomicReference<CallerIdentity>();
+            var withheldDuringResume = new AtomicReference<Boolean>();
+            doAnswer(inv -> {
+                callerDuringResume.set(callerIdentityContext.current());
+                withheldDuringResume.set(CallerIdentityContext.isCredentialsWithheld());
+                return null;
+            }).when(conversation).resume(any());
+
+            callerIdentityContext.bind(new CallerIdentity("fixturefixturefixture", USER_ID, "https://eddi.example:443"));
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> callableCaptor = ArgumentCaptor.forClass(Callable.class);
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            try {
+                conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+                verify(conversationCoordinator, atLeastOnce()).submitInOrder(eq(CONVERSATION_ID), callableCaptor.capture());
+                callerIdentityContext.clear();
+                // Between the queue and the turn, the group stops releasing.
+                doReturn(false).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
+                callableCaptor.getValue().call();
+            } finally {
+                callerIdentityContext.clear();
+            }
+
+            assertEquals(Boolean.TRUE, withheldDuringResume.get(), "the resumed turn runs withheld");
+            assertNotNull(callerDuringResume.get(), "the owner is still the turn's caller");
+            assertFalse(callerDuringResume.get().hasToken(), "but carries no token: " + callerDuringResume.get());
+            assertTrue(callerDuringResume.get().credentialsWithheld());
+            assertFalse(CallerIdentityContext.isCredentialsWithheld(), "and the pooled thread is left as it was");
+        }
+
+        private IConversationMemory memoryOfGroupMember(String groupId, String discussionId) {
+            var memory = new ConversationMemory(CONVERSATION_ID, AGENT_ID, AGENT_VERSION, USER_ID);
+            memory.getCurrentStep().storeData(new Data<>("context:groupId", new Context(Context.ContextType.string, groupId)));
+            if (discussionId != null) {
+                memory.getCurrentStep()
+                        .storeData(new Data<>("context:groupConversationId", new Context(Context.ContextType.string, discussionId)));
+            }
+            return memory;
+        }
+
+        /**
+         * A discussion this conversation is a member of, joined at runtime by one more
+         * agent.
+         */
+        private GroupConversation storedDiscussion(String id, String groupId, GroupConversation.GroupConversationState state) {
+            var discussion = new GroupConversation();
+            discussion.setId(id);
+            discussion.setGroupId(groupId);
+            discussion.setState(state);
+            discussion.setMemberConversationIds(new HashMap<>(Map.of(AGENT_ID, CONVERSATION_ID)));
+            discussion.setCreatedAgentIds(new ArrayList<>(List.of("joined-agent")));
+            return discussion;
+        }
+
+        @Test
         @DisplayName("H4b: a decision naming an earlier pause is refused before the CAS")
         void staleDecision_refusedBeforeCas() throws Exception {
             var snapshot = createResumeSnapshot();
@@ -454,6 +713,121 @@ class ConversationServiceResumeTest {
             IConversationMemory settled = mock(IConversationMemory.class);
             renderer.getValue().renderOutput(settled);
             verify(turnCostMeter).meterSettledStep(settled);
+        }
+    }
+
+    // =========================================================================
+    // Owner binding: an owner's admission covers only the pause it was checked on
+    // =========================================================================
+
+    @Nested
+    @DisplayName("resumeConversation — owner-bound decisions")
+    class OwnerBoundDecisions {
+
+        private void casSucceedsAndRestores() throws Exception {
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+        }
+
+        private ConversationMemorySnapshot toolPause(Instant pausedAt, ToolApprovalsConfig.Deciders deciders) {
+            var snapshot = createResumeSnapshot();
+            snapshot.setHitlPausedAt(pausedAt);
+            snapshot.setHitlPauseType("TOOL_CALL");
+            var effective = new ToolApprovalsConfig();
+            effective.setDeciders(deciders);
+            var batch = new PendingToolCallBatch();
+            batch.setEffectiveToolApprovals(effective);
+            snapshot.setHitlPendingToolCalls(batch);
+            return snapshot;
+        }
+
+        private void assertRefusedAndRestored(Class<? extends Exception> refusal, HitlDecision decision) throws Exception {
+            assertThrows(refusal, () -> conversationService.resumeConversation(CONVERSATION_ID, decision, null));
+            verify(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+            verify(agentFactory, never()).getAgent(any(), anyString(), anyInt());
+            verify(conversationCoordinator, never()).submitInOrder(any(), any());
+        }
+
+        @Test
+        @DisplayName("an owner checked on one pause cannot settle a newer one: refused as a changed pause, the pause restored")
+        void ownerBound_committedPauseDiffers_refusedAndRestored() throws Exception {
+            casSucceedsAndRestores();
+            doReturn(toolPause(Instant.ofEpochMilli(2_000L), ToolApprovalsConfig.Deciders.ROLE_ONLY))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.bindOwnerCheck(HitlDecision.pauseIdOf(Instant.ofEpochMilli(1_000L)));
+
+            assertRefusedAndRestored(IConversationService.PauseMismatchException.class, decision);
+        }
+
+        @Test
+        @DisplayName("an owner checked while nothing was paused cannot settle the pause the CAS commits")
+        void ownerBound_noPauseChecked_refusedAndRestored() throws Exception {
+            casSucceedsAndRestores();
+            var snapshot = createResumeSnapshot();
+            snapshot.setHitlPausedAt(Instant.ofEpochMilli(2_000L));
+            doReturn(snapshot).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.bindOwnerCheck(HitlDecision.NO_PAUSE_CHECKED);
+
+            assertRefusedAndRestored(IConversationService.PauseMismatchException.class, decision);
+        }
+
+        @Test
+        @DisplayName("an owner-bound decision on a committed ROLE_ONLY tool pause is refused (403), the pause restored")
+        void ownerBound_roleOnlyCommittedPause_forbiddenAndRestored() throws Exception {
+            casSucceedsAndRestores();
+            var pausedAt = Instant.ofEpochMilli(1_000L);
+            doReturn(toolPause(pausedAt, ToolApprovalsConfig.Deciders.ROLE_ONLY))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.bindOwnerCheck(HitlDecision.pauseIdOf(pausedAt));
+
+            assertRefusedAndRestored(ForbiddenException.class, decision);
+        }
+
+        @Test
+        @DisplayName("an owner-bound decision on the pause it was checked on proceeds")
+        void ownerBound_samePause_proceeds() throws Exception {
+            casSucceedsAndRestores();
+            var pausedAt = Instant.ofEpochMilli(1_000L);
+            doReturn(toolPause(pausedAt, ToolApprovalsConfig.Deciders.OWNER_OR_ROLE))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            doReturn(mock(IConversation.class)).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.bindOwnerCheck(HitlDecision.pauseIdOf(pausedAt));
+
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), any());
+        }
+
+        @Test
+        @DisplayName("an unbound decision (admin, approver, timeout) settles a ROLE_ONLY pause as before")
+        void unbound_roleOnlyPause_proceeds() throws Exception {
+            casSucceedsAndRestores();
+            doReturn(toolPause(Instant.ofEpochMilli(2_000L), ToolApprovalsConfig.Deciders.ROLE_ONLY))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            doReturn(mock(IConversation.class)).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), any());
+            verify(conversationMemoryStore, never()).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
         }
     }
 
@@ -592,6 +966,61 @@ class ConversationServiceResumeTest {
             ArgumentCaptor<Callable<Void>> callableCaptor = ArgumentCaptor.forClass(Callable.class);
             verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), callableCaptor.capture());
             callableCaptor.getValue().call();
+        }
+
+        /** A resume whose turn ends the conversation (STOP_CONVERSATION). */
+        private StandaloneDynamicAgents resumeThatEnds(boolean writeLands) throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            @SuppressWarnings("unchecked")
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            conversationService.standaloneDynamicAgents = instance;
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            lenient().when(conversationMemoryStore.storeConversationMemorySnapshotIfState(any(), any())).thenReturn(writeLands);
+            var snapshot = createResumeSnapshot();
+            snapshot.setConversationState(ConversationState.IN_PROGRESS);
+            doReturn(snapshot).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            var memoryRef = new AtomicReference<IConversationMemory>();
+            doAnswer(inv -> {
+                memoryRef.set(inv.getArgument(0));
+                return conversation;
+            }).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            doAnswer(inv -> {
+                memoryRef.get().setConversationState(ConversationState.ENDED);
+                return null;
+            }).when(conversation).resume(any(HitlDecision.class));
+
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> callableCaptor = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), callableCaptor.capture());
+            callableCaptor.getValue().call();
+            return standalone;
+        }
+
+        @Test
+        @DisplayName("a resumed turn that ends the conversation tears down its standalone sub-agents once ENDED is stored")
+        void committedEndingResumeTearsDownSubAgents() throws Exception {
+            StandaloneDynamicAgents standalone = resumeThatEnds(true);
+
+            verify(standalone).cleanup(eq(CONVERSATION_ID), any(IConversationMemory.class));
+            verify(standalone).cleanup(CONVERSATION_ID);
+        }
+
+        @Test
+        @DisplayName("a resumed end whose write is refused (a concurrent writer won) tears nothing down")
+        void refusedEndingResumeTearsNothingDown() throws Exception {
+            StandaloneDynamicAgents standalone = resumeThatEnds(false);
+
+            verify(standalone, never()).cleanup(anyString(), any(IConversationMemory.class));
+            verify(standalone, never()).cleanup(anyString());
         }
 
         @Test

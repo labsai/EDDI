@@ -4,7 +4,11 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import java.security.Principal;
 import jakarta.enterprise.inject.Instance;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -32,6 +36,7 @@ import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
@@ -338,6 +343,75 @@ class ConversationServiceTest {
             assertEquals(CONVERSATION_ID, result.conversationId());
         }
 
+        /**
+         * WP-5a.3: the memory has no provenance while {@code init} runs (it is set
+         * after {@code startConversation} returns), so the start path must hand the
+         * principal's provenance to {@code init} through the properties handler —
+         * otherwise a verified user never sees a document card, or a self-asserted one
+         * always does.
+         */
+        @Test
+        @DisplayName("the start path tells init whether the user is a library user, from the principal that starts it")
+        void startPassesLibraryUser() throws Exception {
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            IConversationMemory memory = mock(IConversationMemory.class);
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(false).when(gdprComplianceService).isProcessingRestricted(USER_ID);
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            ArgumentCaptor<IPropertiesHandler> handlers = ArgumentCaptor.forClass(IPropertiesHandler.class);
+            doReturn(conversation).when(agent).startConversation(eq(USER_ID), anyMap(), handlers.capture(), isNull());
+            doReturn(memory).when(conversation).getConversationMemory();
+            doReturn(ConversationState.READY).when(memory).getConversationState();
+            doReturn(new Stack<>()).when(memory).getRedoCache();
+            doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
+            doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            var principals = mock(ResolutionPrincipalContext.class);
+            when(principals.current()).thenReturn(new ResolutionPrincipal(USER_ID, Provenance.VERIFIED));
+            conversationService.resolutionPrincipalContext = principals;
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+            assertTrue(handlers.getValue().isLibraryUser(), "a verified user");
+
+            when(principals.current()).thenReturn(new ResolutionPrincipal(USER_ID, Provenance.SELF_ASSERTED));
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+            assertFalse(handlers.getValue().isLibraryUser(), "a self-asserted user");
+        }
+
+        @Test
+        @DisplayName("an administrator schedule's startup turn records an administrator booking; the plain start does not")
+        void startOfAnAdminSchedule_recordsTheAdministratorBooking() throws Exception {
+            for (boolean adminSchedule : new boolean[]{true, false}) {
+                IAgent agent = mock(IAgent.class);
+                IConversation conversation = mock(IConversation.class);
+                IConversationMemory memory = mock(IConversationMemory.class);
+                var step = mock(IConversationMemory.IWritableConversationStep.class);
+
+                doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+                doReturn(false).when(gdprComplianceService).isProcessingRestricted(USER_ID);
+                doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+                doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+                doReturn(conversation).when(agent).startConversation(eq(USER_ID), anyMap(), any(), isNull());
+                doReturn(memory).when(conversation).getConversationMemory();
+                doReturn(step).when(memory).getCurrentStep();
+                doReturn(ConversationState.READY).when(memory).getConversationState();
+                doReturn(new Stack<>()).when(memory).getRedoCache();
+                doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
+                doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
+                doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+                conversationService.startConversation(ENV, AGENT_ID, USER_ID, null, adminSchedule);
+
+                var stored = ArgumentCaptor.forClass(IData.class);
+                verify(step, atLeastOnce()).storeData(stored.capture());
+                var booking = stored.getAllValues().stream().filter(d -> ConversationContinuations.STEP_BOOKED_BY_ADMIN.equals(d.getKey()))
+                        .findFirst();
+                assertEquals(adminSchedule, booking.isPresent() && Boolean.TRUE.equals(booking.get().getResult()));
+            }
+        }
+
         @Test
         @DisplayName("GDPR restricted user → ProcessingRestrictedException")
         void gdprRestricted_throwsProcessingRestrictedException() {
@@ -478,6 +552,39 @@ class ConversationServiceTest {
             verify(conversationStateCache).remove(CONVERSATION_ID);
         }
 
+        @Test
+        @DisplayName("a start whose continuation decision is past the publish window discards the conversation instead of writing its descriptor")
+        void expiredDecision_discardsInsteadOfPublishing() throws Exception {
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            IConversationMemory memory = mock(IConversationMemory.class);
+            Map<String, Context> context = new LinkedHashMap<>();
+            var continuations = mock(ConversationContinuations.class);
+            conversationService.conversationContinuations = continuations;
+            doReturn(true).when(continuations).descriptorWindowClosed(memory);
+
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(false).when(gdprComplianceService).isProcessingRestricted(USER_ID);
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            doReturn(conversation).when(agent).startConversation(eq(USER_ID), eq(context), any(), isNull());
+            doReturn(memory).when(conversation).getConversationMemory();
+            doReturn(ConversationState.READY).when(memory).getConversationState();
+            doReturn(new Stack<>()).when(memory).getRedoCache();
+            doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
+            doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            assertThrows(ResourceStoreException.class,
+                    () -> conversationService.startConversation(ENV, AGENT_ID, USER_ID, context));
+
+            // The sweep may already have dropped the decision: a descriptor published now,
+            // with the start stopping before its arm, would leave a job nothing recovers.
+            verify(conversationSetup, never()).createConversationDescriptor(any(), any(), any(), any(), any(), any());
+            verify(conversationMemoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
+            verify(continuations, never()).armIfDecided(any(), any(), any());
+        }
+
         @SuppressWarnings("unchecked")
         private Event<HitlPauseCommittedEvent> stubPausedStart(boolean descriptorFails) throws Exception {
             Event<HitlPauseCommittedEvent> pauseCommitted = mock(Event.class);
@@ -498,6 +605,8 @@ class ConversationServiceTest {
             doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
             doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
             doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            // The second write of a start-turn pause, which stores its id-bound plan hash.
+            doReturn(true).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), eq(ConversationState.AWAITING_HUMAN));
             if (descriptorFails) {
                 doThrow(new ResourceStoreException("descriptor write failed"))
                         .when(conversationSetup).createConversationDescriptor(any(), any(), any(), any(), any(), any());
@@ -543,7 +652,7 @@ class ConversationServiceTest {
         void setsStateToEnded() {
             conversationService.endConversation(CONVERSATION_ID);
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(conversationStateCache).put(CONVERSATION_ID, ConversationState.ENDED);
         }
 
@@ -569,7 +678,7 @@ class ConversationServiceTest {
         void endingPaused_auditsAndFiresEvent() throws Exception {
             doReturn(true).when(auditLedgerService).isEnabled();
             // previousState is AWAITING_HUMAN → the pause-terminating branch runs.
-            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             doReturn(createMinimalSnapshot(AGENT_ID, USER_ID)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
             conversationService.endConversation(CONVERSATION_ID, "alice");
@@ -600,7 +709,7 @@ class ConversationServiceTest {
         @DisplayName("G4: the no-arg overload attributes to system:end")
         void noArgOverload_attributesSystemEnd() throws Exception {
             doReturn(true).when(auditLedgerService).isEnabled();
-            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             doReturn(createMinimalSnapshot(AGENT_ID, USER_ID)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
             conversationService.endConversation(CONVERSATION_ID);
@@ -996,6 +1105,18 @@ class ConversationServiceTest {
         }
 
         @Test
+        @DisplayName("WP-5a.3: only a verified user is a library user, whose first turn may recall document cards")
+        void libraryUserFollowsProvenance() {
+            assertTrue(conversationService.createPropertiesHandler(USER_ID, null, false, Provenance.VERIFIED).isLibraryUser());
+            assertFalse(conversationService.createPropertiesHandler(USER_ID, null, false, Provenance.SELF_ASSERTED).isLibraryUser());
+            assertFalse(conversationService.createPropertiesHandler(USER_ID, null, false, null).isLibraryUser());
+            assertFalse(conversationService.createPropertiesHandler(USER_ID, null, false).isLibraryUser(), "no provenance, no cards");
+            assertFalse(conversationService
+                    .createPropertiesHandler(AgentTestConversations.userIdFor("0123456789abcdef01234567", 0, 1), null, false, Provenance.VERIFIED)
+                    .isLibraryUser(), "no memory store, no cards");
+        }
+
+        @Test
         @DisplayName("undo of an agent-test turn never touches user memory")
         void undoOfAgentTestTurnSkipsUserMemory() {
             var memory = mock(IConversationMemory.class);
@@ -1117,7 +1238,7 @@ class ConversationServiceTest {
                     () -> conversationService.say(CONVERSATION_ID, false, false, null, inputData, false, (s) -> {
                     }));
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(agentFactory, never()).getAgent(any(), anyString(), anyInt());
         }
 
@@ -1131,7 +1252,7 @@ class ConversationServiceTest {
                     () -> conversationService.sayStreaming(CONVERSATION_ID, false, false, null, inputData,
                             mock(IConversationService.StreamingResponseHandler.class)));
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
         }
 
         @Test
@@ -1673,5 +1794,23 @@ class ConversationServiceTest {
         verify(erased2).setCancelled(true);
         verify(other, never()).setCancelled(anyBoolean());
         assertEquals(0, conversationService.stopInFlightWork(null));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void signalLocalTurn_signalsOnlyTheBoundTurn() throws Exception {
+        var field = ConversationService.class.getDeclaredField("inFlightConversations");
+        field.setAccessible(true);
+        var inFlight = (ConcurrentHashMap<String, IConversationMemory>) field.get(conversationService);
+        IConversationMemory earlier = mock(IConversationMemory.class);
+        IConversationMemory later = mock(IConversationMemory.class);
+        inFlight.put("c1", later);
+
+        assertFalse(conversationService.signalLocalTurn("c1", earlier), "a later turn of the conversation is not the bound one");
+        assertFalse(conversationService.signalLocalTurn("c1", null));
+        verify(later, never()).setCancelled(anyBoolean());
+
+        assertTrue(conversationService.signalLocalTurn("c1", later));
+        verify(later).setCancelled(true);
     }
 }

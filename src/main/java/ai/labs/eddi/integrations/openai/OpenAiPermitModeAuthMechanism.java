@@ -76,7 +76,11 @@ import java.util.stream.Collectors;
  * {@link RoutingContext#normalizedPath()} and its
  * {@link HttpSecurityUtils#normalizePath fully normalized} form — are
  * {@code /v1} or below it. A spelling only one of them places under {@code /v1}
- * (a matrix parameter, an encoded dot segment) is left to OIDC.</li>
+ * (a matrix parameter, an encoded dot segment) is left to OIDC;</li>
+ * <li>the path is canonical ({@link #isCanonical}): no matrix parameter, dot
+ * segment, empty segment, backslash, NUL or percent-encoded structural
+ * character. This is checked by the mechanism itself, whatever the framework's
+ * normalization does with such a spelling.</li>
  * </ul>
  * With {@code http-policy=authenticated} the mechanism is inactive and OIDC
  * validates the bearer token as before.
@@ -177,7 +181,8 @@ public class OpenAiPermitModeAuthMechanism implements HttpAuthenticationMechanis
      * below it in <em>both</em> forms Quarkus matches permissions against — the
      * router's normalized path and its fully normalized form. A spelling only one
      * of them places under {@code /v1} (a matrix parameter, an encoded dot segment)
-     * is not taken.
+     * is not taken, and neither is any path that is not {@link #isCanonical
+     * canonical}.
      */
     boolean appliesTo(RoutingContext context) {
         if (!active || context == null) {
@@ -189,10 +194,48 @@ public class OpenAiPermitModeAuthMechanism implements HttpAuthenticationMechanis
             return false;
         }
         String routerPath = context.normalizedPath();
-        if (routerPath == null || !isGuardedPath(routerPath)) {
+        if (routerPath == null || !isCanonical(routerPath) || !isGuardedPath(routerPath)) {
             return false;
         }
         return isGuardedPath(HttpSecurityUtils.normalizePath(routerPath));
+    }
+
+    /**
+     * Percent-encodings of characters that change how a path is split or resolved.
+     */
+    private static final List<String> STRUCTURAL_ENCODINGS = List.of("%2f", "%5c", "%2e", "%3b", "%25", "%00");
+
+    /**
+     * Whether the path is already in the one spelling every layer reads the same
+     * way: no matrix parameter ({@code ;}), no backslash or NUL, no empty segment
+     * ({@code //}), no {@code .} or {@code ..} segment, and no percent-encoded
+     * slash, backslash, dot, semicolon, percent sign (double encoding) or NUL.
+     * <p>
+     * This check is the mechanism's own and does not depend on how Quarkus
+     * normalizes paths: Quarkus 4.0.2.1 stopped decoding {@code %2F} in
+     * {@link HttpSecurityUtils#normalizePath}, which made both normalizations agree
+     * on {@code /v1/..%2fagentstore}. Its new ambiguous-path check answers such a
+     * request with {@code 400} before any mechanism runs, but a framework change
+     * must not be what keeps this mechanism from taking a path that may be routed
+     * outside {@code /v1}. Any other encoding (e.g. {@code %20} in a model id) is
+     * left alone.
+     */
+    static boolean isCanonical(String path) {
+        if (path.indexOf(';') >= 0 || path.indexOf('\\') >= 0 || path.indexOf('\0') >= 0 || path.contains("//")) {
+            return false;
+        }
+        String lower = path.toLowerCase(Locale.ROOT);
+        for (String encoding : STRUCTURAL_ENCODINGS) {
+            if (lower.contains(encoding)) {
+                return false;
+            }
+        }
+        for (String segment : path.split("/", -1)) {
+            if (segment.equals(".") || segment.equals("..")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

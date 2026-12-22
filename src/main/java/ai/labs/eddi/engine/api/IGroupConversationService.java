@@ -82,6 +82,15 @@ public interface IGroupConversationService {
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #readGroupConversation} from the authoritative copy, for a decision
+     * that must not act on a stale replica read. Defaults to the plain read.
+     */
+    default GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return readGroupConversation(groupConversationId);
+    }
+
+    /**
      * Delete a group conversation and cascade-delete member conversations.
      *
      * @throws GroupDiscussionException
@@ -408,6 +417,17 @@ public interface IGroupConversationService {
      */
     class GroupMemberNotFoundException extends GroupDiscussionException {
         public GroupMemberNotFoundException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * A discussion cannot start because its group has no members (live GR4: such a
+     * discussion used to run to a hollow {@code COMPLETED}). A client error with a
+     * message written for the caller; REST surfaces it as {@code 422}.
+     */
+    class GroupMembersUnresolvableException extends GroupDiscussionException {
+        public GroupMembersUnresolvableException(String message) {
             super(message);
         }
     }

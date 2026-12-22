@@ -141,6 +141,23 @@ class WebSourceConnectorTest {
     }
 
     @Test
+    @DisplayName("a page cut at the size cap keeps no validators, so a later 304 cannot preserve the fragment")
+    void truncatedPageKeepsNoValidators() {
+        var page = new CrawlSink.CrawledPage(SITE + "/", SITE + "/", "Docs", page("Docs", "Hello"), "\"v1\"", "Mon, 01 Jan 2024", 0,
+                true);
+
+        var document = WebSourceConnector.toDocument(page);
+
+        assertTrue(document.truncated());
+        assertNull(document.validators().etag(), "replaced by none: the next run requests the page without conditional headers");
+        assertNull(document.validators().lastModified());
+
+        var whole = WebSourceConnector.toDocument(new CrawlSink.CrawledPage(SITE + "/", SITE + "/", "Docs", page("Docs", "Hello"),
+                "\"v1\"", "Mon, 01 Jan 2024", 0, false));
+        assertEquals("\"v1\"", whole.validators().etag(), "a page read in full keeps them");
+    }
+
+    @Test
     @DisplayName("a known version becomes a conditional request, and a 304 an UNCHANGED item")
     void conditionalRequests() {
         // A leaf: the seed is never revalidated, because its links are needed.
@@ -163,6 +180,26 @@ class WebSourceConnectorTest {
                 .findFirst().orElseThrow();
         assertEquals(WorkItem.Action.UNCHANGED, leaf.action());
         assertNull(leaf.prefetched());
+    }
+
+    @Test
+    @DisplayName("a rebuild still notices a stored hub it could not read, so deletions are not reconciled")
+    void rebuildWithUnreadStoredHubIsIncomplete() {
+        var site = new FakeSite()
+                .page(SITE + "/", "<html><body><main><a href=\"" + SITE + "/hub\">hub</a></main></body></html>")
+                .status(SITE + "/hub", 503);
+        var context = new Recording() {
+            @Override
+            public boolean storedByEarlierRun(String documentId) {
+                // knownVersion stays empty (a rebuild), the state store still has the hub.
+                return documentId.equals(SITE + "/hub");
+            }
+        };
+
+        DiscoveryResult result = new WebSourceConnector(new WebCrawler(site)).discover(context);
+
+        assertEquals(Coverage.PARTIAL, result.coverage());
+        assertEquals(WebSourceConnector.INCOMPLETE_SITEMAPS, result.incompleteReason());
     }
 
     @Test

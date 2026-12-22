@@ -1,7 +1,9 @@
+import { isNonIdempotentMethod } from "../../lib/http-methods";
 import { useState, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionTags } from "./action-tags";
 import { NumberInput } from "./number-input";
+import { CodeListInput } from "./code-list-input";
 import {
   ChevronDown,
   ChevronRight,
@@ -37,7 +39,7 @@ import { ConnectionReferenceWarning } from "../shared/connection-reference-warni
 import { isValidUrl } from "../../lib/utils";
 import { EditorSection } from "./editor-section";
 import { PropertyValueField } from "./property-value-field";
-import { hasOwnKey, nextFreeKey, parseHttpCodeList, renameKey } from "./editor-value-utils";
+import { hasOwnKey, nextFreeKey, renameKey } from "./editor-value-utils";
 import { RenamableKeyInput } from "./renamable-key-input";
 import type {
   HttpCodeValidator,
@@ -189,6 +191,8 @@ function KvEditor({
  *   only "Use default skip list" makes it absent again.
  */
 const DEFAULT_RUN_ON_HTTP_CODES = [200, 201];
+/** A stable empty list for a field whose stored list is absent. */
+const NO_CODES: readonly number[] = [];
 const DEFAULT_SKIP_ON_HTTP_CODES = [0, 400, 401, 402, 403, 404, 409, 410, 500, 501, 502];
 
 function HttpCodeValidatorEditor({
@@ -260,10 +264,10 @@ function HttpCodeValidatorEditor({
           <label className="mb-0.5 block text-[10px] text-muted-foreground">
             {t("apiCallsEditor.runOnCodes", "Run on codes")}
           </label>
-          <input aria-label={t("apiCallsEditor.runOnCodes", "Run on codes")}
-            type="text"
-            value={runCodes.join(", ")}
-            onChange={(e) => onChange({ ...validator, runOnHttpCode: parseHttpCodeList(e.target.value) })}
+          <CodeListInput aria-label={t("apiCallsEditor.runOnCodes", "Run on codes")}
+            value={runCodes}
+            // Emptied means absent (the engine's defaults): `[]` matches no code at all.
+            onChange={(codes) => onChange({ ...validator, runOnHttpCode: codes.length > 0 ? codes : undefined })}
             readOnly={readOnly}
             placeholder={DEFAULT_RUN_ON_HTTP_CODES.join(", ")}
             className="h-6 w-full rounded border border-input bg-background px-1.5 font-mono text-[10px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
@@ -274,11 +278,10 @@ function HttpCodeValidatorEditor({
           <label className="mb-0.5 block text-[10px] text-muted-foreground">
             {t("apiCallsEditor.skipOnCodes", "Skip on codes")}
           </label>
-          <input aria-label={t("apiCallsEditor.skipOnCodes", "Skip on codes")}
-            type="text"
-            value={skipCodes.join(", ")}
+          <CodeListInput aria-label={t("apiCallsEditor.skipOnCodes", "Skip on codes")}
+            value={skipCodes}
             // Emptied means "skip nothing" ([]), not "back to the defaults".
-            onChange={(e) => onChange({ ...validator, skipOnHttpCode: parseHttpCodeList(e.target.value) ?? [] })}
+            onChange={(codes) => onChange({ ...validator, skipOnHttpCode: codes })}
             readOnly={readOnly}
             placeholder={
               skipIsDefault
@@ -343,14 +346,13 @@ function HttpCodeValidatorEditor({
 // ─── PropertyInstruction row editor ──────────────────────────────────────────
 
 /**
- * `secret` is deliberately absent. Only a property setter's own `valueString`
- * rows are vaulted (`PropertySetterTask.autoVaultSecret`); a property
- * instruction on an HTTP or MCP call is stored by `PrePostUtils` under whatever
- * scope it names, so "secret" here kept the value in plain text while the
- * editor promised the opposite. A stored `secret` is still shown, with a
- * warning, so opening an old config does not silently rewrite it.
+ * Every scope a pre-request or post-response instruction can be stored under.
+ * `secret` is vaulted on these instructions too: PrePostUtils runs each one
+ * through PropertyInstructionExecutor, which stores a `${vault:…}` reference
+ * instead of the value and fails the turn rather than keep it in clear. It
+ * takes a text value only (no typed value, no `toObjectPath`).
  */
-const SCOPE_OPTIONS = ["step", "conversation", "longTerm"] as const;
+const SCOPE_OPTIONS = ["step", "conversation", "longTerm", "secret"] as const;
 
 function PropertyInstructionRow({
   instruction,
@@ -409,11 +411,6 @@ function PropertyInstructionRow({
           {SCOPE_OPTIONS.map((s) => (
             <option key={s} value={s}>{s}</option>
           ))}
-          {instruction.scope === "secret" && (
-            <option value="secret" disabled>
-              secret {t("apiCallsEditor.scopeSecretUnsupported", "(not vaulted here)")}
-            </option>
-          )}
         </select>
         <label className="inline-flex items-center gap-1 text-[10px] text-foreground whitespace-nowrap" title={t("apiCallsEditor.overrideTitle", "Override existing value")}>
           <input
@@ -438,10 +435,18 @@ function PropertyInstructionRow({
       </div>
 
       {instruction.scope === "secret" && (
-        <p className="text-[10px] text-warn-700 dark:text-warn-400" role="alert" data-testid="property-instruction-secret-warning">
+        <p className="text-[10px] text-muted-foreground" data-testid="property-instruction-secret-hint">
           {t(
-            "apiCallsEditor.scopeSecretWarning",
-            "The secret scope is not vaulted on this instruction: the value is stored in plain text. Choose another scope, and keep credentials in the Secrets vault.",
+            "apiCallsEditor.scopeSecretHint",
+            "Vaulted: the property holds a ${vault:…} reference, never the value itself. Only a text value can be vaulted, and the turn fails if the vault is not configured.",
+          )}
+        </p>
+      )}
+      {instruction.scope === "secret" && !!instruction.toObjectPath && (
+        <p className="text-[10px] text-warn-700 dark:text-warn-400" role="alert" data-testid="property-instruction-secret-to-path">
+          {t(
+            "apiCallsEditor.scopeSecretToObjectPath",
+            "A vaulted value cannot also be written to a path: clear To Object Path, or the turn fails.",
           )}
         </p>
       )}
@@ -881,23 +886,35 @@ export function QrBuildInstructionsEditor({
 
 // ─── Retry & Backoff (RetryApiCallInstruction) editor ────────────────────────
 
-function parseIntList(raw: string): number[] {
-  return raw
-    .split(",")
-    .map((s) => parseInt(s.trim(), 10))
-    .filter((n) => !isNaN(n));
+/**
+ * Whether a stored retry policy will actually retry, read with the backend's
+ * defaults (`RetryApiCallInstruction`): an omitted `maxRetries` is 3 and omitted
+ * `retryOnHttpCodes` are 502 and 503 — so `"retry": {}` retries. An explicit
+ * `0`, `[]` or `null` is what it says.
+ */
+function retryInstructionCanFire(retry: RetryApiCallInstruction): boolean {
+  // Stored JSON can hold null where the type says number: read it as stored.
+  const maxRetries: number | null = retry.maxRetries === undefined ? 3 : retry.maxRetries;
+  if (typeof maxRetries !== "number" || maxRetries < 1) return false;
+  const codes: number[] | null = retry.retryOnHttpCodes === undefined ? [502, 503] : retry.retryOnHttpCodes;
+  const matchers: RetryApiCallInstruction["responseValuePathMatchers"] | null = retry.responseValuePathMatchers;
+  return (codes?.length ?? 0) > 0 || (matchers?.length ?? 0) > 0;
 }
 
 export function RetryApiCallEditor({
   retry,
   onChange,
   readOnly,
+  method,
 }: {
   retry?: RetryApiCallInstruction;
   onChange: (r: RetryApiCallInstruction | undefined) => void;
   readOnly?: boolean;
+  /** The HTTP method of the call this policy belongs to; decides the default and the warning. */
+  method?: string;
 }) {
   const { t } = useTranslation();
+  const nonIdempotent = isNonIdempotentMethod(method);
 
   if (!retry) {
     if (readOnly) {
@@ -911,12 +928,24 @@ export function RetryApiCallEditor({
       <button
         type="button"
         onClick={() =>
-          onChange({
-            maxRetries: 3,
-            exponentialBackoffDelayInMillis: 1000,
-            retryOnHttpCodes: [502, 503],
-            responseValuePathMatchers: [],
-          })
+          onChange(
+            // A POST or PATCH retried after a 502/503 may already have been
+            // processed: start with no retry, and let the author turn it on
+            // knowing that (the warning below).
+            nonIdempotent
+              ? {
+                  maxRetries: 0,
+                  exponentialBackoffDelayInMillis: 1000,
+                  retryOnHttpCodes: [],
+                  responseValuePathMatchers: [],
+                }
+              : {
+                  maxRetries: 3,
+                  exponentialBackoffDelayInMillis: 1000,
+                  retryOnHttpCodes: [502, 503],
+                  responseValuePathMatchers: [],
+                },
+          )
         }
         className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
         data-testid="add-retry-instruction"
@@ -928,12 +957,26 @@ export function RetryApiCallEditor({
   }
 
   const matchers = retry.responseValuePathMatchers ?? [];
+  const retriesEnabled = retryInstructionCanFire(retry);
 
   return (
     <div
       className="rounded-lg border border-border/60 bg-card/50 p-3 space-y-2.5"
       data-testid="retry-apicall-editor"
     >
+      {nonIdempotent && (
+        <p
+          className={`text-[10px] ${retriesEnabled ? "text-warn-700 dark:text-warn-300" : "text-muted-foreground"}`}
+          role={retriesEnabled ? "alert" : undefined}
+          data-testid="retry-idempotency-warning"
+        >
+          {t(
+            "apiCallsEditor.retryIdempotency",
+            "{{method}} is not idempotent: a retried request may already have been processed (a duplicate order, charge or message). Enable retries only if the endpoint ignores repeats, for example through an idempotency key.",
+            { method: (method ?? "").toUpperCase() },
+          )}
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-2">
         <div>
           <label className="mb-0.5 block text-[10px] text-muted-foreground">
@@ -973,12 +1016,9 @@ export function RetryApiCallEditor({
         <label className="mb-0.5 block text-[10px] text-muted-foreground">
           {t("apiCallsEditor.retryOnHttpCodes", "Retry on HTTP Codes")}
         </label>
-        <input aria-label={t("apiCallsEditor.retryOnHttpCodes", "Retry on HTTP Codes")}
-          type="text"
-          value={(retry.retryOnHttpCodes ?? []).join(", ")}
-          onChange={(e) =>
-            onChange({ ...retry, retryOnHttpCodes: parseIntList(e.target.value) })
-          }
+        <CodeListInput aria-label={t("apiCallsEditor.retryOnHttpCodes", "Retry on HTTP Codes")}
+          value={retry.retryOnHttpCodes ?? NO_CODES}
+          onChange={(codes) => onChange({ ...retry, retryOnHttpCodes: codes })}
           readOnly={readOnly}
           placeholder="502, 503"
           data-testid="retry-on-codes"
@@ -1166,10 +1206,12 @@ function PostResponseEditor({
   postResponse,
   onChange,
   readOnly,
+  method,
 }: {
   postResponse?: HttpPostResponse;
   onChange: (pr: HttpPostResponse | undefined) => void;
   readOnly?: boolean;
+  method?: string;
 }) {
   const { t } = useTranslation();
   const data = postResponse ?? { propertyInstructions: [], outputBuildInstructions: [], qrBuildInstructions: [] };
@@ -1225,6 +1267,7 @@ function PostResponseEditor({
           retry={data.retryApiCallInstruction}
           onChange={(r) => onChange({ ...data, retryApiCallInstruction: r })}
           readOnly={readOnly}
+          method={method}
         />
       </div>
     </div>
@@ -1493,6 +1536,12 @@ function HttpCallEditor({
               )}
               testId="request-body-editor"
             />
+            <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground" data-testid="request-body-escape-help">
+              {t(
+                "apiCallsEditor.bodyEscapeHelp",
+                "Values are inserted as written unless the server is set to escape them, so a value containing a quote can break out of a JSON string. To escape one yourself, wrap it in json:serialize and leave out the quotes around it, for example {json:serialize(memory.current.input)}.",
+              )}
+            </p>
             <ConnectionReferenceWarning
               value={request.body}
               refused="request"
@@ -1617,6 +1666,7 @@ function HttpCallEditor({
               postResponse={call.postResponse}
               onChange={(pr) => onChange({ ...call, postResponse: pr })}
               readOnly={readOnly}
+              method={call.request?.method}
             />
           </EditorSection>
         </div>

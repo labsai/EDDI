@@ -52,29 +52,66 @@ public interface IUserMemoryStore {
     }
 
     /**
-     * Refuses a {@linkplain #isReservedKey reserved key}. For callers that validate
-     * before reaching the store (REST, MCP, the LLM tool) so they can answer with a
-     * readable refusal rather than a store failure.
+     * Prefix of the conversation properties the engine keeps for itself, such as
+     * the rolling summary ({@code conversation:running_summary}) and the step it
+     * covers ({@code conversation:summary_through_step}). See {@link #isEngineKey}.
+     */
+    String ENGINE_KEY_PREFIX = "conversation:";
+
+    /**
+     * Whether a key names one of the engine's own conversation properties. User
+     * memories are loaded into the conversation's properties, so a memory under
+     * such a key would overwrite the engine's value — a planted
+     * {@code conversation:summary_through_step} hid the whole history from the
+     * model, a planted {@code conversation:running_summary} put text into the
+     * system prompt (A6). Such keys are refused on every write and skipped when
+     * memories are loaded into a conversation; unlike {@linkplain #isReservedKey
+     * reserved GDPR keys} an existing entry under one may still be deleted.
+     * <p>
+     * Exact prefix match, case-sensitive, after trimming.
+     */
+    static boolean isEngineKey(String key) {
+        return key != null && key.trim().startsWith(ENGINE_KEY_PREFIX);
+    }
+
+    /**
+     * Whether no memory may be written under {@code key}: a
+     * {@linkplain #isReservedKey GDPR key} (written only through
+     * {@link #upsertReserved}) or an {@linkplain #isEngineKey engine key}.
+     */
+    static boolean isRefusedWriteKey(String key) {
+        return isReservedKey(key) || isEngineKey(key);
+    }
+
+    /**
+     * Refuses a {@linkplain #isRefusedWriteKey key no memory may be written under}.
+     * The stores call it on every ordinary write; callers that validate before
+     * reaching the store (REST, MCP, the LLM tool) call it too, so they can answer
+     * with a readable refusal rather than a store failure.
      *
      * @throws ReservedMemoryKeyException
      *             if {@code key} is reserved
      */
     static void rejectReservedKey(String key) {
-        if (isReservedKey(key)) {
+        if (isRefusedWriteKey(key)) {
             throw new ReservedMemoryKeyException(key);
         }
     }
 
     /**
-     * A write named a key reserved for GDPR bookkeeping. Unchecked, and an
-     * {@link IllegalArgumentException}, because it is a caller error that no retry
-     * fixes — REST surfaces map it to 400.
+     * A write named a key reserved for GDPR bookkeeping or for the engine's own
+     * conversation properties. Unchecked, and an {@link IllegalArgumentException},
+     * because it is a caller error that no retry fixes — REST surfaces map it to
+     * 400.
      */
     final class ReservedMemoryKeyException extends IllegalArgumentException {
 
         public ReservedMemoryKeyException(String key) {
-            super("Memory keys starting with '" + RESERVED_KEY_PREFIX + "' are reserved for GDPR bookkeeping and cannot be written "
-                    + "or deleted here (key: '" + key + "').");
+            super(isEngineKey(key)
+                    ? "Memory keys starting with '" + ENGINE_KEY_PREFIX + "' are the engine's own conversation properties and cannot be "
+                            + "stored as memories (key: '" + key + "')."
+                    : "Memory keys starting with '" + RESERVED_KEY_PREFIX + "' are reserved for GDPR bookkeeping and cannot be written "
+                            + "or deleted here (key: '" + key + "').");
         }
     }
 
@@ -136,9 +173,22 @@ public interface IUserMemoryStore {
     /**
      * Upserts each pair as a {@code global} entry. Refuses a
      * {@linkplain #isReservedKey reserved key} with
-     * {@link ReservedMemoryKeyException} before writing anything.
+     * {@link ReservedMemoryKeyException} before writing anything. The entries are
+     * untainted ({@link UserMemoryEntry#origin()} cleared).
      */
     void mergeProperties(String userId, Properties properties) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #mergeProperties(String, Properties)} by a writer of {@code origin}
+     * ({@code null}: untainted). A store that cannot record origins refuses a
+     * tainted write rather than store it as untainted.
+     */
+    default void mergeProperties(String userId, Properties properties, String origin) throws IResourceStore.ResourceStoreException {
+        if (origin != null) {
+            throw new IResourceStore.ResourceStoreException(getClass().getSimpleName() + " cannot record the origin of a property write");
+        }
+        mergeProperties(userId, properties);
+    }
 
     /**
      * Deletes the user's {@code global} entries, <strong>except</strong>
@@ -310,6 +360,85 @@ public interface IUserMemoryStore {
     }
 
     /**
+     * Writes {@code entry} at its upsert identity (see {@link #upsert}) only if
+     * that identity still holds what the caller read: nothing at all when
+     * {@code expected} is {@code null}, otherwise the entry {@code expected} — the
+     * same id with the same {@code updatedAt}. The compare-and-set counterpart of
+     * {@link #upsert}, for a writer that decided from a read that its value may be
+     * written and must lose to anything written after that read.
+     * <p>
+     * The owed long-term make-up write of a conversation is such a writer: it reads
+     * the user's entries, finds nothing newer than its change, and writes. With a
+     * plain {@link #upsert} another conversation's value written between the read
+     * and the write was overwritten by the older one.
+     * <p>
+     * An empty slot is filled with {@link #insertIfAbsent}, an occupied one through
+     * {@link #replaceIfUnchanged}, so the write is atomic in every store that
+     * overrides both — the MongoDB and PostgreSQL stores do. On MongoDB, filling an
+     * empty slot is atomic only under its unique identity indexes
+     * ({@code UserMemoryIdentityIndexes}), which a deployment still holding
+     * duplicate entries it could not merge runs without. A {@code null}
+     * {@code updatedAt} on {@code expected} matches an entry stored without one.
+     * Refuses a {@linkplain #isRefusedWriteKey reserved key} like {@link #upsert}.
+     *
+     * @param expected
+     *            the entry read at {@code entry}'s identity, or {@code null} if the
+     *            read found none
+     * @return true if the entry was written; false if the identity changed since
+     *         the read (an entry appeared, was rewritten, or was deleted) and
+     *         nothing was written
+     * @throws IllegalArgumentException
+     *             if {@code expected} is not at {@code entry}'s identity
+     */
+    default boolean upsertIfUnchanged(UserMemoryEntry entry, UserMemoryEntry expected) throws IResourceStore.ResourceStoreException {
+        checkConditionalUpsert(entry, expected);
+        if (expected == null) {
+            return insertIfAbsent(entry) != null;
+        }
+        return replaceIfUnchanged(expected.id(), entry, expected.updatedAt());
+    }
+
+    /**
+     * Argument checks of {@link #upsertIfUnchanged}: {@code expected}, when given,
+     * must be the entry an {@link #upsert} of {@code entry} would replace — same
+     * user and key, and the shared global entry for a global write or the writing
+     * agent's own non-global entry otherwise.
+     */
+    static void checkConditionalUpsert(UserMemoryEntry entry, UserMemoryEntry expected) {
+        if (entry == null) {
+            throw new IllegalArgumentException("entry must not be null");
+        }
+        if (entry.userId() == null || entry.key() == null) {
+            throw new IllegalArgumentException("upsertIfUnchanged needs a userId and a key");
+        }
+        rejectReservedKey(entry.key());
+        if (expected == null) {
+            return;
+        }
+        if (expected.id() == null) {
+            throw new IllegalArgumentException("upsertIfUnchanged: the expected entry has no id");
+        }
+        if (!atUpsertIdentity(entry, expected)) {
+            throw new IllegalArgumentException("upsertIfUnchanged: the expected entry is not at the entry's upsert identity");
+        }
+    }
+
+    /**
+     * Whether {@code other} is the entry an {@link #upsert} of {@code entry} would
+     * replace: same user and key, and the shared global entry for a global write or
+     * the writing agent's own non-global entry otherwise.
+     */
+    static boolean atUpsertIdentity(UserMemoryEntry entry, UserMemoryEntry other) {
+        if (entry == null || other == null || entry.userId() == null || entry.key() == null) {
+            return false;
+        }
+        boolean global = entry.visibility() == Visibility.global;
+        return entry.userId().equals(other.userId()) && entry.key().equals(other.key()) && (global
+                ? other.visibility() == Visibility.global
+                : other.visibility() != Visibility.global && Objects.equals(entry.sourceAgentId(), other.sourceAgentId()));
+    }
+
+    /**
      * Sets the {@linkplain UserMemoryEntry#assessment() assessment} (and
      * {@code supersededBy}) of the entry {@code entryId} only if its
      * {@code updatedAt} still equals {@code expectedUpdatedAt}; {@code conflicted}
@@ -354,15 +483,38 @@ public interface IUserMemoryStore {
      * each supplied group. The team branch never widens the user's own scope — a
      * personal entry of another human user is unreachable through it, because team
      * owner ids are derived from the supplied group ids, not caller-supplied.
+     * <p>
+     * A document library's memory cards (category
+     * {@code UserMemoryWriteRules.DOCUMENT_CATEGORY}) are never returned: they
+     * would take places in the recall window, and a conversation loads them on
+     * their own, capped ({@link #getEntriesByCategory}). Left out in the query, so
+     * {@code maxEntries} counts memories only.
      *
      * @param recallOrder
      *            "most_recent" (updatedAt DESC) or "most_accessed" (accessCount
      *            DESC)
      * @param maxEntries
      *            maximum entries to return
+     *            <p>
+     *            Leaves out every {@linkplain UserMemoryEntry#isTainted() tainted}
+     *            entry, in the query and before {@code maxEntries}: the view of a
+     *            reader no mail started. A tainted reader, an administrator's view
+     *            and the engine's own bookkeeping use
+     *            {@link #getVisibleEntries(String, String, List, String, int, boolean)}.
      */
     List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries)
             throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #getVisibleEntries}, with the tainted entries too when
+     * {@code includeTainted}. A store that cannot filter by origin answers the
+     * untainted view: a reader shown too little is safe, one shown too much is not.
+     */
+    default List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
+                                                    boolean includeTainted)
+            throws IResourceStore.ResourceStoreException {
+        return getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
+    }
 
     /**
      * {@link #getVisibleEntries} for an agent that requires peer verification:
@@ -370,11 +522,22 @@ public interface IUserMemoryStore {
      * ({@link UserMemoryEntry#writtenByAgentOtherThan}), since no signature covers
      * them. The team's lessons are kept. The entries are left out in the query,
      * before {@code maxEntries} is applied, so other agents' entries do not take
-     * the places of the ones the reader is shown.
+     * the places of the ones the reader is shown. Tainted entries are left out as
+     * well, as {@link #getVisibleEntries} does.
      */
     List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
                                                               int maxEntries)
             throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #getVisibleEntriesForVerifyingReader}, with the tainted entries too
+     * when {@code includeTainted}; the untainted view where a store cannot filter.
+     */
+    default List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
+                                                                      int maxEntries, boolean includeTainted)
+            throws IResourceStore.ResourceStoreException {
+        return getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries);
+    }
 
     /**
      * Owner prefix for TEAM-OWNED memory (I8): a group's retro lessons are stored
@@ -412,6 +575,27 @@ public interface IUserMemoryStore {
      */
     List<UserMemoryEntry> getAllEntries(String userId) throws IResourceStore.ResourceStoreException;
 
+    /**
+     * One page of a user's entries, <b>newest first</b> (by last update, then by
+     * id, so entries updated at the same instant keep their places and no entry is
+     * skipped or repeated between two pages of an unchanged store), read in the
+     * store so that only the page is loaded. Scoped exactly as
+     * {@link #getAllEntries}: the user's own entries, nothing else. The default
+     * reads everything and slices; both datastores override it, with an index on
+     * that order.
+     *
+     * @param offset
+     *            entries to skip (negative counts as 0)
+     * @param limit
+     *            most entries to return (below 1 returns none)
+     */
+    default List<UserMemoryEntry> getEntriesPage(String userId, int offset, int limit) throws IResourceStore.ResourceStoreException {
+        List<UserMemoryEntry> all = getAllEntries(userId);
+        int from = Math.min(Math.max(offset, 0), all.size());
+        int to = limit < 1 ? from : (int) Math.min((long) from + limit, all.size());
+        return List.copyOf(all.subList(from, to));
+    }
+
     // === GDPR ===
 
     /**
@@ -428,6 +612,9 @@ public interface IUserMemoryStore {
      * {@link #deleteAllForUser} let a restricted user lift their own Art. 18
      * restriction by clearing their memories, with no admin and no audit entry.
      * <p>
+     * A document library's memory cards are kept too: a card goes with its library
+     * document, and only the library (or the erasure cascade) removes it.
+     * <p>
      * Entry by entry rather than one filtered delete so the contract needs no new
      * query in every backend; a user's memories are bounded by
      * {@code maxEntriesPerUser}.
@@ -437,7 +624,8 @@ public interface IUserMemoryStore {
     default long deleteAllExceptReserved(String userId) throws IResourceStore.ResourceStoreException {
         long deleted = 0;
         for (UserMemoryEntry entry : getAllEntries(userId)) {
-            if (entry.id() != null && !isReservedKey(entry.key())) {
+            if (entry.id() != null && !isReservedKey(entry.key()) && !UserMemoryWriteRules.isDocumentCategory(entry.category())
+                    && !UserMemoryWriteRules.isDocumentCardKey(entry.key())) {
                 deleteEntry(entry.id());
                 deleted++;
             }

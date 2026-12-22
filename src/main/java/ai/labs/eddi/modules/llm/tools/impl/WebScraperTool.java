@@ -31,10 +31,16 @@ import org.jsoup.select.Selector;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
@@ -132,8 +138,9 @@ public class WebScraperTool {
      * candidate, which makes them quadratic in it.
      */
     private static final Pattern POSITIONAL_PSEUDO = Pattern
-            .compile("(?i):(nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-of-type|last-of-type|only-of-type|only-child|eq|lt|gt)"
-                    + "(?![\\w-])");
+            .compile(
+                    "(?i):(nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-of-type|last-of-type|only-of-type|only-child|first-child|last-child|eq|lt|gt)"
+                            + "(?![\\w-])");
 
     /**
      * Ceiling on {@link #siblingScanWork} for a selector with a positional pseudo:
@@ -143,6 +150,43 @@ public class WebScraperTool {
      * above.
      */
     static final long MAX_POSITIONAL_SCAN_WORK = 50_000_000L;
+
+    /**
+     * Ceiling on {@link #hasScanWork} times the number of {@code :has()} in the
+     * selector: about a second and a half of subtree walking (measured at roughly
+     * 30 ns a pair). A long article is a few hundred thousand pairs and a large
+     * shop page a few million; five megabytes of elements nested as deep as jsoup
+     * keeps them (about 510 levels) is 500 million, which one {@code :has()} walks
+     * for some fifteen seconds on a parser worker no timeout can stop.
+     */
+    static final long MAX_HAS_SCAN_WORK = 50_000_000L;
+
+    /**
+     * Ceiling on {@link #hasTextWork} times the number of {@code :containsOwn()}
+     * and {@code :containsWholeOwnText()} in a selector that has a {@code :has()}:
+     * those predicates copy an element's own text, and {@code :has()} repeats them
+     * for every ancestor's walk. A few characters of copying a nanosecond or two
+     * each, so about a second; an ordinary page is a few million.
+     */
+    static final long MAX_HAS_TEXT_WORK = 400_000_000L;
+
+    /**
+     * Marks a page refused by the {@link #MAX_HAS_SCAN_WORK} check; compared by
+     * identity.
+     */
+    private static final Elements TOO_DEEP_FOR_HAS = new Elements();
+
+    /** The predicates that copy an element's own text. */
+    private static final Pattern OWN_TEXT_PREDICATE = Pattern.compile(":(containsOwn|containsWholeOwnText)(?![\\w-])");
+
+    /**
+     * What may not stand inside the argument of {@code :has()} besides a positional
+     * pseudo: another {@code :has()}, or a pseudo that walks a subtree's text.
+     * Matched in the selector's syntax only (see {@link #syntaxOf}); the names are
+     * case-sensitive, as jsoup's are.
+     */
+    private static final Pattern SUBTREE_WALK_IN_HAS = Pattern
+            .compile(":(has\\(|contains(?![\\w-])|containsWholeText(?![\\w-])|containsData(?![\\w-]))");
 
     private final OutboundHttp http;
     private final HtmlToMarkdownConverter htmlToMarkdownConverter;
@@ -215,7 +259,7 @@ public class WebScraperTool {
             // dump, which dropped page titles living in <article><header><h1> and
             // merged adjacent blocks into single words. The converter keeps the
             // structure an LLM can actually use — headings, lists, tables, code.
-            return page.annotate(parseBounded(() -> htmlToMarkdownConverter.convert(page.html(), url, MAX_EXTRACTED_CHARACTERS)));
+            return page.annotate(parseBounded(() -> htmlToMarkdownConverter.convert(page.html(), page.baseUri(), MAX_EXTRACTED_CHARACTERS)));
 
         } catch (ToolFailureException e) {
             throw e;
@@ -240,7 +284,9 @@ public class WebScraperTool {
             LOGGER.debugf("Extracting links from URL: %s", sanitize(url));
 
             FetchedPage page = fetchUrl(url);
-            Elements links = parseBounded(() -> Jsoup.parse(page.html()).select("a[href]"));
+            // The base URI is where the page was served (after redirects): without it
+            // abs:href is empty for every relative link and the tool reported "No links".
+            Elements links = parseBounded(() -> Jsoup.parse(page.html(), page.baseUri()).select("a[href]"));
 
             StringBuilder result = new StringBuilder();
             result.append("Links found on ").append(url).append(":\n\n");
@@ -293,10 +339,22 @@ public class WebScraperTool {
 
             FetchedPage page = fetchUrl(url);
             boolean positional = usesPositionalPseudo(cssSelector);
+            int hasCount = countHas(cssSelector);
+            int ownTextPredicates = hasCount > 0 ? countOwnTextPredicates(cssSelector) : 0;
             Elements elements = parseBounded(() -> {
-                Document doc = Jsoup.parse(page.html());
+                Document doc = Jsoup.parse(page.html(), page.baseUri());
+                if (hasCount > 0 && hasCount * hasScanWork(doc) > MAX_HAS_SCAN_WORK) {
+                    return TOO_DEEP_FOR_HAS;
+                }
+                if (hasCount > 0 && ownTextPredicates > 0 && ownTextPredicates * hasTextWork(doc) > MAX_HAS_TEXT_WORK) {
+                    return TOO_DEEP_FOR_HAS;
+                }
                 return positional && siblingScanWork(doc) > MAX_POSITIONAL_SCAN_WORK ? null : doc.select(cssSelector);
             });
+            if (elements == TOO_DEEP_FOR_HAS) {
+                return "Error: this page is too large and too deeply nested for :has(). Select the inner element directly "
+                        + "(e.g. 'td.price' instead of 'tr:has(td.price)') or select by tag, class or attribute.";
+            }
             if (elements == null) {
                 return "Error: this page is too wide for positional selectors (:eq, :lt, :gt, :nth-*, :*-of-type, :only-child). "
                         + "Select by tag, class or attribute instead.";
@@ -363,6 +421,74 @@ public class WebScraperTool {
             }
         }
         return work;
+    }
+
+    /**
+     * What one {@code :has()} costs on {@code doc}: the number of (element,
+     * descendant node) pairs, which is the sum over every node of its depth. jsoup
+     * evaluates {@code :has} by walking the candidate's whole subtree and testing
+     * the argument on each descendant, and keeps nothing between candidates. One
+     * linear pass, stopped once it is past the ceiling; package-private for tests.
+     */
+    static long hasScanWork(Document doc) {
+        long[] work = {0};
+        NodeTraversor.filter(new NodeFilter() {
+            @Override
+            public FilterResult head(Node node, int depth) {
+                // Every node counts, comments and text included: :has() walks them all.
+                work[0] += depth;
+                return work[0] > MAX_HAS_SCAN_WORK ? FilterResult.STOP : FilterResult.CONTINUE;
+            }
+
+            @Override
+            public FilterResult tail(Node node, int depth) {
+                return FilterResult.CONTINUE;
+            }
+        }, doc);
+        return work[0];
+    }
+
+    /**
+     * What the own-text predicates cost under one {@code :has()} on {@code doc}:
+     * for each text node, its length once for every ancestor whose walk reaches it,
+     * which is its depth. One linear pass, stopped once it is past the ceiling;
+     * package-private for tests.
+     */
+    static long hasTextWork(Document doc) {
+        long[] work = {0};
+        NodeTraversor.filter(new NodeFilter() {
+            @Override
+            public FilterResult head(Node node, int depth) {
+                if (node instanceof TextNode text) {
+                    work[0] += (long) depth * text.getWholeText().length();
+                }
+                return work[0] > MAX_HAS_TEXT_WORK ? FilterResult.STOP : FilterResult.CONTINUE;
+            }
+
+            @Override
+            public FilterResult tail(Node node, int depth) {
+                return FilterResult.CONTINUE;
+            }
+        }, doc);
+        return work[0];
+    }
+
+    /**
+     * How many {@code :containsOwn()} and {@code :containsWholeOwnText()} the
+     * selector holds, counted in its syntax. A selector that cannot be read counts
+     * as one. Package-private for tests.
+     */
+    static int countOwnTextPredicates(String selector) {
+        String syntax = syntaxOf(selector);
+        if (syntax == null) {
+            return 1;
+        }
+        int count = 0;
+        var matcher = OWN_TEXT_PREDICATE.matcher(syntax);
+        while (matcher.find()) {
+            count++;
+        }
+        return count;
     }
 
     /** Whether an ancestor of {@code element} is already in the result. */
@@ -467,7 +593,140 @@ public class WebScraperTool {
             return "Error: sibling combinators ('~' and '+') are not supported. Select the parent and its children instead "
                     + "(e.g. 'ul > li' or 'li:eq(2)').";
         }
+        // :has() walks the candidate's whole subtree and tests its argument on every
+        // descendant, with nothing remembered between candidates. An argument that
+        // walks a subtree again multiplies that: each nested :has() adds a power of
+        // the nesting depth (four levels on 200 nested elements ran 49 seconds, on
+        // 500 over an hour) - again CPU work no timeout interrupts.
+        if (hasWalksInsideHas(cssSelector)) {
+            return "Error: inside :has() only tag, class, id and attribute selectors are supported - no nested :has(), "
+                    + "no :contains() and no positional pseudo (:eq, :nth-*, :first-of-type ...). Use one :has() with a plain "
+                    + "argument in the last part of the selector (nothing after it but ':' pseudos), or select by the text "
+                    + "directly (e.g. 'tr:contains(Total)' instead of 'tr:has(td:contains(Total))', 'tr:has(td.price) td' "
+                    + "becomes 'td.price').";
+        }
         return null;
+    }
+
+    /**
+     * Whether the argument of a {@code :has()} holds something that walks a subtree
+     * or the siblings itself: another {@code :has()} at any depth (inside
+     * {@code :not()} or {@code :is()} too), {@code :contains()} or
+     * {@code :containsWholeText()}, or a positional pseudo. An unterminated span or
+     * an unbalanced {@code :has(} fails closed. Package-private for tests.
+     */
+    static boolean hasWalksInsideHas(String selector) {
+        String syntax = syntaxOf(selector);
+        if (syntax == null) {
+            return true;
+        }
+        int from = 0;
+        while (true) {
+            int has = syntax.indexOf(":has(", from);
+            if (has < 0) {
+                return false;
+            }
+            int open = has + ":has".length();
+            int end = skipBalanced(syntax, open, '(', ')');
+            if (end < 0) {
+                return true;
+            }
+            String argument = syntax.substring(open + 1, end - 1);
+            if (SUBTREE_WALK_IN_HAS.matcher(argument).find() || POSITIONAL_PSEUDO.matcher(argument).find()
+                    || combinatorFollows(syntax, end)) {
+                return true;
+            }
+            from = end;
+        }
+    }
+
+    /**
+     * Whether a combinator follows position {@code from} within the same selector,
+     * at the level of the {@code :has()} or of any pseudo it sits in. A
+     * {@code :has()} left of a combinator is evaluated again for every candidate it
+     * is the ancestor or parent of, with nothing kept in between:
+     * {@code *:has(zzz) > p} on 20,000 paragraphs ran 13 seconds, growing with the
+     * square of the page's width. Wrapping it changes nothing, so the scan goes on
+     * past the {@code )} of an enclosing {@code :not()} or {@code :is()}: in
+     * {@code *:not(:has(zzz)) > p} the combinator follows the wrapper. Another
+     * alternative of an enclosing pseudo (after a {@code ,} inside it) is skipped;
+     * a {@code ,} at the top level ends the selector.
+     */
+    private static boolean combinatorFollows(String syntax, int from) {
+        int depth = 0;
+        for (int i = 0; i < from; i++) {
+            char c = syntax.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')' && depth > 0) {
+                depth--;
+            }
+        }
+        // The level the :has() or a pseudo enclosing it sits at; it drops as the scan
+        // leaves enclosing pseudos.
+        int level = depth;
+        // While skipping another alternative of an enclosing pseudo: the depth to
+        // return to, or -1.
+        int skipTo = -1;
+        char previous = from > 0 ? syntax.charAt(from - 1) : 0;
+        for (int i = from; i < syntax.length(); i++) {
+            char c = syntax.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                if (depth == 0) {
+                    return false;
+                }
+                depth--;
+                if (skipTo >= 0 && depth == skipTo) {
+                    skipTo = -1;
+                }
+                level = Math.min(level, depth);
+            } else if (skipTo >= 0) {
+                continue;
+            } else if (c == ',' && depth == 0) {
+                return false;
+            } else if (c == ',' && depth == level) {
+                // The rest of this argument list is another alternative, not what
+                // follows the :has(); the scan resumes after the list closes.
+                skipTo = depth - 1;
+                continue;
+            } else if (depth == level && (c == '>' || c == '~' || c == '+')) {
+                return true;
+            } else if (depth == level && Character.isWhitespace(c)) {
+                // A descendant combinator: whitespace between two parts of a compound
+                // chain, not around a ',' or ')' or another combinator.
+                int next = i;
+                while (next < syntax.length() && Character.isWhitespace(syntax.charAt(next))) {
+                    next++;
+                }
+                if (next < syntax.length() && previous != 0 && ",)>~+(".indexOf(syntax.charAt(next)) < 0 && ",(>~+".indexOf(previous) < 0) {
+                    return true;
+                }
+                i = next - 1;
+                continue;
+            }
+            previous = c;
+        }
+        return false;
+    }
+
+    /**
+     * How many {@code :has()} the selector evaluates; {@code 0} when it has none.
+     * Counted in its syntax only, so the text {@code :has(} inside
+     * {@code :contains(...)} is not one. A selector that cannot be read counts as
+     * one. Package-private for tests.
+     */
+    static int countHas(String selector) {
+        String syntax = syntaxOf(selector);
+        if (syntax == null) {
+            return 1;
+        }
+        int count = 0;
+        for (int at = syntax.indexOf(":has("); at >= 0; at = syntax.indexOf(":has(", at + 1)) {
+            count++;
+        }
+        return count;
     }
 
     /**
@@ -513,6 +772,21 @@ public class WebScraperTool {
      * positional). Package-private for tests.
      */
     static boolean usesPositionalPseudo(String selector) {
+        String syntax = syntaxOf(selector);
+        return syntax == null || POSITIONAL_PSEUDO.matcher(syntax).find();
+    }
+
+    /** Stands for a skipped literal span in {@link #syntaxOf}. */
+    private static final char SKIPPED_SPAN = '\u0001';
+
+    /**
+     * {@code selector} with every span jsoup reads as a literal - a quoted string,
+     * an attribute selector, the argument of a text or index pseudo - replaced by
+     * one {@link #SKIPPED_SPAN}, so that what is left is selector syntax only:
+     * every pseudo name in it is one jsoup evaluates, and every parenthesis one
+     * that nests selectors. {@code null} when such a span is unterminated.
+     */
+    private static String syntaxOf(String selector) {
         StringBuilder syntax = new StringBuilder(selector.length());
         int i = 0;
         int n = selector.length();
@@ -531,12 +805,16 @@ public class WebScraperTool {
                 continue;
             }
             if (next < 0) {
-                return true;
+                return null;
             }
-            syntax.append(' ');
+            // Not a space: a skipped span is part of its compound selector
+            // (div:has(a)[data-x].card), and a space would read as a descendant
+            // combinator. A control character is neither whitespace, a word
+            // character nor a combinator to any check made on the syntax.
+            syntax.append(SKIPPED_SPAN);
             i = next;
         }
-        return POSITIONAL_PSEUDO.matcher(syntax).find();
+        return syntax.toString();
     }
 
     /**
@@ -603,7 +881,7 @@ public class WebScraperTool {
             LOGGER.debugf("Extracting metadata from URL: %s", sanitize(url));
 
             FetchedPage page = fetchUrl(url);
-            Document doc = parseBounded(() -> Jsoup.parse(page.html()));
+            Document doc = parseBounded(() -> Jsoup.parse(page.html(), page.baseUri()));
 
             StringBuilder result = new StringBuilder();
             result.append("Metadata for ").append(url).append(":\n\n");
@@ -739,8 +1017,19 @@ public class WebScraperTool {
             throw new IOException("HTTP " + response.status() + " for URL: " + url);
         }
 
+        // Relative links resolve against where the page ended up, after redirects.
+        String baseUri = response.finalUri() != null ? response.finalUri().toString() : url;
+        String contentType = response.headers() != null ? response.firstHeader("Content-Type").orElse(null) : null;
+        String refusal = nonTextRefusal(contentType, response.body());
+        if (refusal != null) {
+            throw new ToolFailureException(refusal);
+        }
+        Charset charset = charsetOf(contentType, response.body());
+
         if (!response.truncated()) {
-            return new FetchedPage(new String(response.body(), StandardCharsets.UTF_8), null);
+            byte[] whole = response.body();
+            int bom = bomLength(whole, charset);
+            return new FetchedPage(new String(whole, bom, whole.length - bom, charset), null, baseUri);
         }
         // A truncated body is either over the size cap or cut off by the read
         // deadline; the flag does not say which. Both leave a partial page, so the
@@ -750,9 +1039,262 @@ public class WebScraperTool {
         LOGGER.warnf("Response from %s was truncated (size cap of %d bytes or read deadline); returning partial content", sanitize(url),
                 maxResponseBytes);
         byte[] body = response.body();
-        String html = new String(body, 0, completeUtf8Length(body), StandardCharsets.UTF_8);
+        String html = decodeComplete(body, bomLength(body, charset), charset);
         return new FetchedPage(html, "\n\n[Note: the page response was truncated (it exceeded " + maxResponseBytes
-                + " bytes or the read deadline expired); the content above is partial.]");
+                + " bytes or the read deadline expired); the content above is partial.]", baseUri);
+    }
+
+    private static final Pattern CHARSET_PARAMETER = Pattern.compile("charset\\s*=\\s*[\"']?([A-Za-z0-9_.:\\-]+)", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * A clear refusal for a body that is not text (an image, a PDF, a download),
+     * which decoded as text is noise the model would treat as the page. No declared
+     * type is read as HTML.
+     *
+     * @return the message, or {@code null} when the type is readable as text
+     */
+    static String nonTextRefusal(String contentType) {
+        if (contentType == null || contentType.isBlank()) {
+            return null;
+        }
+        String mediaType = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        boolean text = mediaType.startsWith("text/") || mediaType.endsWith("+xml") || mediaType.endsWith("+json")
+                || mediaType.equals("application/xml") || mediaType.equals("application/json") || mediaType.equals("application/xhtml+xml");
+        return text
+                ? null
+                : "Error: the URL returned '" + mediaType + "', which is not a text page. This tool reads HTML and other text only.";
+    }
+
+    /**
+     * {@link #nonTextRefusal(String)}, except that a body served as
+     * {@code application/octet-stream} — a common mislabel of an HTML page — is
+     * read when it starts like markup ({@code <}, after an optional byte order mark
+     * and whitespace).
+     */
+    static String nonTextRefusal(String contentType, byte[] body) {
+        String refusal = nonTextRefusal(contentType);
+        if (refusal == null || !"application/octet-stream".equals(contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT))) {
+            return refusal;
+        }
+        return startsLikeMarkup(body) ? null : refusal;
+    }
+
+    private static boolean startsLikeMarkup(byte[] body) {
+        if (body == null) {
+            return false;
+        }
+        int i = utf8BomLength(body);
+        while (i < body.length && i < 1024 && (body[i] == ' ' || body[i] == '\t' || body[i] == '\r' || body[i] == '\n')) {
+            i++;
+        }
+        return i < body.length && body[i] == '<';
+    }
+
+    /**
+     * The charset of the page, in the WHATWG order: a byte order mark first (it
+     * describes the bytes themselves), then the {@code Content-Type} header, then a
+     * {@code <meta charset>} or {@code <meta http-equiv="content-type">} in the
+     * first 1024 bytes; UTF-8 when none is declared or the name is not a charset
+     * the JVM knows. A {@code <meta>} naming UTF-16 is read as UTF-8: a document
+     * whose own ASCII text declared it cannot be UTF-16.
+     */
+    static Charset charsetOf(String contentType, byte[] body) {
+        if (body != null) {
+            if (utf8BomLength(body) > 0) {
+                return StandardCharsets.UTF_8;
+            }
+            if (body.length >= 2 && (body[0] & 0xFF) == 0xFE && (body[1] & 0xFF) == 0xFF) {
+                return StandardCharsets.UTF_16BE;
+            }
+            if (body.length >= 2 && (body[0] & 0xFF) == 0xFF && (body[1] & 0xFF) == 0xFE) {
+                return StandardCharsets.UTF_16LE;
+            }
+        }
+        if (contentType != null) {
+            var declared = CHARSET_PARAMETER.matcher(contentType);
+            if (declared.find()) {
+                Charset charset = lookup(declared.group(1));
+                if (charset != null) {
+                    return charset;
+                }
+            }
+        }
+        if (body != null) {
+            Charset charset = metaCharset(new String(body, 0, Math.min(body.length, META_SNIFF_BYTES), StandardCharsets.ISO_8859_1));
+            if (charset != null) {
+                return charset.name().startsWith("UTF-16") ? StandardCharsets.UTF_8 : charset;
+            }
+        }
+        return StandardCharsets.UTF_8;
+    }
+
+    /** How far into the body a {@code <meta>} charset declaration is looked for. */
+    private static final int META_SNIFF_BYTES = 1024;
+    private static final Pattern META_TAG = Pattern.compile("<meta\\s[^>]*>", Pattern.CASE_INSENSITIVE);
+    /** {@code charset} as an attribute name, up to its {@code =}. */
+    private static final Pattern META_CHARSET_NAME = Pattern.compile("\\scharset\\s*=\\s*", Pattern.CASE_INSENSITIVE);
+    private static final Pattern META_CHARSET_VALUE = Pattern.compile("[\"']?([A-Za-z0-9_.:\\-]+)");
+    private static final Pattern META_HTTP_EQUIV = Pattern.compile("\\shttp-equiv\\s*=\\s*[\"']?content-type", Pattern.CASE_INSENSITIVE);
+    private static final Pattern META_CONTENT = Pattern.compile("\\scontent\\s*=\\s*(\"[^\"]*\"|'[^']*')", Pattern.CASE_INSENSITIVE);
+
+    private static Charset metaCharset(String head) {
+        // The prescan skips comments (WHATWG "prescan a byte stream"): a commented-out
+        // <meta charset> is no declaration.
+        var tags = META_TAG.matcher(withoutComments(head));
+        while (tags.find()) {
+            String tag = tags.group();
+            // Found in a copy whose quoted attribute values are blanked (same length),
+            // so a description that mentions "charset=" is not a declaration.
+            var own = META_CHARSET_NAME.matcher(blankQuotedValues(tag));
+            if (own.find()) {
+                var value = META_CHARSET_VALUE.matcher(tag).region(own.end(), tag.length());
+                if (value.lookingAt()) {
+                    Charset charset = lookup(value.group(1));
+                    if (charset != null) {
+                        return charset;
+                    }
+                }
+                continue;
+            }
+            if (META_HTTP_EQUIV.matcher(tag).find()) {
+                var content = META_CONTENT.matcher(tag);
+                if (content.find()) {
+                    var declared = CHARSET_PARAMETER.matcher(content.group(1));
+                    if (declared.find()) {
+                        Charset charset = lookup(declared.group(1));
+                        if (charset != null) {
+                            return charset;
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@code head} with every {@code <!-- ... -->} comment blanked (an unterminated
+     * one runs to the end), in one forward pass. A comment opener inside a tag's
+     * quoted attribute value is attribute text, not a comment: the prescan consumes
+     * such a value whole, so {@code <html data-note="<!--">} hides nothing after
+     * it.
+     */
+    static String withoutComments(String head) {
+        if (head.indexOf("<!--") < 0) {
+            return head;
+        }
+        StringBuilder out = new StringBuilder(head.length());
+        int n = head.length();
+        int i = 0;
+        while (i < n) {
+            if (head.startsWith("<!--", i)) {
+                int close = head.indexOf("-->", i + 4);
+                int end = close < 0 ? n : close + 3;
+                out.append(" ".repeat(end - i));
+                i = end;
+            } else if (head.charAt(i) == '<' && i + 1 < n && startsTag(head, i + 1)) {
+                // A tag: copy through its closing '>', skipping quoted values.
+                char quote = 0;
+                int j = i;
+                while (j < n) {
+                    char c = head.charAt(j);
+                    j++;
+                    if (quote != 0) {
+                        if (c == quote) {
+                            quote = 0;
+                        }
+                    } else if (c == '"' || c == '\'') {
+                        quote = c;
+                    } else if (c == '>') {
+                        break;
+                    }
+                }
+                out.append(head, i, j);
+                i = j;
+            } else {
+                out.append(head.charAt(i));
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    /**
+     * Whether a tag name starts at {@code at}: an ASCII letter, or {@code /} and
+     * one.
+     */
+    private static boolean startsTag(String text, int at) {
+        char c = text.charAt(at);
+        if (c == '/' && at + 1 < text.length()) {
+            c = text.charAt(at + 1);
+        }
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
+    }
+
+    /** {@code tag} with the characters inside each quoted value replaced. */
+    private static String blankQuotedValues(String tag) {
+        StringBuilder out = new StringBuilder(tag.length());
+        char quote = 0;
+        for (int i = 0; i < tag.length(); i++) {
+            char c = tag.charAt(i);
+            if (quote != 0 && c != quote) {
+                out.append('x');
+                continue;
+            }
+            if (quote != 0) {
+                quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    private static int utf8BomLength(byte[] body) {
+        return body.length >= 3 && (body[0] & 0xFF) == 0xEF && (body[1] & 0xFF) == 0xBB && (body[2] & 0xFF) == 0xBF ? 3 : 0;
+    }
+
+    /**
+     * The length of the byte order mark that starts {@code body} in
+     * {@code charset}.
+     */
+    static int bomLength(byte[] body, Charset charset) {
+        if (StandardCharsets.UTF_8.equals(charset)) {
+            return utf8BomLength(body);
+        }
+        if ((StandardCharsets.UTF_16BE.equals(charset) || StandardCharsets.UTF_16LE.equals(charset)) && body.length >= 2
+                && ((body[0] & 0xFF) == 0xFE && (body[1] & 0xFF) == 0xFF || (body[0] & 0xFF) == 0xFF && (body[1] & 0xFF) == 0xFE)) {
+            return 2;
+        }
+        return 0;
+    }
+
+    /**
+     * {@code body} from {@code offset} decoded without the character a byte-count
+     * cut may have split: whatever the charset, an incomplete trailing sequence is
+     * left out rather than decoded to a replacement character.
+     */
+    static String decodeComplete(byte[] body, int offset, Charset charset) {
+        if (StandardCharsets.UTF_8.equals(charset)) {
+            int length = completeUtf8Length(body);
+            return new String(body, offset, Math.max(0, length - offset), charset);
+        }
+        CharsetDecoder decoder = charset.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE);
+        CharBuffer out = CharBuffer.allocate((int) ((body.length - offset) * (double) decoder.maxCharsPerByte()) + 1);
+        // endOfInput=false: a trailing partial sequence stays undecoded in the input.
+        decoder.decode(ByteBuffer.wrap(body, offset, body.length - offset), out, false);
+        out.flip();
+        return out.toString();
+    }
+
+    private static Charset lookup(String name) {
+        try {
+            return Charset.forName(name);
+        } catch (IllegalArgumentException unknown) {
+            return null;
+        }
     }
 
     /**
@@ -778,7 +1320,7 @@ public class WebScraperTool {
      * A fetched page and, when the body was truncated, the note to append to the
      * tool's output.
      */
-    private record FetchedPage(String html, String truncationNote) {
+    private record FetchedPage(String html, String truncationNote, String baseUri) {
         String annotate(String output) {
             return truncationNote == null ? output : output + truncationNote;
         }

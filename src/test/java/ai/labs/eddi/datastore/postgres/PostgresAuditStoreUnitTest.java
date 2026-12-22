@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.engine.audit.AuditKeyring;
+import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -226,6 +227,54 @@ class PostgresAuditStoreUnitTest {
         when(resultSet.wasNull()).thenReturn(true);
         assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv-1"),
                 "an empty chain must not look like a chain whose position 0 is taken");
+    }
+
+    /**
+     * The seed read: NULL (no row) is NO_ENTRIES, so the ledger skips the count; -1
+     * (rows that predate the sequence column) stays UNSEQUENCED, so it does not.
+     */
+    @Test
+    void maxSequenceOrNoEntries_tellsNoRowsFromLegacyRows() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+
+        when(resultSet.getLong(1)).thenReturn(0L);
+        when(resultSet.wasNull()).thenReturn(true);
+        assertEquals(IAuditStore.NO_ENTRIES, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(-1L);
+        when(resultSet.wasNull()).thenReturn(false);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(4L);
+        assertEquals(4L, store.maxSequenceOrNoEntries("conv-1"));
+    }
+
+    /**
+     * NO_ENTRIES comes from SQL NULL only, never from the value: a corrupt or
+     * hand-edited row holding -2 (the sentinel's own value) or -5 must still be
+     * counted, not read as "no rows" and re-seeded at 0.
+     */
+    @Test
+    void maxSequenceOrNoEntries_aStoredNegativeBelowMinusOneIsUnsequencedNotNoEntries() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.wasNull()).thenReturn(false);
+
+        when(resultSet.getLong(1)).thenReturn(-2L);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(-5L);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+    }
+
+    /** No result row at all is a driver oddity, not "no rows": count them. */
+    @Test
+    void maxSequenceOrNoEntries_noResultRowIsUnsequenced() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
     }
 
     /**
@@ -530,6 +579,24 @@ class PostgresAuditStoreUnitTest {
         verify(preparedStatement).setString(1, "anon-123");
     }
 
+    /**
+     * The rows hold a NUL as U+FFFD, and so did the id the ledger signed: the keyed
+     * pseudonym must come from that form, or a v5 row stops verifying.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void pseudonymizeByUserId_derivesTheKeyedPseudonymFromTheStoredId() throws Exception {
+        AuditKeyring keyring = AuditKeyring.fromMasterKey("master-key-1234567890");
+        Instance<AuditKeyring> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(keyring);
+        var keyed = new PostgresAuditStore(dataSourceInstance, jsonSerialization, instance);
+
+        keyed.pseudonymizeByUserId("us" + (char) 0 + "er", "anon-123");
+
+        verify(preparedStatement).setString(1, AuditHmac.keyedPseudonymFor("us\uFFFDer", keyring.signingKey().pseudonymKey()));
+    }
+
     // ─── GDPR: redactEntry ───
 
     @Test
@@ -616,7 +683,7 @@ class PostgresAuditStoreUnitTest {
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
-        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?"),
+        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"),
                 sql.getAllValues().getLast());
         verify(preparedStatement).setString(1, "ai.labs.admin");
         verify(preparedStatement).setString(2, "admin-ann");

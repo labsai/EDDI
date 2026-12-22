@@ -222,7 +222,7 @@ public class WebCrawler {
                 continue;
             }
             if (request.politeness().respectRobots()
-                    && !candidateRobots.isAllowed(CrawlUrls.pathAndQuery(candidate.fetchUrl()))) {
+                    && !robotsAllow(candidateRobots, candidate.fetchUrl())) {
                 counters.skipped++;
                 frontier.releaseDeferred(candidate.canonicalId());
                 continue;
@@ -275,7 +275,7 @@ public class WebCrawler {
         // links this crawl would not follow anyway. Above the depth limit a 304 hides
         // the page's links, and every page reachable only through it is reported
         // missing and, a couple of runs later, deleted.
-        boolean linksWanted = candidate.depth() < request.scope().maxDepth();
+        boolean linksWanted = !request.sitemapOnly() && candidate.depth() < request.scope().maxDepth();
         ConditionalHeaders conditional = linksWanted
                 ? ConditionalHeaders.none()
                 : sink.conditionalFor(candidate.canonicalId());
@@ -285,7 +285,11 @@ public class WebCrawler {
                 request.limits().requestTimeout(),
                 conditional.etag(),
                 conditional.lastModified(),
-                request.limits().maxBytesPerPage());
+                request.limits().maxBytesPerPage(),
+                // Each redirect hop is held to the scope before it is requested: the scope
+                // check of the final URL below only discards the page, after the fetch.
+                // The hop as it will be requested, not a normalized copy of it.
+                hop -> isInScope(CrawlUrls.stripFragment(hop), seedHost, request, excludes));
 
         FetchedPage page;
         try {
@@ -295,8 +299,16 @@ public class WebCrawler {
             Thread.currentThread().interrupt();
             return;
         } catch (IOException | RuntimeException e) {
+            if (RedirectOutOfScopeException.isScopeRefusal(e)) {
+                // Not a transport failure: the server redirected out of scope, and will
+                // again. Counted like a redirect whose final URL lands out of scope (below),
+                // so the page is not marked unreachable and kept.
+                counters.skipped++;
+                return;
+            }
             counters.errors++;
             counters.unreachable++;
+            linksUnread(linksWanted, candidate, candidate.canonicalId(), sink, counters);
             // A transport failure says nothing about the page: it was never read.
             sink.onError(new CrawlError(candidate.canonicalId(), candidate.fetchUrl(), describe(e), 0, true));
             return;
@@ -313,10 +325,12 @@ public class WebCrawler {
         }
         if (!page.isOk()) {
             counters.errors++;
+            String failedId = storedIdOf(candidate, page, sink);
             if (saysNothingAboutContent(page.statusCode())) {
                 counters.unreachable++;
+                linksUnread(linksWanted, candidate, failedId, sink, counters);
             }
-            sink.onError(new CrawlError(candidate.canonicalId(), candidate.fetchUrl(),
+            sink.onError(new CrawlError(failedId, candidate.fetchUrl(),
                     "HTTP " + page.statusCode(), page.statusCode(), saysNothingAboutContent(page.statusCode())));
             return;
         }
@@ -334,9 +348,11 @@ public class WebCrawler {
         Document document = parse(page, finalUrl);
         if (document == null) {
             counters.errors++;
+            String failedId = storedIdOf(candidate, page, sink);
+            linksUnread(linksWanted, candidate, failedId, sink, counters);
             // The server answered, but nothing could be made of it. That is a fact
             // about this response, not evidence that the page is gone.
-            sink.onError(new CrawlError(candidate.canonicalId(), candidate.fetchUrl(),
+            sink.onError(new CrawlError(failedId, candidate.fetchUrl(),
                     "Could not parse response as HTML", page.statusCode(), true));
             return;
         }
@@ -360,9 +376,16 @@ public class WebCrawler {
         // this made them unreachable.
         if (linksWanted) {
             enqueueLinks(document, candidate.depth() + 1, seedHost, request, excludes, frontier, counters);
+            if (page.truncated()) {
+                // Links were read from the prefix the per-page cap kept only: a page linked
+                // only past it was never seen, so a run that misses it is not coverage.
+                counters.discoveryIncomplete = true;
+            }
         }
 
-        String canonical = candidate.ignoreCanonical()
+        // A sitemap-only crawl ingests what the sitemaps list, under the URL they list
+        // it as: following a canonical link would fetch a page nobody listed.
+        String canonical = candidate.ignoreCanonical() || request.sitemapOnly()
                 ? null
                 : canonicalTarget(document, finalUrl, documentId, seedHost, request, excludes);
         if (canonical != null) {
@@ -424,19 +447,23 @@ public class WebCrawler {
                 continue;
             }
             // jsoup resolves href="my doc.html" without encoding the space, and the
-            // fetcher's URI.create refuses it: the request goes out encoded.
-            String fetchUrl = CrawlUrls.fetchable(href);
+            // fetcher's URI.create refuses it: the request goes out encoded. Encoded
+            // before the scheme upgrade, whose URI parse refuses the raw space and left
+            // such a link on http, which the scope then dropped.
+            String fetchUrl = toSeedScheme(CrawlUrls.fetchable(href), request);
             // The bound applies to the URL that will be fetched: canonicalizing drops
             // tracking parameters, so a short canonical id must not let an oversized
             // href through.
             if (fetchUrl.isEmpty() || fetchUrl.length() > MAX_LINK_LENGTH) {
                 continue;
             }
-            String canonical = CrawlUrls.canonicalize(href);
+            String canonical = CrawlUrls.canonicalize(fetchUrl);
             if (canonical.isEmpty() || visited.contains(canonical) || queued.contains(canonical)) {
                 continue;
             }
-            if (!isInScope(canonical, seedHost, request, excludes)) {
+            // The URL that will be fetched is held to the scope as well as its identity:
+            // canonicalizing can remove a reading of the path that the server would use.
+            if (!isInScope(canonical, seedHost, request, excludes) || !isInScope(fetchUrl, seedHost, request, excludes)) {
                 continue;
             }
             // Both strings are retained, and a short relative link inherits the whole of
@@ -486,8 +513,12 @@ public class WebCrawler {
                               List<UrlPattern> excludes) {
 
         String seedId = CrawlUrls.canonicalize(request.seedUrl());
-        frontier.queued.add(seedId);
-        frontier.queue.add(new Candidate(CrawlUrls.stripFragment(request.seedUrl()), seedId, 0, false));
+        // A sitemap-only crawl reads the pages the sitemaps list and nothing else: the
+        // seed names the site, and is a page only when a sitemap lists it.
+        if (!request.sitemapOnly()) {
+            frontier.queued.add(seedId);
+            frontier.queue.add(new Candidate(CrawlUrls.stripFragment(request.seedUrl()), seedId, 0, false));
+        }
 
         // Sitemaps are the cheapest and most reliable discovery there is: the site
         // lists its own pages, so nothing depends on link structure or on a page
@@ -523,7 +554,7 @@ public class WebCrawler {
         if (sitemapQueue.isEmpty() && robotsUrl != null) {
             String conventional = resolve(robotsUrl, "/sitemap.xml");
             if (conventional != null && (!request.politeness().respectRobots()
-                    || robots.isAllowed(CrawlUrls.pathAndQuery(conventional)))
+                    || robotsAllow(robots, conventional))
                     && sitemapsSeen.add(conventional)) {
                 sitemapQueue.add(conventional);
             }
@@ -543,6 +574,13 @@ public class WebCrawler {
             if (!sitemap.complete()) {
                 counters.discoveryIncomplete = true;
             }
+            if (request.sitemapOnly() && sitemap.pageUrls().isEmpty() && sitemap.childSitemaps().isEmpty()) {
+                // For a crawl, a 404 sitemap is a definite "no sitemap here" and links
+                // still find the pages. For a sitemap-only source the sitemaps ARE the
+                // listing: one that moved, now answers 404 or came back empty would read
+                // as every page it used to list being gone.
+                counters.discoveryIncomplete = true;
+            }
             String indexHost = CrawlUrls.host(sitemapUrl).orElse(null);
             for (String child : sitemap.childSitemaps()) {
                 // The protocol's own rule: an index lists sitemaps on its own host.
@@ -556,21 +594,21 @@ public class WebCrawler {
                     sitemapQueue.add(child);
                 }
             }
-            for (String url : sitemap.pageUrls()) {
+            for (String listed : sitemap.pageUrls()) {
                 if (pagesFromSitemaps >= MAX_SITEMAP_URLS) {
                     counters.discoveryIncomplete = true;
                     break;
                 }
-                // Encoded and bounded as fetched, before canonicalization drops tracking
-                // parameters (see enqueueLinks)
-                String fetchUrl = CrawlUrls.fetchable(url);
+                // Encoded, then upgraded to the seed's scheme, and bounded as fetched,
+                // before canonicalization drops tracking parameters (see enqueueLinks)
+                String fetchUrl = toSeedScheme(CrawlUrls.fetchable(listed), request);
                 if (fetchUrl.isEmpty() || fetchUrl.length() > MAX_LINK_LENGTH) {
                     continue;
                 }
-                String canonical = CrawlUrls.canonicalize(url);
+                String canonical = CrawlUrls.canonicalize(fetchUrl);
                 // A sitemap is written by the site, not by the operator, and may list
                 // anything at all — so it earns no exemption from the scope.
-                if (!canonical.isEmpty() && frontier.queued.add(canonical)
+                if (!canonical.isEmpty() && isInScope(fetchUrl, seedHost, request, excludes) && frontier.queued.add(canonical)
                         && isInScope(canonical, seedHost, request, excludes)) {
                     frontier.queue.add(new Candidate(fetchUrl, canonical, 0, false));
                     pagesFromSitemaps++;
@@ -631,6 +669,16 @@ public class WebCrawler {
         }
     }
 
+    /**
+     * A same-site crawl from an https seed fetches the site's {@code http://} links
+     * over https on its own server ({@link CrawlUrls#upgradeToSeedScheme}): the
+     * scope refuses plain http as another server, and dropping them lost every page
+     * the site links to that way.
+     */
+    private static String toSeedScheme(String url, CrawlRequest request) {
+        return request.scope().sameSiteOnly() ? CrawlUrls.upgradeToSeedScheme(url, request.seedUrl()) : url;
+    }
+
     private boolean isInScope(String url, String seedHost, CrawlRequest request, List<UrlPattern> excludes) {
         if (url == null || url.length() > MAX_LINK_LENGTH || !CrawlUrls.isHttpScheme(url)) {
             return false;
@@ -640,12 +688,29 @@ public class WebCrawler {
             if (!CrawlUrls.isSameSite(host, seedHost, request.scope().includeSubdomains())) {
                 return false;
             }
+            // The host alone let an https seed follow http:// and :8443 links on it.
+            if (!CrawlUrls.isSameSchemeAndPort(url, request.seedUrl())) {
+                return false;
+            }
         }
+        // One canonical path for the prefix and the excludes (robots reads its encoded
+        // form): dot segments, encoded ones included, already resolved.
         String path = CrawlUrls.path(url);
-        if (!CrawlUrls.isUnderPathPrefix(path, request.scope().pathPrefix())) {
+        // Both readings of a path with ;parameters: as written, and as Tomcat serves it
+        // with them dropped. In scope only when both are; excluded when either is.
+        String withoutParameters = CrawlUrls.pathWithoutParameters(url);
+        if (path == null || withoutParameters == null || !CrawlUrls.isUnderPathPrefix(path, request.scope().pathPrefix())
+                || !CrawlUrls.isUnderPathPrefix(withoutParameters, request.scope().pathPrefix())) {
             return false;
         }
-        return !UrlPattern.anyMatches(excludes, path);
+        return !UrlPattern.anyMatches(excludes, path) && !UrlPattern.anyMatches(excludes, withoutParameters);
+    }
+
+    /**
+     * Whether robots.txt allows both readings of the URL's path (see isInScope).
+     */
+    private static boolean robotsAllow(RobotsPolicy robots, String url) {
+        return robots.isAllowed(CrawlUrls.pathAndQuery(url)) && robots.isAllowed(CrawlUrls.pathAndQueryWithoutParameters(url));
     }
 
     /**
@@ -1120,7 +1185,63 @@ public class WebCrawler {
          * The queue emptied — the whole scope was covered. Also the reason reported for
          * an unusable seed URL (see {@link CrawlSummary#coveredWholeSource()}).
          */
-        COMPLETED, PAGE_LIMIT, FETCH_LIMIT, BYTE_LIMIT, TIME_LIMIT, CANCELLED
+        COMPLETED, PAGE_LIMIT, FETCH_LIMIT, BYTE_LIMIT, TIME_LIMIT, CANCELLED,
+        /**
+         * Never set by the crawler: the pipeline reports it when a provider's rate
+         * limit stopped the run. Kept here so the two stop-reason enums stay one list.
+         */
+        THROTTLED,
+        /** A cost ceiling — the source's monthly one or the tenant's — was reached. */
+        BUDGET_EXHAUSTED
+    }
+
+    /**
+     * The id a failed page's state is kept under: the URL the response came from
+     * after redirects, when an earlier run stored the page there, else the URL it
+     * was requested by. Reported under the requested id, a redirected page's own
+     * row was not marked unreachable, so it too counted as missed.
+     */
+    private static String storedIdOf(Candidate candidate, FetchedPage page, CrawlSink sink) {
+        if (page.finalUrl() == null) {
+            return candidate.canonicalId();
+        }
+        String finalId;
+        try {
+            finalId = CrawlUrls.canonicalize(page.finalUrl());
+        } catch (RuntimeException e) {
+            return candidate.canonicalId();
+        }
+        return finalId != null && !finalId.equals(candidate.canonicalId()) && sink.isKnown(finalId) ? finalId : candidate.canonicalId();
+    }
+
+    /**
+     * Records that a page's links stayed unread although the crawl follows them.
+     * <p>
+     * A page that fails without saying anything about its content adds no links, so
+     * every page reachable only through it is never queued. The crawl still ends
+     * {@code COMPLETED}, and read as full coverage that reports the whole subtree
+     * missing: after {@code tombstoneAfterMissedRuns} runs its vectors are removed
+     * although the pages still exist. It is the reason a non-leaf page is not
+     * revalidated with a 304 either.
+     * <p>
+     * Only for a page an earlier run stored. A link that has never answered - a
+     * login page that always refuses - has never contributed a page that could now
+     * be lost, and counting it would keep the source from ever reconciling a
+     * deletion.
+     * <p>
+     * Asked under the id the page is stored with: after a redirect that is where it
+     * ended up, not the URL it was requested by. A page stored only under an id the
+     * crawl cannot see at this point - reached by a redirect the failing fetch did
+     * not follow, or a page deferring to its canonical - is not recognised; that
+     * would take a record of requested ids per source.
+     */
+    private static void linksUnread(boolean linksWanted, Candidate candidate, String storedId, CrawlSink sink, Counters counters) {
+        if (linksWanted && !counters.discoveryIncomplete && (sink.isKnown(storedId) || sink.isKnown(candidate.canonicalId()))) {
+            counters.discoveryIncomplete = true;
+            LOGGER.warnf("Crawl could not read %s, a page stored by an earlier run whose links it follows; pages reachable "
+                    + "only through it were not looked for, so this run reconciles no deletions",
+                    LogSanitizer.sanitize(candidate.fetchUrl()));
+        }
     }
 
     /**
@@ -1149,6 +1270,9 @@ public class WebCrawler {
      *            a sitemap was cut at a cap or could not be read, so pages it lists
      *            may never have been queued — the same reason as a limit not to
      *            read absence as deletion
+     * @param sitemapPages
+     *            page URLs the sitemaps listed that the crawl queued — for a
+     *            sitemap-only crawl, the size of the listing
      */
     public record CrawlSummary(
             int pagesFetched,
@@ -1160,7 +1284,15 @@ public class WebCrawler {
             long bytesDownloaded,
             Duration duration,
             StopReason stopReason,
-            boolean discoveryIncomplete) {
+            boolean discoveryIncomplete,
+            int sitemapPages) {
+
+        /** A summary that does not say how many pages the sitemaps listed. */
+        public CrawlSummary(int pagesFetched, int pagesUnchanged, int pagesSkipped, int errors, int unreachableErrors,
+                int fetchAttempts, long bytesDownloaded, Duration duration, StopReason stopReason, boolean discoveryIncomplete) {
+            this(pagesFetched, pagesUnchanged, pagesSkipped, errors, unreachableErrors, fetchAttempts, bytesDownloaded,
+                    duration, stopReason, discoveryIncomplete, 0);
+        }
 
         /**
          * A summary whose discovery was complete — every source that has no sitemaps.
@@ -1209,7 +1341,7 @@ public class WebCrawler {
         CrawlSummary summarize(Instant start, StopReason stopReason) {
             return new CrawlSummary(pagesFetched, unchanged, skipped, errors, unreachable, fetchAttempts,
                     bytesDownloaded,
-                    Duration.between(start, Instant.now()), stopReason, discoveryIncomplete);
+                    Duration.between(start, Instant.now()), stopReason, discoveryIncomplete, sitemapPages);
         }
     }
 }

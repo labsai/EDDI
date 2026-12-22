@@ -6,10 +6,12 @@ package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Properties;
+import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.configs.properties.mongo.MongoUserMemoryStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.DocumentCardStoreChecks;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoWriteException;
 import org.bson.Document;
@@ -49,6 +51,43 @@ class MongoUserMemoryStoreTest extends MongoTestBase {
         // Dropping the collection drops its indexes too; a fresh store re-creates
         // them, so every test runs under the unique identity indexes production has.
         store = new MongoUserMemoryStore(getDatabase());
+    }
+
+    // ─── Document library memory cards (WP-5a.3) ────────────────
+
+    @Nested
+    @DisplayName("Document library memory cards")
+    class DocumentCards {
+
+        @Test
+        @DisplayName("cards take no place in the recall window")
+        void recallWindow() throws Exception {
+            DocumentCardStoreChecks.cardsTakeNoPlaceInTheRecallWindow(store);
+        }
+
+        @Test
+        @DisplayName("a card survives the round trip: write, recall order, visibility, remove")
+        void roundTrip() throws Exception {
+            DocumentCardStoreChecks.cardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("the user-memory erasure deletes the cards")
+        void erasure() throws Exception {
+            DocumentCardStoreChecks.userMemoryErasureDeletesCards(store);
+        }
+
+        @Test
+        @DisplayName("a card keeps a mail-started conversation's taint, and an untainted recall leaves it out")
+        void taint() throws Exception {
+            DocumentCardStoreChecks.taintedCardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("delete-all-memories and the properties delete keep the cards")
+        void bulkDeletes() throws Exception {
+            DocumentCardStoreChecks.bulkDeletesKeepCards(store);
+        }
     }
 
     // ─── Unique identities (#892) ───────────────────────────────
@@ -291,6 +330,19 @@ class MongoUserMemoryStoreTest extends MongoTestBase {
             Optional<UserMemoryEntry> found = store.getByKey("user-1", "pref");
             assertTrue(found.isPresent());
             assertEquals("dark-mode", found.get().value());
+        }
+
+        @Test
+        @DisplayName("a float longTerm property is stored as the decimal it was written as, and reads back equal to what undo compares")
+        void floatPropertyRoundTrip() throws IResourceStore.ResourceStoreException {
+            var property = new Property("score", 4.2f, Property.Scope.longTerm);
+            var entry = UserMemoryEntry.fromProperty(property, "user-1", "agent-1", "conv-1", Visibility.self);
+
+            store.upsert(entry);
+
+            Object stored = store.getByKey("user-1", "score").orElseThrow().value();
+            assertEquals(4.2d, stored, "not the float's binary expansion");
+            assertEquals(UserMemoryEntry.fromProperty(property, "user-1", "agent-1", null, Visibility.self).value(), stored);
         }
 
         @Test
@@ -717,6 +769,199 @@ class MongoUserMemoryStoreTest extends MongoTestBase {
             UserMemoryEntry diet = store.getByKey("user-1", "diet").orElseThrow();
             assertNull(diet.sourceAgentId(), "still the user's key");
             assertEquals("agent-b", diet.lastWriterAgentId());
+        }
+    }
+
+    // ─── Conditional upsert (owed make-up writes) ───────────────
+
+    @Nested
+    @DisplayName("upsertIfUnchanged — a write that loses to anything written after its read")
+    class ConditionalUpsert {
+
+        @Test
+        @DisplayName("an empty slot is filled once; a second writer that also read it empty loses")
+        void emptySlot() throws IResourceStore.ResourceStoreException {
+            assertTrue(store.upsertIfUnchanged(globalEntry("user-1", "city", "Paris", "agent-a"), null));
+            assertFalse(store.upsertIfUnchanged(globalEntry("user-1", "city", "Rome", "agent-b"), null));
+
+            assertEquals("Paris", store.getByKey("user-1", "city").orElseThrow().value());
+        }
+
+        @Test
+        @DisplayName("a value written between the read and the write stands")
+        void newerValueStands() throws IResourceStore.ResourceStoreException {
+            store.upsert(globalEntry("user-1", "city", "Paris", "agent-a"));
+            UserMemoryEntry read = store.getByKey("user-1", "city").orElseThrow();
+            store.upsert(globalEntry("user-1", "city", "Berlin", "agent-b"));
+
+            assertFalse(store.upsertIfUnchanged(globalEntry("user-1", "city", "Vienna", "agent-c"), read));
+            assertEquals("Berlin", store.getByKey("user-1", "city").orElseThrow().value());
+
+            UserMemoryEntry fresh = store.getByKey("user-1", "city").orElseThrow();
+            assertTrue(store.upsertIfUnchanged(globalEntry("user-1", "city", "Vienna", "agent-c"), fresh));
+            UserMemoryEntry after = store.getByKey("user-1", "city").orElseThrow();
+            assertEquals("Vienna", after.value());
+            assertEquals("agent-a", after.sourceAgentId(), "the owner is kept, as by upsert");
+            assertEquals("agent-c", after.lastWriterAgentId(), "the writer is recorded, as by upsert");
+            assertEquals(fresh.id(), after.id());
+            assertEquals(1, store.getAllEntries("user-1").size());
+        }
+
+        @Test
+        @DisplayName("an entry deleted and created again under a new id is not the entry that was read")
+        void recreatedEntryIsNotTheReadOne() throws IResourceStore.ResourceStoreException {
+            store.upsert(globalEntry("user-1", "city", "Paris", "agent-a"));
+            UserMemoryEntry read = store.getByKey("user-1", "city").orElseThrow();
+            store.deleteEntry(read.id());
+            store.upsert(globalEntry("user-1", "city", "Berlin", "agent-b"));
+
+            assertFalse(store.upsertIfUnchanged(globalEntry("user-1", "city", "Vienna", "agent-c"), read));
+            assertEquals("Berlin", store.getByKey("user-1", "city").orElseThrow().value());
+        }
+
+        @Test
+        @DisplayName("an id that is no ObjectId names no entry: nothing is replaced, nothing thrown")
+        void foreignIdIsNoMatch() throws IResourceStore.ResourceStoreException {
+            store.upsert(globalEntry("user-1", "city", "Paris", "agent-a"));
+
+            assertFalse(store.replaceIfUnchanged("0f8fad5b-d9cb-469f-a165-70867728950e", globalEntry("user-1", "city", "Rome", "agent-b"),
+                    null));
+            assertEquals("Paris", store.getByKey("user-1", "city").orElseThrow().value());
+        }
+
+        @Test
+        @DisplayName("a deleted entry is not recreated by a write that read it")
+        void deletedEntryStaysDeleted() throws IResourceStore.ResourceStoreException {
+            store.upsert(globalEntry("user-1", "city", "Paris", "agent-a"));
+            UserMemoryEntry read = store.getByKey("user-1", "city").orElseThrow();
+            store.deleteEntry(read.id());
+
+            assertFalse(store.upsertIfUnchanged(globalEntry("user-1", "city", "Vienna", "agent-c"), read));
+            assertTrue(store.getAllEntries("user-1").isEmpty());
+        }
+
+        @Test
+        @DisplayName("an entry stored without updatedAt matches an expected entry without one")
+        void legacyEntryWithoutUpdatedAt() throws IResourceStore.ResourceStoreException {
+            store.upsert(globalEntry("user-1", "city", "Paris", "agent-a"));
+            getDatabase().getCollection("usermemories").updateOne(new Document("key", "city"),
+                    new Document("$unset", new Document("updatedAt", "")));
+            UserMemoryEntry read = store.getByKey("user-1", "city").orElseThrow();
+            assertNull(read.updatedAt());
+
+            assertTrue(store.upsertIfUnchanged(globalEntry("user-1", "city", "Vienna", "agent-a"), read));
+            assertEquals("Vienna", store.getByKey("user-1", "city").orElseThrow().value());
+        }
+
+        @Test
+        @DisplayName("concurrent writers that all read the same entry: exactly one wins")
+        void concurrentWritersOnAnOccupiedSlot() throws Exception {
+            for (int round = 0; round < ROUNDS; round++) {
+                String key = "occupied_" + round;
+                store.upsert(globalEntry("user-race", key, "start", "agent-0"));
+                UserMemoryEntry read = store.getByKey("user-race", key).orElseThrow();
+
+                int winners = winners(writer -> store.upsertIfUnchanged(globalEntry("user-race", key, "v" + writer, "agent-" + writer), read));
+
+                assertEquals(1, winners, "round " + round);
+                assertNotEquals("start", store.getByKey("user-race", key).orElseThrow().value());
+            }
+        }
+
+        @Test
+        @DisplayName("concurrent writers that all read the slot empty: exactly one wins, one entry remains")
+        void concurrentWritersOnAnEmptySlot() throws Exception {
+            for (int round = 0; round < ROUNDS; round++) {
+                String key = "empty_" + round;
+
+                int winners = winners(writer -> store.upsertIfUnchanged(globalEntry("user-race", key, "v" + writer, "agent-" + writer), null));
+
+                assertEquals(1, winners, "round " + round);
+                assertEquals(1, store.getAllEntries("user-race").stream().filter(e -> key.equals(e.key())).count(), "round " + round);
+            }
+        }
+
+        @Test
+        @DisplayName("a make-up write can move the agent's own self row to group, with its groups")
+        void selfRowMovesToGroup() throws IResourceStore.ResourceStoreException {
+            store.upsert(new UserMemoryEntry(null, "user-1", "team_note", "old", "fact", Visibility.self, "agent-a", List.of(), "conv-a", false,
+                    0, null, null));
+            UserMemoryEntry read = store.getAllEntries("user-1").getFirst();
+
+            assertTrue(store.upsertIfUnchanged(new UserMemoryEntry(null, "user-1", "team_note", "new", "fact", Visibility.group, "agent-a",
+                    List.of("g1", "g2"), "conv-b", false, 0, null, null), read));
+
+            UserMemoryEntry after = store.getAllEntries("user-1").getFirst();
+            assertEquals(read.id(), after.id());
+            assertEquals(Visibility.group, after.visibility());
+            assertEquals(List.of("g1", "g2"), after.groupIds());
+            assertEquals("new", after.value());
+            assertEquals("conv-b", after.sourceConversationId());
+            assertEquals(1, store.getAllEntries("user-1").size());
+        }
+
+        @Test
+        @DisplayName("concurrent writers of one agent's own slot that all read it empty: exactly one wins")
+        void concurrentWritersOnAnEmptyAgentSlot() throws Exception {
+            for (int round = 0; round < ROUNDS; round++) {
+                String key = "own_" + round;
+
+                int winners = winners(writer -> store.upsertIfUnchanged(new UserMemoryEntry(null, "user-race", key, "v" + writer, "fact",
+                        writer % 2 == 0 ? Visibility.self : Visibility.group, "agent-1", List.of("g1"), null, false, 0, null, null), null));
+
+                assertEquals(1, winners, "round " + round);
+                assertEquals(1, store.getAllEntries("user-race").stream().filter(e -> key.equals(e.key())).count(), "round " + round);
+            }
+        }
+
+        private static final int WRITERS = 8;
+        private static final int ROUNDS = 10;
+
+        @FunctionalInterface
+        interface Attempt {
+            boolean run(int writer) throws Exception;
+        }
+
+        /**
+         * Starts {@link #WRITERS} attempts at once; returns how many reported a write.
+         */
+        private int winners(Attempt attempt) throws Exception {
+            var pool = Executors.newFixedThreadPool(WRITERS);
+            try {
+                var start = new CountDownLatch(1);
+                List<Future<Boolean>> results = new ArrayList<>();
+                for (int i = 0; i < WRITERS; i++) {
+                    int writer = i;
+                    results.add(pool.submit(() -> {
+                        start.await();
+                        return attempt.run(writer);
+                    }));
+                }
+                start.countDown();
+                int won = 0;
+                for (Future<Boolean> result : results) {
+                    if (result.get(30, TimeUnit.SECONDS)) {
+                        won++;
+                    }
+                }
+                return won;
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+
+        @Test
+        @DisplayName("a self write's slot is the agent's own row; another agent's row neither blocks nor is touched")
+        void scopedIdentity() throws IResourceStore.ResourceStoreException {
+            store.upsert(new UserMemoryEntry(null, "user-1", "note", "theirs", "fact", Visibility.self, "agent-b", List.of(), null, false, 0,
+                    null, null));
+
+            assertTrue(store.upsertIfUnchanged(new UserMemoryEntry(null, "user-1", "note", "mine", "fact", Visibility.self, "agent-a",
+                    List.of(), null, false, 0, null, null), null));
+
+            List<UserMemoryEntry> notes = store.getAllEntries("user-1");
+            assertEquals(2, notes.size());
+            assertTrue(notes.stream().anyMatch(e -> "agent-b".equals(e.sourceAgentId()) && "theirs".equals(e.value())));
         }
     }
 

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextViews;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
@@ -19,7 +20,10 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.secrets.model.SecretReference;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
+import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.TurnError;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -73,6 +77,7 @@ public class ConversationMemoryUtilities {
         // exists to prevent (the next turn's baseline is taken from those very
         // properties, so an owed write would look "unchanged" forever).
         snapshot.getPendingLongTermWrites().addAll(conversationMemory.getPendingLongTermWrites());
+        snapshot.getPendingLongTermWritesSince().putAll(conversationMemory.getPendingLongTermWritesSince());
 
         return snapshot;
     }
@@ -105,6 +110,9 @@ public class ConversationMemoryUtilities {
         // (not verified) and skipping the write would let a re-store silently keep a
         // provenance the live memory no longer claims.
         snapshot.setResolutionProvenance(conversationMemory.getResolutionProvenance());
+        snapshot.setOrigin(conversationMemory.getOrigin());
+        snapshot.setEmailApprovalGate(conversationMemory.getEmailApprovalGate());
+        snapshot.setToolCeiling(conversationMemory.getToolCeiling());
 
         if (conversationMemory.getConversationId() != null) {
             snapshot.setConversationId(conversationMemory.getConversationId());
@@ -125,6 +133,11 @@ public class ConversationMemoryUtilities {
         snapshot.setHitlPendingToolCalls(conversationMemory.getHitlPendingToolCalls());
         snapshot.setHitlApprovalContext(conversationMemory.getHitlApprovalContext());
         snapshot.setHitlPlanHash(conversationMemory.getHitlPlanHash());
+        // The continuation outbox record goes into the SAME document write as the step
+        // that decided it, so a crash after the commit cannot lose the decision. It is
+        // derived from the current step, never carried blindly: a later turn that did
+        // not continue clears it by being written.
+        snapshot.setPendingContinuation(ConversationContinuations.pendingOf(conversationMemory));
         return snapshot;
     }
 
@@ -181,6 +194,9 @@ public class ConversationMemoryUtilities {
         conversationMemory.setRevision(snapshot.getRevision());
         conversationMemory.setStoredFence(snapshot.getFence());
         conversationMemory.setResolutionProvenance(snapshot.getResolutionProvenance());
+        conversationMemory.setOrigin(snapshot.getOrigin());
+        conversationMemory.setEmailApprovalGate(snapshot.getEmailApprovalGate());
+        conversationMemory.setToolCeiling(snapshot.getToolCeiling());
         conversationMemory.setHitlPausedWorkflowId(snapshot.getHitlPausedWorkflowId());
         conversationMemory.setHitlPausedAbsoluteTaskIndex(snapshot.getHitlPausedAbsoluteTaskIndex());
         conversationMemory.setHitlPausedAt(snapshot.getHitlPausedAt());
@@ -191,8 +207,10 @@ public class ConversationMemoryUtilities {
         conversationMemory.setHitlPendingToolCalls(snapshot.getHitlPendingToolCalls());
         conversationMemory.setHitlApprovalContext(snapshot.getHitlApprovalContext());
         conversationMemory.setHitlPlanHash(snapshot.getHitlPlanHash());
+        conversationMemory.setPendingContinuation(snapshot.getPendingContinuation());
         conversationMemory.getConversationProperties().putAll(snapshot.getConversationProperties());
         conversationMemory.setPendingLongTermWrites(snapshot.getPendingLongTermWrites());
+        conversationMemory.setPendingLongTermWritesSince(snapshot.getPendingLongTermWritesSince());
 
         var redoSteps = iterateRedoCache(snapshot.getRedoCache());
         for (var redoStep : redoSteps) {
@@ -309,6 +327,19 @@ public class ConversationMemoryUtilities {
         return combineCost(conversationCost(steps), conversationCost(redoCache));
     }
 
+    /**
+     * The total a snapshot of {@code snapshot} would report as its
+     * {@code conversationCost} — {@code 0.0} for a snapshot that is null or carries
+     * no cost.
+     */
+    public static double totalCost(ConversationMemorySnapshot snapshot) {
+        if (snapshot == null) {
+            return 0.0;
+        }
+        Double total = conversationCost(snapshot.getConversationSteps(), snapshot.getRedoCache());
+        return total != null && Double.isFinite(total) && total > 0.0 ? total : 0.0;
+    }
+
     /** The live and the undone spend added up — {@code null} only when both are. */
     static Double combineCost(Double live, Double undone) {
         if (live == null) {
@@ -339,7 +370,7 @@ public class ConversationMemoryUtilities {
     }
 
     private static boolean isSpendKey(String key) {
-        return AUDIT_COST.equals(key) || AUDIT_DISCARDED_COST.equals(key);
+        return AUDIT_COST.equals(key) || AUDIT_DISCARDED_COST.equals(key) || AUDIT_DELEGATED_COST.equals(key);
     }
 
     /**
@@ -362,7 +393,7 @@ public class ConversationMemoryUtilities {
         // prompt, history, tool results) — resume machinery, like a tool pause's
         // transcript, which never reaches this view either.
         return key.startsWith("audit:") || key.contains(":trace:") || key.endsWith("Error")
-                || key.equals(HitlRevisionCandidate.STEP_KEY);
+                || key.equals(HitlRevisionCandidate.STEP_KEY) || key.equals(MemoryKeys.RERUN_FAILED_TASKS.key());
     }
 
     /**
@@ -393,6 +424,39 @@ public class ConversationMemoryUtilities {
      *            key
      */
     private static Object redactDetailedValue(Object value, boolean underCredentialKey) {
+        return redactDetailedValue(value, underCredentialKey, false);
+    }
+
+    /**
+     * The value of a credential-named header in a stored request record: replaced
+     * outright, except for a secret reference and a value that is already the
+     * redaction marker.
+     */
+    private static Object redactCredentialHeaderValue(Object value) {
+        String text = String.valueOf(value).strip();
+        if (SecretReference.compiledPattern().matcher(text).matches() || SecretRedactionFilter.REDACTED.equals(text)) {
+            return value;
+        }
+        return SecretRedactionFilter.REDACTED;
+    }
+
+    /**
+     * @param headerMap
+     *            whether {@code value} is the map stored under a {@code headers}
+     *            key (a request record): its keys are header names, judged by the
+     *            runtime header rule
+     *            ({@link ConfigSecretRedactor#isRuntimeCredentialHeaderName}) as
+     *            well. A record stored before the request redactor applied that
+     *            rule holds an {@code Ocp-Apim-Subscription-Key} value in full, and
+     *            this is where it would be returned. A value under a credential
+     *            header name is replaced whatever its length, as the request
+     *            redactor does when it records one — the 8-character floor of
+     *            {@link SecretRedactionFilter#maskCredentialValue} is for free
+     *            text, and a short header credential is still a credential. Only a
+     *            secret reference, which names a vault entry and holds no secret,
+     *            is kept.
+     */
+    private static Object redactDetailedValue(Object value, boolean underCredentialKey, boolean headerMap) {
         if (underCredentialKey && (value instanceof Map<?, ?> || value instanceof Collection<?> || value instanceof Object[])) {
             // Everything beneath a credential-named key is secret material — map KEYS
             // included, and a pattern filter cannot recognise a shapeless credential used
@@ -415,9 +479,19 @@ public class ConversationMemoryUtilities {
             var redacted = new LinkedHashMap<Object, Object>();
             for (var entry : map.entrySet()) {
                 boolean credentialKey = underCredentialKey
-                        || entry.getKey() instanceof String k && SecretRedactionFilter.isCredentialFieldName(k);
+                        || entry.getKey() instanceof String k && SecretRedactionFilter.isCredentialFieldName(k)
+                        || headerMap && entry.getKey() instanceof String h && ConfigSecretRedactor.isRuntimeCredentialHeaderName(h);
+                boolean headers = entry.getKey() instanceof String name && "headers".equalsIgnoreCase(name) && entry.getValue() instanceof Map<?, ?>;
                 var key = entry.getKey() instanceof String k ? SecretRedactionFilter.redact(k) : entry.getKey();
-                redacted.put(key, redactDetailedValue(entry.getValue(), credentialKey));
+                Object entryValue = entry.getValue();
+                // The two rules RequestRedactor.redactHeaderValue replaces a value by.
+                boolean credentialHeader = headerMap && entry.getKey() instanceof String header
+                        && (UriRedactor.isSensitiveHeaderName(header) || ConfigSecretRedactor.isRuntimeCredentialHeaderName(header));
+                if (credentialHeader && (entryValue instanceof String || entryValue instanceof Number || entryValue instanceof Boolean)) {
+                    redacted.put(key, redactCredentialHeaderValue(entryValue));
+                    continue;
+                }
+                redacted.put(key, redactDetailedValue(entryValue, credentialKey, headers));
             }
             return redacted;
         }
@@ -541,6 +615,14 @@ public class ConversationMemoryUtilities {
                     }
                     newConversationOutput.put(key, redactDetailedValue(source.get(key), isCredentialValueKey(key)));
                 }
+                // The same normalisation as the default projection: "empty" is dropped once
+                // another task added an answer, so both modes report one completion.
+                String detailedReason = TurnFinishReason.of(conversationOutput);
+                if (detailedReason != null) {
+                    newConversationOutput.put(TURN_FINISH_REASON, detailedReason);
+                } else {
+                    newConversationOutput.remove(TURN_FINISH_REASON);
+                }
                 newConversationOutputs.add(newConversationOutput);
                 continue;
             }
@@ -560,6 +642,12 @@ public class ConversationMemoryUtilities {
                     newConversationOutput.put(key,
                             secretTurn ? maskedSecretTurnOutputValue(key, conversationOutput.get(key), needles) : conversationOutput.get(key));
                 }
+            }
+            // Why the answer is not a plain complete one (length, content_filter, or
+            // empty when the turn shows nothing) — the streamed done event reads it here.
+            String finishReason = TurnFinishReason.of(conversationOutput);
+            if (finishReason != null) {
+                newConversationOutput.put(TURN_FINISH_REASON, finishReason);
             }
         }
 
@@ -876,6 +964,11 @@ public class ConversationMemoryUtilities {
                 projectedCall.setSource(call.getSource());
                 projectedCall.setGateReason(call.getGateReason());
                 projectedCall.setArgsTruncated(call.isArgsTruncated());
+                // Why a mandatory call is asked and whose decision it needs — server-built,
+                // never model text, so as safe to show as the tool name.
+                projectedCall.setMandatoryReasonCode(call.getMandatoryReasonCode());
+                projectedCall.setMandatoryApprover(call.getMandatoryApprover());
+                projectedCall.setMandatorySummary(call.getMandatorySummary());
                 // Deliberately NOT copied: argumentsRaw, argumentsRedacted.
                 projectedCalls.add(projectedCall);
             }
@@ -1265,7 +1358,7 @@ public class ConversationMemoryUtilities {
         Double conversationCost() {
             double total = 0.0;
             boolean found = false;
-            for (String key : List.of(AUDIT_COST, AUDIT_DISCARDED_COST)) {
+            for (String key : List.of(AUDIT_COST, AUDIT_DISCARDED_COST, AUDIT_DELEGATED_COST)) {
                 for (IData<Object> data : steps.<Object>getExactDataPerStep(key)) {
                     if (data != null && data.getResult() instanceof Number cost && Double.isFinite(cost.doubleValue())
                             && cost.doubleValue() >= 0.0) {

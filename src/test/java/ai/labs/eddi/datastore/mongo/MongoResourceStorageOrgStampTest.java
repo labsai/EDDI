@@ -177,7 +177,7 @@ class MongoResourceStorageOrgStampTest extends MongoTestBase {
                 assertNull(storage.read(id, 1));
                 assertEquals(-1, storage.getCurrentVersion(id));
                 assertTrue(storage.findResources(new IResourceFilter.QueryFilters[0], null, 0, 10).isEmpty());
-                assertFalse(storage.setNumberField(id, "lastModifiedOn", 1L));
+                assertFalse(storage.raiseNumberField(id, "lastModifiedOn", Long.MAX_VALUE));
                 storage.remove(id);
                 var forged = storage.newResource(id, 1, new Config("beta's"));
                 assertThrows(MongoWriteException.class, () -> storage.store(forged), "an upsert across orgs is refused");

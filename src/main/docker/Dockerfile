@@ -79,8 +79,10 @@
 #
 ###
 # Red Hat UBI 10 OpenJDK 25 runtime, pinned by digest for OpenSSF supply-chain
-# compliance. Ships the same JDK build as the UBI 9 image it replaced
-# (Red_Hat-25.0.4.1.1-1), so this is an OS-layer change only.
+# compliance. When it replaced the UBI 9 image it shipped the same JDK build
+# (Red_Hat-25.0.4.1.1-1), so that move was an OS-layer change only. The digest
+# pinned below ships Red_Hat-25.0.5.1.2-1 (25.0.5.1+2, read from the image's
+# $JAVA_HOME/release).
 #
 # Two operational consequences of RHEL 10, both deliberate:
 #
@@ -108,7 +110,7 @@
 # Same digest as the runtime stage below, deliberately: base-image-check.yml
 # parses the LAST FROM line, and its sed rewrites every line carrying the pin,
 # so the two stages move together.
-FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24@sha256:dab1be80efb4b8b6e97a314715b367bc9c5ebea3f9c1233b9023910423c45f6c AS docs
+FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24@sha256:6110c805def9e7fffdece743564942e528cb713696e40f5c77c36870d707a4fb AS docs
 # COPY writes as root, and the UBI runtime base's default USER is 185, which
 # could not then delete from /docs.
 USER root
@@ -119,7 +121,7 @@ RUN rm -f /docs/changelog.md \
       /docs/SUMMARY.md
 
 # --- Stage: runtime ---
-FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24@sha256:dab1be80efb4b8b6e97a314715b367bc9c5ebea3f9c1233b9023910423c45f6c
+FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24@sha256:6110c805def9e7fffdece743564942e528cb713696e40f5c77c36870d707a4fb
 
 ### Red Hat Container Certification — required labels
 # A sentinel default, so an un-parameterised build is obviously not a release.
@@ -154,6 +156,18 @@ LABEL name="labsai/eddi" \
 ENV LANG='C.utf8' LANGUAGE='C.utf8' EDDI_BUILD_COMMIT="${EDDI_COMMIT}"
 
 USER root
+
+# Fonts for PDF page rendering (documents.images.pageRender, documents.tables.image).
+# The base image ships a few Noto font files but neither fontconfig nor freetype, so
+# the JDK's font system cannot start and EDDI reports page rendering unavailable
+# (PageRenderAvailability, one WARN at startup). fontconfig brings freetype and makes
+# the Noto files usable. PDFBox draws a non-embedded Helvetica with the Liberation
+# Sans it bundles; Liberation Mono is the metric-compatible family it looks up by name
+# for Courier (Liberation Serif is not in the UBI repositories; Times falls back to
+# sans glyphs at Times widths). About 2.8 MB of packages. Runtime stage only: the
+# docs stage renders nothing.
+RUN microdnf install -y --setopt=install_weak_deps=0 --nodocs fontconfig liberation-mono-fonts && \
+      microdnf clean all
 
 RUN mkdir -p /deployments/tmp/import && \
       chown -R 185:0 /deployments/tmp && \
@@ -238,9 +252,10 @@ EXPOSE 7070
 # words and DKIM signatures of inbound mail, webhook signature headers). The flag removes
 # only that code path; decoding falls back to the plain Java loop. It rides here, not on
 # JAVA_OPTS_APPEND, for the same reason as the two flags above. It is a product flag in
-# this JDK, so no -XX:+UnlockDiagnosticVMOptions is needed. REMOVE it once the base image
-# pin carries an OpenJDK build with the fix (25.0.5.1 or later), together with
-# Java4ShellMitigationTest, which fails the build if the flag is dropped before then.
+# this JDK, so no -XX:+UnlockDiagnosticVMOptions is needed. The base image pin now carries
+# the fixed OpenJDK (25.0.5.1, confirmed with `java -version`), so the flag is a second line
+# of defence. Remove it, together with Java4ShellMitigationTest (which fails the build if the
+# flag is dropped alone), in a change of its own; see docs/security.md.
 ENV JDK_JAVA_OPTIONS="--add-modules=jdk.incubator.vector -XX:+ExitOnOutOfMemoryError -XX:-UseBASE64Intrinsics"
 # Heap = 75 % of the container memory limit (run-java's default is 50 %). Conversation
 # turns run on virtual threads, so heap, not threads, bounds how many turns a node holds,
@@ -254,7 +269,27 @@ ENV JAVA_MAX_MEM_RATIO=75
 # on a multi-GB heap one such pause stalls them all. G1 bounds pauses and is the JDK's
 # own server default. For heaps of 8 GB and more, generational ZGC (-XX:+UseZGC) keeps
 # pauses sub-millisecond; override this variable to choose it.
-ENV GC_CONTAINER_OPTIONS="-XX:+UseG1GC"
+#
+# The three ratios put back G1's own defaults. run-java.sh passes -XX:GCTimeRatio and
+# the two heap-free ratios to whatever collector is selected, with ParallelGC-tuned
+# defaults (4, 10, 20), and G1 honours them: GCTimeRatio=4 lets it spend up to 20 % of
+# the time collecting, so it keeps the heap small and collects far more often. With
+# G1's 12 / 40 / 70 a local load test on a contended host collected far less often, for
+# somewhat more memory; docs/kubernetes.md has the numbers and their limits.
+#
+# Override the two heap-free ratios as a PAIR, minimum not above maximum: the JVM refuses
+# to start otherwise ("MinHeapFreeRatio (40) must be less than or equal to
+# MaxHeapFreeRatio (30)"), so GC_MAX_HEAP_FREE_RATIO set alone below 40 now fails.
+#
+# Choose another collector through GC_CONTAINER_OPTIONS, never with -XX:+Use...GC in
+# JAVA_OPTS_APPEND: that would select two collectors and the JVM refuses to start
+# ("Multiple garbage collectors selected"). An operator-set JAVA_OPTS replaces
+# everything run-java.sh generates, these GC_* variables and JAVA_MAX_MEM_RATIO
+# included. DockerfileGcSettingsTest pins the four variables.
+ENV GC_CONTAINER_OPTIONS="-XX:+UseG1GC" \
+    GC_TIME_RATIO=12 \
+    GC_MIN_HEAP_FREE_RATIO=40 \
+    GC_MAX_HEAP_FREE_RATIO=70
 ENV JAVA_OPTS_APPEND="-Dquarkus.http.host=0.0.0.0 -Djava.util.logging.manager=org.jboss.logmanager.LogManager -Dfile.encoding=UTF8 -Deddi.docs.path=/deployments/docs"
 # for debugging:
 # ENV JAVA_OPTS_APPEND="-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005"

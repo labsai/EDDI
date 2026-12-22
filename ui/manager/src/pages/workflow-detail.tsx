@@ -1,6 +1,7 @@
+import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 import { RequestAccessPanel } from "@/components/workspaces/request-access-panel";
 import { isForbidden } from "@/lib/access";
-import { useState, useCallback, useMemo, useEffect, useRef } from "react";
+import { useState, useCallback, useMemo, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -14,7 +15,6 @@ import {
   Save,
   Undo2,
   Rocket,
-  X,
 } from "lucide-react";
 import { cn, formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import { accessForDetail } from "@/lib/access";
@@ -143,8 +143,6 @@ export function WorkflowDetailPage() {
   // `enforcement`, not `enabled`: a failed /workspaces must not read as "off".
   const workspacesEnforced = useSpaces().enforcement;
   const access = accessForDetail(versionDescriptors, id, workspacesEnforced);
-  // A viewer gets the pipeline to look at, not to edit.
-  const readOnly = !access.canEdit;
 
   // Version picker data
   const versions = useMemo(() => {
@@ -158,7 +156,13 @@ export function WorkflowDetailPage() {
   }, [versionDescriptors]);
 
   // Default to latest version
-  const resolvedVersion = version ?? versions[0]?.version ?? 1;
+  const latestVersion = versions[0]?.version;
+  const resolvedVersion = version ?? latestVersion ?? 1;
+  // The store writes against the current version only, so a save, Save & Test,
+  // delete or rename of an older one is a 409 whatever was changed. An agent
+  // link opens the version the agent pins, which is often an older one: it is
+  // shown to read, with the way to the latest (and to repointing the agent).
+  const viewingOlderVersion = latestVersion !== undefined && resolvedVersion < latestVersion;
 
   const {
     data: workflow,
@@ -192,6 +196,10 @@ export function WorkflowDetailPage() {
   const isDirty =
     localExtensions !== null &&
     JSON.stringify(localExtensions) !== JSON.stringify(serverExtensions);
+  // A viewer gets the pipeline to look at, not to edit. A newer version that
+  // appears while edits are open (the list refetches) leaves them editable, so
+  // Save, Discard and the leave warning stay; Save then reports the conflict.
+  const readOnly = !access.canEdit || (viewingOlderVersion && !isDirty);
 
 
   // Save & Test support
@@ -241,6 +249,12 @@ export function WorkflowDetailPage() {
   useEffect(() => {
     setVersion(urlVersion);
   }, [urlVersion, id]);
+  // A link that names no version opens the latest, and stays on it: following a
+  // newer one the list refetched would carry open edits onto it, and Save would
+  // write them over a change made meanwhile.
+  useEffect(() => {
+    if (version === undefined && latestVersion !== undefined) setVersion(latestVersion);
+  }, [version, latestVersion]);
 
   // Clear save message after 3s
   useEffect(() => {
@@ -671,7 +685,7 @@ export function WorkflowDetailPage() {
                 name={currentDescriptor?.name}
                 description={currentDescriptor?.description}
                 fallback={t("packageEditor.title", "Workflow Editor")}
-                canEdit={access.canEdit}
+                canEdit={access.canEdit && !viewingOlderVersion}
                 onSave={({ name, description }) =>
                   renameMutation.mutateAsync({ id: id!, version: resolvedVersion, name, description })
                 }
@@ -768,8 +782,8 @@ export function WorkflowDetailPage() {
             </button>
           )}
 
-          {/* Delete — OWN only, as on the workflows list */}
-          {access.canOwn && (
+          {/* Delete — OWN only, as on the workflows list, and on the current version */}
+          {access.canOwn && !viewingOlderVersion && (
             <button
               onClick={() => setShowDeleteDialog(true)}
               className="rounded-lg bg-destructive/10 px-4 py-2 text-sm font-medium text-destructive hover:bg-destructive/20 transition-colors"
@@ -782,6 +796,38 @@ export function WorkflowDetailPage() {
           )}
         </div>
       </div>
+
+      {/* An older version: read-only, with the way to the latest */}
+      {viewingOlderVersion && latestVersion !== undefined && (
+        <div
+          className="flex flex-col gap-3 rounded-lg border border-warning/30 bg-warning/5 px-4 py-3 sm:flex-row sm:items-center"
+          data-testid="workflow-old-version-notice"
+        >
+          <p className="flex-1 text-sm text-foreground">
+            {t("resources.viewingOldVersion", "You are viewing version {{current}}. The latest is version {{latest}}.", {
+              current: resolvedVersion,
+              latest: latestVersion,
+            })}{" "}
+            {access.canEdit &&
+              (isDirty
+                ? t(
+                    "resources.newerVersionWhileEditing",
+                    "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest.",
+                  )
+                : t("resources.oldVersionReadOnly", "An older version cannot be changed: switch to the latest to edit."))}
+          </p>
+          <button
+            type="button"
+            onClick={() => handleVersionChange(latestVersion)}
+            // Switching drops the edits (and any configs created for them) without asking.
+            disabled={isDirty}
+            className="shrink-0 rounded-lg border border-input px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-50"
+            data-testid="workflow-switch-to-latest"
+          >
+            {t("resources.switchToLatest", "Switch to latest")}
+          </button>
+        </div>
+      )}
 
       {/* The agent this page was opened from pins another version of this workflow */}
       {!readOnly && agentMismatch && pinnedVersions && (
@@ -1068,13 +1114,6 @@ function ParserDialog({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  // Auto-focus the dialog panel on mount for keyboard a11y
-  useEffect(() => {
-    dialogRef.current?.focus();
-  }, []);
-
   // Lock body scroll while dialog is open
   useEffect(() => {
     const prev = document.body.style.overflow;
@@ -1084,54 +1123,17 @@ function ParserDialog({
     };
   }, []);
 
-  // Close on Escape key
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onCancel();
-      }
-    },
-    [onCancel],
-  );
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      data-testid="parser-edit-dialog"
-      onKeyDown={handleKeyDown}
+    // The shared dialog supplies Escape, the focus trap and focus return that the
+    // hand-rolled overlay lacked.
+    <AccessibleDialog
+      open
+      onClose={onCancel}
+      title={t("parserEditor.title", "Parser Configuration")}
+      testId="parser-edit-dialog"
+      maxWidth="max-w-lg"
     >
-      {/* Backdrop */}
-      <div
-        className="absolute inset-0 bg-black/50 backdrop-blur-sm animate-in fade-in duration-150"
-        onClick={onCancel}
-        aria-hidden="true"
-      />
-
-      {/* Dialog panel */}
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="relative z-10 w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-xl border border-border bg-card shadow-2xl mx-4 p-5 outline-none animate-in fade-in zoom-in-95 duration-200"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="parser-dialog-title"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between mb-4">
-          <h3 id="parser-dialog-title" className="text-lg font-semibold text-foreground">
-            {t("parserEditor.title", "Parser Configuration")}
-          </h3>
-          <button
-            onClick={onCancel}
-            className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            aria-label={t("common.close", "Close")}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
+      <div className="p-5">
         {/* Editor content */}
         <ParserEditor data={data} onChange={onChange} />
 
@@ -1153,6 +1155,6 @@ function ParserDialog({
           </button>
         </div>
       </div>
-    </div>
+    </AccessibleDialog>
   );
 }

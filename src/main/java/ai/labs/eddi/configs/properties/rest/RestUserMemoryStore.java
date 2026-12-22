@@ -12,6 +12,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.GroupMemoryAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.utils.PageBounds;
 import io.quarkus.security.identity.SecurityIdentity;
 import org.jboss.logging.Logger;
@@ -128,11 +129,20 @@ public class RestUserMemoryStore implements IRestUserMemoryStore {
         // Ownership first: a caller with no access to this user learns nothing
         // about which keys are reserved — they get the same 403 as for any key.
         ownershipValidator.validateUserAccess(identity, entry.userId());
-        if (IUserMemoryStore.isReservedKey(entry.key())) {
+        if (IUserMemoryStore.isRefusedWriteKey(entry.key())) {
             return reservedKeyRefusal(entry.key());
         }
         try {
-            String id = userMemoryStore.upsert(UserMemoryWriteRules.withDefaults(entry));
+            // The origin taint is provenance (UserMemoryWriteRules#originOfWrite): a
+            // request a mail-started turn made stores its taint; an administrator's body
+            // decides otherwise; anyone else's write keeps the taint of the entry it
+            // replaces, so an ordinary user can neither set nor clear it.
+            UserMemoryEntry statement = UserMemoryWriteRules.withDefaults(entry);
+            String writerTaint = TurnOrigin.current();
+            boolean administrator = ownershipValidator.isAdmin(identity);
+            String replaced = writerTaint == null && !administrator ? originOfReplaced(statement) : null;
+            String origin = UserMemoryWriteRules.originOfWrite(writerTaint, statement.origin(), administrator, replaced);
+            String id = userMemoryStore.upsert(statement.withOrigin(origin));
             return Response.ok(Map.of("id", id)).build();
         } catch (IResourceStore.ResourceStoreException e) {
             LOGGER.error("Failed to upsert memory entry", e);
@@ -148,6 +158,12 @@ public class RestUserMemoryStore implements IRestUserMemoryStore {
                 throw new NotFoundException("Memory entry not found: " + entryId);
             }
             ownershipValidator.validateUserAccess(identity, entry.get().userId());
+            if (UserMemoryWriteRules.isDocumentCardKey(entry.get().key())) {
+                // A memory card goes with its library document: removing the document
+                // removes the card.
+                return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", UserMemoryWriteRules.documentCardKeyRefusal()))
+                        .build();
+            }
             if (IUserMemoryStore.isReservedKey(entry.get().key())) {
                 // Deleting the Art. 18 row is what the admin unrestrict endpoint does,
                 // with an audit entry. Here it let a restricted user release themselves.
@@ -187,6 +203,19 @@ public class RestUserMemoryStore implements IRestUserMemoryStore {
             LOGGER.error("Failed to count memories for user: " + userId, e);
             throw new InternalServerErrorException(e.getLocalizedMessage());
         }
+    }
+
+    /**
+     * The origin of the stored entry an upsert of {@code statement} replaces, or
+     * null when there is none or it is untainted.
+     */
+    private String originOfReplaced(UserMemoryEntry statement) throws IResourceStore.ResourceStoreException {
+        for (UserMemoryEntry stored : userMemoryStore.getAllEntries(statement.userId())) {
+            if (IUserMemoryStore.atUpsertIdentity(statement, stored) && stored.isTainted()) {
+                return stored.origin();
+            }
+        }
+        return null;
     }
 
     private static Response reservedKeyRefusal(String key) {

@@ -19,7 +19,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -75,7 +74,7 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
     @Inject
     public PostgresHitlToolJournalStore(Instance<DataSource> dataSourceInstance,
             @ConfigProperty(name = "eddi.hitl.tool.journal-retention", defaultValue = "30d") Duration journalRetention) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
         this.retentionMillis = journalRetention == null || journalRetention.isNegative() || journalRetention.isZero()
                 ? Duration.ofDays(30).toMillis()
                 : journalRetention.toMillis();
@@ -85,14 +84,15 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
         if (schemaInitialized) {
             return;
         }
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            OrgSql.ensureOrgColumn(conn, "hitl_tool_execution_journal");
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresHitlToolJournalStore", (conn, stmt) -> {
+                stmt.execute(CREATE_TABLE);
+                OrgSql.ensureOrgColumn(conn, "hitl_tool_execution_journal");
+            });
             schemaInitialized = true;
             LOGGER.info("PostgresHitlToolJournalStore schema initialized");
         } catch (SQLException e) {
-            LOGGER.error("Failed to initialize hitl_tool_execution_journal table", e);
-            return;
+            throw new IllegalStateException("Failed to initialize hitl_tool_execution_journal table", e);
         }
         // Postgres has no TTL index. Run a one-shot, best-effort cleanup at startup
         // to bound growth (a continuous sweep is out of scope). Completed entries

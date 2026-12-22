@@ -56,20 +56,22 @@ public class PostgresUserConversationStore implements IUserConversationStore {
 
     @Inject
     public PostgresUserConversationStore(Instance<DataSource> dataSourceInstance, IJsonSerialization jsonSerialization) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
         this.jsonSerialization = jsonSerialization;
     }
 
     private synchronized void ensureSchema() {
         if (schemaInitialized)
             return;
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            stmt.execute(CREATE_INDEX_CONVERSATION_ID);
-            OrgSql.ensureOrgColumn(conn, "user_conversations");
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresUserConversationStore", (conn, stmt) -> {
+                stmt.execute(CREATE_TABLE);
+                stmt.execute(CREATE_INDEX_CONVERSATION_ID);
+                OrgSql.ensureOrgColumn(conn, "user_conversations");
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
-            LOGGER.error("Failed to initialize user_conversations table", e);
+            throw new IllegalStateException("Failed to initialize user_conversations table", e);
         }
     }
 
@@ -178,6 +180,24 @@ public class PostgresUserConversationStore implements IUserConversationStore {
             ps.setString(2, userId);
             ps.setString(3, conversationId);
             org.bind(ps, 4);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
+        }
+    }
+
+    @Override
+    public boolean confirmThreadParticipation(String intent, String userId) throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        // One UPDATE that drops the key from the JSONB payload: the row is never
+        // absent, so a concurrent reader cannot find the thread without a mapping.
+        String sql = "UPDATE user_conversations SET data = data - 'silentObserver' "
+                + "WHERE intent = ? AND user_id = ? AND data->>'silentObserver' = 'true'";
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
+            ps.setString(1, intent);
+            ps.setString(2, userId);
+            org.bind(ps, 3);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);

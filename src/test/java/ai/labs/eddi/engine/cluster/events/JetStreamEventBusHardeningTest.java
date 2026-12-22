@@ -16,6 +16,8 @@ import io.nats.client.Dispatcher;
 import io.nats.client.JetStream;
 import io.nats.client.JetStreamApiException;
 import io.nats.client.JetStreamManagement;
+import io.nats.client.Message;
+import io.nats.client.MessageHandler;
 import io.nats.client.api.StreamConfiguration;
 import io.nats.client.api.StreamInfo;
 import io.nats.client.impl.Headers;
@@ -368,6 +370,136 @@ class JetStreamEventBusHardeningTest {
         strictBus.receive(subject, null, event(ClusterEvent.SECRET_CHANGED, "old-node"), 0);
         Thread.sleep(200);
         assertTrue(strictSeen.isEmpty(), "eddi.cluster.signing.required=true refuses unsigned events");
+    }
+
+    /**
+     * concurrency-cluster-1: transient events went out on core NATS unsigned, and
+     * the transient dispatcher dropped the subject and headers. With
+     * signing.required=true every other node refused every USER_EVENT as UNSIGNED.
+     */
+    @Test
+    @DisplayName("C4: a transient event is signed and delivered to a node that requires signatures")
+    void transientEventsAreSigned() throws Exception {
+        // The publishing node, n9 — another node than the receiver, which ignores its
+        // own events.
+        NatsConnectionManager publisherConnections = mock(NatsConnectionManager.class);
+        when(publisherConnections.node()).thenReturn(new NodeIdentity("n9", "boot9"));
+        when(publisherConnections.config()).thenReturn(ClusterConfig.defaults().withMessagingType("nats"));
+        when(publisherConnections.scheduler()).thenReturn(scheduler);
+        when(publisherConnections.isConnected()).thenReturn(true);
+        Connection publisherConnection = mock(Connection.class);
+        when(publisherConnections.requireConnected()).thenReturn(publisherConnection);
+        ClusterMessageSigner strict = new ClusterMessageSigner(ClusterSigningConfig.of(KEY, List.of(), true, Duration.ofSeconds(60)),
+                registry);
+        new JetStreamEventBus(publisherConnections, registry, strict, Duration.ZERO).publishTransient(ClusterEvent.USER_EVENT,
+                Map.of("k", "v"));
+        ArgumentCaptor<String> subject = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<Headers> headers = ArgumentCaptor.forClass(Headers.class);
+        ArgumentCaptor<byte[]> data = ArgumentCaptor.forClass(byte[].class);
+        verify(publisherConnection).publish(subject.capture(), headers.capture(), data.capture());
+        assertTrue(headers.getValue() != null && headers.getValue().getFirst(ClusterMessageSigner.HEADER_SIGNATURE) != null,
+                "the transient event carries a signature");
+
+        JetStreamEventBus receiver = new JetStreamEventBus(connections, registry, strict, Duration.ZERO);
+        List<ClusterEvent> seen = new CopyOnWriteArrayList<>();
+        receiver.subscribe(ClusterEvent.USER_EVENT, seen::add);
+        // Delivered through the transient dispatcher the receiver creates when it
+        // connects, not through receive() itself: that callback is what has to pass
+        // the subject and the headers on, and what once dropped them.
+        Connection receiverConnection = connections.requireConnected();
+        when(receiverConnection.createDispatcher(any(MessageHandler.class))).thenReturn(mock(Dispatcher.class));
+        StreamInfo info = streamInfo(receiver.desiredStream(), ZonedDateTime.parse("2026-11-01T00:00:00Z"));
+        when(jsm.getStreamInfo(anyString())).thenReturn(info);
+        connectHook(receiver).run();
+        ArgumentCaptor<MessageHandler> transientHandler = ArgumentCaptor.forClass(MessageHandler.class);
+        verify(receiverConnection).createDispatcher(transientHandler.capture());
+        Message delivered = mock(Message.class);
+        when(delivered.getSubject()).thenReturn(subject.getValue());
+        when(delivered.hasHeaders()).thenReturn(true);
+        when(delivered.getHeaders()).thenReturn(headers.getValue());
+        when(delivered.getData()).thenReturn(data.getValue());
+        transientHandler.getValue().onMessage(delivered);
+        waitFor(() -> seen.size() == 1);
+        assertEquals(1, seen.size(), "and a node requiring signatures accepts it");
+    }
+
+    @Test
+    @DisplayName("C4: a genuine event refused only because the nonce cache is full resyncs; a replayed or forged one does not")
+    void nonceCapacityRejectionResyncs() throws Exception {
+        ClusterMessageSigner signer = new ClusterMessageSigner(
+                ClusterSigningConfig.of(KEY, List.of(), true, Duration.ofSeconds(60)).withMaxRememberedNonces(1), registry);
+        JetStreamEventBus bus = new JetStreamEventBus(connections, registry, signer, Duration.ZERO);
+        bus.startCluster();
+        AtomicInteger flushes = new AtomicInteger();
+        bus.onResync(flushes::incrementAndGet);
+        List<ClusterEvent> seen = new CopyOnWriteArrayList<>();
+        bus.subscribe(ClusterEvent.SECRET_CHANGED, seen::add);
+        String subject = "eddi.EDDI.evt." + ClusterEvent.SECRET_CHANGED;
+
+        byte[] first = event(ClusterEvent.SECRET_CHANGED, "n2");
+        Headers firstHeaders = signer.sign(subject, first, null, ClusterEvent.VERSION);
+        bus.receive(subject, firstHeaders, first, 1);
+        waitFor(() -> seen.size() == 1);
+        bus.receive(subject, firstHeaders, first, 2); // replayed: dropped, no resync
+        ClusterMessageSigner attacker = new ClusterMessageSigner(
+                ClusterSigningConfig.of("another-key-that-is-long-enough-to-pass", List.of(), true, Duration.ofSeconds(60)), registry);
+        byte[] forged = event(ClusterEvent.SECRET_CHANGED, "n3");
+        bus.receive(subject, attacker.sign(subject, forged, null, ClusterEvent.VERSION), forged, 3); // forged: dropped, no resync
+        Thread.sleep(200);
+        assertEquals(0, flushes.get(), "a replayed or forged event is dropped without a resync");
+
+        byte[] second = event(ClusterEvent.SECRET_CHANGED, "n4");
+        bus.receive(subject, signer.sign(subject, second, null, ClusterEvent.VERSION), second, 4);
+        waitFor(() -> flushes.get() == 1);
+        assertEquals(1, flushes.get(), "the genuine event the full cache refused is repaired by a resync");
+        assertEquals(1, seen.size(), "the refused event itself is not handled");
+
+        // Its nonce was not remembered, so a copy replayed on the stream is refused for
+        // capacity again. Inside the interval that costs no further flush now, only
+        // one resync scheduled for the interval's end, however many copies arrive.
+        Headers secondHeaders = signer.sign(subject, second, null, ClusterEvent.VERSION);
+        for (int i = 0; i < 5; i++) {
+            bus.receive(subject, secondHeaders, second, 5 + i);
+        }
+        Thread.sleep(200);
+        assertEquals(1, flushes.get(), "replays inside the interval do not flush the caches again");
+        ArgumentCaptor<Runnable> deferred = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler, times(1)).schedule(deferred.capture(), anyLong(), eq(TimeUnit.MILLISECONDS));
+        deferred.getValue().run();
+        waitFor(() -> flushes.get() == 2);
+        assertEquals(2, flushes.get(), "the refusals inside the interval are repaired by one resync at its end");
+    }
+
+    @Test
+    @DisplayName("C4: a genuine event refused as expired (signed before this node started) resyncs, rate-limited; a forged one does not")
+    void expiredRejectionResyncs() throws Exception {
+        ClusterMessageSigner sender = new ClusterMessageSigner(ClusterSigningConfig.of(KEY, List.of(), true, Duration.ofSeconds(60)), registry);
+        // this node's clock is an hour ahead of the sender's: every event reads as
+        // expired
+        ClusterMessageSigner verifier = new ClusterMessageSigner(ClusterSigningConfig.of(KEY, List.of(), true, Duration.ofSeconds(60)), registry)
+                .withClock(() -> System.currentTimeMillis() + 3_600_000L);
+        JetStreamEventBus bus = new JetStreamEventBus(connections, registry, verifier, Duration.ZERO);
+        bus.startCluster();
+        AtomicInteger flushes = new AtomicInteger();
+        bus.onResync(flushes::incrementAndGet);
+        String subject = "eddi.EDDI.evt." + ClusterEvent.SECRET_CHANGED;
+
+        ClusterMessageSigner attacker = new ClusterMessageSigner(
+                ClusterSigningConfig.of("another-key-that-is-long-enough-to-pass", List.of(), true, Duration.ofSeconds(60)), registry);
+        byte[] forged = event(ClusterEvent.SECRET_CHANGED, "n3");
+        bus.receive(subject, attacker.sign(subject, forged, null, ClusterEvent.VERSION), forged, 1);
+        Thread.sleep(200);
+        assertEquals(0, flushes.get(), "a forged event is dropped without a resync");
+
+        byte[] genuine = event(ClusterEvent.SECRET_CHANGED, "n2");
+        Headers headers = sender.sign(subject, genuine, null, ClusterEvent.VERSION);
+        bus.receive(subject, headers, genuine, 2);
+        waitFor(() -> flushes.get() == 1);
+        for (int i = 0; i < 5; i++) {
+            bus.receive(subject, headers, genuine, 3 + i); // replays: at most one more resync, at the interval's end
+        }
+        Thread.sleep(200);
+        assertEquals(1, flushes.get(), "replays of the refused event do not flush the caches again inside the interval");
     }
 
     private static Headers withSignature(Headers signed, String signature) {

@@ -63,7 +63,7 @@ class LlmTaskCascadeRepromptPolicyTest {
         var globals = mock(GlobalVariableResolver.class);
         when(globals.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
         var registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(anyString(), any())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreate(anyString(), any(), any())).thenReturn(mock(ChatModel.class));
         var llmTask = new LlmTask(mock(IResourceClientLibrary.class), mock(IDataFactory.class), mock(IMemoryItemConverter.class),
                 mock(ITemplatingEngine.class), mock(IJsonSerialization.class), mock(PrePostUtils.class), registry, mock(IApiCallExecutor.class),
                 mock(IAgentStore.class), mock(IWorkflowStore.class), mock(RagContextProvider.class), new TokenCounterFactory(),
@@ -77,7 +77,7 @@ class LlmTaskCascadeRepromptPolicyTest {
         when(cascading.resolveStepModel(any(), any(), any(), any(), any(), any()))
                 .thenReturn(new CascadingModelExecutor.StepModel("openai-compatible", stepParams));
         var legacy = mock(LegacyChatExecutor.class);
-        when(legacy.execute(any(), any(), any(), any(), any(), any())).thenReturn(new LegacyChatExecutor.ChatResult("{}", Map.of()));
+        when(legacy.execute(any(), any(), any(), any(), any(), any(), any())).thenReturn(new LegacyChatExecutor.ChatResult("{}", Map.of()));
         set(llmTask, "cascadingModelExecutor", cascading);
         set(llmTask, "legacyChatExecutor", legacy);
 
@@ -99,7 +99,7 @@ class LlmTaskCascadeRepromptPolicyTest {
         reprompter.reprompt("bad", "fix it");
 
         var policy = ArgumentCaptor.forClass(JsonResponseFormatPolicy.class);
-        verify(legacy).execute(any(), any(), any(), policy.capture(), any(), any());
+        verify(legacy).execute(any(), any(), any(), policy.capture(), any(), any(), any());
         assertTrue(policy.getValue().applies(false), "the step declared jsonMode, so the reprompt must request the JSON format");
     }
 }

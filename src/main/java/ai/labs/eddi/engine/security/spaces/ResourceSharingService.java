@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security.spaces;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.ConfigResourceTypes;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -291,7 +292,7 @@ public class ResourceSharingService {
         // Re-sharing changes who can reach the resource, which is an owner's decision
         // — EDIT deliberately does not carry it. See AccessLevel.
         requireShareable(resourceId);
-        accessGuard.requireAccess(resourceId, AccessLevel.OWN, RESOURCE_TYPE);
+        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
 
         String grantedBy = accessGuard.currentPrincipal();
         List<ShareTarget> updated = new ArrayList<>();
@@ -315,7 +316,7 @@ public class ResourceSharingService {
     /** As {@link #revoke(String, String, boolean)}; a dry run writes nothing. */
     public ShareResult revoke(String resourceId, String subject, boolean cascade, boolean dryRun) {
         requireShareable(resourceId);
-        accessGuard.requireAccess(resourceId, AccessLevel.OWN, RESOURCE_TYPE);
+        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
 
         List<ShareTarget> updated = new ArrayList<>();
         List<ShareTarget> skipped = new ArrayList<>();
@@ -343,7 +344,7 @@ public class ResourceSharingService {
      */
     public ShareResult setVisibility(String resourceId, ResourceVisibility visibility, boolean cascade, boolean dryRun) {
         requireShareable(resourceId);
-        accessGuard.requireAccess(resourceId, AccessLevel.OWN, RESOURCE_TYPE);
+        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
 
         List<ShareTarget> updated = new ArrayList<>();
         List<ShareTarget> skipped = new ArrayList<>();
@@ -374,7 +375,7 @@ public class ResourceSharingService {
      */
     public ShareResult moveToSpace(String resourceId, String spaceId, boolean cascade, boolean dryRun) {
         requireShareable(resourceId);
-        accessGuard.requireAccess(resourceId, AccessLevel.OWN, RESOURCE_TYPE);
+        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
         if (spaceId == null || spaceId.isBlank()) {
             throw new IllegalArgumentException("A target space is required");
         }
@@ -562,7 +563,10 @@ public class ResourceSharingService {
         DocumentDescriptor descriptor = loaded.descriptor();
         // You cannot pass on access you were only lent. A referenced resource the
         // caller can read but does not own is left exactly as it was, and reported.
-        if (!accessGuard.canAccess(descriptor, AccessLevel.OWN)) {
+        // Structural, not canAccess(OWN): while workspaces are not enforced canAccess
+        // answers OWN for everyone, and a cascade would re-share every resource beneath
+        // the root, whoever owns it (ResourceAccessGuard.mayManageSharing).
+        if (!accessGuard.mayManageSharing(descriptor)) {
             // The name only for a resource the caller may see: a cascade can reach ids
             // the caller cannot read, and the response must not be a way to learn
             // their names.
@@ -615,7 +619,7 @@ public class ResourceSharingService {
      */
     private void writeBack(String id, DocumentDescriptor descriptor, int version) throws ResourceStoreException, ResourceNotFoundException {
         accessGuard.stampModification(descriptor);
-        documentDescriptorStore.setDescriptor(id, version, descriptor);
+        documentDescriptorStore.setDescriptor(id, version, descriptor, ChangeKind.SHARING);
         var current = documentDescriptorStore.getCurrentResourceId(id);
         if (current != null && current.getVersion() != null && current.getVersion() != version) {
             throw new ResourceStoreException("The descriptor of '" + id + "' moved from version " + version + " to "

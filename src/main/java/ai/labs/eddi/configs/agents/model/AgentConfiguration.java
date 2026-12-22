@@ -107,6 +107,31 @@ public class AgentConfiguration {
     private Integer compatibilityGeneration;
 
     /**
+     * {@code true} when whoever wrote this version held one of
+     * {@code eddi.caller-identity.author-roles}, {@code false} otherwise.
+     * <p>
+     * <strong>Owned by the store</strong>, like {@link #compatibilityGeneration}:
+     * {@code AgentStore} sets it on every create and update from the identity of
+     * the request doing the write and ignores whatever the body carries, so a copy,
+     * an export, an import or a sync cannot carry it into a version an author did
+     * not write. A version is immutable, so the mark answers "who assembled
+     * <em>this</em> version" for good.
+     * <p>
+     * {@code CallerTokenChainPolicy} reads it before {@code ${caller:token}} is
+     * released: the token of the person chatting goes out only from an agent
+     * version (and a workflow version) an author assembled.
+     * <p>
+     * <strong>Absent</strong> only on a version saved before 6.8, because every
+     * write since sets {@code true} or {@code false}. Such a version releases no
+     * caller token until an author saves it again, unless
+     * {@code eddi.caller-identity.grandfather-pre-upgrade-versions} accepts it.
+     *
+     * @since 6.8.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean callerTokenAuthor;
+
+    /**
      * Cryptographic identity for inter-agent trust. Empty until an admin generates
      * a signing key with {@code POST /agentstore/agents/{id}/signing-keys}, which
      * adds the public key here and stores the private key in the Secrets Vault.
@@ -220,6 +245,14 @@ public class AgentConfiguration {
 
     public void setCompatibilityGeneration(Integer compatibilityGeneration) {
         this.compatibilityGeneration = compatibilityGeneration;
+    }
+
+    public Boolean getCallerTokenAuthor() {
+        return callerTokenAuthor;
+    }
+
+    public void setCallerTokenAuthor(Boolean callerTokenAuthor) {
+        this.callerTokenAuthor = callerTokenAuthor;
     }
 
     public List<Capability> getCapabilities() {
@@ -398,6 +431,35 @@ public class AgentConfiguration {
 
         public void setCreatedForUserId(String createdForUserId) {
             this.createdForUserId = createdForUserId;
+        }
+
+        /**
+         * Whether {@code create_sub_agent} was asked to retain the agent when it
+         * created it. Stored with the agent, so an end that cleans up by origin keeps
+         * it even when the turn that created it was never stored (where the
+         * conversation's own retain flags live). Tri-state: {@code null} for an agent
+         * created before this field existed, whose retention is then read from the
+         * conversation's memory as before.
+         */
+        private Boolean retained;
+
+        // @JsonProperty on both accessors: isRetained() below names the same bean
+        // property, and its @JsonIgnore would otherwise drop "retained" from every
+        // stored and exported agent.
+        @JsonProperty("retained")
+        public Boolean getRetained() {
+            return retained;
+        }
+
+        @JsonProperty("retained")
+        public void setRetained(Boolean retained) {
+            this.retained = retained;
+        }
+
+        /** Whether the flag says retained; {@code false} when it is absent. */
+        @JsonIgnore
+        public boolean isRetained() {
+            return Boolean.TRUE.equals(retained);
         }
 
         /**
@@ -976,6 +1038,31 @@ public class AgentConfiguration {
      */
     private Long turnDeadlineReserveMs;
 
+    // === Streaming: client disconnect ===
+
+    /** {@link #streamingClientDisconnect} value: cancel the turn and discard it. */
+    public static final String STREAMING_DISCONNECT_CANCEL = "cancel";
+
+    /**
+     * {@link #streamingClientDisconnect} value: let the turn finish and persist.
+     */
+    public static final String STREAMING_DISCONNECT_FINISH = "finish";
+
+    /**
+     * What a client that leaves {@code POST /agents/{conversationId}/stream} before
+     * its turn ended does to that turn: {@value #STREAMING_DISCONNECT_CANCEL} stops
+     * the model call and discards the turn (the user's input with it; the
+     * conversation settles on {@code EXECUTION_INTERRUPTED}),
+     * {@value #STREAMING_DISCONNECT_FINISH} lets the turn run to the end and
+     * persist, so the client finds the answer when it reloads. Unset (the default)
+     * follows {@code eddi.streaming.cancel-on-client-disconnect}. The resume stream
+     * keeps its own switch
+     * ({@code eddi.streaming.resume-cancel-on-client-disconnect}).
+     *
+     * @since 6.7.0
+     */
+    private String streamingClientDisconnect;
+
     // === Per-conversation LLM cost ceiling ===
 
     /**
@@ -1057,6 +1144,14 @@ public class AgentConfiguration {
 
     public void setTurnDeadlineReserveMs(Long turnDeadlineReserveMs) {
         this.turnDeadlineReserveMs = turnDeadlineReserveMs;
+    }
+
+    public String getStreamingClientDisconnect() {
+        return streamingClientDisconnect;
+    }
+
+    public void setStreamingClientDisconnect(String streamingClientDisconnect) {
+        this.streamingClientDisconnect = streamingClientDisconnect;
     }
 
     // === Persistent User Memory (Phase 11a) ===
@@ -2015,9 +2110,12 @@ public class AgentConfiguration {
 
         /**
          * Who is told when this agent pauses a conversation for approval —
-         * {@code notify.email.recipients} today. Absent = nobody is notified. The
-         * notification links to the Manager's approvals page and carries no
-         * conversation content; it confers no right to decide.
+         * {@code notify.email.recipients} (a mail that links to the Manager's approvals
+         * page, carries no conversation content and confers no right to decide) and
+         * {@code notify.slack.integration} (the named Slack integration's approval
+         * card, whose buttons its {@code hitlApproverUserIds} may press). Absent =
+         * nobody is mailed, and a card is posted only through the deployment default
+         * {@code eddi.slack.hitl.notify.default-integration}.
          *
          * @since 6.6.0
          */
@@ -2030,5 +2128,22 @@ public class AgentConfiguration {
         public void setNotify(HitlNotifyConfig notify) {
             this.notify = notify;
         }
+    }
+
+    /**
+     * How Agent Health judges this version's conversations — outcome mappings, the
+     * silence assumption, inactivity windows, the self-report tool (see
+     * {@link HealthConfig}). Absent applies every default.
+     *
+     * @since 6.7.0
+     */
+    private HealthConfig healthConfig;
+
+    public HealthConfig getHealthConfig() {
+        return healthConfig;
+    }
+
+    public void setHealthConfig(HealthConfig healthConfig) {
+        this.healthConfig = healthConfig;
     }
 }

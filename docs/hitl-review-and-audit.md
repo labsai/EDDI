@@ -86,7 +86,9 @@ not a `400` but a new pause (see "A refused edit" below), so read `approval-stat
 { "verdict": "APPROVED", "editedAnswer": "The release is Monday.", "reasonCode": "FALSE_CLAIM", "pauseId": "1762077600000" }
 ```
 
-- Valid only with `APPROVED`, on a **rule** pause, when the agent version the conversation is pinned to allows it.
+- Valid only with `APPROVED`, on a **rule** pause, when the agent version the conversation is pinned to allows it —
+  except an email [reply review](email-integration.md#reply-review) (`pauseDetails.replyReview`), where the edit
+  replaces the whole outgoing reply on every agent and is applied by the email channel, not by the LLM task.
 - The pause must have kept a model answer from before the pause; otherwise `400` "there is no model answer to edit".
   `approval-status` serves it as `pauseDetails.editableAnswer = {draft, format, maxChars}` (secret-redacted).
 - Not blank, at most `maxEditChars`, no control characters other than line breaks and tabs; a JSON object when the
@@ -171,7 +173,8 @@ explanations of a change are useful.
 Regular-conversation approval cards gain two buttons that open modals (`views.open`):
 
 - **Edit & approve** on a TOOL_CALL card when the batch has exactly **one** call, not truncated, whose redacted
-  arguments fit Slack's 3000-character input. The modal shows the **redacted** arguments as JSON. On submit the edit
+  arguments fit Slack's 3000-character input, and the agent's effective `toolApprovals.allowArgumentAmendments` is not
+  `false` (every edit is an amendment, which that setting refuses). The modal shows the **redacted** arguments as JSON. On submit the edit
   is merged server-side against the raw arguments: a value left as shown keeps its raw value (a redacted secret never
   travels through Slack), a redacted value cannot be changed from Slack, and a new `<REDACTED>` marker is refused.
 - **Edit & approve** on a RULE card only when the agent allows answer edits, the integration opted in with
@@ -203,7 +206,7 @@ raw map: it reads schema 1 and 2 into `HitlDecisionUnit`s.
 | `verdict` | legacy: `APPROVED` \| `REJECTED` \| `CANCELLED` (group human turns write `HUMAN_*`) |
 | `decisionOutcome` | the units' common outcome, `MIXED` when they differ, absent when there are no units |
 | `decidedBy`, `automated` | legacy |
-| `channel` | `REST` \| `MANAGER` \| `MCP` \| `SLACK` \| `TIMEOUT` \| `SYSTEM` — from the `decidedBy` prefix (`slack:`, `mcp:`, `system:timeout`, other `system:*`), else the `X-EDDI-Client: manager` request header (a client's claim, an analytics hint, never used for authorization), else `REST` |
+| `channel` | `REST` \| `MANAGER` \| `MCP` \| `SLACK` \| `DISCORD` \| `TIMEOUT` \| `SYSTEM` — from the `decidedBy` prefix (`slack:`, `discord:`, `mcp:`, `system:timeout`, other `system:*`), else the `X-EDDI-Client: manager` request header (a client's claim, an analytics hint, never used for authorization), else `REST` |
 | `automationReason` | for `system:*` deciders: `TIMEOUT_POLICY`, `NO_PROGRESS`, `PENDING_MAX_AGE`, `MEMBER_PAUSE_IN_GROUP`, or the decider's suffix upper-cased |
 | `timeoutPolicy` | the pause's effective timeout policy |
 | `approvalCategory`, `approvalCategorySource` | the pause's category; `CONFIG` \| `DERIVED` |

@@ -26,7 +26,11 @@ import ai.labs.eddi.engine.lifecycle.model.ReviewerEditRequest;
 import ai.labs.eddi.engine.memory.ConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ExecutingChain;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.utils.JsonStringField;
 
@@ -46,6 +50,7 @@ import java.util.*;
 import java.util.regex.Pattern;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
+import java.util.function.UnaryOperator;
 
 import org.jboss.logging.Logger;
 import java.net.UnknownHostException;
@@ -189,6 +194,26 @@ public class LifecycleManager implements ILifecycleManager {
      */
     private final IResourceStore.IResourceId workflowId;
 
+    /**
+     * The credentials handed to model clients, scrubbed by value from the
+     * task-error digest. Set by the workflow builder; null in tests built with
+     * {@code new}.
+     */
+    private ResolvedCredentials resolvedCredentials;
+
+    /** See {@link #resolvedCredentials}. */
+    public void useResolvedCredentials(ResolvedCredentials resolvedCredentials) {
+        this.resolvedCredentials = resolvedCredentials;
+    }
+
+    /**
+     * The by-value scrubber for a text describing {@code failure}: the recorded
+     * credentials, plus those the failing client pinned to it.
+     */
+    private UnaryOperator<String> scrubberFor(Throwable failure) {
+        return text -> ResolvedCredentials.scrubFailure(resolvedCredentials, failure, text);
+    }
+
     public LifecycleManager(IComponentCache componentCache, IResourceStore.IResourceId workflowId) {
         this.componentCache = componentCache;
         this.workflowId = workflowId;
@@ -276,6 +301,32 @@ public class LifecycleManager implements ILifecycleManager {
     }
 
     /**
+     * Reruns a failed turn from the task that failed. Starts at
+     * {@code failedTaskIndex} when the task there is still of
+     * {@code failedTaskType}: the tasks before it ran in the failed turn and keep
+     * their results, whatever {@code lifecycleTaskTypes} would have selected. When
+     * the task at that index is of another type (the workflow changed since the
+     * failure), the failure position means nothing here and only
+     * {@code lifecycleTaskTypes} decides, as for any rerun.
+     */
+    @Override
+    public void rerunFromFailedTask(IConversationMemory conversationMemory, int failedTaskIndex, String failedTaskType,
+                                    List<String> lifecycleTaskTypes)
+            throws LifecycleException, ConversationStopException, ConversationPauseException {
+        checkNotNull(conversationMemory, "conversationMemory");
+        int start = isNullOrEmpty(lifecycleTaskTypes) ? -1 : getLifecycleStartIndex(lifecycleTaskTypes);
+        boolean located = failedTaskIndex >= 0 && failedTaskIndex < this.lifecycleTasks.size()
+                && Objects.equals(this.lifecycleTasks.get(failedTaskIndex).getType(), failedTaskType);
+        if (located) {
+            start = failedTaskIndex;
+        }
+        if (start < 0) {
+            return;
+        }
+        executeTaskRange(conversationMemory, this.lifecycleTasks.subList(start, this.lifecycleTasks.size()), 0, start);
+    }
+
+    /**
      * Resume lifecycle execution from an absolute task index. Used by the HITL
      * framework to continue the pipeline from where it was paused.
      */
@@ -313,6 +364,18 @@ public class LifecycleManager implements ILifecycleManager {
     public boolean reviseAnswerAt(IConversationMemory conversationMemory, int absoluteIndex, HitlRevisionRequest request)
             throws LifecycleException, ConversationPauseException {
         checkNotNull(conversationMemory, "conversationMemory");
+        // A revision runs the task again — an LLM task with its tools — so it releases
+        // from this workflow's chain exactly as a pipeline run does.
+        ExecutingChain previous = CallerIdentityContext.bindExecutingChain(executingChainOf(conversationMemory));
+        try {
+            return reviseAnswerAtInChain(conversationMemory, absoluteIndex, request);
+        } finally {
+            CallerIdentityContext.bindExecutingChain(previous);
+        }
+    }
+
+    private boolean reviseAnswerAtInChain(IConversationMemory conversationMemory, int absoluteIndex, HitlRevisionRequest request)
+            throws LifecycleException, ConversationPauseException {
         if (request == null || absoluteIndex < 0 || absoluteIndex >= this.lifecycleTasks.size()) {
             return false;
         }
@@ -394,6 +457,31 @@ public class LifecycleManager implements ILifecycleManager {
      */
     private void executeTaskRange(IConversationMemory conversationMemory,
                                   List<ILifecycleTask> tasks, int startIndex, int indexOffset)
+            throws LifecycleException, ConversationStopException, ConversationPauseException {
+        ExecutingChain previous = CallerIdentityContext.bindExecutingChain(executingChainOf(conversationMemory));
+        try {
+            executeTaskRangeInChain(conversationMemory, tasks, startIndex, indexOffset);
+        } finally {
+            // Restored, not cleared: a sub-agent's pipeline runs inside its parent's
+            // task, and the parent's remaining tasks must see the parent's chain again.
+            CallerIdentityContext.bindExecutingChain(previous);
+        }
+    }
+
+    /**
+     * The agent version and this workflow's version — what a
+     * {@code ${caller:token}} released by one of these tasks is released from
+     * ({@code CallerTokenChainPolicy}). Bound per workflow and per conversation, so
+     * a nested agent's tasks are never judged by the chain of the agent that
+     * started them.
+     */
+    private ExecutingChain executingChainOf(IConversationMemory conversationMemory) {
+        return new ExecutingChain(conversationMemory.getAgentId(), conversationMemory.getAgentVersion(),
+                workflowId == null ? null : workflowId.getId(), workflowId == null ? null : workflowId.getVersion());
+    }
+
+    private void executeTaskRangeInChain(IConversationMemory conversationMemory,
+                                         List<ILifecycleTask> tasks, int startIndex, int indexOffset)
             throws LifecycleException, ConversationStopException, ConversationPauseException {
 
         var eventSink = conversationMemory.getEventSink();
@@ -531,7 +619,7 @@ public class LifecycleManager implements ILifecycleManager {
 
                 // Classify error for metrics, audit, and admin dashboards
                 String errorType = classifyError(e);
-                String errorSummary = summarizeForAudit(e);
+                String errorSummary = summarizeForAudit(e, scrubberFor(e));
                 long failDurationMs = (System.nanoTime() - taskStartTime) / 1_000_000;
 
                 // The span carries the REDACTED summary, never the raw exception message:
@@ -555,12 +643,16 @@ public class LifecycleManager implements ILifecycleManager {
                         .description("Pipeline task execution errors")
                         .register(Metrics.globalRegistry)).increment();
 
-                // Emit SSE task_failed event for real-time admin monitoring
+                // Emit the SSE task_failed event. It reaches every client of the stream, end
+                // users included, so it carries what the REST error carries: the
+                // classifier's failure class and the redacted digest — never the audit
+                // summary above, whose audience is privileged (URLs and class names kept).
+                // A cancelled turn reports its cancel, not the failure the cancel caused.
                 var eventSinkRef = conversationMemory.getEventSink();
-                if (eventSinkRef != null) {
+                if (eventSinkRef != null && !conversationMemory.isCancelled()) {
                     try {
                         eventSinkRef.onTaskFailed(task.getId(), task.getType(),
-                                failDurationMs, errorType, errorSummary);
+                                failDurationMs, LlmFailureClassifier.classify(e).cls().name(), clientFailureDigest(task, e, scrubberFor(e)));
                     } catch (Exception sseEx) {
                         LOGGER.warnf(sseEx, "SSE task_failed emission failed for conversation '%s', task '%s'",
                                 sanitize(conversationMemory.getConversationId()), errTaskId);
@@ -572,7 +664,7 @@ public class LifecycleManager implements ILifecycleManager {
                 if (strictWriteEnabled && currentStep instanceof ConversationStep cs) {
                     // === Strict Write Discipline: handle task failure ===
                     String onFailureMode = resolveOnFailureMode(memoryPolicy);
-                    handleTaskFailure(cs, task, e, dataIdentitiesBefore,
+                    handleTaskFailure(cs, task, absoluteIndex, e, dataIdentitiesBefore,
                             outputBefore, actionsBefore, onFailureMode);
                 } else if (strictWriteConfigured && currentStep instanceof ConversationStep cs) {
                     // keep_all: the failed task's data stays, but the failure is still
@@ -589,7 +681,7 @@ public class LifecycleManager implements ILifecycleManager {
                     // strict write already uses. It reaches the client only; nothing reads
                     // it back into what the model sees, so an agent's prompts are unchanged.
                     // Strict write keeps its own semantics — "exclude_all" still means silence.
-                    reportFailureToCaller(cs, task, e);
+                    reportFailureToCaller(cs, task, absoluteIndex, e);
                 }
 
                 // Collect failure audit entry. Best-effort: an audit failure must not
@@ -626,6 +718,10 @@ public class LifecycleManager implements ILifecycleManager {
                             errTaskId, sanitize(conversationMemory.getConversationId()));
                     continue;
                 }
+
+                // The pipeline stops here: remember where, independently of how the failure
+                // was reported above (the digest policy can say nothing at all).
+                recordRerunPosition(currentStep, absoluteIndex, errTaskType);
 
                 // Re-throw — pipeline stops (the default).
                 // The error digest and task_failed action are stored in the
@@ -1019,13 +1115,15 @@ public class LifecycleManager implements ILifecycleManager {
      * pre-failure action state</li>
      * </ol>
      */
-    private void handleTaskFailure(ConversationStep step, ILifecycleTask task, Exception exception,
+    private void handleTaskFailure(ConversationStep step, ILifecycleTask task, int absoluteIndex, Exception exception,
                                    Map<String, IData<?>> dataIdentitiesBefore,
                                    Map<String, Object> outputBefore, List<String> actionsBefore,
                                    String onFailureMode) {
 
+        // The summary the audit and digest carry, not the raw message: a provider can
+        // quote the credential it rejected.
         LOGGER.warnf("[STRICT_WRITE] Task '%s' (type=%s) failed — applying write discipline (mode=%s): %s",
-                task.getId(), task.getType(), onFailureMode, exception.getMessage());
+                task.getId(), task.getType(), onFailureMode, summarizeForAudit(exception, scrubberFor(exception)));
 
         // 1. Mark new or overwritten IData entries as uncommitted.
         // An entry is "dirty" if its key didn't exist before OR if the
@@ -1043,7 +1141,7 @@ public class LifecycleManager implements ILifecycleManager {
 
         // 3. Inject error digest and task_failed action
         if ("digest".equals(onFailureMode)) {
-            injectErrorDigest(step, task, exception);
+            injectErrorDigest(step, task, absoluteIndex, exception);
         }
         injectFailureAction(step, task, actionsBefore);
     }
@@ -1090,8 +1188,8 @@ public class LifecycleManager implements ILifecycleManager {
      * assistant output. The UI can render taskErrors with distinct styling (warning
      * icon, different color).
      */
-    private void injectErrorDigest(ConversationStep step, ILifecycleTask task, Exception exception) {
-        String digestText = reportFailureToCaller(step, task, exception);
+    private void injectErrorDigest(ConversationStep step, ILifecycleTask task, int absoluteIndex, Exception exception) {
+        String digestText = reportFailureToCaller(step, task, absoluteIndex, exception);
 
         // Also store as committed IData so it's visible in memory
         Data<String> digestData = new Data<>("taskError:" + task.getId(), digestText);
@@ -1126,12 +1224,16 @@ public class LifecycleManager implements ILifecycleManager {
      * {@code taskErrors} key — never mixed into {@code output}, so
      * {@link ConversationLogGenerator} does not concatenate it with the reply. A
      * client renders it as a failure rather than as something the agent said.
+     * <p>
+     * The entry also records where the task sits ({@code workflowId},
+     * {@code taskIndex}): a task's id and type name its kind, not its position, and
+     * a rerun restarts at the position ({@link #rerunFromFailedTask}).
      *
      * @return the digest text
      */
-    private String reportFailureToCaller(ConversationStep step, ILifecycleTask task, Exception exception) {
+    private String reportFailureToCaller(ConversationStep step, ILifecycleTask task, int absoluteIndex, Exception exception) {
         try {
-            return reportFailureToCallerUnguarded(step, task, exception);
+            return reportFailureToCallerUnguarded(step, task, absoluteIndex, exception);
         } catch (StackOverflowError overflow) {
             // The handler itself must not throw out of the turn's failure path: report
             // the bare failure type rather than nothing (security review L14).
@@ -1140,6 +1242,7 @@ public class LifecycleManager implements ILifecycleManager {
             errorOutput.put("type", "errorDigest");
             errorOutput.put("taskId", task.getId().name());
             errorOutput.put("taskType", task.getType());
+            putTaskPosition(errorOutput, absoluteIndex);
             errorOutput.put("errorType", "stack_overflow");
             errorOutput.put("text", digestText);
             step.addConversationOutputList(TASK_ERRORS, List.of(errorOutput));
@@ -1147,12 +1250,65 @@ public class LifecycleManager implements ILifecycleManager {
         }
     }
 
-    private String reportFailureToCallerUnguarded(ConversationStep step, ILifecycleTask task, Exception exception) {
-        String digestText = String.format("Task '%s' failed: %s", task.getId(), summarizeException(exception));
+    /**
+     * The sentence a client is told about a failed task — on the stream's
+     * {@code task_failed} event and in the turn's {@code error.message} alike.
+     */
+    static String clientFailureDigest(ILifecycleTask task, Throwable exception) {
+        return clientFailureDigest(task, exception, UnaryOperator.identity());
+    }
+
+    /**
+     * {@link #clientFailureDigest(ILifecycleTask, Throwable)} with the by-value
+     * credential {@code scrubber} applied to the summary.
+     */
+    static String clientFailureDigest(ILifecycleTask task, Throwable exception, UnaryOperator<String> scrubber) {
+        return String.format("Task '%s' failed: %s", task.getId(), summarizeException(exception, scrubber));
+    }
+
+    /**
+     * Records, as internal step data, the position of the task that stopped the
+     * turn, so a rerun can restart there. Kept apart from the {@code taskErrors}
+     * digest, which {@code onFailure: exclude_all} and {@code keep_all} leave out
+     * and which a caller-facing policy may shape.
+     */
+    private void recordRerunPosition(IConversationMemory.IWritableConversationStep step, int absoluteIndex, String taskType) {
+        if (step == null || workflowId == null || workflowId.getId() == null) {
+            return;
+        }
+        try {
+            List<Map<String, Object>> positions = new ArrayList<>();
+            IData<List<Map<String, Object>>> existing = step.getLatestData(MemoryKeys.RERUN_FAILED_TASKS);
+            if (existing != null && existing.getResult() != null) {
+                positions.addAll(existing.getResult());
+            }
+            var position = new LinkedHashMap<String, Object>();
+            position.put(KEY_FAILED_WORKFLOW_ID, workflowId.getId());
+            position.put(KEY_FAILED_TASK_INDEX, absoluteIndex);
+            position.put("taskType", taskType);
+            positions.add(position);
+            step.set(MemoryKeys.RERUN_FAILED_TASKS, positions);
+        } catch (RuntimeException e) {
+            // Best-effort, like the audit entry: it must not replace the task's failure.
+            LOGGER.warnf(e, "Recording the rerun position failed for workflow '%s'", sanitize(workflowId.getId()));
+        }
+    }
+
+    private void putTaskPosition(Map<String, Object> errorOutput, int absoluteIndex) {
+        if (workflowId != null && workflowId.getId() != null) {
+            errorOutput.put(KEY_FAILED_WORKFLOW_ID, workflowId.getId());
+            errorOutput.put(KEY_FAILED_TASK_INDEX, absoluteIndex);
+        }
+    }
+
+    private String reportFailureToCallerUnguarded(ConversationStep step, ILifecycleTask task, int absoluteIndex, Exception exception) {
+        UnaryOperator<String> scrubber = scrubberFor(exception);
+        String digestText = clientFailureDigest(task, exception, scrubber);
         var errorOutput = new LinkedHashMap<String, Object>();
         errorOutput.put("type", "errorDigest");
         errorOutput.put("taskId", task.getId().name());
         errorOutput.put("taskType", task.getType());
+        putTaskPosition(errorOutput, absoluteIndex);
         // The classification the streaming task_failed event and the error metric
         // carry, so the non-streaming response can report the same thing.
         errorOutput.put("errorType", classifyError(exception));
@@ -1160,7 +1316,7 @@ public class LifecycleManager implements ILifecycleManager {
         // The machine-readable half, for the caller's `error` object. The message is
         // the same redacted digest the text carries, never the raw exception.
         LlmFailure failure = LlmFailureClassifier.classify(exception);
-        TurnError turnError = TurnError.of(failure, summarizeException(exception));
+        TurnError turnError = TurnError.of(failure, summarizeException(exception, scrubber));
         errorOutput.put(TurnError.KEY_CODE, turnError.code());
         errorOutput.put(TurnError.KEY_RETRYABLE, turnError.retryable());
         if (turnError.retryAfterMs() != null) {
@@ -1177,8 +1333,19 @@ public class LifecycleManager implements ILifecycleManager {
      * leaves the server.
      */
     static String summarizeException(Throwable e) {
+        return summarizeException(e, UnaryOperator.identity());
+    }
+
+    /**
+     * {@link #summarizeException(Throwable)} with {@code scrubber} applied before
+     * the pattern redaction and the truncation: it removes, by value, the
+     * credentials handed to model clients (see {@link ResolvedCredentials}), which
+     * a provider may echo in its error and which pattern redaction misses when they
+     * carry no recognisable prefix.
+     */
+    static String summarizeException(Throwable e, UnaryOperator<String> scrubber) {
         try {
-            return summarizeUnguarded(e);
+            return summarizeUnguarded(e, scrubber);
         } catch (StackOverflowError | RuntimeException failure) {
             // This runs inside the failure handler: whatever the summary trips over
             // must not replace the failure being reported (security review L14).
@@ -1186,8 +1353,8 @@ public class LifecycleManager implements ILifecycleManager {
         }
     }
 
-    private static String summarizeUnguarded(Throwable e) {
-        String msg = describeFailure(e);
+    private static String summarizeUnguarded(Throwable e, UnaryOperator<String> scrubber) {
+        String msg = scrubber.apply(describeFailure(e));
 
         // Strip common noise patterns
         msg = msg.replaceAll("https?://[^\\s]+", "[url]");
@@ -1336,7 +1503,15 @@ public class LifecycleManager implements ILifecycleManager {
      * are scrubbed via {@link SecretRedactionFilter}.
      */
     static String summarizeForAudit(Throwable e) {
-        String msg = describeFailure(e);
+        return summarizeForAudit(e, UnaryOperator.identity());
+    }
+
+    /**
+     * {@link #summarizeForAudit(Throwable)} with {@code scrubber} — the by-value
+     * removal of the credentials handed to model clients — applied first.
+     */
+    public static String summarizeForAudit(Throwable e, UnaryOperator<String> scrubber) {
+        String msg = scrubber.apply(describeFailure(e));
         // Redact before truncating — cutting first can split a secret so the
         // pattern no longer matches, leaving a fragment behind.
         msg = SecretRedactionFilter.redact(msg);

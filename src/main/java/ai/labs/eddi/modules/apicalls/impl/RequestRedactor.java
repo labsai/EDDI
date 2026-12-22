@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.httpclient.IRequest;
 import ai.labs.eddi.engine.httpclient.IResponse;
 import ai.labs.eddi.engine.memory.SecretEncodings;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -120,7 +121,9 @@ public class RequestRedactor {
      * continue to agree.
      */
     public String redactHeaderValue(String headerName, Object headerValue) {
-        if (isSensitiveHeaderName(headerName)) {
+        // The config-read and export rule as well ("…Key", Cookie): a literal
+        // Ocp-Apim-Subscription-Key used to be stored in conversation memory in full.
+        if (isSensitiveHeaderName(headerName) || ConfigSecretRedactor.isRuntimeCredentialHeaderName(headerName)) {
             return REDACTED;
         }
         if (headerValue instanceof String value) {

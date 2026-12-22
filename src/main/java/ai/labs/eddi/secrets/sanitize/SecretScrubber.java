@@ -79,6 +79,50 @@ public class SecretScrubber {
     private static final Pattern KEY_LIKE_PATTERN = Pattern.compile("[a-zA-Z0-9_.+/~$\\-]{14,1022}");
 
     /**
+     * A dotted path into the template data model ({@code properties.trackingObj},
+     * {@code memory.current.output}, {@code userInfo.userId}): a root the
+     * templating engine provides, then identifier segments only. It names where a
+     * value lives, never the value, so the entropy heuristic does not judge it —
+     * {@code properties.trackingObj} scores 3.88 bits/char, and a behavior rule's
+     * {@code valuePath} or an LLM task's {@code pathToTargetArray} was exported as
+     * {@code ${vault:REDACTED}}, breaking the imported agent. A segment may not
+     * hold {@code -}, {@code +}, {@code /} or {@code ~}, so a key pasted behind a
+     * root is not an identifier path and is still judged. The name rules and the
+     * credential shape rules are unaffected.
+     */
+    private static final Pattern TEMPLATE_DATA_PATH = Pattern
+            .compile("(?:properties|memory|context|userInfo|conversationInfo|snippets|vars)(?:\\.[A-Za-z_][A-Za-z0-9_]{0,127}+){1,32}+");
+
+    /**
+     * A JSON member name made of word characters with no digit
+     * ({@code "conversationId":}) in a body template. Removed before the remainder
+     * of a vault-referencing value is judged token by token — see
+     * {@link #containsSecretMaterial(String)}: a member name is a name, and
+     * ordinary ones ({@code conversationId} 3.52, {@code userDisplayName} 3.51) sit
+     * over the entropy threshold. Only at a member position (the start of the text,
+     * or right after an opening brace or a comma), so quoted text in prose followed
+     * by a colon is not taken for a name. A member name holding a digit stays and
+     * is judged, so a random token used as a key is not hidden.
+     */
+    private static final Pattern JSON_MEMBER_NAME = Pattern.compile("(?:^|[{,])\\s*+\"([A-Za-z_\\-]{1,256}+)\"\\s*+:");
+
+    /**
+     * A member name scoring over this is random, not a name: ordinary camelCase
+     * names sit near 3.5 ({@code conversationId} 3.52), 20 distinct random letters
+     * at 4.3. Such a key is left in the text and judged like any token.
+     */
+    private static final double MEMBER_NAME_ENTROPY_CEILING = 4.0;
+
+    /**
+     * A relative URL path made of plain segments
+     * ({@code /administration/agents/setup}): judged segment by segment by
+     * {@link #isSecretLikeToken(String)}. No empty segment and no {@code +} or
+     * {@code =}, so a base64 key that happens to start with {@code /} is still
+     * judged whole.
+     */
+    private static final Pattern RELATIVE_URL_PATH = Pattern.compile("(?:/[A-Za-z0-9_.~\\-]{1,256}+){1,64}+/?+");
+
+    /**
      * A value that is exactly one {@code ${connection:…}} reference — the only
      * shape of connection reference any outbound path accepts, and therefore the
      * only one worth keeping legible. See {@link #scrubTextValue}.
@@ -114,7 +158,8 @@ public class SecretScrubber {
     /**
      * Fields whose value is a schema-fixed identifier — a discriminator, a name, or
      * a memory path — and therefore never a credential. Exempt from the entropy
-     * heuristic; see {@link #isStructuralFieldName(String)} for why.
+     * heuristic; see {@link #isStructuralFieldName(String, String, boolean)} for
+     * why.
      */
     private static final Set<String> STRUCTURAL_FIELD_NAMES = Set.of("type", "subtype", "name", "action", "actions", "expressions",
             "fromobjectpath", "toobjectpath", "behaviorrulename", "scope", "uri", "occurrence",
@@ -126,6 +171,35 @@ public class SecretScrubber {
             // titleGeneration.llmModel on an agent: "claude-haiku-4-5-20251001" scores over
             // it too.
             "llmmodel");
+
+    /**
+     * A connection's {@code authType} enum ("OAUTH2_AUTHORIZATION_CODE") scores
+     * over the entropy threshold as well. Exempt only as a member of the document
+     * itself, never in strict mode — see
+     * {@link #isStructuralFieldName(String, String, boolean)}. An {@code id} is
+     * exempt only conditionally — see {@link #WORD_IDENTIFIER}.
+     */
+    private static final String AUTH_TYPE_FIELD = "authtype";
+
+    /**
+     * A value made of letters joined by {@code _}, {@code -} or {@code .}, with no
+     * digit ({@code googleWorkspaceAssistant}). An {@code id} field holding one is
+     * an identifier and skips the entropy check; an {@code id} holding anything
+     * else — a random token in a {@code queryParams} map, say — is judged as
+     * before, which is why {@code id} is not a structural name outright.
+     */
+    private static final Pattern WORD_IDENTIFIER = Pattern.compile("[A-Za-z]++(?:[_.\\-][A-Za-z]++){0,64}+");
+
+    /**
+     * A path segment of four characters or more that mixes letters and digits. One
+     * in a relative path ({@link #RELATIVE_URL_PATH}) means the path is judged
+     * whole, as a single token, rather than segment by segment: segments under
+     * {@link #MIN_ENTROPY_LENGTH} are never judged on their own, so
+     * {@code /webhook/Xk9pQ2mL7zR4t}, {@code /aB3dE5g/H7jK9mN/pQ1rS3t} or a base64
+     * key with slashes would escape. A version segment ({@code v1}, {@code v12}) is
+     * too short to count.
+     */
+    private static final Pattern RANDOM_LOOKING_SEGMENT = Pattern.compile("(?=[^\\d]{0,256}+\\d)(?=[^A-Za-z]{0,256}+[A-Za-z])[^/]{4,256}+");
 
     /** Known secret field names (case-insensitive matching) */
     private static final Set<String> SECRET_FIELD_NAMES = Set.of("apikey", "api_key", "apitoken", "api_token", "password", "passwd", "secret",
@@ -153,6 +227,26 @@ public class SecretScrubber {
      * {@code scheme://} at the start of a value. Bounded, so the scan stays linear.
      */
     private static final Pattern SCHEME_PREFIX = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]{0,31}://");
+
+    /**
+     * A connection URL whose only secret is a vault reference in the userinfo
+     * password slot:
+     * {@code jdbc:postgresql://app:${vault:db-password}@db:5432/eddi}. The scheme
+     * is one of the connection schemes by name — a grammar would also admit
+     * {@code hunter2://…}, and a password cannot be told from a scheme by its
+     * shape. That holds for the JDBC subprotocol too ({@code jdbc:hunter2://…}), so
+     * it is listed as well: only the drivers that take a
+     * {@code //user:password@host} URL (PostgreSQL, MySQL, MariaDB). After the slot
+     * only a host name, an optional port and an optional single database name may
+     * follow: no further path, no query, no fragment, no further {@code @},
+     * reference or template. Possessive or bounded throughout, so it is linear on
+     * any input.
+     */
+    private static final Pattern VAULT_PASSWORD_SLOT_URL = Pattern.compile(
+            "\\s*+(?:jdbc:(?:postgresql|mysql|mariadb)|mongodb(?:\\+srv)?|postgres(?:ql)?|mysql|mariadb|redis|rediss|amqps?|nats|https?)"
+                    + "://[A-Za-z0-9._-]{0,200}+:\\$\\{(?:vault|eddivault):[A-Za-z0-9._/-]{1,200}+}"
+                    + "@[A-Za-z0-9.-]{1,253}+(?::[0-9]{1,5}+)?+(?:/[A-Za-z0-9_.-]{1,128}+)?+/?+\\s*+",
+            Pattern.CASE_INSENSITIVE);
 
     /**
      * Qualifiers that turn a credential noun into a COUNT of them.
@@ -237,9 +331,33 @@ public class SecretScrubber {
 
     private final ObjectMapper objectMapper;
 
+    /**
+     * Whether the export-only formatting exemptions are off: the template-path,
+     * JSON-member-name, relative-path, word-identifier-id and {@code authType}
+     * exemptions exist so an exported config round-trips, and they admit values a
+     * detector would otherwise hold back. A strict scrubber judges every value as
+     * the entropy heuristic alone does. It backs {@link #containsCredential}, whose
+     * callers (the legacy-properties migration, the change-note policy) keep a
+     * value out of storage and must not inherit an export convenience.
+     */
+    private final boolean strict;
+
+    /**
+     * The strict twin that answers {@link #containsCredential}; this one if strict.
+     */
+    private final SecretScrubber strictView;
+
     @Inject
     public SecretScrubber(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
+        this.strict = false;
+        this.strictView = new SecretScrubber(objectMapper, true);
+    }
+
+    private SecretScrubber(ObjectMapper objectMapper, boolean strict) {
+        this.objectMapper = objectMapper;
+        this.strict = strict;
+        this.strictView = this;
     }
 
     /**
@@ -280,7 +398,8 @@ public class SecretScrubber {
     /**
      * Whether scrubbing {@code json} would redact anything — that is, whether it
      * holds a value this class treats as a credential, judged by exactly the rules
-     * {@link #scrubJson(String)} applies. Nothing is changed.
+     * {@link #scrubJson(String)} applies, except the export-only formatting
+     * exemptions (see {@link #strict}), which it never takes. Nothing is changed.
      *
      * <p>
      * For callers that must keep a credential out of somewhere rather than mask it
@@ -292,6 +411,10 @@ public class SecretScrubber {
     public boolean containsCredential(String json) {
         if (json == null || json.isBlank()) {
             return false;
+        }
+        if (!strict) {
+            // Not the export view: see #strict.
+            return strictView.containsCredential(json);
         }
         try {
             JsonNode original = objectMapper.readTree(json);
@@ -314,8 +437,39 @@ public class SecretScrubber {
         return isSecretFieldName(fieldName, null);
     }
 
+    /**
+     * The document-level walk: {@link #scrubJson} and {@link #containsCredential}.
+     */
     private void scrubNode(JsonNode node, String parentFieldName) {
+        maskKeyNamedParameters(node, "");
         scrubNode(node, parentFieldName, false);
+    }
+
+    /**
+     * In the model-parameter maps listed in
+     * {@link ConfigSecretRedactor#KEY_NAMED_CREDENTIAL_PATHS}, any literal under a
+     * name ending in {@code key} ({@code accessKey}, {@code subscriptionKey}) is
+     * redacted — the rule the read redaction and the save-time check apply there.
+     * By path, because the same names are ordinary settings elsewhere (an LLM
+     * task's {@code promptCacheKey}), and the export round trip must stay lossless
+     * there.
+     */
+    private static void maskKeyNamedParameters(JsonNode node, String pattern) {
+        if (node instanceof ObjectNode object) {
+            boolean keyNamed = ConfigSecretRedactor.KEY_NAMED_CREDENTIAL_PATHS.contains(pattern);
+            for (Map.Entry<String, JsonNode> field : object.properties()) {
+                JsonNode value = field.getValue();
+                if (keyNamed && value.isTextual() && ConfigSecretRedactor.isKeyNamedLiteral(field.getKey(), value.asText())) {
+                    field.setValue(new TextNode(REDACTED));
+                } else {
+                    maskKeyNamedParameters(value, pattern.isEmpty() ? field.getKey() : pattern + "." + field.getKey());
+                }
+            }
+        } else if (node instanceof ArrayNode array) {
+            for (JsonNode element : array) {
+                maskKeyNamedParameters(element, pattern + "[]");
+            }
+        }
     }
 
     /**
@@ -402,7 +556,7 @@ public class SecretScrubber {
                 return structured;
             }
         }
-        String decided = scrubSingleValue(fieldName, parentFieldName, textValue);
+        String decided = scrubSingleValue(fieldName, parentFieldName, textValue, embedded);
         // A structural name only exempts the value from the entropy check (inside
         // scrubSingleValue): a provider key pasted into "model" or "llmModel" still
         // gets the shape rules below, or it would leave in the export as it is.
@@ -461,7 +615,19 @@ public class SecretScrubber {
             while (entries.hasNext()) {
                 Map.Entry<String, JsonNode> entry = entries.next();
                 if (!entry.getValue().isTextual()) {
-                    scrubNode(entry.getValue(), entry.getKey(), true);
+                    if (entry.getValue().isValueNode() && !entry.getValue().isNull()) {
+                        // A number or boolean is sent as its text, so {"sig": 1234} is a
+                        // signature: judged by name like the read path's judgeEmbeddedMap.
+                        // scrubNode only walks objects and arrays and passed it through.
+                        String key = entry.getKey();
+                        boolean credential = isSecretFieldName(key, mapName) || (queryMap && ConfigSecretRedactor.isCredentialQueryName(key))
+                                || (!queryMap && ConfigSecretRedactor.isCredentialHeaderName(key));
+                        if (credential) {
+                            entry.setValue(new TextNode(REDACTED));
+                        }
+                    } else {
+                        scrubNode(entry.getValue(), entry.getKey(), true);
+                    }
                     continue;
                 }
                 String value = entry.getValue().asText();
@@ -695,7 +861,7 @@ public class SecretScrubber {
      * The original whole-value decision: references, credential names, URLs and the
      * entropy heuristic.
      */
-    private String scrubSingleValue(String fieldName, String parentFieldName, String textValue) {
+    private String scrubSingleValue(String fieldName, String parentFieldName, String textValue, boolean embedded) {
         // A vault reference is a pointer to a secret, not a secret, and is left
         // legible so an operator can still see WHICH key the config used. A
         // connection reference is the same kind of pointer one level up — the
@@ -720,6 +886,21 @@ public class SecretScrubber {
         // `?api_key=${vault:k}&access_token=<plaintext>` was exported intact. A URL
         // is therefore always handed to the part-by-part pass below, which judges
         // each parameter on its own.
+        // A connection string under a credential name — connectionString, recognised by
+        // name since the read rules were adopted — whose ONLY secret is a vault
+        // reference in the userinfo password slot:
+        // "jdbc:postgresql://app:${vault:db-password}@db.internal:5432/eddi". It is
+        // kept as written, so the export keeps the pointer and the host. Nothing else
+        // is: any other credential-named value containing "://" is judged by the rules
+        // below and, being a literal, masked whole. Judging such values part by part
+        // kept whatever sat outside the password slot — "hunter2://${vault:k}", a
+        // literal in the path, the fragment or a query value — and a scheme grammar
+        // cannot tell a password from a scheme name, so the shape is matched exactly:
+        // no query, no fragment, no second reference, nothing but a username before the
+        // slot.
+        if (isSecretFieldName(fieldName, parentFieldName) && VAULT_PASSWORD_SLOT_URL.matcher(textValue).matches()) {
+            return textValue;
+        }
         if (!looksLikeUrl(textValue)) {
             if (SOLE_CONNECTION_REFERENCE.matcher(textValue).matches()) {
                 return null;
@@ -752,9 +933,19 @@ public class SecretScrubber {
             }
         }
 
-        // Check 1: Known secret field names
+        // Check 1: Known secret field names — for a literal. A value made only of
+        // references and templates (${vars:x}, ${vars.x}, {properties.key},
+        // ${context:…}), optionally with a scheme word ("Bearer ${vars.t}"), is a
+        // pointer: the read redaction keeps it (ConfigSecretRedactor.isLiteral) and so
+        // does the export now, or the export → import round trip replaced a configured
+        // reference with a placeholder. Whatever sits beside a reference is still
+        // judged — "sk-… ${vars.x}" or "prefix {properties.t}" is a literal and is
+        // masked whole, exactly as the read masks it. Vault references were decided
+        // above, by the stricter scaffolding rule. A pointer is returned as it is, so
+        // the free-text shape scan that follows a null cannot take "Bearer ${vars.t}"
+        // for a bearer token.
         if (isSecretFieldName(fieldName, parentFieldName)) {
-            return REDACTED;
+            return ConfigSecretRedactor.isLiteral(textValue) ? REDACTED : textValue;
         }
 
         // Check 2: a credential embedded in a URL. Neither of the other checks can
@@ -769,14 +960,14 @@ public class SecretScrubber {
             // value goes into an exported config, where the angle brackets are not
             // URI characters and a vault placeholder is both legible and what the
             // importer expects an operator to replace.
-            String redactedUrl = redactCredentialQueryValues(UriRedactor.redactUri(textValue, REDACTED));
+            String redactedUrl = redactCredentialQueryValues(UriRedactor.redactUriKeepingReferences(textValue, REDACTED));
             return redactedUrl.equals(textValue) ? null : redactedUrl;
         }
 
         // Check 3: Shannon entropy on key-like strings — but never on a
         // field whose meaning is fixed by the configuration schema.
-        if (!isStructuralFieldName(fieldName) && textValue.length() >= MIN_ENTROPY_LENGTH && KEY_LIKE_PATTERN.matcher(textValue).matches()
-                && shannonEntropy(textValue) > ENTROPY_THRESHOLD) {
+        if (!isStructuralFieldName(fieldName, parentFieldName, embedded) && !isWordIdentifierId(fieldName, parentFieldName, textValue, embedded)
+                && isSecretLikeToken(textValue, !strict && (embedded || isRequestMaterial(fieldName, parentFieldName)))) {
             return REDACTED;
         }
 
@@ -890,6 +1081,17 @@ public class SecretScrubber {
                 return true;
             }
         }
+        // Never narrower than the editor read: whatever ConfigSecretRedactor hides
+        // from a GET by its name alone (connectionString, nonAzureApiKey,
+        // secretAccessKey, any *ApiKey / *SecretKey, and in a query-parameter map
+        // key, sig, subscriptionKey, ...) is redacted here too. This scrubber judged
+        // those by entropy and shape instead, so a low-entropy literal such as
+        // nonAzureApiKey = "my-litellm-master-key" was hidden on GET and exported
+        // in clear.
+        if (ConfigSecretRedactor.isCredentialName(fieldName)
+                || (isQueryParamContainer(parentFieldName) && ConfigSecretRedactor.isCredentialQueryName(fieldName))) {
+            return true;
+        }
         if (!isHeaderContainer(parentFieldName)) {
             return false;
         }
@@ -942,6 +1144,15 @@ public class SecretScrubber {
     }
 
     /**
+     * Whether an enclosing field name denotes a query-parameter map — the same test
+     * {@link ConfigSecretRedactor} applies, so the two agree on which map's
+     * {@code key} or {@code sig} entry is a credential.
+     */
+    private static boolean isQueryParamContainer(String parentFieldName) {
+        return parentFieldName != null && normalizeFieldName(parentFieldName).endsWith("queryparams");
+    }
+
+    /**
      * Case-folds a field name and drops the separators that distinguish
      * {@code X-Api-Token} from {@code x_api_token} from {@code xApiToken}.
      * Underscore is included — without it {@code api_token} and {@code apiToken}
@@ -970,8 +1181,31 @@ public class SecretScrubber {
      * (check 1) still runs first, so a field actually called {@code token} or
      * {@code apiKey} is redacted regardless of what this returns.
      */
-    private static boolean isStructuralFieldName(String fieldName) {
-        return fieldName != null && STRUCTURAL_FIELD_NAMES.contains(normalizeFieldName(fieldName));
+    private boolean isStructuralFieldName(String fieldName, String parentFieldName, boolean embedded) {
+        if (fieldName == null) {
+            return false;
+        }
+        String name = normalizeFieldName(fieldName);
+        if (AUTH_TYPE_FIELD.equals(name)) {
+            // The connection enum is a member of the connection document itself. An
+            // authType nested anywhere else — an httpcall's custom query parameter, a
+            // header, a map inside a string — is caller-defined data and is judged.
+            return !strict && parentFieldName == null && !embedded;
+        }
+        return STRUCTURAL_FIELD_NAMES.contains(name);
+    }
+
+    /**
+     * An {@code id} field whose value is a {@link #WORD_IDENTIFIER} — an LLM task's
+     * {@code "googleWorkspaceAssistant"} scores over the entropy threshold and was
+     * exported as a placeholder.
+     */
+    private boolean isWordIdentifierId(String fieldName, String parentFieldName, String value, boolean embedded) {
+        // Only the configuration's own identifier, never a caller-defined parameter of
+        // the same name: an "id" in a query-parameter or header map, or inside a
+        // string-embedded document, is outbound data and is judged by entropy.
+        return !strict && !embedded && !isRequestMaterial(fieldName, parentFieldName) && !isQueryParamContainer(parentFieldName) && fieldName != null
+                && "id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches();
     }
 
     /**
@@ -983,15 +1217,109 @@ public class SecretScrubber {
      * {@link #NON_KEY_CHARACTERS}), not just whitespace, so a credential followed
      * by a comma or wrapped in quotes is still judged on its own.
      * <p>
+     * JSON member names without a digit ({@link #JSON_MEMBER_NAME}) are taken out
+     * first, and a template path inside an expression
+     * ({@code {json:serialize(properties.x)}}) is exempt by
+     * {@link #isSecretLikeToken(String)}: an httpcall body template that also
+     * carries one vault reference was otherwise judged on its pointers and its key
+     * names, any of which can score over the threshold, and the whole body was
+     * exported as {@code ${vault:REDACTED}}. Expressions are not removed whole, so
+     * a literal inside one ({@code {properties.t.or('<key>')}}) is still judged,
+     * and the credential shape rules still run over the whole value afterwards.
+     * <p>
      * Field names are judged separately, by the caller — see
      * {@link #isReferenceScaffolding(String)}.
      */
-    private static boolean containsSecretMaterial(String remainder) {
+    private boolean containsSecretMaterial(String remainder) {
         if (remainder == null || remainder.isBlank()) {
             return false;
         }
-        for (String token : NON_KEY_CHARACTERS.split(remainder.trim())) {
-            if (token.length() >= MIN_ENTROPY_LENGTH && KEY_LIKE_PATTERN.matcher(token).matches() && shannonEntropy(token) > ENTROPY_THRESHOLD) {
+        String literals = strict
+                ? remainder
+                : JSON_MEMBER_NAME.matcher(remainder)
+                        .replaceAll(match -> shannonEntropy(match.group(1)) > MEMBER_NAME_ENTROPY_CEILING
+                                ? Matcher.quoteReplacement(match.group())
+                                : " ");
+        if (literals.isBlank()) {
+            return false;
+        }
+        String text = literals.trim();
+        int start = 0;
+        Matcher separator = NON_KEY_CHARACTERS.matcher(text);
+        while (start <= text.length()) {
+            int end = separator.find() ? separator.start() : text.length();
+            String token = text.substring(start, end);
+            if (!token.isEmpty() && isSecretLikeToken(token, !strict && TEMPLATE_DATA_PATH.matcher(token).matches() && isQuoted(text, start))) {
+                return true;
+            }
+            if (end >= text.length()) {
+                break;
+            }
+            start = separator.end();
+        }
+        return false;
+    }
+
+    /**
+     * Whether the token starting at {@code start} is quoted text: right behind a
+     * quote, or inside a single-quoted Qute argument of the {@code {…}} expression
+     * it sits in. A quoted argument is a literal the author wrote, never a path
+     * into the data model, so {@link #TEMPLATE_DATA_PATH} does not apply to it.
+     */
+    private static boolean isQuoted(String text, int start) {
+        if (start > 0 && (text.charAt(start - 1) == '\'' || text.charAt(start - 1) == '"')) {
+            return true;
+        }
+        int open = text.lastIndexOf('{', start);
+        int quotes = 0;
+        for (int i = open + 1; i < start; i++) {
+            if (text.charAt(i) == '\'') {
+                quotes++;
+            }
+        }
+        return open >= 0 && quotes % 2 == 1;
+    }
+
+    /**
+     * The entropy heuristic for one token: long enough, key-shaped, random enough —
+     * and not a path into the template data model ({@link #TEMPLATE_DATA_PATH}).
+     */
+    private boolean isSecretLikeToken(String token) {
+        return isSecretLikeToken(token, false);
+    }
+
+    private boolean isSecretLikeToken(String token, boolean quoted) {
+        if (token.length() < MIN_ENTROPY_LENGTH || !KEY_LIKE_PATTERN.matcher(token).matches()) {
+            return false;
+        }
+        if (strict) {
+            return shannonEntropy(token) > ENTROPY_THRESHOLD;
+        }
+        if (!quoted && TEMPLATE_DATA_PATH.matcher(token).matches()) {
+            return false;
+        }
+        if (RELATIVE_URL_PATH.matcher(token).matches() && !hasRandomLookingSegment(token)) {
+            // "/administration/agents/setup" scores over the threshold as a whole, so
+            // an httpcall's request.path was exported as a placeholder. A path of
+            // word-like segments is judged segment by segment: a long credential
+            // segment is still caught, ordinary words are not. A path with a segment
+            // that holds a digit falls through and is judged whole.
+            for (String segment : token.substring(1).split("/")) {
+                if (isSecretLikeToken(segment)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return shannonEntropy(token) > ENTROPY_THRESHOLD;
+    }
+
+    /**
+     * Whether any segment of a relative path is a {@link #RANDOM_LOOKING_SEGMENT}.
+     */
+    private static boolean hasRandomLookingSegment(String path) {
+        for (String segment : path.substring(1).split("/")) {
+            if (RANDOM_LOOKING_SEGMENT.matcher(segment).matches()) {
                 return true;
             }
         }
@@ -1008,6 +1336,20 @@ public class SecretScrubber {
     private static boolean isReferenceScaffolding(String remainder) {
         for (String word : remainder.split("[^a-zA-Z0-9\\-]+")) {
             if (!word.isEmpty() && !AUTH_SCHEME_WORDS.contains(word.toLowerCase(Locale.ROOT))) {
+                return false;
+            }
+        }
+        // The words alone are not the whole remainder: a password made only of
+        // symbols ("!!!${vault:k}") or of non-ASCII letters splits into no word and
+        // passed as scaffolding, so the export kept a literal the read masks. Only
+        // the characters ConfigSecretRedactor.isLiteral accepts beside a reference
+        // are scaffolding: whitespace, ASCII letters, digits and '-', and the
+        // separators a scheme uses (':' ',' ';' '=').
+        for (int i = 0; i < remainder.length(); i++) {
+            char c = remainder.charAt(i);
+            boolean scaffolding = Character.isWhitespace(c) || (c < 128 && (Character.isLetterOrDigit(c) || c == '-')) || c == ':'
+                    || c == ',' || c == ';' || c == '=';
+            if (!scaffolding) {
                 return false;
             }
         }

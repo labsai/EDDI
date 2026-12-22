@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
@@ -107,7 +108,7 @@ class AgentDeploymentManagementBranchTest {
         @Test
         @DisplayName("migrations all succeed, then deploys agents")
         void migrationsSucceedThenDeploy() throws Exception {
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
 
             doAnswer(inv -> {
                 ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
@@ -140,7 +141,7 @@ class AgentDeploymentManagementBranchTest {
             management.autoDeployAgents();
 
             verify(agentsReadiness, never()).setAgentsReadiness(true);
-            verify(deploymentStore, never()).readDeploymentInfos(any());
+            verify(deploymentStore, never()).readReadableDeploymentInfos(any());
         }
 
         /**
@@ -178,7 +179,7 @@ class AgentDeploymentManagementBranchTest {
             // for the readiness decision. Every later answer is false, which is the
             // transient read failure clearing.
             when(v6RenameMigration.isPending()).thenReturn(true, true, true, false);
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
             doAnswer(inv -> {
                 ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
                 return null;
@@ -192,11 +193,35 @@ class AgentDeploymentManagementBranchTest {
             verify(agentsReadiness).setAgentsReadiness(true);
         }
 
+        /**
+         * A health check between the two updates must not see UP with the previous
+         * error count (zero at boot) while this sweep skipped an unreadable row.
+         */
+        @Test
+        @DisplayName("the sweep that grants deferred readiness publishes its error list first")
+        void deferredReadinessIsGrantedAfterTheErrorListIsPublished() throws Exception {
+            when(v6RenameMigration.isPending()).thenReturn(true, true, true, false);
+            when(deploymentStore.readReadableDeploymentInfos(deployed))
+                    .thenReturn(new ReadableDeploymentInfos(List.of(),
+                            List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-legacy", 2, "deployed"))));
+            doAnswer(inv -> {
+                ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
+                return null;
+            }).when(migrationManager).startMigrationIfFirstTimeRun(any());
+
+            management.autoDeployAgents();
+            management.checkDeployments();
+
+            InOrder order = inOrder(agentsReadiness);
+            order.verify(agentsReadiness).setAgentsInError(List.of("unrestricted/agent-legacy/2"));
+            order.verify(agentsReadiness).setAgentsReadiness(true);
+        }
+
         @Test
         @DisplayName("document migrations parked at startup run once, before the sweep that first sees the rename complete reports ready")
         void deferredDocumentMigrationsRunWhenTheSweepSeesTheRenameComplete() throws Exception {
             when(v6RenameMigration.isPending()).thenReturn(true, true, true, false);
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
             doAnswer(inv -> {
                 ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
                 return null;
@@ -211,7 +236,7 @@ class AgentDeploymentManagementBranchTest {
             InOrder order = inOrder(v6QuteMigration, channelConnectorMigration, deploymentStore, agentsReadiness);
             order.verify(v6QuteMigration).runIfNeeded();
             order.verify(channelConnectorMigration).runIfNeeded();
-            order.verify(deploymentStore).readDeploymentInfos(deployed);
+            order.verify(deploymentStore).readReadableDeploymentInfos(deployed);
             order.verify(agentsReadiness).setAgentsReadiness(true);
             verify(v6QuteMigration, times(1)).runIfNeeded();
             verify(channelConnectorMigration, times(1)).runIfNeeded();
@@ -227,7 +252,7 @@ class AgentDeploymentManagementBranchTest {
         @DisplayName("a second caller arriving while the deferred migrations run waits for them before deploying")
         void aConcurrentSweepWaitsForTheDeferredMigrations() throws Exception {
             when(v6RenameMigration.isPending()).thenReturn(true, false);
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
             management.autoDeployAgents();
 
             CountDownLatch migrating = new CountDownLatch(1);
@@ -246,24 +271,24 @@ class AgentDeploymentManagementBranchTest {
 
             // While the first caller is still migrating, nobody may read the
             // deployments to deploy them.
-            verify(deploymentStore, after(500).never()).readDeploymentInfos(any());
+            verify(deploymentStore, after(500).never()).readReadableDeploymentInfos(any());
 
             release.countDown();
             first.join(10_000);
             second.join(10_000);
 
-            verify(deploymentStore, times(2)).readDeploymentInfos(deployed);
+            verify(deploymentStore, times(2)).readReadableDeploymentInfos(deployed);
             verify(v6QuteMigration, times(1)).runIfNeeded();
             InOrder order = inOrder(channelConnectorMigration, deploymentStore);
             order.verify(channelConnectorMigration).runIfNeeded();
-            order.verify(deploymentStore, times(2)).readDeploymentInfos(deployed);
+            order.verify(deploymentStore, times(2)).readReadableDeploymentInfos(deployed);
         }
 
         @Test
         @DisplayName("a normal boot does not run the document migrations a second time from the sweep")
         void aNormalBootRunsTheDocumentMigrationsOnlyAtStartup() throws Exception {
             when(v6RenameMigration.isPending()).thenReturn(false);
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
 
             management.autoDeployAgents();
             management.checkDeployments();
@@ -275,7 +300,7 @@ class AgentDeploymentManagementBranchTest {
         @DisplayName("readiness is granted once, however many sweeps follow")
         void readinessIsGrantedOnlyOnce() throws Exception {
             when(v6RenameMigration.isPending()).thenReturn(true, true, true, false);
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
             doAnswer(inv -> {
                 ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
                 return null;
@@ -303,14 +328,14 @@ class AgentDeploymentManagementBranchTest {
             management.checkDeployments();
 
             verify(agentsReadiness, never()).setAgentsReadiness(true);
-            verify(deploymentStore, never()).readDeploymentInfos(any());
+            verify(deploymentStore, never()).readReadableDeploymentInfos(any());
         }
 
         @Test
         @DisplayName("a normal boot reports ready in the startup path and not again in the sweep")
         void aNormalBootReportsReadyOnce() throws Exception {
             when(v6RenameMigration.isPending()).thenReturn(false);
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
             doAnswer(inv -> {
                 ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
                 return null;
@@ -326,7 +351,7 @@ class AgentDeploymentManagementBranchTest {
         @DisplayName("v6 rename migration exception is caught")
         void v6RenameException() throws Exception {
             doThrow(new RuntimeException("rename error")).when(v6RenameMigration).runIfNeeded();
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
 
             doAnswer(inv -> {
                 ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
@@ -340,7 +365,7 @@ class AgentDeploymentManagementBranchTest {
         @DisplayName("v6 Qute migration exception is caught")
         void v6QuteException() throws Exception {
             doThrow(new RuntimeException("qute error")).when(v6QuteMigration).runIfNeeded();
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
 
             doAnswer(inv -> {
                 ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
@@ -354,7 +379,7 @@ class AgentDeploymentManagementBranchTest {
         @DisplayName("channel connector migration exception is caught")
         void channelMigrationException() throws Exception {
             doThrow(new RuntimeException("channel error")).when(channelConnectorMigration).runIfNeeded();
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
 
             doAnswer(inv -> {
                 ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
@@ -377,7 +402,7 @@ class AgentDeploymentManagementBranchTest {
             info.setAgentVersion(1);
             info.setEnvironment(Environment.production);
 
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of(info));
 
             management.checkDeployments();
 
@@ -392,7 +417,7 @@ class AgentDeploymentManagementBranchTest {
             info.setAgentVersion(null);
             info.setEnvironment(Environment.production);
 
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of(info));
 
             management.checkDeployments();
 
@@ -407,7 +432,7 @@ class AgentDeploymentManagementBranchTest {
             info.setAgentVersion(1);
             info.setEnvironment(Environment.production);
 
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of(info));
 
             management.checkDeployments();
 
@@ -422,7 +447,7 @@ class AgentDeploymentManagementBranchTest {
             info.setAgentVersion(1);
             info.setEnvironment(Environment.production);
 
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of(info));
             // Tracking follows the registry: a row stays tracked while this node holds it
             // READY.
             IAgent served = mock(IAgent.class);
@@ -448,7 +473,7 @@ class AgentDeploymentManagementBranchTest {
             info.setAgentVersion(1);
             info.setEnvironment(Environment.production);
 
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of(info));
             doThrow(new IllegalStateException("deploy error")).when(agentFactory)
                     .deployAgent(any(), anyString(), anyInt(), any());
 
@@ -463,7 +488,7 @@ class AgentDeploymentManagementBranchTest {
             info.setAgentVersion(1);
             info.setEnvironment(Environment.production);
 
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of(info));
 
             var rnfe = new IResourceStore.ResourceNotFoundException("not found");
             var wrapped = new IllegalStateException("wrapped", rnfe);
@@ -483,7 +508,7 @@ class AgentDeploymentManagementBranchTest {
             info.setAgentVersion(1);
             info.setEnvironment(Environment.production);
 
-            when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of(info));
 
             doThrow(new IllegalStateException("no resource cause"))
                     .when(agentFactory).deployAgent(any(), anyString(), anyInt(), any());
@@ -497,7 +522,7 @@ class AgentDeploymentManagementBranchTest {
         @Test
         @DisplayName("ResourceStoreException in readDeploymentInfos is caught")
         void readDeploymentsException() throws Exception {
-            when(deploymentStore.readDeploymentInfos(deployed))
+            when(deploymentStore.readReadableDeploymentInfos(deployed))
                     .thenThrow(new IResourceStore.ResourceStoreException("db error"));
 
             assertDoesNotThrow(() -> management.checkDeployments());

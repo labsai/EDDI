@@ -4,8 +4,11 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -16,6 +19,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -32,10 +36,26 @@ public class GroupAttachmentBinder {
 
     private final IAttachmentStore attachmentStore;
     private final String defaultTenantId;
+    private final AttachmentShareService shareService;
 
+    /**
+     * A binder whose capability check runs on an {@link AttachmentShareService}
+     * built over the same store, without metrics or audit.
+     */
     public GroupAttachmentBinder(IAttachmentStore attachmentStore, String defaultTenantId) {
+        this(attachmentStore, defaultTenantId, new AttachmentShareService(attachmentStore, null, null));
+    }
+
+    /**
+     * @param shareService
+     *            decides whether a passed-through reference may be shared — the
+     *            rule every agent-to-agent path uses; must be built over the same
+     *            store as {@code attachmentStore}
+     */
+    public GroupAttachmentBinder(IAttachmentStore attachmentStore, String defaultTenantId, AttachmentShareService shareService) {
         this.attachmentStore = attachmentStore;
         this.defaultTenantId = defaultTenantId;
+        this.shareService = Objects.requireNonNull(shareService, "shareService");
     }
 
     /**
@@ -127,32 +147,54 @@ public class GroupAttachmentBinder {
         }
         if (!materialized.isEmpty()) {
             gc.setAttachments(materialized);
+            gc.setAttachmentSelectors(selectorsOf(materialized));
             LOGGER.infof("Group conversation '%s' has %d shared attachment(s)", gc.getId(), materialized.size());
         }
     }
 
     /**
+     * The stored files of {@code attachments} with their parts, persisted on the
+     * group conversation so a resume can rebuild them (see
+     * {@link #rehydrateAttachmentsFromStore}).
+     */
+    private static List<AttachmentSelector> selectorsOf(List<Attachment> attachments) {
+        List<AttachmentSelector> selectors = new ArrayList<>();
+        for (Attachment a : attachments) {
+            if (a.getStorageRef() != null && !a.getStorageRef().isBlank()) {
+                selectors.add(AttachmentSelector.fromAttachment(a));
+            }
+        }
+        return selectors;
+    }
+
+    /**
      * Whether a pre-stored reference may be shared with {@code gc}'s members: only
      * when server code took it from {@code trustedSourceConversationId} and that
-     * conversation can read the blob (as owner or grantee). On success {@code gc}
-     * is granted read access as well.
+     * conversation can read the blob (as owner or grantee) — the rule
+     * {@link AttachmentShareService#mayRead} holds for every agent-to-agent path
+     * (asked through {@link AttachmentShareService#whyNotReadable} for the log). On
+     * success {@code gc} is granted read access as well.
      */
     private boolean mayPassThrough(String storageRef, GroupConversation gc, String trustedSourceConversationId) {
-        if (trustedSourceConversationId == null || trustedSourceConversationId.isBlank() || attachmentStore == null) {
-            LOGGER.warnf("Refused an attachment storageRef for group conversation '%s': only references taken from the "
-                    + "caller's own conversation are shared", gc.getId());
+        // No store to grant through means nothing can be passed on, whatever the
+        // share service's own store says.
+        String refusal = attachmentStore == null ? "no store" : shareService.whyNotReadable(storageRef, trustedSourceConversationId);
+        if (refusal != null) {
+            // The source id is caller-supplied: sanitized (LogSanitizer's rule). The
+            // reason is a fixed phrase or an exception class name, never the store's
+            // message.
+            LOGGER.warnf("Refused an attachment storageRef for group conversation '%s': only references the caller's own "
+                    + "conversation can read are shared (source conversation: '%s', reason: %s)", gc.getId(),
+                    sanitize(trustedSourceConversationId), refusal);
             return false;
         }
         try {
-            attachmentStore.getMetadata(storageRef, trustedSourceConversationId);
             attachmentStore.grantAccess(storageRef, gc.getId());
             return true;
         } catch (Exception e) {
-            // Both values are sanitized at the call site (LogSanitizer's rule): the
-            // source id is a caller-supplied conversation id and the store's message
-            // may echo the reference it refused.
-            LOGGER.warnf("Refused an attachment storageRef for group conversation '%s': its source conversation '%s' "
-                    + "cannot read it (%s)", gc.getId(), sanitize(trustedSourceConversationId), sanitize(e.getMessage()));
+            // The store's message may echo the reference it refused.
+            LOGGER.warnf("Refused an attachment storageRef for group conversation '%s': it could not be granted (%s)",
+                    gc.getId(), sanitize(e.getMessage()));
             return false;
         }
     }
@@ -189,9 +231,20 @@ public class GroupAttachmentBinder {
      * No-op when attachments are already present (fresh discussion — set by
      * {@link #materializeAttachments}) or when the store holds none. URL-only
      * attachments are not blob-backed and are intentionally not recovered here.
+     * <p>
+     * The files are rebuilt from {@link GroupConversation#getAttachmentSelectors()}
+     * when the document carries it: every stored file in its order, those passed by
+     * reference included, each with its part. A file the discussion can no longer
+     * read is left out with a warning, never replaced by another or by the whole
+     * file. A document written before the field rebuilds as before it: only the
+     * files the discussion owns, as whole files.
      */
     public void rehydrateAttachmentsFromStore(GroupConversation gc) {
         if (attachmentStore == null || gc.getAttachments() != null && !gc.getAttachments().isEmpty()) {
+            return;
+        }
+        if (gc.getAttachmentSelectors() != null) {
+            rehydrateFromSelectors(gc);
             return;
         }
         try {
@@ -206,10 +259,72 @@ public class GroupAttachmentBinder {
             }
             gc.setAttachments(rehydrated);
             LOGGER.infof("Re-hydrated %d shared attachment(s) for group conversation '%s' from the blob store",
-                    rehydrated.size(), gc.getId());
+                    rehydrated.size(), sanitize(gc.getId()));
         } catch (Exception e) {
             LOGGER.warnf("Failed to re-hydrate shared attachments for group conversation '%s': %s",
                     gc.getId(), e.getMessage());
+        }
+    }
+
+    private void rehydrateFromSelectors(GroupConversation gc) {
+        List<Attachment> rehydrated = new ArrayList<>();
+        int unverified = 0;
+        for (AttachmentSelector selector : gc.getAttachmentSelectors()) {
+            if (selector == null || selector.storageRef() == null || selector.storageRef().isBlank()) {
+                continue;
+            }
+            IAttachmentStore.Attachment stored;
+            try {
+                // The same check as when the reference was accepted: the discussion must
+                // still be able to read the file (as owner or grantee).
+                stored = readMetadata(selector.storageRef(), gc.getId());
+            } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+                // A refusal is final: the file is gone or no longer the discussion's to
+                // read, and the smaller set is the authorized one.
+                LOGGER.warnf("A shared attachment of group conversation '%s' was not re-hydrated: %s", sanitize(gc.getId()),
+                        e.getClass().getSimpleName());
+                continue;
+            } catch (Exception e) {
+                // Not a refusal: the store could not answer, so whether the discussion
+                // may read the file is unknown. It is still left out (never sent
+                // unchecked), but told apart from a refusal, and the stored list is
+                // kept, so the next resumed leg tries again.
+                unverified++;
+                LOGGER.errorf("A shared attachment of group conversation '%s' could not be verified and was left out of "
+                        + "this leg: %s", sanitize(gc.getId()), e.getClass().getSimpleName());
+                continue;
+            }
+            if (stored == null) {
+                continue;
+            }
+            Attachment attachment = new Attachment(stored.mimeType(), stored.filename(), stored.sizeBytes(),
+                    selector.storageRef());
+            attachment.getMetadata().putAll(selector.toMetadata());
+            rehydrated.add(attachment);
+        }
+        if (!rehydrated.isEmpty()) {
+            gc.setAttachments(rehydrated);
+            LOGGER.infof("Re-hydrated %d shared attachment(s) for group conversation '%s' from its stored list",
+                    rehydrated.size(), sanitize(gc.getId()));
+        }
+        if (unverified > 0) {
+            LOGGER.errorf("Group conversation '%s' resumes without %d of its shared attachment(s): the attachment store did "
+                    + "not answer. The restore is incomplete, not an authorized smaller set.", sanitize(gc.getId()),
+                    unverified);
+        }
+    }
+
+    /**
+     * One metadata read, tried a second time when the store fails rather than
+     * refuses: a refusal is an answer, a failure is not.
+     */
+    private IAttachmentStore.Attachment readMetadata(String storageRef, String conversationId) throws Exception {
+        try {
+            return attachmentStore.getMetadata(storageRef, conversationId);
+        } catch (IAttachmentStore.AttachmentNotFoundException | IAttachmentStore.AttachmentAccessDeniedException e) {
+            throw e;
+        } catch (Exception e) {
+            return attachmentStore.getMetadata(storageRef, conversationId);
         }
     }
 
@@ -240,6 +355,11 @@ public class GroupAttachmentBinder {
                 if (a.getFileName() != null) {
                     value.put("fileName", a.getFileName());
                 }
+                // A part of the file travels as one: the member renders these pages,
+                // never the whole file, and never re-derives them from the unit label.
+                putPart(value, a, AttachmentContextExtractor.FIELD_PAGES, AttachmentSelector.META_PAGES);
+                putPart(value, a, AttachmentContextExtractor.FIELD_UNIT, AttachmentSelector.META_UNIT);
+                putPart(value, a, AttachmentContextExtractor.FIELD_SPLIT, AttachmentSelector.META_SPLIT);
             } else if (a.getUrl() != null) {
                 value.put("mimeType", a.getMimeType());
                 value.put("url", a.getUrl());
@@ -251,6 +371,96 @@ public class GroupAttachmentBinder {
             }
             context.put("attachment_" + index, new Context(Context.ContextType.object, value));
             index++;
+        }
+    }
+
+    /**
+     * Grant a member conversation access to <em>only</em> these parts of the
+     * discussion's files and inject them as {@code attachment_*} context — a task
+     * turn's file parts (WP 3.1), injected on that turn whether or not it is the
+     * member's first, in place of the discussion-wide set.
+     * <p>
+     * Each selector's {@code pages} travel as the attachment's part, with its
+     * {@code unit} and {@code split} as labels: the member renders those pages and
+     * never re-derives them from the unit under its own split. A selector is
+     * injected only when the discussion itself can read its file — the same rule as
+     * for a passed-through reference — and when the grant succeeds; one that fails
+     * either is left out with a warning, never replaced by another file. Members
+     * already hold grants on the discussion's files from their first turn, so the
+     * grant here is the same one, not a new path.
+     *
+     * @param only
+     *            the task's resolved selectors; {@code null} or empty injects
+     *            nothing
+     * @return how many of the selectors were left out; {@code 0} means every part
+     *         was delivered. A caller must not run the task turn on a subset of its
+     *         parts.
+     */
+    public int grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context,
+                                         List<AttachmentSelector> only) {
+        if (only == null || only.isEmpty()) {
+            return 0;
+        }
+        if (attachmentStore == null) {
+            LOGGER.warnf("A task's file parts were not given to member conversation '%s': no attachment store is configured",
+                    sanitize(memberConvId));
+            return only.size();
+        }
+        int missing = 0;
+        int index = 0;
+        for (AttachmentSelector selector : only) {
+            if (selector == null || selector.storageRef() == null || selector.storageRef().isBlank()) {
+                missing++;
+                continue;
+            }
+            String refusal = shareService.whyNotReadable(selector.storageRef(), gc.getId());
+            if (refusal != null) {
+                LOGGER.warnf("A task's file part was not given to member conversation '%s': the discussion '%s' cannot read it (%s)",
+                        sanitize(memberConvId), sanitize(gc.getId()), refusal);
+                missing++;
+                continue;
+            }
+            try {
+                attachmentStore.grantAccess(selector.storageRef(), memberConvId);
+            } catch (Exception e) {
+                LOGGER.warnf("Failed to grant a task's file part to member conversation '%s': %s", sanitize(memberConvId),
+                        sanitize(e.getMessage()));
+                missing++;
+                continue;
+            }
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("storageRef", selector.storageRef());
+            String fileName = fileNameOf(gc, selector.storageRef());
+            if (fileName != null) {
+                value.put("fileName", fileName);
+            }
+            putIfPresent(value, AttachmentContextExtractor.FIELD_PAGES, selector.pages());
+            putIfPresent(value, AttachmentContextExtractor.FIELD_UNIT, selector.unit());
+            putIfPresent(value, AttachmentContextExtractor.FIELD_SPLIT, selector.split());
+            context.put("attachment_" + index, new Context(Context.ContextType.object, value));
+            index++;
+        }
+        return missing;
+    }
+
+    private static String fileNameOf(GroupConversation gc, String storageRef) {
+        if (gc.getAttachments() == null) {
+            return null;
+        }
+        return gc.getAttachments().stream().filter(a -> a != null && storageRef.equals(a.getStorageRef())).map(Attachment::getFileName)
+                .filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    private static void putIfPresent(Map<String, Object> value, String field, String part) {
+        if (part != null && !part.isBlank()) {
+            value.put(field, part);
+        }
+    }
+
+    private static void putPart(Map<String, Object> value, Attachment a, String field, String metadataKey) {
+        String part = a.getMetadata() != null ? a.getMetadata().get(metadataKey) : null;
+        if (part != null && !part.isBlank()) {
+            value.put(field, part);
         }
     }
 }

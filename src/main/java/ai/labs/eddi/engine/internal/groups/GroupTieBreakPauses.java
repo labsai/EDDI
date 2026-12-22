@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.HitlPauseType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.HumanRequestDetail;
+import ai.labs.eddi.configs.groups.model.HumanTieBreakNotes;
 import ai.labs.eddi.configs.groups.model.HumanTieBreakConfig.OnTieBreakTimeout;
 import ai.labs.eddi.configs.groups.mongo.AgentGroupStore;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -204,8 +205,7 @@ public class GroupTieBreakPauses {
                 phaseExecutionEngine.recordsOf(gc, context.config()));
         DecisionRecord decision = HumanTieBreakEngine.decisionFor(chosen, pending.displayName(), rebuilt.quorumReached(), rebuilt,
                 gc.getDecision(), context.phase().name(), rationale);
-        String note = "Tie broken by " + pending.displayName() + ": \"" + chosen + "\""
-                + (rationale != null && !rationale.isBlank() ? " — " + rationale.strip() : "");
+        String note = HumanTieBreakNotes.brokenBy(pending.displayName(), chosen, rationale);
         var entry = new TranscriptEntry(pending.memberId(), pending.displayName(), note, pending.phaseIdx(), context.phase().name(),
                 TranscriptEntryType.HUMAN_INPUT, Instant.now(), null, null);
         return complete(gc, pending, context, entry, decision, null, chosen, resolvedBy, RESOLUTION_HUMAN, "HUMAN_CHOICE", listener,
@@ -224,9 +224,7 @@ public class GroupTieBreakPauses {
         boolean moderator = OnTieBreakTimeout.MODERATOR_DECIDES.name().equals(pending.detail().timeoutResolution());
         DecisionRecord none = HumanTieBreakEngine.noDecision(pending.displayName(), gc.getHitlApprovalTimeout(), gc.getDecision(),
                 context.phase().name());
-        String reason = "No decision from " + pending.displayName()
-                + (gc.getHitlApprovalTimeout() != null ? " within " + gc.getHitlApprovalTimeout() : "")
-                + (moderator ? " — the moderator decides" : " — the vote stays undecided");
+        String reason = HumanTieBreakNotes.noDecision(pending.displayName(), gc.getHitlApprovalTimeout(), moderator);
         var entry = new TranscriptEntry(pending.memberId(), pending.displayName(), null, pending.phaseIdx(), context.phase().name(),
                 TranscriptEntryType.SKIPPED, Instant.now(), reason, null);
         complete(gc, pending, context, entry, none, moderator ? context : null, null, "system:timeout",
@@ -314,6 +312,10 @@ public class GroupTieBreakPauses {
         final String question = gc.getResumeQuestion() != null ? gc.getResumeQuestion() : gc.getOriginalQuestion();
         Runnable resumeWork = () -> {
             try {
+                // The moderator's turn below runs before executeDiscussion: it executes
+                // the configuration read for this resolution, which is what the
+                // caller-token release decision has to judge.
+                gc.setGoverningConfig(config);
                 if (moderatorContext != null) {
                     decideByModerator(gc, config, phase, phaseIdx, pending, listener);
                 } else {

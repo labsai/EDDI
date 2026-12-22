@@ -44,8 +44,13 @@ import java.util.Map;
 @ApplicationScoped
 public class WebSourceConnector implements SourceConnector {
 
-    /** Logged when a crawl reports coverage its sitemaps did not deliver. */
-    static final String INCOMPLETE_SITEMAPS = "incomplete sitemap discovery";
+    /**
+     * Logged when a crawl's discovery was not the whole source: a sitemap was cut
+     * short or left unread, or a page the source had ingested before, and whose
+     * links the crawl follows, could not be read.
+     */
+    static final String INCOMPLETE_SITEMAPS = "incomplete discovery (a sitemap was cut short or unread, or a known page that links "
+            + "to others could not be read)";
 
     private final WebCrawler crawler;
 
@@ -102,23 +107,44 @@ public class WebSourceConnector implements SourceConnector {
         return new SourceError.Transient(reason);
     }
 
-    /** One crawled page as a document. */
+    /** One crawled page as a document of a {@code web} source. */
     static SourceDocument toDocument(CrawlSink.CrawledPage page) {
+        return toDocument(page, IngestionSource.TYPE_WEB);
+    }
+
+    /**
+     * One crawled page as a document.
+     *
+     * @param provider
+     *            the type of the source that crawled it, {@code web} or
+     *            {@code sitemap}
+     */
+    static SourceDocument toDocument(CrawlSink.CrawledPage page, String provider) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put(SourceMetadataKeys.TITLE, page.title());
         metadata.put(SourceMetadataKeys.CITATION_URL, page.finalUrl());
         metadata.put(SourceMetadataKeys.MIME_TYPE, "text/html");
         metadata.put(SourceMetadataKeys.FORMAT, "html");
-        metadata.put(SourceMetadataKeys.PROVIDER, IngestionSource.TYPE_WEB);
+        metadata.put(SourceMetadataKeys.PROVIDER, provider);
         // No version token: an ETag is not reliably tied to the content, so the
         // hash of the converted text decides whether the page changed.
-        return new SourceDocument(page.documentId(), new Content.HtmlPage(page.html()), null,
-                new ResponseValidators(page.etag(), page.lastModified()), page.truncated(), metadata);
+        // A page cut at the size cap keeps no validators: sent back, they would earn a
+        // 304 that preserves the fragment after the cap is raised. Replaced by none,
+        // the next run requests it again without conditional headers
+        // (still capped at maxBytesPerPage, so a page still too large is cut again).
+        ResponseValidators validators = page.truncated()
+                ? new ResponseValidators(null, null)
+                : new ResponseValidators(page.etag(), page.lastModified());
+        return new SourceDocument(page.documentId(), new Content.HtmlPage(page.html()), null, validators, page.truncated(),
+                metadata);
     }
 
     static CrawlRequest toCrawlRequest(IngestionSource source) {
-        IngestionSource.WebSource web = source.getWeb();
-        IngestionSource.IngestionSettings settings = source.settings();
+        return toCrawlRequest(source.getWeb(), source.settings(), false);
+    }
+
+    /** A crawl of {@code web}, under the source's {@code settings}. */
+    static CrawlRequest toCrawlRequest(IngestionSource.WebSource web, IngestionSource.IngestionSettings settings, boolean sitemapOnly) {
 
         var scope = new CrawlRequest.Scope(
                 web.isSameSiteOnly(),
@@ -141,11 +167,11 @@ public class WebSourceConnector implements SourceConnector {
                 web.getUserAgent(),
                 web.isRespectRobots());
 
-        return new CrawlRequest(web.getStartUrl(), scope, limits, politeness, web.getSitemapUrls());
+        return new CrawlRequest(web.getStartUrl(), scope, limits, politeness, web.getSitemapUrls(), sitemapOnly);
     }
 
     /** The crawler's callbacks, forwarded to the framework one for one. */
-    private record ContextSink(DiscoveryContext context, Partition partition) implements CrawlSink {
+    record ContextSink(DiscoveryContext context, Partition partition) implements CrawlSink {
 
         @Override
         public ConditionalHeaders conditionalFor(String documentId) {
@@ -155,8 +181,17 @@ public class WebSourceConnector implements SourceConnector {
         }
 
         @Override
+        public boolean isKnown(String documentId) {
+            // Not knownVersion: a rebuild empties that, and a stored hub that cannot be
+            // read must still stop deletions from being reconciled.
+            return context.storedByEarlierRun(documentId);
+        }
+
+        @Override
         public void onPage(CrawledPage page) {
-            context.accept(WorkItem.prefetched(toDocument(page), partition));
+            String type = context.source().source().getType();
+            context.accept(WorkItem.prefetched(
+                    toDocument(page, IngestionSource.TYPE_SITEMAP.equals(type) ? type : IngestionSource.TYPE_WEB), partition));
         }
 
         @Override

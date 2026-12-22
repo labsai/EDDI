@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { showSavedNotLiveToast } from "@/lib/save-not-live-toast";
 import { describeSaveError } from "@/lib/save-error";
+import { reportPartialSaveWarnings } from "@/lib/partial-save-warnings";
 import { parseResourceUri } from "@eddi/app-kit/lib/api/agents";
 import { getResourceType, type ResourceTypeConfig } from "@eddi/app-kit/lib/api/resources";
 import {
@@ -18,7 +19,8 @@ import {
   useCascadeSave,
 } from "@/hooks/use-resources";
 import { useJsonSchema } from "@/hooks/use-json-schema";
-import { ConfigEditorLayout } from "@/components/editors/config-editor-layout";
+import { DOCUMENT_VALIDATORS } from "@/components/editors/document-validators";
+import { ConfigEditorLayout, type EditorDraft } from "@/components/editors/config-editor-layout";
 import { CompatibleVersionCheckbox } from "@eddi/app-kit/components/agents/compatible-version-checkbox";
 import { useAgent } from "@eddi/app-kit/hooks/use-agents";
 import { EDITOR_MAP } from "@/components/editors/editor-registry";
@@ -154,14 +156,14 @@ export function StudioEditorPanel({
   }, [resourceVersion]);
 
   // Fetch resource data
-  const { data, isLoading, isError, error, refetch } = useResource(
+  const { data, isLoading, isError, error, refetch, isPlaceholderData } = useResource(
     slug,
     resourceId,
     currentVersion,
   );
 
   // Fetch version list
-  const { data: versionDescriptors } = useResourceVersions(slug, resourceId);
+  const { data: versionDescriptors, isLoading: versionsLoading } = useResourceVersions(slug, resourceId);
 
   // JSON schema for validation
   const { data: jsonSchema } = useJsonSchema(slug || undefined);
@@ -200,6 +202,12 @@ export function StudioEditorPanel({
         };
       })
     : [{ version: currentVersion }];
+  // The store writes against the current version only: a save of an older one
+  // is a 409 ("Resource already modified") whatever was changed. A step pins the
+  // version it was saved at, so a config edited elsewhere since, or an older
+  // version picked here, is shown to read, as on the resource page.
+  const newestVersion = versions.reduce((max, v) => Math.max(max, v.version), 0);
+  const viewingOlderVersion = !!versionDescriptors && newestVersion > 0 && currentVersion < newestVersion;
 
   // Cascade context for auto-propagation to parent workflow and agent. The
   // versions come from the page (see `onCascadeContextChange`).
@@ -242,6 +250,7 @@ export function StudioEditorPanel({
         if (partial?.retryContext) {
           onCascadeContextChange?.(partial.retryContext);
         }
+        reportPartialSaveWarnings(err, t);
         throw new Error(describeSaveError(err, t), { cause: err });
       }
     },
@@ -282,24 +291,41 @@ export function StudioEditorPanel({
 
   // The layout reports its working copy; the page asks about it before it
   // replaces this editor with another stage's.
-  const draftRef = useRef<{ data: string; dirty: boolean }>({ data: "", dirty: false });
+  const draftRef = useRef<EditorDraft>({ data: "", dirty: false, blockedBy: null });
   const busyRef = useRef(false);
   busyRef.current = isSaveAndTesting || cascadeSave.isPending;
+  const [draftDirty, setDraftDirty] = useState(false);
   const handleDraftChange = useCallback(
-    (draft: { data: string; dirty: boolean }) => {
+    (draft: EditorDraft) => {
       const wasDirty = draftRef.current.dirty;
       draftRef.current = draft;
+      setDraftDirty(draft.dirty);
       if (draft.dirty !== wasDirty) onDirtyChange?.(panelId, draft.dirty);
     },
     [onDirtyChange, panelId],
   );
+  // Edits already open when a newer version appears keep Save and Discard: the
+  // save then reports the conflict, and discarding unlocks the way to the latest.
+  // Until the version list is in, whether the step's version is the latest is
+  // not known: an edit typed meanwhile on an older pin would only meet a 409.
+  // The document shown is also a placeholder (the previous version's) while the
+  // selected version loads, e.g. right after "Switch to latest": editing it would
+  // be saved against the newer version's precondition.
+  const editLocked =
+    readOnly || ((viewingOlderVersion || versionsLoading || isPlaceholderData) && !draftDirty);
   useEffect(() => {
     registerSaver?.(panelId, async () => {
-      const { data: draft, dirty } = draftRef.current;
+      const { data: draft, dirty, blockedBy } = draftRef.current;
       if (!dirty) return true;
       // A save or Save & Test is already writing: starting a second would race
       // it on the same versions. Report "not saved" so the page stays put.
       if (busyRef.current) return false;
+      // The layout refuses Save for this reason; saving from the leave-stage
+      // prompt must not be the way around it. The stage stays open to fix it.
+      if (blockedBy) {
+        toast.error(blockedBy);
+        return false;
+      }
       return saveJson(draft);
     });
     return () => registerSaver?.(panelId, null);
@@ -354,7 +380,37 @@ export function StudioEditorPanel({
 
   return (
     <div className="flex-1 overflow-y-auto px-6 py-5" data-testid="studio-editor-panel">
-      {!readOnly && (
+      {viewingOlderVersion && (
+        <div
+          className="mb-3 flex flex-col gap-3 rounded-lg border border-warning/30 bg-warning/5 px-4 py-3 sm:flex-row sm:items-center"
+          data-testid="studio-old-version-notice"
+        >
+          <p className="flex-1 text-sm text-foreground">
+            {t("resources.viewingOldVersion", "You are viewing version {{current}}. The latest is version {{latest}}.", {
+              current: currentVersion,
+              latest: newestVersion,
+            })}{" "}
+            {!readOnly &&
+              (draftDirty
+                ? t(
+                    "resources.newerVersionWhileEditing",
+                    "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest.",
+                  )
+                : t("resources.oldVersionReadOnly", "An older version cannot be changed: switch to the latest to edit."))}
+          </p>
+          <Button
+            variant="warning"
+            size="sm"
+            onClick={() => setCurrentVersion(newestVersion)}
+            disabled={draftDirty}
+            className="shrink-0"
+            data-testid="studio-switch-to-latest"
+          >
+            {t("resources.switchToLatest", "Switch to latest")}
+          </Button>
+        </div>
+      )}
+      {!editLocked && (
       <CompatibleVersionCheckbox
         checked={compatible}
         onChange={setCompatible}
@@ -373,18 +429,22 @@ export function StudioEditorPanel({
         currentVersion={currentVersion}
         onVersionChange={setCurrentVersion}
         onSave={handleSave}
-        onSaveAndDeploy={onSaveAndTest && !readOnly ? handleSaveAndTest : undefined}
+        onSaveAndDeploy={onSaveAndTest && !editLocked ? handleSaveAndTest : undefined}
         isSaveAndDeploying={isSaveAndTesting}
-        readOnly={readOnly}
+        readOnly={editLocked}
         onDraftChange={handleDraftChange}
         isSaving={cascadeSave.isPending}
         saveSuccess={saveSuccess}
         saveError={
           cascadeSave.isError
-            ? t("editor.saveError", "Failed to save")
+            ? t("editor.saveErrorReason", "Not saved: {{reason}}", {
+                reason: describeSaveError(cascadeSave.error, t),
+              })
             : undefined
         }
+        saveWarnings={cascadeSave.data?.warnings}
         renderFormEditor={EDITOR_MAP[slug]}
+        validateDocument={DOCUMENT_VALIDATORS[slug]}
         jsonSchema={jsonSchema}
       />
       </OwningAgentContext.Provider>

@@ -14,9 +14,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -68,10 +70,21 @@ class OrgHandOffGuardTest {
             + "|(?i:executor|scheduler|pool)\\w*(\\(\\))?\\.(execute|submit|schedule|scheduleAtFixedRate|scheduleWithFixedDelay)\\("
             + "|\\.schedule(AtFixedRate|WithFixedDelay)\\(|\\.execute\\(\\(\\) ->|\\.submit\\(\\(\\) ->|\\bStreamingOutput\\b|\\bSseEventSink\\b");
     /**
+     * A variable, field or parameter typed as an executor, whatever it is called.
+     */
+    private static final Pattern EXECUTOR_DECLARATION = Pattern
+            .compile("\\b(?:Scheduled)?(?:ExecutorService|Executor|ManagedExecutor)\\s+(\\w+)\\s*[;=,)]");
+    /**
      * An interface only declares a hand-off's signature; its implementation does
      * it.
      */
     private static final Pattern INTERFACE = Pattern.compile("(?m)^public interface ");
+    /**
+     * A {@code default} or {@code static} interface method with a body: it
+     * executes, so a hand-off in it counts like one in a class.
+     */
+    private static final Pattern INTERFACE_BODY = Pattern
+            .compile("(?m)^\\s+(?:public\\s+)?(?:default|static)\\s[^;{]*\\)\\s*(?:throws[^{;]*)?\\{");
     /**
      * {@code OrgPropagation} itself, the coordinators' capture, or the caller
      * identity wrappers, which carry the org binding with the identity (package 6).
@@ -84,19 +97,66 @@ class OrgHandOffGuardTest {
      * deciding the hand-off needs no org (and then say so in the class instead).
      */
     private static final Set<String> NOT_YET_PROPAGATING = Set.of(
-            "A2AInFlightLimiter", "AlertDispatcher", "ApiCallsTask", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader",
-            "BoundedFanOut", "BoundedHostResolver", "BoundedLogStore", "ClusterActivityLog", "ClusterAdminService", "ClusterHitlRecovery",
-            "ClusterPresence", "ClusterWatcher", "DeploymentListener", "EmailReplyComposer", "EmailReplySender",
-            "GroupApprovedResultActions", "GuardrailModelClient", "HitlCrashRecoveryObserver", "HttpCallToolsProvider", "HttpClientModule",
-            "JetStreamEventBus", "KvLeaseManager", "LlmConfiguration", "LlmTask", "MetricsScrapeRoute", "NatsClusterRpc",
-            "NatsConnectionManager", "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel", "OffloadingScheduler",
-            "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook", "PostgresAuditStore", "PostgresFieldIndexSwaps",
-            "PostgresSubstringSearchIndexes", "ProgressLogger", "RagSourceIngestionService", "RestA2AEndpoint", "RestAgentEngineStreaming",
-            "RestAlertEvents", "RestApprovalAnalytics", "RestAttachmentUpload", "RestClusterAdmin", "RestConversationRatingAdmin",
-            "RestCoordinatorAdmin", "RestLogAdmin", "RestRagIngestion", "RestUserEvents", "RetryConfiguration", "SampledAuditRecorder",
-            "ServiceConvergenceJudge", "SseUserEventSink", "ToolLoopRunner", "TurnIdempotencyService", "UnrestrictedSecretsCheck",
-            "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
+            "A2AInFlightLimiter", "AlertDeliveryStage", "AlertDispatcher", "AlertEngine", "ApiCallsTask",
+            "AttachmentGrantBackfill", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader", "BoundedFanOut",
+            "BoundedHostResolver", "BoundedListingMcpTransport", "BoundedLogStore", "ClusterActivityLog", "ClusterHitlRecovery",
+            "ClusterPresence", "ClusterWatcher", "ConversationMemoryStore", "DeploymentListener", "DrainBarrier",
+            "EmailReplyComposer", "EmailReplySender", "GroupApprovedResultActions", "HealthOutcomeEvaluator",
+            "HealthRollupService", "HealthTurnRecorder", "HitlCrashRecoveryObserver", "HttpCallToolsProvider", "HttpClientModule",
+            "JetStreamEventBus", "KnowledgeBaseReembedService", "KvLeaseManager", "LlmConfiguration", "LlmTask",
+            "McpToolProviderManager", "MetricsScrapeRoute", "MongoEmailMessageLedger", "NatsClusterRpc", "NatsConnectionManager",
+            "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel", "OffloadingScheduler", "OpenAiConversationBridge",
+            "OutboundHttp", "OutputMatchHook", "PostgresAuditStore", "PostgresConversationMemoryStore",
+            "PostgresEmailMessageLedger", "PostgresFieldIndexSwaps", "PostgresSubstringSearchIndexes", "ProgressLogger",
+            "RestA2AEndpoint", "RestAgentEngineStreaming", "RestAgentHealth", "RestAlertEvents", "RestApprovalAnalytics",
+            "RestAttachmentUpload", "RestClusterAdmin", "RestConversationRatingAdmin", "RestCoordinatorAdmin",
+            "RestDocumentLibrary", "RestLogAdmin", "RestRagIngestion", "RestTeamsWebhook", "RestUserEvents", "RetryConfiguration",
+            "SampledAuditRecorder", "ServiceConvergenceJudge", "SseChannel", "SseStreams", "SseUserEventSink",
+            "StreamingLegacyChatExecutor", "TeamsActivityHandler", "ToolLoopRunner", "TurnIdempotencyService",
+            "UnrestrictedSecretsCheck", "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
 
+    /**
+     * True when the text hands work to another thread: a raw async API, or a call
+     * on a variable declared as an executor, under any name and with any argument
+     * (a method reference or a variable, not only an inline lambda).
+     */
+    static boolean handsOffWork(String text) {
+        if (RAW_ASYNC.matcher(text).find()) {
+            return true;
+        }
+        Matcher declaration = EXECUTOR_DECLARATION.matcher(text);
+        while (declaration.find()) {
+            Pattern call = Pattern.compile("\\b" + Pattern.quote(declaration.group(1))
+                    + "(?:\\(\\))?\\s*\\.\\s*(?:execute|submit|schedule|scheduleAtFixedRate|scheduleWithFixedDelay|invokeAll|invokeAny)\\(");
+            if (call.matcher(text).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * What counts as the file's work: all of a class, but only the bodies of the
+     * {@code default} and {@code static} methods of an interface, whose other lines
+     * are signatures (a {@code SseEventSink} parameter hands nothing off).
+     */
+    static String executableText(String text) {
+        if (!INTERFACE.matcher(text).find()) {
+            return text;
+        }
+        StringBuilder bodies = new StringBuilder();
+        Matcher method = INTERFACE_BODY.matcher(text);
+        while (method.find()) {
+            int depth = 1;
+            int i = method.end();
+            while (i < text.length() && depth > 0) {
+                char c = text.charAt(i++);
+                depth += c == '{' ? 1 : c == '}' ? -1 : 0;
+            }
+            bodies.append(text, method.end(), i).append('\n');
+        }
+        return bodies.toString();
+    }
     private record Source(String name, String text) {
     }
 
@@ -116,11 +176,33 @@ class OrgHandOffGuardTest {
     }
 
     @Test
+    void theDetectorSeesExecutorCallsUnderAnyReceiverNameAndArgument() {
+        assertTrue(handsOffWork("class A { void f(ExecutorService worker, Runnable task) { worker.submit(task); } }"));
+        assertTrue(handsOffWork("class A { private Executor worker; void f(Runnable command) { worker.execute(command); } }"));
+        assertTrue(handsOffWork("class A { void f(ScheduledExecutorService ticker) { ticker.scheduleAtFixedRate(this::run, 1, 1, null); } }"));
+        assertFalse(handsOffWork("class A { void f(ExecutorService worker) { worker.shutdown(); } }"));
+        assertFalse(handsOffWork("class A { void f(Store store, Runnable task) { store.submit(task); } }"));
+    }
+
+    @Test
+    void anInterfaceIsJudgedByItsExecutableMethodsOnly() {
+        // a signature naming a hand-off type hands nothing off
+        assertFalse(handsOffWork(executableText("public interface A {\n    void run(@Context SseEventSink sink);\n}\n")));
+        assertFalse(handsOffWork(executableText(
+                "public interface A {\n    void run(@Context SseEventSink sink);\n    default int one() {\n        return 1;\n    }\n}\n")));
+        // a default or static method that hands work off is judged like a class
+        assertTrue(handsOffWork(executableText(
+                "public interface A {\n    default void run(Executor executor, Runnable task) {\n        executor.execute(task);\n    }\n}\n")));
+        assertTrue(handsOffWork(executableText(
+                "public interface A {\n    static void run(Executor executor, Runnable task) throws Exception {\n        if (task != null) {\n            executor.execute(task);\n        }\n    }\n}\n")));
+        assertTrue(handsOffWork(executableText("public class A {\n    void run(SseEventSink sink) {\n    }\n}\n")));
+    }
+    @Test
     void everyHandOffPropagatesTheOrgOrIsAKnownLeftover() throws IOException {
         Set<String> unpropagated = new TreeSet<>();
         Set<String> propagating = new TreeSet<>();
         for (Source s : sources()) {
-            if (!RAW_ASYNC.matcher(s.text()).find() || INTERFACE.matcher(s.text()).find()) {
+            if (!handsOffWork(executableText(s.text()))) {
                 continue;
             }
             if (PROPAGATES.matcher(s.text()).find()) {

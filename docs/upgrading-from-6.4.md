@@ -115,6 +115,14 @@ default), which EDDI reads workspace membership from. If the two collide, or the
 missing, EDDI logs an ERROR at startup that names the problem. A 6.4 workaround of
 `QUARKUS_OIDC_ROLES_ROLE_CLAIM_PATH=realm_access/roles` can stay or go.
 
+The Manager decides which screens to show from `realm_access.roles` only, whatever the
+backend's claim path is. A token with no EDDI role there is left to the backend (every screen
+shows), but the shipped realm gives every account `eddi-user` through its default role, so with
+a different claim path the Manager reads an administrator as a plain user and answers "Not
+available for your role" on the authoring screens. Keep the EDDI roles in `realm_access.roles`
+as well (a mapper that copies them there), or use a realm whose default role does not include
+`eddi-user`.
+
 ### 2.4 Helm with the in-chart MongoDB: the upgrade refuses to render
 
 **What changed.** The chart's MongoDB now runs with authentication, and
@@ -268,11 +276,20 @@ Keep authentication on, and change the Keycloak admin password first.
 
 ## 3. Authentication and OIDC: other changes
 
-- **Token cache.** `quarkus.oidc.token-cache.*` is new (1,000 entries, TTL `3M`). Signature,
-  expiry and audience are still checked on every request. What the cache defers is Keycloak's
-  userinfo call, which is also its session-revocation check, so a logged-out session keeps
-  working for up to three minutes. Lower `QUARKUS_OIDC_TOKEN_CACHE_TIME_TO_LIVE` if that
-  matters.
+- **Token cache.** `quarkus.oidc.token-cache.*` is new (1,000 entries in 6.5, raised to 25,000
+  in a later release; TTL `3M`, swept every `5M`). Signature, expiry and audience are still
+  checked on every request. What the cache defers is Keycloak's userinfo call, which is also its
+  session-revocation check.
+  Revocation window: a cached entry is not age-checked when it is read; every
+  `clean-up-timer-interval` the timer removes entries older than `time-to-live`, so an entry
+  lives 3 to 8 minutes from insertion with the shipped values. A session logged out in Keycloak
+  therefore keeps working for 0 to 8 minutes after the logout, and never past its access token's
+  own expiry, which is verified on every request before the cache is read (5 minutes with
+  Keycloak's default tokens), plus any `quarkus.oidc.token.lifespan-grace`, which Quarkus accepts after expiry and EDDI does not set. A shorter `time-to-live` or `clean-up-timer-interval` shortens that
+  window at the price of more userinfo calls; a longer one lengthens it
+  (`QUARKUS_OIDC_TOKEN_CACHE_TIME_TO_LIVE`, `QUARKUS_OIDC_TOKEN_CACHE_CLEAN_UP_TIMER_INTERVAL`).
+  Keep the clean-up interval set: without it no sweep runs. Sizing is in
+  [Security](security.md#configuration-properties).
 - **`/mcp` is advertised as an OAuth protected resource** (RFC 9728), so MCP clients can sign
   themselves in. The metadata document is served anonymously at
   `/.well-known/oauth-protected-resource/mcp`.

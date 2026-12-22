@@ -54,6 +54,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -151,6 +152,20 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
     static final int LANE_CAPACITY = 10_000;
     /** How soon a resync the full control lane refused is offered to it again. */
     static final long RESYNC_RETRY_MILLIS = 1_000L;
+    /**
+     * Least time between two resyncs that nonce-capacity or expiry refusals ask
+     * for. A refused event's nonce is not remembered, so a copy of it replayed on
+     * the stream is refused for capacity again: without a bound, every replay would
+     * flush this node's caches.
+     */
+    static final long CAPACITY_RESYNC_MIN_INTERVAL_MILLIS = 30_000L;
+    private static final String CAPACITY_RESYNC_REASON = "a signed event was refused because the nonce replay cache is full "
+            + "(eddi.cluster.signing.max-remembered-nonces) or it predates this node's start or the signing window: "
+            + "events were dropped";
+    /** {@link System#nanoTime} of the last capacity resync; 0 before the first. */
+    private final AtomicLong lastCapacityResyncNanos = new AtomicLong();
+    /** A capacity resync is scheduled for the end of the current interval. */
+    private final AtomicBoolean capacityResyncDeferred = new AtomicBoolean();
     /** How often (in 2 s ticks) the stream's identity is checked: 30 s. */
     static final int STREAM_CHECK_TICKS = 15;
 
@@ -264,7 +279,13 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
             return;
         }
         try {
-            connections.requireConnected().publish(subjects.transientEvent(type), data);
+            // Signed like a stream event. It was published bare, so with
+            // signing.required=true every other node refused every transient event as
+            // UNSIGNED, and with a key but required=false each one counted as unsigned and
+            // logged the "a node without a key" warning that operators are told to wait out
+            // before requiring signatures (concurrency-cluster-1).
+            String subject = subjects.transientEvent(type);
+            connections.requireConnected().publish(subject, signer.sign(subject, data, null, ClusterEvent.VERSION), data);
             meterRegistry.counter("eddi.cluster.events.transient.published", "type", type).increment();
         } catch (RuntimeException e) {
             transientDropped(type);
@@ -370,7 +391,9 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
             try {
                 // Core NATS: no stream sequence, so a transient event never counts toward
                 // (or causes) a gap.
-                connection.createDispatcher(msg -> receive(msg.getData(), 0)).subscribe(subjects.transientEventWildcard());
+                // With its subject and headers: the signature is checked over them.
+                connection.createDispatcher(msg -> receive(msg.getSubject(), msg.hasHeaders() ? msg.getHeaders() : null, msg.getData(), 0))
+                        .subscribe(subjects.transientEventWildcard());
                 transientSubscribedOn = connection;
             } catch (RuntimeException e) {
                 LOGGER.warnf("Could not subscribe to transient cluster events: %s — retried on the next connect", e.getMessage());
@@ -571,7 +594,25 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
         String signedSubject = subject != null ? subject : subjects.event(event.type());
         // An event is legitimately up to the stream retention old when a node replays
         // what it missed while disconnected; a replayed copy is refused by its nonce.
-        if (!signer.verify("event", signedSubject, headers, data, maxAge.plus(signer.maxAge()), true).accepted()) {
+        // A transient event is never stored, so it is never legitimately older than the
+        // signer's own window; only a stream event may be replayed after a disconnect.
+        boolean transientEvent = subject != null && subject.startsWith(subjects.transientEventWildcard().replace(">", ""));
+        Duration window = transientEvent ? signer.maxAge() : maxAge.plus(signer.maxAge());
+        ClusterMessageSigner.Verdict verdict = signer.verify("event", signedSubject, headers, data, window, true);
+        if (!verdict.accepted()) {
+            if (verdict.rejection() == ClusterMessageSigner.Rejection.NONCE_CAPACITY
+                    || verdict.rejection() == ClusterMessageSigner.Rejection.EXPIRED) {
+                // A genuine, correctly signed event refused only because this node's
+                // replay cache is full, or because it was signed before this process
+                // started (a peer whose clock lags by more than the signing window,
+                // sending in the first seconds after boot) or is older than the
+                // window. Its stream sequence is already counted, so no gap will
+                // repair it: resync instead, or this node keeps whatever the event
+                // would have invalidated. A forged or unknown-key event fails the
+                // signature first and gets none; a replayed copy gets at most the
+                // rate-limited resync below, never one flush per copy.
+                resyncAfterCapacityRefusal();
+            }
             return;
         }
         if (event.v() > ClusterEvent.VERSION && newerVersionWarned.compareAndSet(false, true)) {
@@ -592,6 +633,39 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
     }
 
     private final AtomicBoolean newerVersionWarned = new AtomicBoolean();
+
+    /**
+     * A resync for an event refused at nonce capacity, at most one per
+     * {@link #CAPACITY_RESYNC_MIN_INTERVAL_MILLIS}. A refusal inside the interval
+     * is not dropped: one resync at its end covers every refusal until then, so a
+     * genuine event refused after a resync is still repaired, while a replayed copy
+     * refused over and over costs one flush per interval, not one per copy.
+     */
+    void resyncAfterCapacityRefusal() {
+        long now = System.nanoTime();
+        long last = lastCapacityResyncNanos.get();
+        long interval = TimeUnit.MILLISECONDS.toNanos(CAPACITY_RESYNC_MIN_INTERVAL_MILLIS);
+        if ((last == 0L || now - last >= interval) && lastCapacityResyncNanos.compareAndSet(last, now == 0L ? 1L : now)) {
+            resync(CAPACITY_RESYNC_REASON);
+            return;
+        }
+        if (!capacityResyncDeferred.compareAndSet(false, true)) {
+            return; // one is already scheduled for the end of this interval
+        }
+        long delayMillis = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(last + interval - now));
+        Runnable deferred = () -> {
+            capacityResyncDeferred.set(false);
+            long at = System.nanoTime();
+            lastCapacityResyncNanos.set(at == 0L ? 1L : at);
+            resync(CAPACITY_RESYNC_REASON);
+        };
+        try {
+            connections.scheduler().schedule(deferred, delayMillis, TimeUnit.MILLISECONDS);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Deferred capacity resync not scheduled (%s) - resyncing now", e.getMessage());
+            deferred.run();
+        }
+    }
 
     private void handle(ClusterEvent event) {
         meterRegistry.counter("eddi.cluster.events.consumed", "type", event.type()).increment();

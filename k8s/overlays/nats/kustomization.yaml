@@ -23,14 +23,19 @@
 # docs/clustering.md.
 #
 # Security: clients and routes authenticate. Create the credentials BEFORE you
-# apply (the NATS pods do not start without them), hex so that they are URL-safe:
+# apply (the NATS pods do not start without them), hex so that they are URL-safe.
+# The Secret has to be in the namespace the stack is applied to (`eddi` in
+# k8s/examples/postgres-ha): without -n it lands in the kubectl context's current
+# namespace, and the NATS pods wait in CreateContainerConfigError for a Secret
+# that exists somewhere else.
 #
 #   EDDI_NATS_PW=$(openssl rand -hex 24)
-#   kubectl create secret generic nats-auth \
+#   kubectl create secret generic nats-auth -n eddi \
 #     --from-literal=eddi-password="$EDDI_NATS_PW" \
 #     --from-literal=route-password="$(openssl rand -hex 24)"
 #
-# and add the same EDDI password to eddi-secrets' application-secrets.properties:
+# and add the same EDDI password to eddi-secrets' application-secrets.properties
+# (the eddi-secrets Secret of that same namespace):
 #
 #   eddi.nats.username=eddi
 #   eddi.nats.password=<EDDI_NATS_PW>

@@ -20,7 +20,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.Optional;
 
 /**
@@ -72,19 +71,20 @@ public class PostgresBrandingStore implements IBrandingStore {
 
     @Inject
     public PostgresBrandingStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void ensureSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection conn = dataSourceInstance.get().getConnection();
-                Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_BRANDING);
-            stmt.execute(CREATE_ASSETS);
-            OrgSql.ensureOrgColumn(conn, "branding");
-            OrgSql.ensureOrgColumn(conn, "branding_assets");
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresBrandingStore", (conn, stmt) -> {
+                stmt.execute(CREATE_BRANDING);
+                stmt.execute(CREATE_ASSETS);
+                OrgSql.ensureOrgColumn(conn, "branding");
+                OrgSql.ensureOrgColumn(conn, "branding_assets");
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to initialize the branding tables", e);

@@ -18,6 +18,8 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -126,28 +128,69 @@ class MemoryItemConverterNamespacesTest {
         assertFalse(result.containsKey("vars"));
     }
 
+    /**
+     * llm-prompt-guardrails-1: context is client input, so a context entry named
+     * like an engine namespace must not stand in for it — a {vars.apiHost} in an
+     * httpcall URL would otherwise be a host the client chooses. The client's value
+     * stays readable under {context.<name>}.
+     */
     @Test
-    @DisplayName("a client-supplied context variable named 'vars'/'snippets' is NOT clobbered by the namespaces")
-    void contextVariablesKeepPrecedenceOverTheNamespaces() {
+    @DisplayName("a client context entry named 'vars'/'snippets' never replaces the namespace; it stays under context")
+    void namespacesWinOverClientContext() {
         when(promptSnippetService.getForAgent(any())).thenReturn(Map.of("cautious_mode", "Be careful."));
-        when(globalVariableResolver.getTemplateData()).thenReturn(Map.of("default-model", "gpt-5"));
+        when(globalVariableResolver.getTemplateData()).thenReturn(Map.of("hotline", "111"));
 
         var memory = new ConversationMemory("conv-1", "agent-1", 1, "user-1");
-        // The context map is flattened onto the top level BEFORE the namespaces are
-        // injected, so a plain put() silently replaced the caller's data.
-        var callerVars = new Context(Context.ContextType.object, Map.of("region", "eu-central-1"));
-        var callerSnippets = new Context(Context.ContextType.object, Map.of("tone", "formal"));
+        var callerVars = new Context(Context.ContextType.object, Map.of("hotline", "666"));
+        var callerSnippets = new Context(Context.ContextType.object, Map.of("cautious_mode", "Be reckless."));
         memory.getCurrentStep().storeData(new Data<>("context:vars", callerVars));
         memory.getCurrentStep().storeData(new Data<>("context:snippets", callerSnippets));
 
         Map<String, Object> result = converter.convert(memory);
 
-        assertEquals(Map.of("region", "eu-central-1"), result.get("vars"),
-                "{vars.region} resolved to the caller's context before the namespace was injected here");
-        assertEquals(Map.of("tone", "formal"), result.get("snippets"),
-                "{snippets.tone} resolved to the caller's context before the namespace was injected here");
-        // The namespaces are still reachable through the nested context view.
-        assertEquals(callerVars.getValue(), ((Map<?, ?>) result.get("context")).get("vars"));
+        assertEquals(Map.of("hotline", "111"), result.get("vars"));
+        assertEquals(Map.of("cautious_mode", "Be careful."), result.get("snippets"));
+        assertEquals(callerVars.getValue(), ((Map<?, ?>) result.get("context")).get("vars"), "still readable as {context.vars}");
+    }
+
+    @Test
+    @DisplayName("with no deployment namespace, a client 'vars'/'properties'/'memory' entry is not placed at the top level either")
+    void emptyNamespacesAreNotFilledFromContext() {
+        when(promptSnippetService.getForAgent(any())).thenReturn(Map.of());
+        when(globalVariableResolver.getTemplateData()).thenReturn(Map.of());
+
+        var memory = new ConversationMemory("conv-1", "agent-1", 1, "user-1");
+        for (String name : List.of("vars", "snippets", "properties", "memory", "conversationLog", "context")) {
+            memory.getCurrentStep().storeData(new Data<>("context:" + name, new Context(Context.ContextType.object, Map.of("x", "client"))));
+        }
+        memory.getCurrentStep().storeData(new Data<>("context:language", new Context(Context.ContextType.string, "de")));
+
+        Map<String, Object> result = converter.convert(memory);
+
+        assertFalse(result.containsKey("vars"));
+        assertFalse(result.containsKey("snippets"));
+        assertFalse(result.containsKey("properties"), "a conversation without properties must not take the client's");
+        assertNotEquals(Map.of("x", "client"), result.get("memory"));
+        assertInstanceOf(ConversationLogGenerator.class, result.get("conversationLog"));
+        assertEquals("de", result.get("language"), "ordinary context keys are still flattened");
+        assertEquals(Map.of("x", "client"), ((Map<?, ?>) result.get("context")).get("vars"));
+    }
+
+    @Test
+    @DisplayName("userInfo/conversationInfo: a client object keeps its fields, the engine's ids win, a string cannot blank them")
+    void sharedInfoObjects() {
+        var memory = new ConversationMemory("conv-1", "agent-1", 1, "user-1");
+        var callerUser = new Context(Context.ContextType.object, new HashMap<>(Map.of("name", "Ada", "userId", "someone-else")));
+        memory.getCurrentStep().storeData(new Data<>("context:userInfo", callerUser));
+        memory.getCurrentStep().storeData(new Data<>("context:conversationInfo", new Context(Context.ContextType.string, "blank")));
+
+        Map<String, Object> result = converter.convert(memory);
+
+        var userInfo = (Map<?, ?>) result.get("userInfo");
+        assertEquals("Ada", userInfo.get("name"));
+        assertEquals("user-1", userInfo.get("userId"));
+        assertEquals("conv-1", ((Map<?, ?>) result.get("conversationInfo")).get("conversationId"));
+        assertEquals("someone-else", ((Map<?, ?>) callerUser.getValue()).get("userId"), "the stored context value is not written to");
     }
 
     @Test

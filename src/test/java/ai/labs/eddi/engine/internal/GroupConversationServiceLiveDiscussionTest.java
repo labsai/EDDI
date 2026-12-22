@@ -13,12 +13,16 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.cluster.NodeIdentity;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.userevents.UserEvent;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +33,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -110,6 +115,39 @@ class GroupConversationServiceLiveDiscussionTest {
         assertTrue(registry.signingGuard("gc-1").isEmpty(), "nor its signing guard");
     }
 
+    /**
+     * A leg executes the configuration it was started with, so that is what its
+     * member turns are judged by for the caller's credentials — not whatever
+     * version of the group is current by then.
+     */
+    @Test
+    void executeDiscussion_bindsTheConfigurationItsMemberTurnsAreJudgedBy() throws Exception {
+        var policy = mock(CallerTokenChainPolicy.class);
+        service.callerTokenChainPolicy = policy;
+        var gc = gc("gc-7");
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of());
+
+        // Before any leg ran nothing vouches for a member turn.
+        assertFalse(service.releasesCallerTokens(gc));
+        verify(policy).discussionReleasesCallerTokens(eq("group-1"), isNull(), anyCollection());
+
+        service.executeDiscussion(gc, config, List.of(), "Q?", null, 0);
+
+        assertSame(config, gc.getGoverningConfig());
+        when(policy.discussionReleasesCallerTokens(eq("group-1"), same(config), anyCollection())).thenReturn(true);
+        assertTrue(service.releasesCallerTokens(gc));
+        verify(policy, never()).groupReleasesCallerTokens(anyString(), anyCollection());
+
+        // A follow-up on a discussion loaded afresh runs outside any leg: the group's
+        // current version decides.
+        when(policy.groupReleasesCallerTokens(eq("group-1"), anyCollection())).thenReturn(true);
+        assertTrue(service.releasesCallerTokensOutsideLeg(gc("gc-7")));
+        // On the object of a leg, that leg's configuration is judged as well.
+        when(policy.discussionReleasesCallerTokens(eq("group-1"), same(config), anyCollection())).thenReturn(false);
+        assertFalse(service.releasesCallerTokensOutsideLeg(gc));
+    }
+
     @Test
     void executeDiscussion_throws_stillUnregisters() throws Exception {
         var gc = gc("gc-2");
@@ -125,6 +163,52 @@ class GroupConversationServiceLiveDiscussionTest {
         verify(registry).register(same(gc), notNull());
         verify(registry).unregister("gc-2");
         assertTrue(registry.get("gc-2").isEmpty());
+    }
+
+    /**
+     * A cluster whose lease store cannot be read: no lease is taken, and no holder
+     * is known.
+     */
+    private void clusteredWithoutLeases() {
+        var leases = mock(IConversationLeaseManager.class);
+        when(leases.isClustered()).thenReturn(true);
+        when(leases.tryAcquireKey(anyString())).thenReturn(Optional.empty());
+        when(leases.peekKey(anyString())).thenReturn(Optional.empty());
+        var rpc = mock(IClusterRpc.class);
+        when(rpc.isClustered()).thenReturn(true);
+        service.leaseManager = leases;
+        service.clusterRpc = rpc;
+        service.nodeIdentity = new NodeIdentity("node-a", "boot-a");
+        service.groupLeaseRetryMillis = new long[]{1};
+    }
+
+    @Test
+    void executeDiscussion_requiresItsLease_failsInsteadOfRunningLeaseFree() throws Exception {
+        clusteredWithoutLeases();
+        var gc = gc("gc-4");
+        gc.setState(GroupConversation.GroupConversationState.IN_PROGRESS);
+        gc.setRequiresGroupLease(true);
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of());
+        when(conversationStore.read("gc-4")).thenReturn(gc);
+
+        assertThrows(IGroupConversationService.GroupExecutionException.class,
+                () -> service.executeDiscussion(gc, config, List.of(), "Q?", null, 0));
+
+        assertEquals(GroupConversation.GroupConversationState.FAILED, gc.getState(),
+                "a cadence leg that cannot hold its lease must end, so its tasks go back to the backlog");
+        verify(registry).unregister("gc-4");
+    }
+
+    @Test
+    void executeDiscussion_withoutTheRequirement_stillRunsLeaseFree() {
+        clusteredWithoutLeases();
+        var gc = gc("gc-5");
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of());
+
+        assertDoesNotThrow(() -> service.executeDiscussion(gc, config, List.of(), "Q?", null, 0));
+        assertNotEquals(GroupConversation.GroupConversationState.FAILED, gc.getState());
     }
 
     @Test

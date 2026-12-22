@@ -88,7 +88,7 @@ class AgentDeploymentManagementExtendedTest {
         @DisplayName("should redeploy latest agent version")
         void redeploysLatestAgent() throws Exception {
             var info = createDeploymentInfo("agent-1", 2);
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
 
             var latestResId = mockResourceId("agent-1", 2);
@@ -100,13 +100,13 @@ class AgentDeploymentManagementExtendedTest {
         }
 
         @Test
-        @DisplayName("should manage old agent when newer version exists")
+        @DisplayName("should manage old agent when a newer version is deployed")
         void managesOldAgent() throws Exception {
             var info = createDeploymentInfo("agent-1", 1);
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
-                    .thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(info, createDeploymentInfo("agent-1", 2)));
 
-            // Latest is version 2, deployed is version 1 → old agent
+            // Latest is version 2, deployed too → version 1 is old
             var latestResId = mockResourceId("agent-1", 2);
             when(agentStore.getCurrentResourceId("agent-1")).thenReturn(latestResId);
 
@@ -123,10 +123,43 @@ class AgentDeploymentManagementExtendedTest {
         }
 
         @Test
+        @DisplayName("keeps the only deployed version when a newer one was merely saved")
+        void keepsOnlyDeployedVersionWhenNewerIsOnlySaved() throws Exception {
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(createDeploymentInfo("agent-1", 1)));
+            // Version 2 exists in the store but is deployed nowhere.
+            var latestResId = mockResourceId("agent-1", 2);
+            when(agentStore.getCurrentResourceId("agent-1")).thenReturn(latestResId);
+            when(conversationMemoryStore.getActiveConversationCount("agent-1", 1)).thenReturn(0L);
+
+            management.manageAgentDeployments();
+
+            verify(agentFactory).deployAgent(Environment.production, "agent-1", 1, null);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), anyInt());
+            verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), eq(DeploymentInfo.DeploymentStatus.undeployed));
+        }
+
+        @Test
+        @DisplayName("a newer version deployed in ANOTHER environment does not make this one old")
+        void newerVersionElsewhereDoesNotRetire() throws Exception {
+            var test = createDeploymentInfo("agent-1", 2);
+            test.setEnvironment(Environment.test);
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(createDeploymentInfo("agent-1", 1), test));
+            var latestResId = mockResourceId("agent-1", 2);
+            when(agentStore.getCurrentResourceId("agent-1")).thenReturn(latestResId);
+            when(conversationMemoryStore.getActiveConversationCount("agent-1", 1)).thenReturn(0L);
+
+            management.manageAgentDeployments();
+
+            verify(agentFactory, never()).undeployAgent(eq(Environment.production), anyString(), anyInt());
+        }
+
+        @Test
         @DisplayName("should keep old agent if active conversations exist")
         void keepsOldAgentWithActiveConversations() throws Exception {
             var info = createDeploymentInfo("agent-1", 1);
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
 
             var latestResId = mockResourceId("agent-1", 3);
@@ -147,7 +180,7 @@ class AgentDeploymentManagementExtendedTest {
         @DisplayName("should handle deleted agent (ResourceNotFoundException) as old agent")
         void handlesDeletedAgent() throws Exception {
             var info = createDeploymentInfo("agent-deleted", 1);
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
 
             when(agentStore.getCurrentResourceId("agent-deleted"))
@@ -165,7 +198,7 @@ class AgentDeploymentManagementExtendedTest {
         @DisplayName("should handle a deployment that ends in ERROR gracefully")
         void handlesFailedDeployment() throws Exception {
             var info = createDeploymentInfo("agent-1", 1);
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
 
             var latestResId = mockResourceId("agent-1", 1);
@@ -186,7 +219,7 @@ class AgentDeploymentManagementExtendedTest {
         @Test
         @DisplayName("should handle ResourceStoreException from readDeploymentInfos")
         void handlesReadException() throws Exception {
-            when(deploymentStore.readDeploymentInfos(any()))
+            when(deploymentStore.readReadableDeploymentInfos(any()))
                     .thenThrow(new IResourceStore.ResourceStoreException("DB error"));
 
             assertDoesNotThrow(() -> management.manageAgentDeployments());
@@ -196,7 +229,7 @@ class AgentDeploymentManagementExtendedTest {
         @DisplayName("should skip if last check was less than 1 hour ago")
         void skipsRecentCheck() throws Exception {
             // First call runs
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of());
             management.manageAgentDeployments();
 
@@ -205,7 +238,7 @@ class AgentDeploymentManagementExtendedTest {
 
             // readDeploymentInfos called only once
             verify(deploymentStore, times(1))
-                    .readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+                    .readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
         }
     }
 
@@ -219,10 +252,10 @@ class AgentDeploymentManagementExtendedTest {
         @DisplayName("should end conversations older than max idle days")
         void endsOldConversations() throws Exception {
             var info = createDeploymentInfo("agent-1", 1);
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
-                    .thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(info, createDeploymentInfo("agent-1", 2)));
 
-            // Old version (latest is 2)
+            // Old version: version 2 is the latest and deployed
             var latestResId = mockResourceId("agent-1", 2);
             when(agentStore.getCurrentResourceId("agent-1")).thenReturn(latestResId);
 

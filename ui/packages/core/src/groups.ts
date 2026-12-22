@@ -772,6 +772,44 @@ export interface TranscriptEntry {
   signatureKeyVersion?: number | null;
   /** Discussion round the signature binds the entry to; null on unsigned entries. */
   signatureRound?: number | null;
+  /**
+   * How the member's turn ended — read it through {@link entryTurnOutcome}, never
+   * the raw field. Only an `ANSWERED` entry carries content; any other outcome
+   * has `content: null` and its fixed reason in `errorReason`. The entry's
+   * `type` stays the phase's type (an `OPINION` turn that timed out is still
+   * `type: "OPINION"`), so a renderer must branch on the outcome before the type.
+   * Absent on documents from a backend that predates the field.
+   */
+  outcome?: TurnOutcome | null;
+}
+
+/** Backend `GroupConversation.TurnOutcome`: how one member turn ended. */
+export type TurnOutcome = "ANSWERED" | "SKIPPED" | "FAILED" | "TIMED_OUT";
+
+/**
+ * How a member turn ended — the entry's `outcome`, or, on an entry stored before
+ * the field existed, the reading the backend derives from its type
+ * (`TurnOutcome.derivedFrom`): `SKIPPED` entries were skipped, `ERROR` entries
+ * failed, everything else answered. An unknown value from a newer backend reads
+ * as not answered only when the entry has no content.
+ */
+export function entryTurnOutcome(entry: Pick<TranscriptEntry, "type" | "content"> & { outcome?: unknown }): TurnOutcome {
+  const o = entry.outcome;
+  if (o === "ANSWERED" || o === "SKIPPED" || o === "FAILED" || o === "TIMED_OUT") return o;
+  if (o != null && entry.content == null) return "FAILED";
+  if (entry.type === "SKIPPED") return "SKIPPED";
+  if (entry.type === "ERROR") return "FAILED";
+  return "ANSWERED";
+}
+
+/**
+ * Whether a transcript entry is a turn that produced no answer (skipped, failed,
+ * timed out). Such an entry carries no content and is rendered as a notice with
+ * its `errorReason`, never as something the member said. An abstention is an
+ * answer, and an open live placeholder (no outcome yet) is not a failure.
+ */
+export function isUnansweredEntry(entry: Pick<TranscriptEntry, "type" | "content"> & { outcome?: unknown }): boolean {
+  return entryTurnOutcome(entry) !== "ANSWERED";
 }
 
 /**
@@ -1033,6 +1071,19 @@ export interface GroupConversation {
   currentPhaseName: string | null;
   synthesizedAnswer: string | null;
   /**
+   * How the LATEST round ended, next to `state`: a `COMPLETED` discussion is not
+   * necessarily an answered one. `null` while a round runs or is paused, after a
+   * cancel, and on documents written before the field existed (then `state`
+   * alone decides). Read it through {@link discussionVerdict}.
+   */
+  outcome?: DiscussionOutcome | null;
+  /** A stable code saying why `outcome` is what it is (see {@link DiscussionOutcomeReason}); `null` for a plain answer. */
+  outcomeReason?: DiscussionOutcomeReason | string | null;
+  /** Rounds of this discussion that produced an answer; `null`/absent on legacy documents. */
+  answeredRounds?: number | null;
+  /** The turn cap a nested discussion inherited from its parent; `null` otherwise. */
+  inheritedMaxTurns?: number | null;
+  /**
    * Structured conclusion (F3) — a debate verdict today, votes/agreements/awards
    * later. `null` until a decision-producing phase runs.
    */
@@ -1283,7 +1334,11 @@ export type SpeakerCompleteOutcome = "TIMEOUT" | "SKIPPED" | "ERROR";
 export interface SpeakerCompletePayload {
   agentId: string;
   displayName: string;
-  /** Backend field name is 'response'. Null when `outcome` is set. */
+  /**
+   * Backend field name is 'response'. Null when `outcome` is set — and also for
+   * an abstention, which has no content and no outcome (the member answered by
+   * declining; the stored entry is ABSTAINED).
+   */
   response: string | null;
   /** Fallback alias */
   content?: string;
@@ -1293,7 +1348,7 @@ export interface SpeakerCompletePayload {
   targetAgentId?: string;
   targetDisplayName?: string;
   /**
-   * Set when the turn produced nothing — then `response` is null, so a failure
+   * Set when the turn did not answer — then `response` is null, so a failure
    * is never rendered as something the member said. The raw error text stays in
    * the server log and the persisted transcript's `errorReason`.
    */
@@ -1312,6 +1367,106 @@ export interface SynthesisStartPayload {
 export interface GroupCompletePayload {
   state: GroupConversationState;
   synthesizedAnswer: string | null;
+  /** How the round ended; absent from a backend that predates the field. */
+  outcome?: DiscussionOutcome | null;
+  outcomeReason?: DiscussionOutcomeReason | string | null;
+}
+
+/** Backend `GroupConversation.DiscussionOutcome`: how a discussion round ended. */
+export type DiscussionOutcome = "ANSWERED" | "NO_ANSWER" | "FAILED";
+
+/** Backend `DiscussionOutcomes.Reason`: every `outcomeReason` the engine writes. */
+export const DISCUSSION_OUTCOME_REASONS = [
+  "NO_MEMBER_ANSWERED",
+  "NO_DECISION",
+  "SYNTHESIS_FAILED",
+  "SYNTHESIS_NOT_RUN",
+  "TURN_LIMIT_REACHED",
+  "COST_CEILING_REACHED",
+  "DISCUSSION_ERROR",
+  "REJECTED_BY_HUMAN",
+  "APPROVAL_TIMED_OUT",
+  "NO_PROGRESS",
+] as const;
+
+/** One of {@link DISCUSSION_OUTCOME_REASONS}. */
+export type DiscussionOutcomeReason = (typeof DISCUSSION_OUTCOME_REASONS)[number];
+
+/**
+ * States in which a discussion runs no further: the backend's terminal set. A
+ * paused discussion (AWAITING_APPROVAL, AWAITING_HUMAN_INPUT) is not terminal.
+ */
+export function isTerminalGroupState(state: string | null | undefined): boolean {
+  return (
+    state === "COMPLETED" ||
+    state === "FAILED" ||
+    state === "REJECTED" ||
+    state === "CLOSED" ||
+    state === "CANCELLED"
+  );
+}
+
+/**
+ * Whether any round of the discussion produced an answer — the backend's
+ * `hasAnsweredRound`, which decides whether a FAILED round fails the whole
+ * discussion. `answeredRounds` is counted on documents written since the field
+ * existed; without it (a legacy document, or a live stream that does not carry
+ * it) a COMPLETED state is the best evidence that an earlier round answered.
+ */
+export function hasAnsweredRound(answeredRounds: number | null | undefined, state: string | null | undefined): boolean {
+  return answeredRounds != null ? answeredRounds > 0 : state === "COMPLETED";
+}
+
+/**
+ * What a finished round amounts to, for a UI that must not show an unanswered
+ * discussion as a success.
+ *
+ * - `answered` — the round produced its answer.
+ * - `answeredCutShort` — it answered, but the turn limit or cost ceiling ended it early.
+ * - `noAnswer` — it ran to its end without an answer (synthesis failed or never
+ *   ran, no decision, a rejection).
+ * - `failed` — member turns failed or the run failed. With `state: "COMPLETED"`
+ *   an earlier round did answer, and the discussion can still be continued.
+ */
+export type DiscussionVerdictKind = "answered" | "answeredCutShort" | "noAnswer" | "failed";
+
+export interface DiscussionVerdict {
+  kind: DiscussionVerdictKind;
+  /** The backend's reason code, or `null`. */
+  reason: string | null;
+}
+
+/**
+ * The verdict of a discussion's latest round from its `outcome` and
+ * `outcomeReason`. `null` when there is no outcome — a running, paused or
+ * cancelled discussion, or a document from before the field: the caller then
+ * goes by `state` alone, as it always did. The reason alone is ambiguous
+ * (`TURN_LIMIT_REACHED` appears next to both `ANSWERED` and `NO_ANSWER`), so
+ * the outcome decides and the reason only qualifies it.
+ */
+export function discussionVerdict(
+  outcome: DiscussionOutcome | string | null | undefined,
+  outcomeReason?: string | null,
+): DiscussionVerdict | null {
+  const reason = outcomeReason || null;
+  switch (outcome) {
+    case "ANSWERED":
+      return {
+        kind: reason === "TURN_LIMIT_REACHED" || reason === "COST_CEILING_REACHED" ? "answeredCutShort" : "answered",
+        reason,
+      };
+    case "NO_ANSWER":
+      return { kind: "noAnswer", reason };
+    case "FAILED":
+      return { kind: "failed", reason };
+    default:
+      return null;
+  }
+}
+
+/** Whether the latest round ended without an answer (`NO_ANSWER` or `FAILED`). */
+export function isUnansweredOutcome(outcome: DiscussionOutcome | string | null | undefined): boolean {
+  return outcome === "NO_ANSWER" || outcome === "FAILED";
 }
 
 export interface GroupErrorPayload {

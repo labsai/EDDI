@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.memory.rest;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -20,6 +21,7 @@ import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.container.Suspended;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.StreamingOutput;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.microprofile.context.ManagedExecutor;
 import org.eclipse.microprofile.openapi.annotations.Operation;
@@ -31,6 +33,7 @@ import org.jboss.resteasy.reactive.RestForm;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
@@ -195,7 +198,10 @@ public class RestAttachmentUpload {
                 String safeTenantId = sanitizeTenantId(tenantId);
 
                 String fileName = file.fileName();
-                String mimeType = file.contentType() != null ? file.contentType() : "application/octet-stream";
+                // Null for a part without a type or with the generic one: the store then
+                // records the type it detects, instead of refusing a PNG sent as
+                // application/octet-stream as a mislabelled file.
+                String mimeType = MimeValidator.declaredOrNull(file.contentType());
 
                 // Early size guard — reject before reading into memory
                 long fileSize = Files.size(file.uploadedFile());
@@ -305,8 +311,7 @@ public class RestAttachmentUpload {
                        + "the owning conversation (owner or explicit grant); references are "
                        + "unguessable.")
     @APIResponse(responseCode = "200", description = "Attachment bytes with Content-Type and Content-Disposition.")
-    @APIResponse(responseCode = "403", description = "The conversation is not permitted to access this attachment.")
-    @APIResponse(responseCode = "404", description = "Attachment not found.")
+    @APIResponse(responseCode = "404", description = "Attachment not found, or not accessible to this conversation (the two are indistinguishable).")
     public void downloadAttachment(
                                    @Parameter(description = "Owning conversation ID.")
                                    @PathParam("conversationId") String conversationId,
@@ -316,27 +321,39 @@ public class RestAttachmentUpload {
         requireExistingConversationOwner(conversationId);
 
         CompletableFuture.runAsync(() -> {
+            // The stream of a large download is closed by the response once it is sent;
+            // on any path that never sends it, it is closed here.
+            InputStream streamed = null;
+            boolean submitted = false;
             try {
                 Attachment meta = attachmentStore.getMetadata(storageRef, conversationId);
-                byte[] bytes = attachmentStore.load(storageRef, conversationId);
+                Object body;
+                try {
+                    body = attachmentStore.load(storageRef, conversationId);
+                } catch (IAttachmentStore.AttachmentTooLargeForMemoryException aboveTheGuard) {
+                    // Readable still: a guard lowered after the file was stored streams it.
+                    InputStream in = attachmentStore.open(storageRef, conversationId);
+                    streamed = in;
+                    body = (StreamingOutput) out -> {
+                        try (in) {
+                            in.transferTo(out);
+                        }
+                    };
+                }
                 String downloadName = sanitizeContentDisposition(
                         meta.filename() != null ? meta.filename() : "attachment");
-                asyncResponse.resume(Response.ok(bytes)
+                submitted = asyncResponse.resume(Response.ok(body)
                         .header("Content-Type", meta.mimeType() != null ? meta.mimeType() : "application/octet-stream")
                         .header("Content-Disposition", "attachment; filename=\"" + downloadName + "\"")
                         .build());
             } catch (IAttachmentStore.AttachmentAccessDeniedException e) {
-                LOGGER.debugf("Attachment download denied for conversation '%s': %s",
-                        sanitize(conversationId), e.getMessage());
-                asyncResponse.resume(Response.status(Response.Status.FORBIDDEN)
-                        .entity(Map.of("error", e.getMessage(), "code", "ATTACHMENT_ACCESS_DENIED"))
-                        .build());
+                // "Not yours" answers exactly as "does not exist" (404, same body), so a
+                // prober cannot tell a reference that exists from one that does not.
+                LOGGER.debugf("Attachment download denied for conversation '%s'", sanitize(conversationId));
+                asyncResponse.resume(attachmentNotFound());
             } catch (IAttachmentStore.AttachmentNotFoundException e) {
-                LOGGER.debugf("Attachment download not found for conversation '%s': %s",
-                        sanitize(conversationId), e.getMessage());
-                asyncResponse.resume(Response.status(Response.Status.NOT_FOUND)
-                        .entity(Map.of("error", e.getMessage(), "code", "ATTACHMENT_NOT_FOUND"))
-                        .build());
+                LOGGER.debugf("Attachment download not found for conversation '%s'", sanitize(conversationId));
+                asyncResponse.resume(attachmentNotFound());
             } catch (IAttachmentStore.AttachmentStoreException e) {
                 // A store/backend failure (not a missing blob) — surface as 500 and
                 // log at ERROR so outages are not silently misreported as 404.
@@ -349,6 +366,14 @@ public class RestAttachmentUpload {
                 LOGGER.errorf(e, "Failed to download attachment for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                         .entity(Map.of("error", "Failed to download attachment")).build());
+            } finally {
+                if (streamed != null && !submitted) {
+                    try {
+                        streamed.close();
+                    } catch (IOException closeFailure) {
+                        LOGGER.debugf("Could not close an unsent attachment stream: %s", sanitize(closeFailure.getMessage()));
+                    }
+                }
             }
         }, managedExecutor);
     }
@@ -361,8 +386,7 @@ public class RestAttachmentUpload {
                summary = "Delete a single attachment",
                description = "Removes one attachment. Restricted to the owning conversation.")
     @APIResponse(responseCode = "200", description = "Attachment deleted.")
-    @APIResponse(responseCode = "403", description = "The conversation does not own this attachment.")
-    @APIResponse(responseCode = "404", description = "Attachment not found.")
+    @APIResponse(responseCode = "404", description = "Attachment not found, or not accessible to this conversation (the two are indistinguishable).")
     public void deleteAttachment(
                                  @Parameter(description = "Owning conversation ID.")
                                  @PathParam("conversationId") String conversationId,
@@ -378,16 +402,11 @@ public class RestAttachmentUpload {
                     asyncResponse.resume(Response.ok(Map.of(
                             "storageRef", storageRef, "deleted", true)).build());
                 } else {
-                    asyncResponse.resume(Response.status(Response.Status.NOT_FOUND)
-                            .entity(Map.of("error", "Attachment not found", "code", "ATTACHMENT_NOT_FOUND"))
-                            .build());
+                    asyncResponse.resume(attachmentNotFound());
                 }
             } catch (IAttachmentStore.AttachmentAccessDeniedException e) {
-                LOGGER.debugf("Attachment delete denied for conversation '%s': %s",
-                        sanitize(conversationId), e.getMessage());
-                asyncResponse.resume(Response.status(Response.Status.FORBIDDEN)
-                        .entity(Map.of("error", e.getMessage(), "code", "ATTACHMENT_ACCESS_DENIED"))
-                        .build());
+                LOGGER.debugf("Attachment delete denied for conversation '%s'", sanitize(conversationId));
+                asyncResponse.resume(attachmentNotFound());
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to delete attachment for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
@@ -437,6 +456,17 @@ public class RestAttachmentUpload {
             return null;
         }
         return tenantId;
+    }
+
+    /**
+     * The one answer for an attachment that is missing and for one the conversation
+     * may not touch: same status, same body, nothing that names an owner or echoes
+     * the reference.
+     */
+    private static Response attachmentNotFound() {
+        return Response.status(Response.Status.NOT_FOUND)
+                .entity(Map.of("error", "Attachment not found", "code", "ATTACHMENT_NOT_FOUND"))
+                .build();
     }
 
     /**

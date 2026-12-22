@@ -4,7 +4,7 @@ import { seg } from "@eddi/app-kit/lib/api/path-segment";
 
 // ─── Types ──────────────────────────────────────────────────────
 
-export const CHANNEL_TYPES = ["slack", "webhook", "email"] as const;
+export const CHANNEL_TYPES = ["slack", "webhook", "email", "teams", "discord"] as const;
 
 /** Signature schemes of a `webhook` channel integration (backend default: eddi-v1). */
 export const WEBHOOK_SIGNATURE_SCHEMES = ["eddi-v1", "github", "generic-hmac"] as const;
@@ -12,6 +12,88 @@ export const WEBHOOK_SIGNATURE_SCHEMES = ["eddi-v1", "github", "generic-hmac"] a
 /** The endpoint a `webhook` channel integration receives events on. */
 export function webhookEndpointUrl(origin: string, integrationId: string): string {
   return `${origin}/integrations/webhook/${integrationId}`;
+}
+
+/** The Bot Connector messaging endpoint every `teams` integration shares. */
+export function teamsMessagingEndpointUrl(origin: string): string {
+  return `${origin}/integrations/teams/messages`;
+}
+
+/** The app-package endpoint answered with an error; the caller words it. */
+export class TeamsAppPackageError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`Teams app package download failed: HTTP ${status}`);
+    this.name = "TeamsAppPackageError";
+    this.status = status;
+  }
+}
+
+/** A Teams app version: three numbers of at most three digits, no leading zeros. */
+export const TEAMS_PACKAGE_VERSION = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/;
+
+/**
+ * Downloads the Teams app package (manifest.json and icons) of a `teams`
+ * integration. A blob download, so a raw `fetch` with the auth header.
+ * `packageVersion` is the app's version in the manifest; the endpoint uses
+ * `1.0.0` when it is left out.
+ *
+ * @throws TeamsAppPackageError when the endpoint answers with an error
+ */
+export async function downloadTeamsAppPackage(id: string, version: number, packageVersion?: string): Promise<void> {
+  const query = packageVersion ? `&packageVersion=${encodeURIComponent(packageVersion)}` : "";
+  const url = `${api.getBaseUrl()}/channelstore/teams/${seg(id)}/app-package?version=${version}${query}`;
+  const res = await fetch(url, { headers: api.getAuthHeader() });
+  if (!res.ok) {
+    throw new TeamsAppPackageError(res.status);
+  }
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `teams-app-${id}.zip`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(a.href);
+}
+
+/**
+ * The Interactions Endpoint URL of a Discord application: one per application,
+ * shared by its integrations (one per channel).
+ */
+export function discordInteractionsEndpointUrl(origin: string, applicationId: string): string {
+  return `${origin}/integrations/discord/interactions/${seg(applicationId)}`;
+}
+
+/** The Webhook Events URL of a Discord application. */
+export function discordEventsEndpointUrl(origin: string, applicationId: string): string {
+  return `${origin}/integrations/discord/events/${seg(applicationId)}`;
+}
+
+/** What registering a Discord integration's slash command did in one server. */
+export interface DiscordGuildRegistration {
+  guildId: string;
+  status: number;
+  commandId?: string | null;
+  error?: string | null;
+}
+
+export interface DiscordCommandRegistration {
+  commandName: string;
+  guilds: DiscordGuildRegistration[];
+}
+
+/**
+ * Creates or updates the integration's slash command in each allowed server,
+ * one command at a time (never Discord's replace-all PUT). With
+ * `expectedVersion`, the backend registers only while that is the current
+ * version and answers 409 otherwise, so a version saved after the page's own
+ * check cannot be registered from a page showing an older one.
+ */
+export async function registerDiscordCommands(id: string, expectedVersion?: number): Promise<DiscordCommandRegistration> {
+  const query = expectedVersion !== undefined ? `?version=${encodeURIComponent(String(expectedVersion))}` : "";
+  return api.post<DiscordCommandRegistration>(`/channelstore/discord/${seg(id)}/commands${query}`, {});
 }
 
 export type TargetType = "AGENT" | "GROUP";
@@ -36,6 +118,19 @@ export const DEFAULT_OBSERVE_CONFIG: ObserveConfig = {
   maxCostPerDay: 5.0,
 };
 
+/**
+ * The email approval gate of an email target, in strictness order: `none` (the
+ * agent's own toolApprovals only), `actions` (every tool call not in
+ * `readOnlyTools` waits for approval), `firstContact` (as actions, and a
+ * sender's first mail waits before the agent runs), `everyTurn` (every mail
+ * waits before the agent runs). Email AGENT targets only.
+ */
+export const APPROVAL_POLICIES = ["none", "actions", "firstContact", "everyTurn"] as const;
+export type ApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
+
+/** What the Manager preselects for a new email target. */
+export const DEFAULT_EMAIL_APPROVAL_POLICY: ApprovalPolicy = "actions";
+
 export interface ChannelTarget {
   name: string;
   triggers: string[];
@@ -43,12 +138,89 @@ export interface ChannelTarget {
   targetId: string;
   observeMode: boolean;
   observeConfig: ObserveConfig | null;
+  /** Email only: handles that address this target as `@handle` in the sender's own text. */
+  mentions?: string[];
+  /** Email only: aliases or plus-addresses of the mailbox that address this target in To or Cc. */
+  addresses?: string[];
+  /** Email only: sender patterns; when set, only matching authenticated senders reach this target. */
+  allowedSenders?: string[];
+  /** Email AGENT targets only; absent means `none`. */
+  approvalPolicy?: ApprovalPolicy;
+  /** Email only: tool-approval patterns a mail turn may call without the email gate. */
+  readOnlyTools?: string[];
+  /** Email only: what a sender is told when an approver rejects a held mail. */
+  rejectedReply?: string;
+}
+
+/**
+ * The target without the email approval fields — what a GROUP target, or a
+ * target of another channel type, must be saved as (the backend refuses them).
+ */
+export function withoutEmailApproval(target: ChannelTarget): ChannelTarget {
+  const copy: ChannelTarget = { ...target };
+  delete copy.approvalPolicy;
+  delete copy.readOnlyTools;
+  delete copy.rejectedReply;
+  return copy;
+}
+
+/** `drop` (the default) or `review`: what happens to a mail refused for a reviewable reason. */
+export type EmailRefusalAction = "drop" | "review";
+
+/** `emailControl.smime.sign`: on (the default), required, or off. */
+export type EmailSmimeSign = true | false | "required";
+
+/**
+ * Which replies of a conversation-mode email integration wait for review before
+ * they are sent: `never` (the default), `always`, `firstContact` (the reply to
+ * a sender's first mail to the target), `external` (a reply whose recipient is
+ * outside `internalDomains`; with none, every reply).
+ */
+export const REPLY_REVIEW_MODES = ["never", "always", "firstContact", "external"] as const;
+export type ReplyReviewMode = (typeof REPLY_REVIEW_MODES)[number];
+
+/**
+ * The typed settings of an email integration that the flat `platformConfig`
+ * cannot hold. Email integrations only — the backend refuses it on any other
+ * channel type. Sections later phases add are kept as they are (round-tripped).
+ */
+export interface EmailControl {
+  smime?: {
+    sign?: EmailSmimeSign;
+    /** Name of an `SMIME_SIGNING` connection. */
+    connection?: string;
+  };
+  /** Sender roles, first match wins; carried through every save. */
+  senderRoles?: EmailSenderRole[];
+  /** What each role may do; carried through every save. */
+  rolePolicies?: Record<string, EmailRolePolicy>;
+  /** Which replies wait for review before they are sent (conversation mode only). */
+  replyReview?: ReplyReviewMode;
+  /** Domains whose addresses count as internal for `replyReview: external`. */
+  internalDomains?: string[];
+  /** What happens to a mail refused for a reviewable reason (email channel v3 section 7). */
+  onRefused?: { notAllowlisted?: EmailRefusalAction; unauthenticated?: EmailRefusalAction; notAddressed?: EmailRefusalAction };
+  review?: { expiry?: string; maxHeldPerDay?: number; maxHeldPerSenderDomainPerDay?: number; reviewers?: string[] };
+  [section: string]: unknown;
+}
+
+/** `contoso.com` or `*.contoso.com`, as `emailControl.internalDomains` takes them. */
+const INTERNAL_DOMAIN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function isInternalDomainPattern(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  // A numeric top-level label (192.0.2.1) is an IP address, which no mail recipient matches.
+  // The backend's AddressNormalizer allows 253 characters, without the optional "*." prefix.
+  const host = v.startsWith("*.") ? v.slice(2) : v;
+  return INTERNAL_DOMAIN.test(v) && !/\.\d+$/.test(v) && host.length <= 253;
 }
 
 export interface ChannelIntegrationConfiguration {
   name: string;
   channelType: string;
   platformConfig: Record<string, string>;
+  /** Email integrations only; absent means every default. */
+  emailControl?: EmailControl | null;
   targets: ChannelTarget[];
   defaultTargetName: string;
 }
@@ -72,6 +244,11 @@ export function getChannelDescriptors(
   );
 }
 
+/** The channel's current (newest) version — `GET /channelstore/channels/{id}/currentversion`. */
+export function getChannelCurrentVersion(id: string): Promise<number> {
+  return api.get<number>(`/channelstore/channels/${seg(id)}/currentversion`);
+}
+
 export function getChannel(
   id: string,
   version?: number,
@@ -82,6 +259,7 @@ export function getChannel(
   );
 }
 
+/** The current (latest) version of a channel integration. */
 /**
  * The response header a channel-integration save carries advice in. The save
  * succeeded (201 / 200); the value is a comma-separated list of stable codes,
@@ -125,14 +303,22 @@ export async function createChannel(
   );
 }
 
+/**
+ * Saves a whole integration. `confirmOpen` confirms that the save empties a
+ * non-empty email sender allowlist, which opens the integration to every sender:
+ * the backend refuses such a save without it.
+ */
 export async function updateChannel(
   id: string,
   version: number,
   config: ChannelIntegrationConfiguration,
+  confirmOpen = false,
 ): Promise<ChannelSaveResult> {
+  const params = new URLSearchParams({ version: String(version) });
+  if (confirmOpen) params.set("confirmOpen", "true");
   return toSaveResult(
     await api.putWithResponse<{ location?: string } | undefined>(
-      `/channelstore/channels/${seg(id)}?version=${version}`,
+      `/channelstore/channels/${seg(id)}?${params}`,
       config,
     ),
   );
@@ -157,6 +343,230 @@ export function duplicateChannel(
   return api.post<{ location: string }>(
     `/channelstore/channels/${seg(id)}?version=${version}`,
   );
+}
+
+// ─── Email sender lists ─────────────────────────────────────────
+
+/** An email integration's sender lists, as of one version. */
+export interface EmailSenderLists {
+  version: number;
+  allow: string[];
+  block: string[];
+}
+
+/** Entries for one direction of a sender-list change. */
+export interface EmailSenderEntries {
+  allow?: string[];
+  block?: string[];
+}
+
+/** The body of `POST /channelstore/channels/{id}/email-senders`. */
+export interface EmailSenderChange {
+  /** The version the lists were read from; another current version is a 409. */
+  expectedVersion: number;
+  add?: EmailSenderEntries;
+  remove?: EmailSenderEntries;
+  /** Why — recorded in the audit ledger. */
+  reason?: string;
+  /** Required to remove the last allowlist entry, which allows every sender. */
+  confirmOpen?: boolean;
+}
+
+/** What a sender-list change answers. Entries are `allow:<entry>` / `block:<entry>`. */
+export interface EmailSenderChangeResult {
+  previousVersion: number;
+  version: number;
+  changed: boolean;
+  allow: string[];
+  block: string[];
+  added: string[];
+  removed: string[];
+  unchanged: string[];
+  warnings: string[];
+}
+
+/** The current sender lists of an email integration. */
+export function getEmailSenders(id: string): Promise<EmailSenderLists> {
+  return api.get<EmailSenderLists>(`/channelstore/channels/${seg(id)}/email-senders`);
+}
+
+/**
+ * Adds and removes sender-list entries without rewriting the integration: the
+ * backend stores a new version, exactly as a save would. A stale
+ * `expectedVersion` is refused with 409 and the current lists in the error body.
+ */
+export function updateEmailSenders(id: string, change: EmailSenderChange): Promise<EmailSenderChangeResult> {
+  return api.post<EmailSenderChangeResult>(`/channelstore/channels/${seg(id)}/email-senders`, change);
+}
+
+// ─── Email self-test ────────────────────────────────────────────
+
+export type EmailSelfTestStatus = "waiting" | "done" | "expired" | "send_failed";
+export type EmailSelfTestLevel = "ok" | "warning" | "problem" | "inconclusive";
+
+export interface EmailSelfTestFinding {
+  /** Stable, e.g. `dkim.unaligned`, `smime.verified`, `dmarc.absent`. */
+  code: string;
+  level: EmailSelfTestLevel;
+  /** The finding in plain English, with what to do. */
+  text: string;
+}
+
+export interface EmailSelfTestResult {
+  status: EmailSelfTestStatus;
+  /** Only in the answer that started the test. */
+  token?: string;
+  expiresAt?: string;
+  signed?: boolean;
+  checks?: Record<string, unknown>;
+  findings?: EmailSelfTestFinding[];
+}
+
+/**
+ * Starts the sending-health self-test: one mail from the integration to its
+ * own address, through its SMTP relay. 429 when five ran in the last hour.
+ */
+export function startEmailSelfTest(id: string): Promise<EmailSelfTestResult> {
+  return api.post<EmailSelfTestResult>(`/channelstore/channels/${seg(id)}/email-self-test`);
+}
+
+/** Where a self-test stands, once its mail was (or was not) read back. */
+export function getEmailSelfTest(id: string, token: string): Promise<EmailSelfTestResult> {
+  return api.get<EmailSelfTestResult>(`/channelstore/channels/${seg(id)}/email-self-test/${seg(token)}`);
+}
+
+// ─── Email sender roles ─────────────────────────────────────────
+
+/** One role and the authenticated senders it is given to (first match wins). */
+export interface EmailSenderRole {
+  role: string;
+  senders: string[];
+}
+
+/** What a role may do. Every field narrows; an absent one inherits. */
+export interface EmailRolePolicy {
+  /** Target names, or `["*"]` / absent for all of them. */
+  targets?: string[];
+  /** The only tool names the role's turns may call; absent for no restriction. */
+  tools?: string[];
+  /** Reserved for the approval gate; only `none` is accepted today. */
+  approvalPolicy?: string;
+  /** Reserved for send-out; only `false` is accepted today. */
+  sendOut?: boolean;
+  /** At most the integration's `maxTurnsPerSenderPerDay`; absent inherits it. */
+  maxTurnsPerSenderPerDay?: number;
+}
+
+/** An email integration's sender roles, as of one version. */
+export interface EmailSenderRoles {
+  version: number;
+  senderRoles: EmailSenderRole[];
+  rolePolicies: Record<string, EmailRolePolicy>;
+}
+
+/** The body of `PUT /channelstore/channels/{id}/email-roles`: replaces both, as a whole. */
+export interface EmailRolesChange {
+  expectedVersion: number;
+  senderRoles: EmailSenderRole[];
+  rolePolicies: Record<string, EmailRolePolicy>;
+  reason?: string;
+}
+
+/** What a sender-role change answers. */
+export interface EmailRolesChangeResult {
+  previousVersion: number;
+  version: number;
+  changed: boolean;
+  senderRoles: EmailSenderRole[];
+  rolePolicies: Record<string, EmailRolePolicy>;
+  changes: string[];
+  warnings: string[];
+}
+
+/** The current sender roles of an email integration. */
+export function getEmailRoles(id: string): Promise<EmailSenderRoles> {
+  return api.get<EmailSenderRoles>(`/channelstore/channels/${seg(id)}/email-roles`);
+}
+
+/**
+ * Replaces the sender roles without rewriting the integration: a new version,
+ * audited. A stale `expectedVersion` is refused with 409.
+ */
+export function updateEmailRoles(id: string, change: EmailRolesChange): Promise<EmailRolesChangeResult> {
+  return api.put<EmailRolesChangeResult>(`/channelstore/channels/${seg(id)}/email-roles`, change);
+}
+
+// ─── Held mail (email channel v3 §7) ────────────────────────────
+
+/** A mail held for review instead of dropped. No content: open a preview for that. */
+export interface HeldEmailItem {
+  rowId: string;
+  integrationId: string;
+  sender: string | null;
+  authVerdict: string | null;
+  /** `not_allowlisted`, `unauthenticated`. */
+  heldFor: string[];
+  heldAt: string;
+  expiresAt: string | null;
+  /** Only for an aligned DKIM pass: a forged From may not be allowed. */
+  runAndAllowOffered: boolean;
+  /** A release runs anonymously, with read-only tools only, and sends no mail. */
+  runsAnonymously: boolean;
+}
+
+export interface HeldEmailQueue {
+  integrationId: string;
+  integrationName: string | null;
+  items: HeldEmailItem[];
+  truncated: boolean;
+}
+
+/** A live preview, re-read from the mailbox; never stored. */
+export interface HeldEmailPreview {
+  item: HeldEmailItem;
+  fromName: string | null;
+  subject: string | null;
+  text: string;
+  textTruncated: boolean;
+  attachments: string[];
+}
+
+export type HeldEmailDecision = "discard" | "runOnce" | "runAndAllow";
+
+export interface HeldEmailDecisionResult {
+  rowId: string;
+  decision: HeldEmailDecision;
+  state: string;
+  allowlistVersion: number | null;
+  warnings: string[];
+}
+
+/**
+ * The held mail of every email integration the caller may review — the queues
+ * that hold any. An `eddi-approver`, the default reviewer, cannot list the
+ * integrations themselves, so the approvals page reads this.
+ */
+export function getAllHeldEmail(limit = 50): Promise<HeldEmailQueue[]> {
+  return api.get<HeldEmailQueue[]>(`/channelstore/channels/email-held?limit=${limit}`);
+}
+export function getHeldEmail(id: string, limit = 50): Promise<HeldEmailQueue> {
+  return api.get<HeldEmailQueue>(`/channelstore/channels/${seg(id)}/email-held?limit=${limit}`);
+}
+
+export function getHeldEmailPreview(id: string, rowId: string): Promise<HeldEmailPreview> {
+  return api.get<HeldEmailPreview>(`/channelstore/channels/${seg(id)}/email-held/${seg(rowId)}`);
+}
+
+export function decideHeldEmail(
+  id: string,
+  rowId: string,
+  decision: HeldEmailDecision,
+  note?: string,
+): Promise<HeldEmailDecisionResult> {
+  return api.post<HeldEmailDecisionResult>(`/channelstore/channels/${seg(id)}/email-held/${seg(rowId)}/decision`, {
+    decision,
+    note: note?.trim() || undefined,
+  });
 }
 
 // ─── Helpers ────────────────────────────────────────────────────
@@ -237,8 +647,12 @@ export async function getEnrichedChannelDescriptors(
   );
 }
 
-/** Create an empty default target */
-export function createDefaultTarget(agentId = ""): ChannelTarget {
+/**
+ * Create an empty default target. An email target starts on the
+ * `actions` approval policy: mail is untrusted input, so its tool calls wait
+ * for approval unless the admin chooses otherwise.
+ */
+export function createDefaultTarget(agentId = "", email = false): ChannelTarget {
   return {
     name: "default",
     type: "AGENT",
@@ -246,5 +660,6 @@ export function createDefaultTarget(agentId = ""): ChannelTarget {
     triggers: [],
     observeMode: false,
     observeConfig: null,
+    ...(email ? { approvalPolicy: DEFAULT_EMAIL_APPROVAL_POLICY } : {}),
   };
 }

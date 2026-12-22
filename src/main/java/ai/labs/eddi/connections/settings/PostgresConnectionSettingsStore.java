@@ -5,6 +5,8 @@
 package ai.labs.eddi.connections.settings;
 
 import ai.labs.eddi.engine.org.OrgSql;
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -17,7 +19,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.util.Arrays;
@@ -74,7 +75,7 @@ public class PostgresConnectionSettingsStore implements IConnectionSettingsStore
 
     @Inject
     public PostgresConnectionSettingsStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private void ensureSchema() {
@@ -85,10 +86,11 @@ public class PostgresConnectionSettingsStore implements IConnectionSettingsStore
             if (schemaInitialized) {
                 return;
             }
-            try (Connection connection = dataSourceInstance.get().getConnection();
-                    Statement statement = connection.createStatement()) {
-                statement.execute(CREATE_TABLE);
-                OrgSql.ensureOrgColumn(connection, "connection_settings");
+            try {
+                PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConnectionSettingsStore", (conn, statement) -> {
+                    statement.execute(CREATE_TABLE);
+                    OrgSql.ensureOrgColumn(conn, "connection_settings");
+                });
                 schemaInitialized = true;
                 LOGGER.info("PostgresConnectionSettingsStore initialized (table=connection_settings)");
             } catch (SQLException e) {

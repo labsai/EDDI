@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.health.HealthChangeMarkers;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -105,6 +106,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      */
     @Inject
     ConversationUpgradeService conversationUpgradeService;
+
+    /**
+     * Agent Health change markers. Field-injected for the same reason; null in the
+     * unit tests that build this class by hand.
+     */
+    @Inject
+    Instance<HealthChangeMarkers> healthMarkers;
 
     @Inject
     public RestAgentAdministration(IRuntime runtime, IAgentFactory agentFactory, IAgentStore agentStore, IDeploymentStore deploymentStore,
@@ -431,7 +439,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         Callable<Void> deployAgentCallable = () -> {
             try {
                 Status outcome = checkDeploymentStatus(environment, agentId, version);
-                if (EnumSet.of(NOT_FOUND, ERROR).contains(outcome)) {
+                boolean deployedNow = EnumSet.of(NOT_FOUND, ERROR).contains(outcome);
+                // Read before this deploy records anything: a production version the
+                // deployment store already lists as deployed was live for users, and this
+                // node merely had not loaded it, so it is no change on the agent's chart.
+                boolean markerWorthy = deployedNow && environment == Deployment.Environment.production
+                        && !recordedDeployed(environment, agentId, version);
+                if (deployedNow) {
                     var reported = new AtomicReference<Status>();
                     agentFactory.deployAgent(environment, agentId, version, status -> {
                         reported.set(status);
@@ -452,12 +466,26 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                     // regardless told every waiter the agent was up and re-enabled its
                     // schedules, which then failed on every fire.
                     outcome = reported.get() != null ? reported.get() : checkDeploymentStatus(environment, agentId, version);
+                } else if (outcome == READY && Boolean.TRUE.equals(autoDeploy)) {
+                    // Already served on this node, by a deploy with autoDeploy=false or by
+                    // a conversation that needed this version. Nothing recorded it then,
+                    // and "deployed again after a restart" is what autoDeploy=true promises:
+                    // without the record the agent is gone after the next restart and no
+                    // other node deploys it. The write is an upsert, so repeating it is safe.
+                    deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentInfo.DeploymentStatus.deployed);
                 }
 
                 if (outcome == READY) {
                     deploymentListener.onDeploymentEvent(new DeploymentEvent(agentId, version, environment, READY));
+                    if (markerWorthy && healthMarkers != null && healthMarkers.isResolvable()) {
+                        // A change marker for Agent Health charts, for production only: an
+                        // agent-test run deploys to test on every node after every restart.
+                        // A redeploy of an agent that was already READY, or already recorded
+                        // deployed, changed nothing and records nothing.
+                        healthMarkers.get().deployed(agentId, version, environment.toString());
+                    }
                     // Lifecycle hook: re-enable the schedules the undeploy switched off.
-                    enableSchedulesForAgent(agentId);
+                    enableSchedulesForAgent(environment, agentId);
                 } else if (outcome != IN_PROGRESS) {
                     log.warnf("Deployment of agent %s v%s finished %s — not announcing READY and leaving its schedules as they are",
                             sanitize(agentId), version, outcome);
@@ -925,13 +953,29 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
     private void undeploy(Deployment.Environment environment, String agentId, Integer version, boolean disableSchedules) {
         Callable<Void> undeployAgentCallable = () -> {
             try {
-                agentFactory.undeployAgent(environment, agentId, version);
+                // The record first, the registry second. The deployment sweep reads the
+                // registry and then the records, and deploys what is recorded deployed
+                // but not served; with the registry dropped first, a sweep whose two
+                // reads both fell between the drop and the record write deployed the
+                // agent again, and on a single node it then stayed served under an
+                // undeployed record until a restart.
+                boolean wasRecordedDeployed = recordedDeployed(environment, agentId, version);
                 deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentInfo.DeploymentStatus.undeployed);
+                try {
+                    agentFactory.undeployAgent(environment, agentId, version);
+                } catch (RuntimeException e) {
+                    // Still served: put the record back, or it says undeployed for an agent
+                    // that answers — which nothing reconciles on a single node.
+                    if (wasRecordedDeployed) {
+                        restoreDeployedRecord(environment, agentId, version);
+                    }
+                    throw e;
+                }
 
                 // Lifecycle hook: auto-disable the agent's schedules once no version of
                 // it is left to run them — see undeployAgent.
                 if (disableSchedules) {
-                    disableSchedulesForAgent(agentId);
+                    disableSchedulesForAgent(environment, agentId);
                 }
             } catch (Exception e) {
                 log.error(e.getLocalizedMessage(), e);
@@ -942,6 +986,31 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         };
 
         runtime.submitCallable(undeployAgentCallable, ThreadContext.getResources());
+    }
+
+    /**
+     * Whether the record of this version says deployed. A read that fails answers
+     * false: the undeploy goes ahead, and only the compensation for a failed
+     * registry removal is skipped.
+     */
+    private boolean recordedDeployed(Deployment.Environment environment, String agentId, Integer version) {
+        try {
+            DeploymentInfo info = deploymentStore.getDeploymentInfo(environment.toString(), agentId, version);
+            return info != null && info.getDeploymentStatus() == DeploymentInfo.DeploymentStatus.deployed;
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            log.debugf("Could not read the deployment record of Agent %s v%d before undeploying it: %s", sanitize(agentId), version,
+                    sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    private void restoreDeployedRecord(Deployment.Environment environment, String agentId, Integer version) {
+        try {
+            deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentInfo.DeploymentStatus.deployed);
+        } catch (RuntimeException e) {
+            log.errorf("Agent %s v%d is still deployed in %s, but its deployment record now says undeployed: %s", sanitize(agentId), version,
+                    environment, sanitize(e.getMessage()));
+        }
     }
 
     @Override
@@ -967,9 +1036,21 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         // The failure names secrets (never values) and the agent's grant situation, so
         // it goes only to someone who may edit, and so deploy, the agent. The endpoint
         // itself needs only USE on the agent (checked above).
-        if ("detailed".equalsIgnoreCase(format) && deployed != null && deployed.getDeploymentStatus() == ERROR
-                && deployed.getDeploymentFailure() != null && resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT)) {
-            body.put("failure", deployed.getDeploymentFailure());
+        if (deployed != null && deployed.getDeploymentStatus() == ERROR && deployed.getDeploymentFailure() != null) {
+            DeploymentFailure failure = deployed.getDeploymentFailure();
+            if ("detailed".equalsIgnoreCase(format) && resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT)) {
+                body.put("failure", failure);
+            } else {
+                // Everyone who may use the agent learns why it is not ready: the reason
+                // code and its fixed message. Secret names and the grant fix stay behind
+                // format=detailed for those who may edit it.
+                // A grant failure's own message names the secrets, so it is replaced.
+                String message = failure.isGrantMissing()
+                        ? "This agent names a vault secret it has not been granted. Someone who may edit the agent can see which "
+                                + "(deployment status with format=detailed)."
+                        : failure.message();
+                body.put("failure", new DeploymentFailure(failure.code(), message, null, null));
+            }
         }
         return Response.ok(body, MediaType.APPLICATION_JSON).build();
     }
@@ -1090,12 +1171,19 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      * used to re-enable every disabled schedule of the agent on every deploy,
      * including a no-op redeploy, so a schedule a user had deliberately switched
      * off (or one disabled because its creator lost access) came back on its own.
+     * <p>
+     * Only the schedules that fire in {@code environment}: a deploy to {@code test}
+     * says nothing about whether {@code production} can run its schedules again.
+     * And never a one-shot that has already fired: it finished while the agent was
+     * away and kept the undeploy's reason, so re-arming it would run it a second
+     * time.
      */
-    private void enableSchedulesForAgent(String agentId) {
+    private void enableSchedulesForAgent(Deployment.Environment environment, String agentId) {
         try {
             var schedules = scheduleStore.readSchedulesByAgentId(agentId);
             for (var schedule : schedules) {
-                if (!schedule.isEnabled() && ScheduleConfiguration.DISABLED_BY_UNDEPLOY.equals(schedule.getDisabledReason())) {
+                if (!schedule.isEnabled() && ScheduleConfiguration.DISABLED_BY_UNDEPLOY.equals(schedule.getDisabledReason())
+                        && firesIn(schedule, environment) && !isSpentOneShot(schedule)) {
                     var nextFire = schedule.getNextFire() != null ? schedule.getNextFire() : Instant.now();
                     scheduleStore.setScheduleEnabled(schedule.getId(), true, nextFire);
                     log.infof("[SCHEDULE] Auto-enabled schedule '%s' (id=%s) on Agent %s deploy", sanitize(schedule.getName()),
@@ -1115,12 +1203,15 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      * the agent is away is re-armed until it is back (SchedulePollerService).
      * Disabling one here and re-enabling it on redeploy used to fire it at once,
      * ahead of its due time.
+     * <p>
+     * Only the schedules that fire in {@code environment}, the one the agent just
+     * left: its schedules for an environment it is still deployed in keep running.
      */
-    private void disableSchedulesForAgent(String agentId) {
+    private void disableSchedulesForAgent(Deployment.Environment environment, String agentId) {
         try {
             var schedules = scheduleStore.readSchedulesByAgentId(agentId);
             for (var schedule : schedules) {
-                if (schedule.isEnabled() && !HitlSchedules.isHitlTimeout(schedule.getMetadata())) {
+                if (schedule.isEnabled() && !HitlSchedules.isHitlTimeout(schedule.getMetadata()) && firesIn(schedule, environment)) {
                     scheduleStore.setScheduleEnabled(schedule.getId(), false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
                     log.infof("[SCHEDULE] Auto-disabled schedule '%s' (id=%s) on Agent %s undeploy", sanitize(schedule.getName()),
                             sanitize(schedule.getId()), sanitize(agentId));
@@ -1129,5 +1220,19 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         } catch (Exception e) {
             log.warnf(e, "[SCHEDULE] Failed to auto-disable schedules for Agent %s (non-fatal)", sanitize(agentId));
         }
+    }
+
+    /** Whether the schedule fires in {@code environment} (none set: production). */
+    private static boolean firesIn(ScheduleConfiguration schedule, Deployment.Environment environment) {
+        return ScheduleConfiguration.resolveEnvironment(schedule.getEnvironment()) == environment;
+    }
+
+    /**
+     * A one-shot that has run: completing it cleared {@code nextFire} and left
+     * {@code lastFired}. A recurring schedule always has a next fire, and a
+     * schedule that never fired has no last one.
+     */
+    private static boolean isSpentOneShot(ScheduleConfiguration schedule) {
+        return schedule.getNextFire() == null && schedule.getLastFired() != null;
     }
 }

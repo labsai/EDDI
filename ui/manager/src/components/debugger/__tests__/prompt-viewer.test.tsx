@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { chatConversation, useChatStore } from "@eddi/app-kit/hooks/use-chat";
 import { screen, waitFor } from "@testing-library/react";
 import { render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -226,7 +228,7 @@ describe("PromptViewer", () => {
     }, { timeout: 5000 });
   });
 
-  it("renders Replay This Turn button", async () => {
+  it("renders the rerun button on the last turn", async () => {
     server.use(
       http.get("*/auditstore/:conversationId", () => {
         return HttpResponse.json([makeLlmEntry()]);
@@ -237,7 +239,7 @@ describe("PromptViewer", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("replay-turn")).toBeInTheDocument();
-      expect(screen.getByText(/Replay This Turn/i)).toBeInTheDocument();
+      expect(screen.getByText(/Rerun the last turn/i)).toBeInTheDocument();
     }, { timeout: 5000 });
   });
 
@@ -432,6 +434,82 @@ describe("PromptViewer", () => {
       // Assistant card label is visible (content is collapsed by default)
       expect(screen.getByText(/Assistant/i)).toBeInTheDocument();
     }, { timeout: 5000 });
+  });
+});
+
+/**
+ * `/rerun` re-executes the conversation's LAST stored step, whatever turn is
+ * selected in the viewer. Offering it on an earlier turn spent a model call
+ * on, and replaced, the last answer instead; and its failures were swallowed.
+ */
+describe("PromptViewer: rerun", () => {
+  beforeEach(() => {
+    useChatStore.getState().reset();
+    useChatStore.getState().setSelectedAgent("agent1", "Support Bot");
+    useChatStore.getState().setConversationId("conv-r");
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const twoTurns = () =>
+    server.use(
+      http.get("*/auditstore/:conversationId", () =>
+        HttpResponse.json([makeLlmEntry({ id: "a1", stepIndex: 1 }), makeLlmEntry({ id: "a2", stepIndex: 2 })]),
+      ),
+    );
+
+  it("is not offered for an earlier turn", async () => {
+    twoTurns();
+    const user = userEvent.setup();
+    renderViewer("conv-r");
+    const selector = await screen.findByTestId("prompt-turn-selector");
+    await user.selectOptions(selector, "0");
+    expect(screen.queryByTestId("replay-turn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("replay-turn-not-last")).toBeInTheDocument();
+  });
+
+  it("says why when the server refuses it, instead of looking like success", async () => {
+    twoTurns();
+    server.use(
+      http.post("*/agents/conv-r/rerun", () =>
+        HttpResponse.json({ error: "Conversation is awaiting approval" }, { status: 409 }),
+      ),
+    );
+    const error = vi.spyOn(toast, "error").mockImplementation(() => "id");
+    const user = userEvent.setup();
+    renderViewer("conv-r");
+    await user.click(await screen.findByTestId("replay-turn"));
+    await waitFor(() => expect(error).toHaveBeenCalled());
+  });
+
+  it("claims no re-executed step and re-reads no audit trail when a stopped turn is sent again instead", async () => {
+    let auditReads = 0;
+    let reruns = 0;
+    server.use(
+      http.get("*/auditstore/:conversationId", () => {
+        auditReads++;
+        return HttpResponse.json([makeLlmEntry({ id: "a1", stepIndex: 1 })]);
+      }),
+      http.post("*/agents/conv-r/rerun", () => {
+        reruns++;
+        return new HttpResponse(null, { status: 200 });
+      }),
+    );
+    // The last turn was stopped and discarded: the rerun resends it as a new turn.
+    vi.spyOn(chatConversation, "discardedTurn", "get").mockReturnValue({ userMessageId: "u1", text: "hello", isSecret: false });
+    const retry = vi.spyOn(chatConversation, "retry").mockResolvedValue(undefined);
+    const success = vi.spyOn(toast, "success").mockImplementation(() => "id");
+    const user = userEvent.setup();
+    renderViewer("conv-r");
+    const button = await screen.findByTestId("replay-turn");
+    const readsBefore = auditReads;
+
+    await user.click(button);
+
+    await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(success).not.toHaveBeenCalled();
+    expect(auditReads).toBe(readsBefore);
+    expect(reruns).toBe(0);
   });
 });
 

@@ -33,12 +33,113 @@ export interface UploadSource {
   maxTotalBytes?: number;
 }
 
+/**
+ * A `sitemap` source: exactly the pages the sitemaps list, no link followed
+ * (`IngestionSource.SitemapSource`). The site is the origin of the first sitemap.
+ */
+export interface SitemapSource {
+  sitemapUrls?: string[];
+  sameSiteOnly?: boolean;
+  includeSubdomains?: boolean;
+  pathPrefix?: string;
+  excludePatterns?: string[];
+  /** Pages one run reads, 1–5000; the server's default is 2000. */
+  maxUrls?: number;
+  requestDelayMs?: number;
+  timeoutSeconds?: number;
+  userAgent?: string;
+  respectRobots?: boolean;
+}
+
+/** The formats a `googleDrive` source may list in `mimeTypes` (`GoogleDriveSource.FORMATS`). */
+export const GOOGLE_DRIVE_FORMATS = [
+  "google-docs",
+  "google-sheets",
+  "google-slides",
+  "pdf",
+  "docx",
+  "xlsx",
+  "pptx",
+  "text",
+  "markdown",
+  "csv",
+  "html",
+] as const;
+
+/**
+ * One folder of a Shared Drive (`IngestionSource.DriveFolder`): exactly one of
+ * `path` (from the drive's root, `Sales/Offers`) and `id`. `label` is for people.
+ */
+export interface DriveFolder {
+  id?: string;
+  path?: string;
+  label?: string;
+}
+
+/**
+ * A Google Shared Drive, or folders of one, read with a SERVICE-bound
+ * connection (an `OAUTH2_JWT_BEARER` service account).
+ */
+export interface GoogleDriveSource {
+  /** Name of a SERVICE-bound connection; a PER_USER one is refused at run time. */
+  connection?: string;
+  sharedDriveId?: string;
+  /** Folders of that drive to read by id: the older form, still read. */
+  folderIds?: string[];
+  /**
+   * Folders to read, by path or id. With `folderIds` also empty, the whole
+   * drive is read. A path is resolved to an id on the first run, and the id is
+   * kept in the source's state, so renaming the folder later does not move the
+   * scope.
+   */
+  folders?: DriveFolder[];
+  /** Folders whose whole subtree is not read. Exclusion wins over inclusion. */
+  excludeFolders?: DriveFolder[];
+  includeSubfolders?: boolean;
+  /** Formats to read, from {@link GOOGLE_DRIVE_FORMATS}; empty means all. */
+  mimeTypes?: string[];
+  /** Case-insensitive file-name globs to skip. */
+  excludeNamePatterns?: string[];
+  maxFiles?: number;
+  maxFileBytes?: number;
+  /** Refused when true: per-document access control is not built yet. */
+  captureAcl?: boolean;
+}
+
+/**
+ * A `microsoft365Files` source: one SharePoint document library read through
+ * Microsoft Graph (`IngestionSource.Microsoft365FilesSource`). The library is named
+ * by `site` (+ `driveName`) or by `driveId`, never both.
+ */
+export interface Microsoft365FilesSource {
+  /** A SERVICE-bound OAUTH2_CLIENT_CREDENTIALS connection to Entra. */
+  connection?: string;
+  /** `contoso.sharepoint.com:/sites/HR`, or a bare host for the root site. */
+  site?: string;
+  /** The library on `site`; `Documents` when absent. */
+  driveName?: string;
+  /** The library's drive id, instead of `site` — for a grant on the library only. */
+  driveId?: string;
+  /** The first run takes `token=latest` and ingests only later changes. */
+  startFromLatest?: boolean;
+  /** Files one run downloads at most (server default 2000). */
+  maxFiles?: number;
+  /** Bytes one file may be (server default 25 MB, at most 50 MB). */
+  maxFileBytes?: number;
+}
+
 /** Limits that apply to the ingestion rather than to the crawl. */
 export interface IngestionSettings {
   maxContentLength?: number;
   tombstoneAfterMissedRuns?: number;
   maxSegmentsPerRun?: number;
   costPerThousandSegments?: number;
+  /** USD per million embedding tokens; overrides the model price catalog. */
+  costPerMillionTokens?: number;
+  /** The most the source may spend on embedding per calendar month (UTC), in USD. */
+  maxCostPerMonthUsd?: number;
+  /** For sources that keep a change cursor: days between full listings (default 7). */
+  fullResyncEveryDays?: number;
   maxBytesPerPage?: number;
   timeBudgetMinutes?: number;
 }
@@ -48,10 +149,17 @@ export interface IngestionSource {
   id?: string;
   name?: string;
   enabled?: boolean;
-  /** `web` crawls a site; `upload` reads files stored on the source. */
+  /**
+   * `web` crawls a site; `upload` reads files stored on the source; `sitemap`
+   * reads exactly the pages a site's sitemaps list; `googleDrive` reads a Google
+   * Shared Drive; `microsoft365Files` reads a SharePoint document library.
+   */
   type?: string;
   web?: WebSource;
   upload?: UploadSource;
+  sitemap?: SitemapSource;
+  googleDrive?: GoogleDriveSource;
+  microsoft365Files?: Microsoft365FilesSource;
   settings?: IngestionSettings;
   /** Standard cron; absent means the source only runs when triggered by hand. */
   cron?: string;
@@ -79,14 +187,28 @@ export interface IngestionRun {
   /** The crawler's stop reason (`COMPLETED`, `PAGE_LIMIT`, `TIME_LIMIT`, …), once the run ended. */
   stopReason?: string | null;
   /** What started the run; absent on runs recorded before it was. */
-  trigger?: "MANUAL" | "SCHEDULED" | null;
+  trigger?: "MANUAL" | "SCHEDULED" | "CONTINUATION" | null;
+  /**
+   * Documents left for a later run because the embedding provider's rate limit
+   * stopped this one — neither failed nor removed. Absent from older servers.
+   */
+  documentsThrottled?: number;
+  /** When the provider said it takes calls again, on a run with stop reason `THROTTLED`. */
+  resumeAfter?: string | null;
 }
 
 /** What a preview says a run would do. */
 export interface IngestionReport {
   runId?: string;
   sourceId?: string;
-  outcome: "COMPLETED" | "PREVIEW" | "FAILED" | "SKIPPED" | "ALREADY_RUNNING";
+  outcome:
+    | "COMPLETED"
+    | "PREVIEW"
+    | "FAILED"
+    | "SKIPPED"
+    | "ALREADY_RUNNING"
+    | "STARTED"
+    | "THROTTLED";
   documentsSeen: number;
   documentsIngested: number;
   documentsUnchanged: number;
@@ -99,6 +221,9 @@ export interface IngestionReport {
   tombstoningSkipped: boolean;
   stopReason?: string | null;
   message?: string | null;
+  /** Documents the embedding provider's rate limit left for a later run. */
+  documentsThrottled?: number;
+  resumeAfter?: string | null;
 }
 
 /** A file stored on an upload source. */
@@ -144,11 +269,85 @@ export function getSourceRuns(kbId: string, sourceId: string, version: number, l
   return api.get<IngestionRun[]>(`${base(kbId, sourceId)}/runs?version=${version}&limit=${limit}`);
 }
 
+/**
+ * What a source's work table holds: the documents its listing queued, and
+ * where each stands. Absent (404) on servers older than the work table.
+ */
+export interface SourceWork {
+  sourceId: string;
+  /** Due now, waiting for a run to claim them. */
+  queued: number;
+  /** Waiting for a time: a rate limit, a backoff after a failure, or the next run's budget. */
+  deferred: number;
+  /** Claimed by a run that is processing them. */
+  inFlight: number;
+  /** Processed. */
+  done: number;
+  /** Failed too often to be retried on their own; "Retry failed" queues them again. */
+  failed: number;
+  /** When the next deferred document is due; null when none waits. */
+  nextAttemptAt?: string | null;
+}
+
+/** The source's work table, by state. */
+export function getSourceWork(kbId: string, sourceId: string, version: number) {
+  return api.get<SourceWork>(`${base(kbId, sourceId)}/work?version=${version}`);
+}
+
+/** Queues the source's failed documents again and wakes its drain. */
+export function retryFailedDocuments(kbId: string, sourceId: string, version: number) {
+  return api.post<{ sourceId: string; requeued: number }>(
+    `${base(kbId, sourceId)}/retry-failed?version=${version}`,
+  );
+}
+
 /** Forgets what the source has ingested, so the next run re-ingests everything. */
 export function purgeSource(kbId: string, sourceId: string, version: number) {
   return api.delete<{ status: string; sourceId: string }>(
     `${base(kbId, sourceId)}/documents?version=${version}`,
   );
+}
+
+// ── Google Drive folder picker ───────────────────────────────────────────────
+
+/** One folder of a level the picker lists. */
+export interface DriveFolderEntry {
+  id: string;
+  name: string;
+}
+
+/** One page of one folder level; `nextPageToken` is null on the last page. */
+export interface DriveFolderPage {
+  folders: DriveFolderEntry[];
+  nextPageToken?: string | null;
+}
+
+/** The picker's name for the drive's top level. */
+export const DRIVE_ROOT = "root";
+
+/**
+ * The subfolders of one folder of a saved Google Drive source's Shared Drive —
+ * folders only, at most 200 per page, read with the source's connection. Needs
+ * EDIT on the knowledge base.
+ */
+export function listDriveFolders(
+  kbId: string,
+  sourceId: string,
+  version: number,
+  parentId: string = DRIVE_ROOT,
+  pageToken?: string | null,
+) {
+  const params = new URLSearchParams({ version: String(version), parentId });
+  if (pageToken) params.set("pageToken", pageToken);
+  return api.get<DriveFolderPage>(`${base(kbId, sourceId)}/drive/folders?${params.toString()}`);
+}
+
+/**
+ * Forgets where the source's change feed resumes, so its next run lists it in full.
+ * The server answers 409 while a run is in flight.
+ */
+export function resetSourceCursor(kbId: string, sourceId: string, version: number) {
+  return api.post<{ status: string; sourceId: string }>(`${base(kbId, sourceId)}/reset-cursor?version=${version}`);
 }
 
 // ── Uploaded files ───────────────────────────────────────────────────────────

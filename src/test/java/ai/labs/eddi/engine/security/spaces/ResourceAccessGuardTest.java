@@ -98,6 +98,37 @@ class ResourceAccessGuardTest {
             assertEquals(AccessLevel.OWN, g.effectiveLevel(ownedBy("alice")));
         }
 
+        /**
+         * idor-ownership-1 / authz-rest-2: while enforcement is off every caller holds
+         * OWN on everything, so sharing writes decided that way let any editor grant
+         * themselves OWN on, publish or move somebody else's resource, and the recorded
+         * grant became authoritative the moment enforcement was switched on. Sharing is
+         * decided structurally instead, like reading the grant list.
+         */
+        @Test
+        @DisplayName("sharing writes are the owner's or an administrator's even while not enforced")
+        void sharingNeedsRealOwnership() throws Exception {
+            var settings = settings(false, true, WorkspaceSettings.LEGACY_SHARED);
+            var store = mock(IDocumentDescriptorStore.class);
+            when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(ownedBy("alice"));
+
+            assertThrows(ForbiddenException.class, () -> guard(identity("mallory"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+            assertFalse(guard(identity("mallory"), settings, store).mayManageSharing(ownedBy("alice")), "nor a cascade target");
+
+            assertDoesNotThrow(() -> guard(identity("alice"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+            assertTrue(guard(identity("alice"), settings, store).mayManageSharing(ownedBy("alice")));
+            assertDoesNotThrow(() -> guard(identity("root", "eddi-admin"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+
+            // An unowned (legacy) resource is the administrator's to share, as under
+            // enforcement.
+            when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(DescriptorAccess.rebuildIndex(new DocumentDescriptor()));
+            assertThrows(ForbiddenException.class, () -> guard(identity("mallory"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+            assertDoesNotThrow(() -> guard(identity("root", "eddi-admin"), settings, store).requireMayManageSharing(RESOURCE_ID, "agent"));
+
+            // Everything else keeps the pre-feature behaviour.
+            assertDoesNotThrow(() -> guard(identity("mallory"), settings, store).requireAccess(RESOURCE_ID, AccessLevel.OWN, "agent"));
+        }
+
         @Test
         @DisplayName("the flag alone does nothing while authentication is off")
         void needsAuthentication() {
@@ -112,6 +143,29 @@ class ResourceAccessGuardTest {
     class Enforced {
 
         private final WorkspaceSettings settings = settings(true, true, WorkspaceSettings.LEGACY_SHARED);
+
+        @Test
+        @DisplayName("someTeamMayUse: a team space or a team grant of USE or more could admit; a personal resource could not")
+        void someTeamMayUse() throws Exception {
+            var store = mock(IDocumentDescriptorStore.class);
+            var g = guard(identity("alice"), settings, store);
+
+            when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(ownedBy("alice"));
+            assertFalse(g.someTeamMayUse(RESOURCE_ID));
+
+            DocumentDescriptor teamSpace = ownedBy("alice");
+            teamSpace.setSpaceId(Subjects.teamSpace("ops"));
+            when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(teamSpace);
+            assertTrue(g.someTeamMayUse(RESOURCE_ID));
+
+            DocumentDescriptor teamGrant = ownedBy("alice");
+            teamGrant.setGrants(List.of(new ResourceGrant(Subjects.team("ops"), AccessLevel.USE.name(), "alice", new Date(0))));
+            when(store.readCurrentDescriptor(RESOURCE_ID)).thenReturn(teamGrant);
+            assertTrue(g.someTeamMayUse(RESOURCE_ID));
+
+            when(store.readCurrentDescriptor(RESOURCE_ID)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+            assertThrows(IllegalStateException.class, () -> g.someTeamMayUse(RESOURCE_ID), "an outage is not \"no team\"");
+        }
 
         @Test
         @DisplayName("the owner is admitted and a stranger is refused")

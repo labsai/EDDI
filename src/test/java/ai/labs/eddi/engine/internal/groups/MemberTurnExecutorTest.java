@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ContextScope;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
@@ -15,19 +16,24 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.MemberUnavailablePolicy;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -212,7 +218,9 @@ class MemberTurnExecutorTest {
         assertEquals("unknown", entry.speakerAgentId());
         assertEquals("Unknown", entry.speakerDisplayName());
         assertEquals(TranscriptEntryType.ERROR, entry.type());
-        assertEquals("boom", entry.errorReason());
+        // K9: the exception text is logged, never stored or streamed.
+        assertEquals(MemberTurnExecutor.REASON_EXECUTION_FAILED, entry.errorReason());
+        assertEquals(GroupConversation.TurnOutcome.FAILED, entry.outcome());
     }
 
     @Test
@@ -241,7 +249,9 @@ class MemberTurnExecutorTest {
 
         assertEquals(TranscriptEntryType.SKIPPED, entry.type());
         assertEquals("target-x", entry.targetAgentId());
-        assertTrue(entry.errorReason().contains("down"));
+        // K9: the stable reason only — the cause's text stays in the server log.
+        assertEquals("Agent failed", entry.errorReason());
+        assertEquals(GroupConversation.TurnOutcome.FAILED, entry.outcome());
     }
 
     // =================================================================
@@ -410,6 +420,152 @@ class MemberTurnExecutorTest {
         executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
 
         assertEquals(List.of(placeholder), sent[0].getContext().get("groupTranscript").getValue());
+    }
+
+    /**
+     * The group route of the caller-token confused deputy: an editor's group around
+     * an administrator's caller-token agent forwards what that agent fetched with
+     * the next administrator's token. A member turn of a group no author saved
+     * therefore starts and runs its conversation with the caller's credentials
+     * withheld; a turn of an author's group does not.
+     */
+    @Test
+    void executeAgentTurn_withholdsCredentialsUnlessAnAuthorSavedTheGroup() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        var withheldAtStart = new Boolean[1];
+        var withheldAtSay = new Boolean[1];
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any())).thenAnswer(inv -> {
+            withheldAtStart[0] = CallerIdentityContext.isCredentialsWithheld();
+            return new IConversationService.ConversationResult("conv-1", null);
+        });
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            withheldAtSay[0] = CallerIdentityContext.isCredentialsWithheld();
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var signingGuard = Mockito.mock(GroupSigningGuard.class);
+        when(signingGuard.viewFor(eq(AGENT_A), any(), any()))
+                .thenReturn(new GroupSigningGuard.View(GroupSigningGuard.Requirement.NOT_REQUIRED, List.of()));
+        when(signingGuard.sign(any(), any())).thenAnswer(inv -> inv.getArgument(1));
+        var groups = Mockito.mock(GroupConversationService.class);
+        var executor = new MemberTurnExecutor(conversationService, agentFactory, signingGuard, new GroupContextBuilder(null), groups,
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+        when(groups.releasesCallerTokens(any(GroupConversation.class))).thenReturn(false);
+        executor.executeAgentTurn(member(), newGc(), "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        assertEquals(Boolean.TRUE, withheldAtStart[0], "an editor's group: the member's conversation starts without credentials");
+        assertEquals(Boolean.TRUE, withheldAtSay[0], "and its turn runs without them");
+        assertFalse(CallerIdentityContext.isCredentialsWithheld(), "the thread is clean afterwards");
+
+        when(groups.releasesCallerTokens(any(GroupConversation.class))).thenReturn(true);
+        executor.executeAgentTurn(member(), newGc(), "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        assertEquals(Boolean.FALSE, withheldAtSay[0], "an author's group: the member carries the caller's credentials");
+    }
+
+    /**
+     * Email plan v3 §5.3: the taint rides on every member turn, not only on the
+     * member's first — a discussion tainted after its members started (continued
+     * from a tainted turn) taints conversations an untainted round started.
+     */
+    @Test
+    void executeAgentTurn_taintedDiscussion_taintsEveryMemberTurn() throws Exception {
+        for (String origin : new String[]{TurnOrigin.EMAIL, null}) {
+            var conversationService = Mockito.mock(IConversationService.class);
+            var agentFactory = Mockito.mock(IAgentFactory.class);
+            when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+            when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                    .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.READY);
+            InputData[] turnInput = new InputData[1];
+            doAnswer(inv -> {
+                turnInput[0] = inv.getArgument(6);
+                inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+            var gc = newGc();
+            gc.setOrigin(origin);
+            var executor = new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                    new GroupContextBuilder(null), Mockito.mock(GroupConversationService.class),
+                    new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+            executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+            assertEquals(origin, TurnOrigin.fromContext(turnInput[0].getContext()));
+        }
+    }
+
+    /**
+     * The same, on ONE discussion: a plain first round starts the member's
+     * conversation; the discussion is then tainted (a continuation from a tainted
+     * turn), and the second round's turn goes to that existing conversation with
+     * the taint, without starting a new one.
+     */
+    @Test
+    void executeAgentTurn_discussionTaintedAfterItsFirstRound_taintsTheExistingConversation() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        List<String> conversationIds = new ArrayList<>();
+        List<InputData> inputs = new ArrayList<>();
+        doAnswer(inv -> {
+            conversationIds.add(inv.getArgument(2));
+            inputs.add(inv.getArgument(6));
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        var executor = new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), Mockito.mock(GroupConversationService.class),
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+        executor.executeAgentTurn(member(), gc, "round 1", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        gc.setOrigin(TurnOrigin.EMAIL);
+        executor.executeAgentTurn(member(), gc, "round 2", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        verify(conversationService, times(1)).startConversation(any(), eq(AGENT_A), any(), any());
+        assertEquals(2, inputs.size());
+        assertEquals(conversationIds.get(0), conversationIds.get(1), "the second turn goes to the conversation the first started");
+        assertNull(TurnOrigin.fromContext(inputs.get(0).getContext()), "the plain round");
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromContext(inputs.get(1).getContext()), "the tainted round");
+    }
+
+    @Test
+    void executeAgentTurn_taintedDiscussion_taintsTheMemberConversation() throws Exception {
+        for (String origin : new String[]{TurnOrigin.EMAIL, null}) {
+            var conversationService = Mockito.mock(IConversationService.class);
+            var agentFactory = Mockito.mock(IAgentFactory.class);
+            when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+            @SuppressWarnings("unchecked")
+            Map<String, Context>[] startContext = new Map[1];
+            when(conversationService.startConversation(any(), eq(AGENT_A), any(), any())).thenAnswer(inv -> {
+                startContext[0] = inv.getArgument(3);
+                return new IConversationService.ConversationResult("conv-1", null);
+            });
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.READY);
+            doAnswer(inv -> {
+                inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+            var gc = newGc();
+            gc.setOrigin(origin);
+            var executor = new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                    new GroupContextBuilder(null), Mockito.mock(GroupConversationService.class),
+                    new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+            executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+            assertEquals(origin, TurnOrigin.fromContext(startContext[0]));
+        }
     }
 
     /**
@@ -747,10 +903,10 @@ class MemberTurnExecutorTest {
         subConversation.setId("sub-gc-1");
         subConversation.setSynthesizedAnswer("Nested answer");
         subConversation.setTotalCost(0.42);
-        // The 8-arg overload — I1 added the inherited-cost-ceiling parameter, and the
+        // The nested overload — I1 added the inherited-cost-ceiling parameter, the
         // parent discussion's id rides along as the source its attachments' storageRefs
-        // must be readable from.
-        when(groupConversationService.discuss(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1")))
+        // must be readable from, and K8 the parent's control token and remaining turns.
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
                 .thenReturn(subConversation);
 
         var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
@@ -772,6 +928,66 @@ class MemberTurnExecutorTest {
         assertEquals(0.42, gc.getTotalCost());
     }
 
+    @Test
+    void executeGroupMemberTurn_closesTheChildDiscussionAfterReadingItsAnswer() throws Exception {
+        var groupConversationService = Mockito.mock(GroupConversationService.class);
+        var subConversation = new GroupConversation();
+        subConversation.setId("sub-gc-1");
+        subConversation.setState(GroupConversationState.COMPLETED);
+        subConversation.setSynthesizedAnswer("Nested answer");
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenReturn(subConversation);
+        // A child that cannot be closed must not fail the parent's turn.
+        when(groupConversationService.closeNestedGroupConversation(eq("sub-gc-1"), any(), any())).thenThrow(new RuntimeException("store down"));
+
+        var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null),
+                groupConversationService, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+        gc.setGroupId("group-1");
+        var groupMember = new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP);
+
+        var entry = executor.executeAgentTurn(groupMember, gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertEquals("Nested answer", entry.content());
+        // Nothing else ever closed a nested child: its dynamic agents stayed deployed,
+        // and it stayed open to a continuation outside the team budget.
+        // The automatic close carries the child's artifacts to this, the live
+        // parent, named after the GROUP member; the REST and MCP close deletes them.
+        verify(groupConversationService).closeNestedGroupConversation("sub-gc-1", gc, "Sub Group");
+        verify(groupConversationService, never()).closeGroupConversation("sub-gc-1");
+    }
+
+    /**
+     * Only a child that completed hands its artifacts up: a failed one is closed
+     * with no parent, so its partial work is removed with it instead of appearing
+     * as an ordinary artifact of the parent.
+     */
+    @Test
+    void executeGroupMemberTurn_aFailedChildCarriesNoArtifactsUp() throws Exception {
+        var groupConversationService = Mockito.mock(GroupConversationService.class);
+        var subConversation = new GroupConversation();
+        subConversation.setId("sub-gc-1");
+        subConversation.setState(GroupConversationState.FAILED);
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenReturn(subConversation);
+
+        var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null),
+                groupConversationService, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+        gc.setGroupId("group-1");
+        var groupMember = new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP);
+
+        executor.executeAgentTurn(groupMember, gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        verify(groupConversationService).closeNestedGroupConversation("sub-gc-1", null, "Sub Group");
+        verify(groupConversationService, never()).closeNestedGroupConversation(any(), eq(gc), any());
+    }
+
     /**
      * I6 defense in depth: the phase loops intercept HUMAN speakers BEFORE this
      * method and pause the discussion — any caller reaching it with a human
@@ -782,6 +998,7 @@ class MemberTurnExecutorTest {
     @Test
     void executeAgentTurn_humanMember_skippedInAutomatedContexts() throws Exception {
         var gc = new GroupConversation();
+        gc.startHumanMemberRecord();
         gc.setId("gc-1");
         gc.setGroupId("group-1");
         var human = new GroupMember("h-1", "Hannah", 1, null, MemberType.HUMAN);
@@ -793,5 +1010,146 @@ class MemberTurnExecutorTest {
         assertEquals("h-1", entry.speakerAgentId());
         assertEquals("Hannah", entry.speakerDisplayName());
         assertTrue(entry.errorReason().contains("Human member"), entry.errorReason());
+        // the GDPR export reads this reason back as evidence of a person
+        assertTrue(entry.errorReason().startsWith(HumanTurnSkipReasons.AUTOMATED_TURN), entry.errorReason());
+        assertTrue(HumanTurnSkipReasons.isHumanSkipReason(entry.errorReason()));
+        assertEquals(List.of("h-1"), gc.getHumanMemberIds());
+    }
+
+    // =================================================================
+    // WP 3.1 — a task turn's file parts
+    // =================================================================
+
+    private static final AttachmentSelector TASK_PART = new AttachmentSelector("6560a1b2c3d4e5f6a7b8c9d0", "4-7", "u2", "0123456789abcdef");
+
+    /**
+     * A member that answers every turn, in {@code conv-1} unless the gc names
+     * another.
+     */
+    private MemberTurnExecutor answeringExecutor(GroupConversationService facade, IConversationService conversationService)
+            throws Exception {
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        return new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), facade, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+    }
+
+    @Test
+    void taskTurn_onALaterTurn_isGivenTheTasksParts_andNotTheDiscussionsFiles() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var executor = answeringExecutor(facade, Mockito.mock(IConversationService.class));
+        var gc = newGc();
+        gc.getMemberConversationIds().put(AGENT_A, "conv-1");
+
+        executor.executeTaskTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null,
+                List.of(TASK_PART));
+
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any(), eq(List.of(TASK_PART)));
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any());
+    }
+
+    @Test
+    void taskTurn_withAPartThatCouldNotBeDelivered_failsInsteadOfRunningOnASubset() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        when(facade.grantAndInjectAttachments(any(), any(), any(), any())).thenReturn(1);
+        var conversationService = Mockito.mock(IConversationService.class);
+        var executor = answeringExecutor(facade, conversationService);
+        var gc = newGc();
+        gc.getMemberConversationIds().put(AGENT_A, "conv-1");
+
+        var entry = executor.executeTaskTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null,
+                null, List.of(TASK_PART));
+
+        assertEquals(GroupConversation.TurnOutcome.FAILED, entry.outcome());
+        verify(conversationService, never()).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void taskTurn_asTheMembersFirstTurn_isStillGivenOnlyTheTasksParts() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var executor = answeringExecutor(facade, Mockito.mock(IConversationService.class));
+        var gc = newGc();
+
+        executor.executeTaskTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null,
+                List.of(TASK_PART));
+
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any(), eq(List.of(TASK_PART)));
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any());
+    }
+
+    @Test
+    void ordinaryTurn_aLaterTurn_isGivenNothing_asBefore() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var executor = answeringExecutor(facade, Mockito.mock(IConversationService.class));
+        var gc = newGc();
+        gc.getMemberConversationIds().put(AGENT_A, "conv-1");
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null, null);
+
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any());
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any(), any());
+    }
+
+    @Test
+    void taskTurn_inAFreshConversationAfterTheOldOneEnded_isGivenTheTasksPartsAgain() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var conversationService = Mockito.mock(IConversationService.class);
+        var executor = answeringExecutor(facade, conversationService);
+        doThrow(new IConversationService.ConversationEndedException("ended"))
+                .when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        gc.getMemberConversationIds().put(AGENT_A, "conv-old");
+
+        executor.executeTaskTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null,
+                List.of(TASK_PART));
+
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-old"), any(), eq(List.of(TASK_PART)));
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any(), eq(List.of(TASK_PART)));
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any());
+    }
+
+    @Test
+    void taskTurn_withoutParts_isRefused() {
+        assertThrows(IllegalArgumentException.class, () -> executor().executeTaskTurn(member(), newGc(), "input",
+                protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null, List.of()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void taskTurn_ofAGroupMember_handsTheSubGroupTheTasksParts_notTheDiscussionsFiles() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var subConversation = new GroupConversation();
+        subConversation.setId("sub-gc-1");
+        subConversation.setSynthesizedAnswer("Nested answer");
+        when(facade.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenReturn(subConversation);
+        var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null), facade,
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = newGc();
+        gc.setAttachments(List.of(new Attachment("application/pdf", "report.pdf", 100, TASK_PART.storageRef()),
+                new Attachment("application/pdf", "appendix.pdf", 100, "6560a1b2c3d4e5f6a7b8c9d1")));
+        var groupMember = new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP);
+
+        var entry = executor.executeTaskTurn(groupMember, gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null,
+                null, List.of(TASK_PART));
+
+        assertEquals("Nested answer", entry.content());
+        ArgumentCaptor<List<Attachment>> handed = ArgumentCaptor.forClass(List.class);
+        verify(facade).discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), handed.capture(), any(), eq("gc-1"), any(), any());
+        assertEquals(1, handed.getValue().size(), "only the task's part");
+        Attachment part = handed.getValue().getFirst();
+        assertEquals(TASK_PART.storageRef(), part.getStorageRef());
+        assertEquals("report.pdf", part.getFileName());
+        assertEquals("4-7", part.getMetadata().get(AttachmentSelector.META_PAGES));
+        assertEquals("u2", part.getMetadata().get(AttachmentSelector.META_UNIT));
     }
 }

@@ -73,8 +73,20 @@ public class GroupConversationStore implements IGroupConversationStore {
 
     @Override
     public GroupConversation read(String id) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return read(id, false);
+    }
+
+    @Override
+    public GroupConversation readFromPrimary(String id) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return read(id, true);
+    }
+
+    private GroupConversation read(String id, boolean fromPrimary)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         try {
-            IResourceStorage.IResource<GroupConversation> resource = storage.read(id, SINGLE_VERSION);
+            IResourceStorage.IResource<GroupConversation> resource = fromPrimary
+                    ? storage.readFromPrimary(id, SINGLE_VERSION)
+                    : storage.read(id, SINGLE_VERSION);
             if (resource == null) {
                 throw new IResourceStore.ResourceNotFoundException("Group conversation not found.");
             }
@@ -137,7 +149,13 @@ public class GroupConversationStore implements IGroupConversationStore {
                 filterList.add(new IResourceFilter.QueryFilter("userId", "^" + escapeRegex(ownerUserId) + "$"));
             }
             var filter = new IResourceFilter.QueryFilters(filterList);
-            var resourceIds = storage.findResources(new IResourceFilter.QueryFilters[]{filter}, "lastModified", index, limit);
+            // index is a page number, and findResources skips rows: page 1 starts at row
+            // `limit`, not at row 1 (which overlapped every page with the one before).
+            // The page size storage applies (a limit below 1, or above its cap, is resolved
+            // there), so
+            // the offset never skips or repeats a row.
+            int skip = (int) Math.min(Integer.MAX_VALUE, (long) Math.max(0, index) * IResourceStorage.resolveLimit(limit));
+            var resourceIds = storage.findResources(new IResourceFilter.QueryFilters[]{filter}, "lastModified", skip, limit);
             for (var resourceId : resourceIds) {
                 try {
                     var resource = storage.read(resourceId.getId(), SINGLE_VERSION);
@@ -166,6 +184,13 @@ public class GroupConversationStore implements IGroupConversationStore {
             return false;
         }
         gc.setState(newState);
+        // A close records what it closed: CLOSED is reached only from an ended state,
+        // and a team cadence run closed before its claim was settled is written back
+        // from that state (GroupConversation#getClosedFromState). Same write as the
+        // state, so no reader sees CLOSED without it.
+        if (newState == GroupConversation.GroupConversationState.CLOSED) {
+            gc.setClosedFromState(expectedState);
+        }
         gc.setLastModified(Instant.now());
         try {
             // Conditional write — the persisted state must STILL be expectedState. The

@@ -29,7 +29,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -129,23 +128,24 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
 
     @Inject
     public PostgresConversationRatingStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void ensureSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            for (String index : CREATE_INDEXES) {
-                stmt.execute(index);
-            }
-            OrgSql.ensureOrgColumn(conn, TABLE);
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationRatingStore", (conn, stmt) -> {
+                stmt.execute(CREATE_TABLE);
+                for (String index : CREATE_INDEXES) {
+                    stmt.execute(index);
+                }
+                OrgSql.ensureOrgColumn(conn, TABLE);
+            });
             schemaInitialized = true;
             LOGGER.info("PostgresConversationRatingStore schema initialized");
         } catch (SQLException e) {
-            LOGGER.error("Failed to initialize conversation_ratings table", e);
             throw new RuntimeException("Failed to initialize conversation_ratings table", e);
         }
     }

@@ -71,6 +71,56 @@ describe("WorkflowDetailPage — versions and the agent", () => {
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
   });
 
+  // An agent link opens the version the agent pins, often an older one. The
+  // store writes against the current version only, so Save, Save & Test,
+  // delete and rename there were all a 409 after the edit had been made.
+  it("shows an older version to read, and leads to the latest to edit", async () => {
+    let writes = 0;
+    server.use(
+      agentPinning(1),
+      // wf1 is at version 2 now.
+      http.get("*/workflowstore/workflows/:id/currentversion", () => HttpResponse.json(2)),
+      http.put("*/workflowstore/workflows/:id", () => {
+        writes++;
+        return new HttpResponse("Resource already modified. Local update is necessary.", { status: 409 });
+      }),
+    );
+    renderWorkflow("?version=1&agentId=agent1&agentVer=3");
+    const notice = await screen.findByTestId("workflow-old-version-notice");
+    expect(notice).toHaveTextContent(/switch to the latest to edit/i);
+    expect(notice).toHaveTextContent(/version 1\. The latest is version 2/);
+    expect(screen.queryByTestId("save-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("save-test-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("delete-wf-btn")).not.toBeInTheDocument();
+    for (const remove of screen.queryAllByTestId(/^remove-ext-/)) expect(remove).toBeDisabled();
+
+    await userEvent.setup().click(screen.getByTestId("workflow-switch-to-latest"));
+    await waitFor(() => expect(screen.queryByTestId("workflow-old-version-notice")).not.toBeInTheDocument());
+    expect(await screen.findByTestId("save-btn")).toBeInTheDocument();
+    // From the latest, the agent's older pin is offered to be repointed.
+    expect(await screen.findByTestId("agent-pin-update")).toBeInTheDocument();
+    expect(writes).toBe(0);
+  });
+
+  // The version list refetches. A newer version saved meanwhile must not turn
+  // the page read-only under unsaved edits, and Switch to latest must not drop
+  // them (and the configs created for them) without asking.
+  it("keeps Save and Discard when a newer version appears under unsaved edits, and does not switch away from them", async () => {
+    let current = 2;
+    server.use(http.get("*/workflowstore/workflows/:id/currentversion", () => HttpResponse.json(current)));
+    const { queryClient } = renderWorkflow();
+    await removeFirstStep();
+    expect(screen.queryByTestId("workflow-old-version-notice")).not.toBeInTheDocument();
+
+    current = 3;
+    await queryClient.invalidateQueries();
+    const notice = await screen.findByTestId("workflow-old-version-notice");
+    await waitFor(() => expect(notice).toHaveTextContent(/discard them/i));
+    expect(screen.getByTestId("save-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-switch-to-latest")).toBeDisabled();
+  });
+
   it("warns that the agent pins another version, and says what each fix does", async () => {
     server.use(agentPinning(1));
     renderWorkflow("?version=2&agentId=agent1&agentVer=3");

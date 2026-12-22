@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { AlertTriangle, Plus, Trash2, X } from "lucide-react";
 import { ProviderSelect } from "@eddi/app-kit/components/shared/provider-select";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
+import { useOwningAgentId } from "@/hooks/use-owning-agent";
 import { NumberInput } from "@eddi/app-kit/components/editors/number-input";
 import { modelParamSpec } from "./model-params";
 import { PiiKindsPicker } from "./pii-kinds-picker";
@@ -18,18 +19,22 @@ import {
   JUDGE_MAX_ISSUES,
   MAX_REPROMPT_RETRIES,
   ON_EXHAUSTED,
+  SAFETY_GUARDRAIL_TYPES,
+  withStreaming,
   actionsForPhase,
   classifierNeedsSafeLabel,
   effectiveAction,
   expressionProblems,
   isKnownGuardrailType,
   judgeIssuesProblem,
+  regexPatternProblems,
   parseJudgeIssues,
   serializeJudgeIssues,
   typeHasRewrite,
   ACTION_TEXT,
   TYPE_TEXT,
   typesForPhase,
+  retractsWhenStreamed,
   withAction,
   withMaxRetries,
   withOnExhausted,
@@ -42,7 +47,12 @@ import {
   type JudgeIssue,
   type JudgeIssuesProblem,
 } from "./guardrails";
-import type { GuardrailActionName, GuardrailConfig, GuardrailOnExhausted } from "@eddi/app-kit/components/editors/llm/types";
+import type {
+  GuardrailActionName,
+  GuardrailConfig,
+  GuardrailOnExhausted,
+  GuardrailStreaming,
+} from "@eddi/app-kit/components/editors/llm/types";
 
 const FIELD =
   "h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60";
@@ -71,6 +81,42 @@ function Field({
       {children}
       {hint && <p className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground">{hint}</p>}
     </div>
+  );
+}
+
+/** Per-line verdicts on a patterns parameter: rejected lines, and lines this page cannot judge. */
+function PatternProblems({ patterns, t, blocking = false }: { patterns: string | undefined; t: TFunction; blocking?: boolean }) {
+  const problems = regexPatternProblems(patterns);
+  const invalid = problems.filter((p) => p.state === "invalid");
+  const unchecked = problems.filter((p) => p.state === "unchecked");
+  return (
+    <>
+      {invalid.map((p) => (
+        <Warning key={`i${p.line}`} testId="guardrail-pattern-invalid">
+          {t("llmEditor.grPatternInvalid", "Line {{line}} is not a valid regular expression: {{detail}}", {
+            line: p.line,
+            detail: p.detail,
+          })}
+        </Warning>
+      ))}
+      {unchecked.length > 0 &&
+        (() => {
+          const text = t(
+            "llmEditor.grPatternUnchecked",
+            "Line {{lines}} uses syntax this page cannot check. The server does not check patterns when the configuration is saved, but it refuses to deploy an agent with a line it cannot compile.",
+            { lines: unchecked.map((p) => p.line).join(", ") },
+          );
+          // A warning on a blocking filter, a note otherwise; either way a line the server
+          // cannot compile fails the deploy.
+          return blocking ? (
+            <Warning testId="guardrail-pattern-unchecked">{text}</Warning>
+          ) : (
+            <p className="text-[10px] leading-relaxed text-muted-foreground" data-testid="guardrail-pattern-unchecked">
+              {text}
+            </p>
+          );
+        })()}
+    </>
   );
 }
 
@@ -153,6 +199,8 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
   const known = isKnownGuardrailType(value.type);
   const params = value.parameters ?? {};
   const action = effectiveAction(value);
+  // The engine trims `streaming` and ignores its case.
+  const retracts = retractsWhenStreamed(value);
   const setParam = (key: string, v: string) => onChange(withParameter(value, key, v));
 
   const typeOptions = typesForPhase(phase);
@@ -364,6 +412,39 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
             </Field>
           )}
 
+          {phase === "output" && (action !== "warn" || retracts) && (
+            <Field
+              label={t("llmEditor.grStreaming", "While the answer streams")}
+              htmlFor={id("streaming")}
+              hint={t(
+                "llmEditor.grStreamingHint",
+                "Buffer holds the answer back until this guardrail has screened it. Retract lets it stream and takes it back if this guardrail changes or blocks it: the user will have seen the text. Use retract only for quality, tone or format checks, never for safety, compliance or personal data.",
+              )}
+            >
+              <select
+                id={id("streaming")}
+                value={retracts ? "retract" : "buffer"}
+                onChange={(e) => onChange(withStreaming(value, e.target.value as GuardrailStreaming))}
+                disabled={readOnly}
+                className={FIELD}
+                data-testid="guardrail-streaming"
+              >
+                <option value="buffer">{t("llmEditor.grStreamingBuffer", "Buffer (default)")}</option>
+                <option value="retract" disabled={SAFETY_GUARDRAIL_TYPES.includes(value.type)}>
+                  {t("llmEditor.grStreamingRetract", "Stream, then retract if changed")}
+                </option>
+              </select>
+              {retracts && SAFETY_GUARDRAIL_TYPES.includes(value.type) && (
+                <Warning testId="guardrail-retract-safety">
+                  {t(
+                    "llmEditor.grRetractSafety",
+                    "This guardrail exists to keep text from the user, and retract shows it first. Use buffer for safety, compliance and personal-data checks.",
+                  )}
+                </Warning>
+              )}
+            </Field>
+          )}
+
           {/* Block message */}
           <Field
             label={t("llmEditor.grBlockMessage", "Block message")}
@@ -423,6 +504,7 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
                   data-testid="guardrail-patterns"
                 />
               </Field>
+              <PatternProblems patterns={params.patterns} t={t} />
               <Field label={t("llmEditor.grMode", "Built-in list")} htmlFor={id("mode")}>
                 <select
                   id={id("mode")}
@@ -484,6 +566,7 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
                   data-testid="guardrail-patterns"
                 />
               </Field>
+              <PatternProblems patterns={params.patterns} t={t} blocking />
               {!params.patterns?.trim() && (
                 <Warning testId="guardrail-patterns-required">
                   {t("llmEditor.grPatternsRequired", "At least one pattern is required; without one this guardrail finds nothing.")}
@@ -1034,6 +1117,8 @@ function ModelCallFields({
   baseUrlPlaceholder?: string;
 }) {
   const { t } = useTranslation();
+  // A key created from the API-key field below is granted to this agent only.
+  const owningAgentId = useOwningAgentId();
   const p = value.parameters ?? {};
   const provider = p.provider ?? "";
   const spec = modelParamSpec(provider);
@@ -1105,6 +1190,8 @@ function ModelCallFields({
             onChange={(v) => setParam(credentialKey, v)}
             readOnly={readOnly}
             testId={`guardrail-${prefix}-api-key`}
+            agentId={owningAgentId}
+            destinationUrl={p.baseUrl || undefined}
           />
         </Field>
       )}

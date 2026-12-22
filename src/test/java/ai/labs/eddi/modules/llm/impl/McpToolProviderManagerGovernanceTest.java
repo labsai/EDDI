@@ -4,7 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 
+import java.net.InetAddress;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,6 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 import static org.mockito.MockitoAnnotations.openMocks;
 
 /**
@@ -105,6 +111,75 @@ class McpToolProviderManagerGovernanceTest {
         }
     }
 
+    /**
+     * {@code eddi.security.ssrf-protection.allowed-hosts} admits an internal MCP
+     * server with protection on, matched as httpcalls match it, and lifts nothing
+     * else. IP literals throughout, so no test needs DNS.
+     */
+    @Nested
+    @DisplayName("SSRF allow-list")
+    class AllowList {
+
+        private McpToolProviderManager protectedWith(String allowedHosts) {
+            var manager = withSsrfProtection(true);
+            manager.outboundTargetPolicy = new OutboundTargetPolicy(true, null, InetAddress::getAllByName,
+                    OutboundTargetPolicy.parseAllowedHosts(allowedHosts));
+            return manager;
+        }
+
+        @Test
+        @DisplayName("a listed in-cluster host:port passes with protection on")
+        void listedHostPortPasses() {
+            protectedWith("10.0.0.5:8080").validateServerUrl("http://10.0.0.5:8080/mcp");
+        }
+
+        @Test
+        @DisplayName("a bare host entry matches that host on any port")
+        void bareHostMatchesAnyPort() {
+            var manager = protectedWith(" 127.0.0.1 ");
+            manager.validateServerUrl("http://127.0.0.1:7070/mcp");
+            manager.validateServerUrl("http://127.0.0.1:9000/mcp");
+        }
+
+        @Test
+        @DisplayName("a host:port entry does not admit the same host on another port")
+        void hostPortEntryIsExact() {
+            var manager = protectedWith("10.0.0.5:8080");
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://10.0.0.5:9090/mcp"));
+        }
+
+        @Test
+        @DisplayName("an unlisted private host is still refused while others are listed")
+        void unlistedPrivateHostRefused() {
+            var manager = protectedWith("10.0.0.5:8080");
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://10.0.0.6:8080/mcp"));
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://127.0.0.1:8080/mcp"));
+        }
+
+        @Test
+        @DisplayName("the cloud metadata service is refused even when it is listed")
+        void metadataRefusedEvenWhenListed() {
+            var manager = protectedWith("169.254.169.254,metadata.google.internal,169.254.169.254:80");
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://169.254.169.254/latest/meta-data/"));
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://metadata.google.internal/mcp"));
+        }
+
+        @Test
+        @DisplayName("a listed host is still held to http(s)")
+        void listedHostStillNeedsHttp() {
+            var manager = protectedWith("10.0.0.5:8080");
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("ftp://10.0.0.5:8080/mcp"));
+        }
+
+        @Test
+        @DisplayName("without an injected policy the allow-list is empty: a private host stays refused")
+        void noPolicyMeansNoAllowList() {
+            var manager = withSsrfProtection(true);
+            assertNull(manager.outboundTargetPolicy);
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://10.0.0.5:8080/mcp"));
+        }
+    }
+
     @Nested
     @DisplayName("I3 — transport validation")
     class TransportValidation {
@@ -160,7 +235,7 @@ class McpToolProviderManagerGovernanceTest {
             config.setTransport("stdio");
 
             for (int i = 0; i < 5; i++) {
-                var result = manager.discoverTools(List.of(config));
+                var result = manager.discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
                 assertTrue(result.toolSpecs().isEmpty(), "a server EDDI cannot speak to contributes no tools");
             }
 
@@ -282,7 +357,8 @@ class McpToolProviderManagerGovernanceTest {
             var registry = new SimpleMeterRegistry();
             var manager = withSchemaCaps(McpToolProviderManager.DEFAULT_MAX_SCHEMA_BYTES, 1, registry);
             var spec = lookupWith(JsonObjectSchema.builder().addStringProperty("q", "The query").build());
-            int bytes = ToolSchemaGovernor.serializedBytes(spec.parameters());
+            // The name and description are charged along with the schema.
+            int bytes = ToolSchemaGovernor.serializedBytes(spec.parameters()) + spec.name().length() + spec.description().length();
             var budget = new ToolSchemaGovernor.ServerBudget(bytes);
 
             assertTrue(manager.governSchema(spec, "server", budget) != null, "the first tool fits exactly");
@@ -300,6 +376,46 @@ class McpToolProviderManagerGovernanceTest {
 
             assertTrue(spec == manager.governSchema(spec, "good-server", new ToolSchemaGovernor.ServerBudget(Long.MAX_VALUE)));
             assertEquals(0, registry.getMeters().size());
+        }
+    }
+
+    @Nested
+    @DisplayName("an unexpandable apiKey of an unnamed server")
+    class ExpansionRefusalLabel {
+
+        @Test
+        @DisplayName("neither the failure nor its message carries the URL's token")
+        void refusalNeverEchoesTheUrlToken() {
+            when(globalVariableResolver.resolveValueWithin(anyString(), anyInt())).thenReturn("Bearer ${caller:token}");
+            var config = new McpServerConfig();
+            config.setUrl("https://mcp.example.com:8443/rpc?token=SECRET-TOKEN-1");
+            config.setApiKey("${vars:key}");
+
+            var result = withSsrfProtection(false).discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
+
+            assertEquals(1, result.failures().size());
+            var failure = result.failures().get(0);
+            assertEquals("https://mcp.example.com:8443", failure.serverName());
+            assertFalse(String.valueOf(failure.url()).contains("SECRET-TOKEN-1"), failure.url());
+            assertFalse(failure.message().contains("SECRET-TOKEN-1"), failure.message());
+            assertTrue(failure.message().contains("https://mcp.example.com:8443"), failure.message());
+        }
+
+        @Test
+        @DisplayName("an invalid configuration of an unnamed server reports no userinfo or query secret")
+        void invalidConfigurationNeverEchoesTheUrlSecret() {
+            var config = new McpServerConfig();
+            config.setUrl("https://user:SECRET-PASS-1@mcp.example.com:8443/rpc?token=SECRET-TOKEN-2");
+            config.setTransport("carrier-pigeon");
+
+            var result = withSsrfProtection(false).discoverTools(List.of(config), SecretAccess.outsideAgentGrants("test"));
+
+            assertEquals(1, result.failures().size());
+            var failure = result.failures().get(0);
+            assertEquals("https://mcp.example.com:8443", failure.serverName());
+            String everything = failure.serverName() + "|" + failure.url() + "|" + failure.message();
+            assertFalse(everything.contains("SECRET-PASS-1"), everything);
+            assertFalse(everything.contains("SECRET-TOKEN-2"), everything);
         }
     }
 }
