@@ -32,8 +32,8 @@ connection stores on MongoDB and PostgreSQL:
   - The new `OrgSql.Predicate.conflictGuard(table)` appends `WHERE <table>.org_id =
     EXCLUDED.org_id` from the marker on. A collision with another org's row then
     updates nothing.
-  - The store turns those zero rows into an `IllegalStateException` marked
-    `[SECURITY]`. MongoDB also refuses the write, but differently: its scoped upsert
+  - The store turns those zero rows into an `OrgCollisionException`, whose message is
+    generic, and logs the refused key as `[SECURITY]`. MongoDB also refuses the write, but differently: its scoped upsert
     runs into the unique index and throws a raw duplicate-key `MongoWriteException`,
     without the security log marker.
   - Before the marker the statement is unchanged.

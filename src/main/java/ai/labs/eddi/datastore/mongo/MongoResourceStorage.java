@@ -7,6 +7,8 @@ package ai.labs.eddi.datastore.mongo;
 import ai.labs.eddi.datastore.IResourceFilter;
 import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.engine.org.OrgCollections;
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgLayout;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.utils.StringUtilities;
@@ -55,6 +57,8 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     static final int INDEX_OPTIONS_CONFLICT_ERROR_CODE = 85;
     /** MongoDB {@code IndexKeySpecsConflict}. */
     static final int INDEX_KEY_SPECS_CONFLICT_ERROR_CODE = 86;
+    /** MongoDB {@code DuplicateKey}. */
+    private static final int DUPLICATE_KEY_ERROR_CODE = 11000;
 
     public static final String VERSION_FIELD = "_version";
     public static final String ID_FIELD = "_id";
@@ -420,8 +424,14 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         if (resource.getId() == null) {
             currentCollection.insertOne(stamped(resource.getMongoDocument()));
         } else {
-            currentCollection.replaceOne(scoped(Filters.eq(ID_FIELD, new ObjectId(resource.getId()))), stamped(resource.getMongoDocument()),
-                    new ReplaceOptions().upsert(true));
+            ObjectId id = new ObjectId(resource.getId());
+            try {
+                currentCollection.replaceOne(scoped(Filters.eq(ID_FIELD, id)), stamped(resource.getMongoDocument()),
+                        new ReplaceOptions().upsert(true));
+            } catch (MongoWriteException e) {
+                refuseAnotherOrgs(currentCollection, id, e);
+                throw e;
+            }
         }
     }
 
@@ -560,7 +570,27 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     @Override
     public void createNew(IResource<T> currentResource) {
         Resource resource = checkInternalResource(currentResource);
-        currentCollection.insertOne(stamped(resource.getMongoDocument()));
+        try {
+            currentCollection.insertOne(stamped(resource.getMongoDocument()));
+        } catch (MongoWriteException e) {
+            refuseAnotherOrgs(currentCollection, resource.getMongoDocument().get(ID_FIELD), e);
+            throw e;
+        }
+    }
+
+    /**
+     * Tells, from the marker on, a duplicate {@code _id} of this org from one that
+     * another org's document holds. The first is returned from, for the caller to
+     * treat as it always has. The second is refused: nothing was written, and
+     * taking it for the caller's own row would lose the write silently.
+     */
+    private static void refuseAnotherOrgs(MongoCollection<Document> collection, Object rowId, MongoWriteException e) {
+        if (e.getError().getCode() != DUPLICATE_KEY_ERROR_CODE || !OrgLayout.predicatesActive()) {
+            return;
+        }
+        if (collection.withReadPreference(ReadPreference.primary()).countDocuments(scoped(Filters.eq(ID_FIELD, rowId))) == 0) {
+            throw OrgCollisionException.refused(rowId + " of " + collection.getNamespace().getCollectionName());
+        }
     }
 
     /**
@@ -680,6 +710,14 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             throws IResourceStore.ResourceModifiedException {
         HistoryResource historyResource = checkInternalHistoryResource(history);
         Resource resource = checkInternalResource(newResource);
+        if (OrgLayout.predicatesActive() && !liveInThisOrg(resource.getId())) {
+            // Without a transaction the row archived below would stay behind when the
+            // update matches nothing. On a resource of another org it would then hold the
+            // key that org needs to archive its own version.
+            throw new IResourceStore.ResourceModifiedException(
+                    String.format("Resource was modified concurrently (id=%s, expected version=%d)",
+                            resource.getId(), expectedCurrentVersion));
+        }
 
         durableInsertHistory(historyResource);
 
@@ -694,6 +732,11 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
                             resource.getId(), expectedCurrentVersion));
         }
         clearStaleTombstone(historyResource.getMongoDocument().get(ID_FIELD));
+    }
+
+    private boolean liveInThisOrg(String id) {
+        return currentCollection.withReadPreference(ReadPreference.primary())
+                .countDocuments(scoped(Filters.eq(ID_FIELD, new ObjectId(id)))) > 0;
     }
 
     /**
@@ -747,10 +790,23 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     public void storeHistoryAndRemove(IHistoryResource<T> history, String id, int expectedCurrentVersion)
             throws IResourceStore.ResourceModifiedException {
         HistoryResource historyResource = checkInternalHistoryResource(history);
-        Bson historyRow = scoped(Filters.eq(ID_FIELD, historyResource.getMongoDocument().get(ID_FIELD)));
+        if (OrgLayout.predicatesActive() && !liveInThisOrg(id)) {
+            // Nothing of this org to delete: gone already, or another org's. A tombstone
+            // written now would stay, and on another org's resource hold the key that org
+            // needs for its own.
+            return;
+        }
+        Object historyRowId = historyResource.getMongoDocument().get(ID_FIELD);
+        Bson historyRow = scoped(Filters.eq(ID_FIELD, historyRowId));
         var durableHistory = historyCollection.withWriteConcern(WriteConcern.MAJORITY);
-        // org-scoped: historyRow is scoped where it is built
-        durableHistory.replaceOne(historyRow, stamped(historyResource.getMongoDocument()), new ReplaceOptions().upsert(true));
+        try {
+            // org-scoped: historyRow is scoped where it is built
+            durableHistory.replaceOne(historyRow, stamped(historyResource.getMongoDocument()), new ReplaceOptions().upsert(true));
+        } catch (MongoWriteException e) {
+            // Before the delete, so the live resource stays.
+            refuseAnotherOrgs(historyCollection, historyRowId, e);
+            throw e;
+        }
 
         try {
             var result = currentCollection.withWriteConcern(WriteConcern.MAJORITY).deleteOne(
@@ -830,10 +886,11 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         try {
             historyCollection.withWriteConcern(WriteConcern.MAJORITY).insertOne(stamped(historyResource.getMongoDocument()));
         } catch (MongoWriteException e) {
-            if (e.getError().getCode() != 11000) {
+            if (e.getError().getCode() != DUPLICATE_KEY_ERROR_CODE) {
                 throw e;
             }
-            // Duplicate key — another thread already archived this exact version.
+            refuseAnotherOrgs(historyCollection, historyResource.getMongoDocument().get(ID_FIELD), e);
+            // Another thread of this org already archived this exact version.
         }
     }
 
@@ -949,12 +1006,12 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         try {
             historyCollection.insertOne(stamped(historyResource.getMongoDocument()));
         } catch (MongoWriteException e) {
-            if (e.getError().getCode() == 11000) {
-                // Duplicate key — another thread already archived this version.
-                // Safe to ignore: the history row is identical (same id + version).
-                return;
+            if (e.getError().getCode() != DUPLICATE_KEY_ERROR_CODE) {
+                throw e;
             }
-            throw e;
+            refuseAnotherOrgs(historyCollection, historyResource.getMongoDocument().get(ID_FIELD), e);
+            // Another thread of this org already archived this version. Safe to ignore: the
+            // history row is identical (same id + version).
         }
     }
 

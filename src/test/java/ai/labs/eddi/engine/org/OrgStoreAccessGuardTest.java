@@ -18,6 +18,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -33,16 +34,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * health, the marker's neighbours), which the {@code OrgDataCatalog}
  * classification (task 8) moves to a list of their own. A new class with direct
  * access fails; a routed class must leave the list.
+ * <p>
+ * The list does not gate multi mode: {@link OrgConfig} refuses that in every
+ * release so far, whatever is listed here. The enablement step has to check the
+ * list itself (plan §5.3).
  */
 class OrgStoreAccessGuardTest {
 
     private static final Path MAIN = Path.of("src", "main", "java");
     /**
-     * A JDBC {@code javax.sql.DataSource}, not any type of that simple name: an
-     * email attachment's {@code jakarta.activation.DataSource} reaches no database.
+     * What a class needs to reach a database: a collection, a bucket, the MongoDB
+     * database or client it gets them from, a JDBC data source, or a connection
+     * handed to it. {@code javax.sql.DataSource} is spelled out: an email
+     * attachment's {@code jakarta.activation.DataSource} reaches no database.
      */
-    private static final Pattern DIRECT_ACCESS = Pattern.compile("MongoCollection<|GridFSBucket|\\bjavax\\.sql\\.(DataSource\\b|\\*)");
-    private static final Pattern ROUTED = Pattern.compile("\\bOrgCollections\\.|\\bOrgSql\\.");
+    private static final Pattern DIRECT_ACCESS = Pattern.compile("MongoCollection<|GridFSBucket|\\bMongoDatabase\\b|\\bMongoClient\\b"
+            + "|\\bjavax\\.sql\\.(DataSource\\b|\\*)|\\bjava\\.sql\\.(Connection\\b|DriverManager\\b|\\*)");
+    /**
+     * A call that scopes or stamps. Naming a constant of the helper is not one: the
+     * schema runner tells an operator which column is missing and routes nothing.
+     */
+    private static final Pattern ROUTED = Pattern.compile("\\bOrgCollections\\.|\\bOrgSql\\.(predicate|stampValue|ensureOrgColumn)\\(");
     /** Block and line comments; "://" is skipped so a URL in a string survives. */
     private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|(?<!:)//[^\\n]*", Pattern.DOTALL);
     private static final Pattern PREDICATE_BIND = Pattern.compile("\\b\\w+\\.bind\\(\\s*\\w+\\s*,");
@@ -103,7 +115,46 @@ class OrgStoreAccessGuardTest {
             "MongoTeamsConversationReferenceStore", "PostgresTeamsConversationReferenceStore", "MongoPendingSubAgentDeleteStore",
             "PostgresPendingSubAgentDeleteStore", "MongoProviderCooldownStore", "PostgresProviderCooldownStore",
             // infrastructure: a text-sanitizing wrapper and the schema runner, no store
-            "PostgresSanitizingDataSource", "PostgresSchema");
+            "PostgresSanitizingDataSource", "PostgresSchema",
+            // infrastructure: they open the MongoDB client and hand its database out
+            "PersistenceModule", "MongoResourceStorageFactory",
+            // attachments: the blob backends' shared interface, which passes a connection
+            // on
+            "BlobBackend",
+            // the email ledger's index builder
+            "PostgresLateIndexes",
+            // the pgvector embedding store and its schema: with the vector stores
+            "EddiPgVectorEmbeddingStore", "PgVectorSchema");
+
+    static boolean reachesTheDatabase(String text) {
+        return DIRECT_ACCESS.matcher(text).find();
+    }
+
+    /**
+     * Each planted class reaches the database through one type only, so a way in
+     * that the pattern forgets fails here by name.
+     */
+    @Test
+    void everyWayIntoADatabaseIsSeen() {
+        List<String> reaching = List.of("import java.sql.Connection;\nclass Planted { void write(Connection c) { } }",
+                "import java.sql.*;\nclass Planted { }",
+                "class Planted { java.sql.Connection open() { return null; } }",
+                "import java.sql.DriverManager;\nclass Planted { }",
+                "import javax.sql.DataSource;\nclass Planted { DataSource ds; }",
+                "import com.mongodb.client.MongoDatabase;\nclass Planted { MongoDatabase db; }",
+                "import com.mongodb.client.MongoClient;\nclass Planted { MongoClient client; }",
+                "class Planted { MongoCollection<Document> rows; }",
+                "class Planted { GridFSBucket files; }");
+        for (String planted : reaching) {
+            assertTrue(reachesTheDatabase(planted), "not seen: " + planted);
+        }
+        List<String> harmless = List.of("import jakarta.activation.DataSource;\nclass Attachment { DataSource content; }",
+                "import java.sql.Timestamp;\nclass Times { Timestamp at; }",
+                "import java.net.http.HttpClient;\nclass Caller { Connection connection; }");
+        for (String planted : harmless) {
+            assertFalse(reachesTheDatabase(planted), "taken for database access: " + planted);
+        }
+    }
 
     @Test
     void directDatabaseAccessGoesThroughTheOrgHelpers() throws IOException {
@@ -115,7 +166,7 @@ class OrgStoreAccessGuardTest {
                     continue; // the helpers themselves, and the platform-plane marker stores
                 }
                 String text = read(f);
-                if (!DIRECT_ACCESS.matcher(text).find()) {
+                if (!reachesTheDatabase(text)) {
                     continue;
                 }
                 String name = f.getFileName().toString().replace(".java", "");
@@ -174,7 +225,7 @@ class OrgStoreAccessGuardTest {
                     continue;
                 }
                 String text = read(f);
-                if (!DIRECT_ACCESS.matcher(text).find() || !ROUTED.matcher(text).find()) {
+                if (!reachesTheDatabase(text) || !ROUTED.matcher(text).find()) {
                     continue;
                 }
                 String name = f.getFileName().toString().replace(".java", "");

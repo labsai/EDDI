@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.variables.IGlobalVariableStore;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgSql;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -143,8 +144,7 @@ public class PostgresGlobalVariableStore implements IGlobalVariableStore {
             // Before the marker an upsert always writes its row. After it, zero rows means
             // the key's row is another org's: the conflict guard refused to overwrite it.
             if (ps.executeUpdate() == 0 && org.active()) {
-                throw new IllegalStateException("[SECURITY] the global variable " + variable.tenantId() + "/" + variable.key()
-                        + " belongs to another org; it was not overwritten");
+                throw OrgCollisionException.refused("global variable " + variable.tenantId() + "/" + variable.key());
             }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to upsert global variable: " + variable.tenantId() + "/" + variable.key(), e);

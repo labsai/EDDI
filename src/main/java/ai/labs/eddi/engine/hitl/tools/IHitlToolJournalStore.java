@@ -32,7 +32,10 @@ public interface IHitlToolJournalStore {
      *         write or connectivity failure is NOT a duplicate and is propagated as
      *         an unchecked exception rather than returned as {@code false}, so
      *         callers can distinguish "already claimed" from "claim attempt failed"
-     *         and retry instead of silently skipping a human-approved tool.
+     *         and retry instead of silently skipping a human-approved tool. The
+     *         same holds for a key that another org's entry holds: {@code false}
+     *         would skip the approved tool with no entry to report, so it is
+     *         refused with an {@code OrgCollisionException}.
      */
     boolean tryClaim(String conversationId, String pauseEpoch, String callId, String toolName, String decidedBy);
 

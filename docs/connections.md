@@ -1201,7 +1201,12 @@ release serves traffic:
 
 ```sql
 ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
 ```
+
+The second column records the organization a grant belongs to, always `default` in this
+release. `connection_name_claims` needs it as well (see
+[Export and import](#export-and-import)).
 
 Until then every grant read and write of the new replicas fails (`Failed to create the
 connection_grants schema`), and every connection call with them. Replicas of the
@@ -1422,7 +1427,13 @@ it leaves depends on how far it got:
   over. On PostgreSQL the marks are four columns (`relied_on_connection_id`,
 `withdrawing_connection_id`, `reliants` — the provisional reliances, `TEXT[]` — and
 `abandoned_connection_id`) the store adds to `connection_name_claims` on its first
-start; a database role without DDL rights needs them added by hand.
+start; a database role without DDL rights needs them added by hand, together with the
+`org_id` column every insert names. Run this as the table's owner before the first replica
+of the new release starts:
+
+```sql
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+```
 
 ## Security rules
 

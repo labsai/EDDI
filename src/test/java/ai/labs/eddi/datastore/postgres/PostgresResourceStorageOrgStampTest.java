@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.datastore.IResourceFilter;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.org.OrgMarkerState;
@@ -131,7 +132,7 @@ class PostgresResourceStorageOrgStampTest extends PostgresTestBase {
                 assertFalse(storage.raiseNumberField(id, "lastModifiedOn", Long.MAX_VALUE));
                 storage.remove(id);
                 var forged = storage.newResource(id, 1, new Config("beta's"));
-                assertThrows(IllegalStateException.class, () -> storage.store(forged), "an upsert across orgs is refused");
+                assertThrows(OrgCollisionException.class, () -> storage.store(forged), "an upsert across orgs is refused");
                 return null;
             });
 

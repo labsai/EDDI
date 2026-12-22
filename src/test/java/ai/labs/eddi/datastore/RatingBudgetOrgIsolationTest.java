@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.groups.budget.ITeamBudgetStore.AdjustOutcome;
 import ai.labs.eddi.engine.groups.budget.MongoTeamBudgetStore;
 import ai.labs.eddi.engine.groups.budget.PostgresTeamBudgetStore;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetMonth;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.org.OrgTestLayout;
@@ -212,25 +213,27 @@ class RatingBudgetOrgIsolationTest extends MongoTestBase {
     // ─── fixtures ───────────────────────────────────────────────
 
     /**
-     * REFUSED, or the [SECURITY] refusal: never an answer that depends on the
-     * owner's month.
+     * REFUSED, or the failure of a month that cannot be locked: never an answer
+     * that depends on the owner's month, and never one that says it is another
+     * org's.
      */
     private static void assertRefused(Supplier<AdjustOutcome> adjustment, String what) {
         try {
             assertEquals(AdjustOutcome.REFUSED, adjustment.get(), what);
         } catch (RuntimeException refused) {
-            assertTrue(says(refused, "another org"), what + ": " + refused);
+            assertTrue(says(refused, "no readable row"), what + ": " + refused);
+            assertFalse(says(refused, "another org"), what + ": " + refused);
         }
     }
 
     /**
-     * Refused because the key is another org's: PostgreSQL's conflict guard says
-     * so, MongoDB's scoped upsert runs into the unique key. Any other failure, a
-     * broken statement say, does not count.
+     * Refused because the key is another org's: PostgreSQL's conflict guard fails
+     * it as a collision, MongoDB's scoped upsert runs into the unique key. Any
+     * other failure, a broken statement say, does not count.
      */
     private static void assertRefusedWrite(Executable write, String what) {
         Throwable refused = assertThrows(RuntimeException.class, write, what);
-        assertTrue(says(refused, "another org") || says(refused, "E11000"), what + ": " + refused);
+        assertTrue(refused instanceof OrgCollisionException || says(refused, "E11000"), what + ": " + refused);
     }
 
     /** Whether any exception in the chain carries {@code text} in its message. */

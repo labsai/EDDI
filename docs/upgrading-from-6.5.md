@@ -555,11 +555,58 @@ Two steps may need doing **before** a replica of this release serves traffic:
   ```
 
   first. Replicas of the previous release name their columns and are unaffected, so the column can be added while
-  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing.
+  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing. The same table and
+  `connection_name_claims` also need the `org_id` column, see
+  [the next section](#postgresql-16-tables-get-an-org_id-column-at-the-first-start).
 - **Authorization-code grants without a refresh token have to be linked again.** Such a grant cannot be renewed
   under the current credential, so on its first use after the upgrade it is marked `REFRESH_FAILED`, even while its
   access token is still valid. The queries that list them, and the rest of the cutover, are in
   [Connections](connections.md#a-stored-token-belongs-to-the-credential-that-obtained-it).
+
+### PostgreSQL: 16 tables get an `org_id` column at the first start
+
+The groundwork for organizations adds `org_id TEXT NOT NULL DEFAULT 'default'` to 16 PostgreSQL tables. Each
+store adds it when it creates its schema, at start-up or on first use. The change rewrites nothing, existing rows
+read as the `default` org, and replicas of the previous release keep working beside it. MongoDB needs nothing.
+Two situations need a step **before the first replica of this release starts**:
+
+- **The database role EDDI runs as may not run DDL, or does not own the tables.** Only a table's owner can add a
+  column to it, and every insert of the new release names the column, so a store whose table lacks it refuses to
+  work. The error names the table, the missing column and the statement to run. For a role without any DDL rights,
+  the connection grant and name-claim stores are the ones that accept a table prepared by its owner:
+
+  ```sql
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ```
+
+  A role that may create tables in the schema but does not own the existing ones needs the column on the others
+  as well. Leave out a table your database does not have yet; EDDI creates it complete.
+
+  ```sql
+  ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE branding ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE branding_assets ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE connection_settings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_checkpoints ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_memories ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_ratings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE global_variables ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE hitl_tool_execution_journal ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE resources ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE resources_history ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE team_budget_months ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE user_conversations ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE workspace_settings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ```
+
+  This block covers the column only. The other DDL these stores run at start-up needs the same rights as before.
+- **A long transaction holds the tables at that moment, `pg_dump` for example.** Adding the column takes a brief
+  exclusive lock. While EDDI waits for it, other queries on the table queue behind it. EDDI therefore waits at most
+  2 seconds at a time, pauses in between so that the queue drains, and gives up after 5 attempts (about 16 seconds
+  per table). The store then reports the failure and tries again on a later call; a store that creates its schema
+  during start-up fails the start. Do not run a long dump during the first start, or add the columns beforehand
+  with the statements above: when a column is there, EDDI takes no lock for it.
 
 ### The image runs G1 with G1's own heap sizing: set the heap-free ratios as a pair
 

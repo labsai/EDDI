@@ -42,8 +42,9 @@ tool-call journal.
   in their own step (plan §8.6), not per store.
 - **Unique keys stay global (plan B.2).** `agent_triggers` is unique on `intent` and
   `user_conversations` on `intent` + `userId`, across all orgs. So a second org that
-  creates a trigger under an intent another org already uses gets "already exists": the
-  key collides, and the error tells it the intent is taken. The create paths' existence
+  creates a trigger under an intent another org already uses gets "already exists", the
+  same answer as for an intent of its own: the key collides, and the error tells it that the
+  intent is taken, not by whom. The create paths' existence
   checks are scoped, but the unique index answers regardless, so dropping their scope
   changes no outcome. That is also why those three mutants survive (below). Moving the
   keys to `(org, key)` is the B.2 step, not this package.
@@ -98,7 +99,8 @@ These are tightened as the stores that use them are routed.
   1. writes as one org;
   2. checks the org on the raw document or row;
   3. proves the owner's own reads find the record;
-  4. calls every method once from another org, which finds, changes and deletes nothing:
+  4. calls every method from another org, the creates and the claim included, which finds,
+     changes and deletes nothing:
      another org's `markExecuted` leaves the journal entry `EXECUTING` with no result;
   5. lets the owning org delete the record.
 - The mocked `PostgresAgentTriggerStoreUnitTest`, `PostgresUserConversationStoreUnitTest`,

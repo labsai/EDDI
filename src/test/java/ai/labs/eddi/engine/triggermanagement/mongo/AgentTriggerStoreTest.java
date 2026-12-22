@@ -10,12 +10,16 @@ import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.triggermanagement.model.AgentTriggerConfiguration;
+import com.mongodb.MongoWriteException;
+import com.mongodb.ServerAddress;
+import com.mongodb.WriteError;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.result.DeleteResult;
 import com.mongodb.client.result.UpdateResult;
+import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 
 import java.io.IOException;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -190,6 +195,36 @@ class AgentTriggerStoreTest {
                     () -> store.createAgentTrigger(config));
 
             verify(collection, never()).insertOne(any(Document.class));
+        }
+
+        @Test
+        @DisplayName("a create that lands between the check and the insert is reported as already existing")
+        void aRaceOnTheIndexIsAlreadyExists() throws Exception {
+            AgentTriggerConfiguration config = insertFailingWith(11000);
+
+            var refused = assertThrows(ResourceAlreadyExistsException.class, () -> store.createAgentTrigger(config));
+
+            assertEquals("AgentTriggerConfiguration with intent=taken already exists", refused.getMessage());
+        }
+
+        @Test
+        @DisplayName("any other failed insert is not taken for a duplicate")
+        void anyOtherWriteFailurePropagates() throws Exception {
+            AgentTriggerConfiguration config = insertFailingWith(50);
+
+            assertThrows(MongoWriteException.class, () -> store.createAgentTrigger(config));
+        }
+
+        private AgentTriggerConfiguration insertFailingWith(int code) throws Exception {
+            AgentTriggerConfiguration config = new AgentTriggerConfiguration();
+            config.setIntent("taken");
+            doReturn(findIterable).when(collection).find(any(Document.class));
+            doReturn(null).when(findIterable).first();
+            doReturn("{}").when(jsonSerialization).serialize(config);
+            doReturn(new Document("intent", "taken")).when(jsonSerialization).deserialize(eq("{}"), eq(Document.class));
+            doThrow(new MongoWriteException(new WriteError(code, "refused", new BsonDocument()), new ServerAddress(), Set.of()))
+                    .when(collection).insertOne(any(Document.class));
+            return config;
         }
     }
 

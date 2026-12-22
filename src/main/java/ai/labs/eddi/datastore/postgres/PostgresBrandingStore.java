@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.branding.IBrandingStore;
 import ai.labs.eddi.configs.branding.model.BrandAsset;
 import ai.labs.eddi.configs.branding.model.BrandAssetSlot;
 import ai.labs.eddi.configs.branding.model.BrandDocument;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgSql;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -175,8 +176,7 @@ public class PostgresBrandingStore implements IBrandingStore {
             // Before the marker an upsert always writes its row. After it, zero rows means
             // the slot's row is another org's: the conflict guard refused to overwrite it.
             if (ps.executeUpdate() == 0 && org.active()) {
-                throw new IllegalStateException(
-                        "[SECURITY] the brand image " + asset.slot().id() + " belongs to another org; it was not overwritten");
+                throw OrgCollisionException.refused("brand image " + asset.slot().id());
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to store the brand image " + asset.slot().id(), e);

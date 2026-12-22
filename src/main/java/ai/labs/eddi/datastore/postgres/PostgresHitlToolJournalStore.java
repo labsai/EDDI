@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgLayout;
 import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import io.quarkus.arc.DefaultBean;
@@ -130,6 +132,7 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (conversation_id, pause_epoch, call_id) DO NOTHING
                 """;
+        int rows;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
             ps.setString(2, pauseEpoch);
@@ -141,13 +144,7 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
             // without this, find() reads decidedBy back as null on Postgres.
             ps.setString(7, decidedBy);
             ps.setString(8, OrgSql.stampValue());
-            int rows = ps.executeUpdate();
-            if (rows == 0) {
-                LOGGER.infof("HITL tool journal: claim already exists for conversationId=%s pauseEpoch=%s callId=%s — not re-executing",
-                        sanitize(conversationId), sanitize(pauseEpoch), sanitize(callId));
-                return false;
-            }
-            return true;
+            rows = ps.executeUpdate();
         } catch (SQLException e) {
             // A connectivity/timeout failure is NOT a duplicate and must never be
             // conflated with "already claimed". Propagate so the caller fails cleanly
@@ -156,6 +153,16 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
                     sanitize(conversationId), sanitize(pauseEpoch), sanitize(callId));
             throw new RuntimeException("Failed to claim HITL tool execution", e);
         }
+        if (rows > 0) {
+            return true;
+        }
+        if (OrgLayout.predicatesActive() && find(conversationId, pauseEpoch, callId).isEmpty()) {
+            // The key is taken, but not by this org: no attempt of ours ran.
+            throw OrgCollisionException.refused("HITL journal claim " + conversationId + "/" + pauseEpoch + "/" + callId);
+        }
+        LOGGER.infof("HITL tool journal: claim already exists for conversationId=%s pauseEpoch=%s callId=%s — not re-executing",
+                sanitize(conversationId), sanitize(pauseEpoch), sanitize(callId));
+        return false;
     }
 
     @Override

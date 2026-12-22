@@ -5,13 +5,13 @@
 package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.datastore.IResourceFilter;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.org.OrgMarkerState;
 import ai.labs.eddi.engine.org.OrgTestLayout;
 import ai.labs.eddi.engine.org.OrgTestRequests;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.Filters;
 import org.bson.Document;
@@ -180,7 +180,7 @@ class MongoResourceStorageOrgStampTest extends MongoTestBase {
                 assertFalse(storage.raiseNumberField(id, "lastModifiedOn", Long.MAX_VALUE));
                 storage.remove(id);
                 var forged = storage.newResource(id, 1, new Config("beta's"));
-                assertThrows(MongoWriteException.class, () -> storage.store(forged), "an upsert across orgs is refused");
+                assertThrows(OrgCollisionException.class, () -> storage.store(forged), "an upsert across orgs is refused");
                 return null;
             });
 

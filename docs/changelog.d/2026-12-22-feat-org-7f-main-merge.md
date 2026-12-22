@@ -28,6 +28,8 @@ were stacked on `feat/org-6-quota-keys`, which `main` received as a squash merge
   added meanwhile, grouped by the stores they belong to. They are routed with the later packages.
   The guard now matches `javax.sql.DataSource` only. A mail attachment's
   `jakarta.activation.DataSource` reaches no database.
+  Six more classes that only take a connection or the MongoDB database were found later and are
+  listed too.
 - **The org isolation tests call each of these methods from another org**, with the owner's own
   version, token and claimant, so that only the org scope can refuse the call.
 

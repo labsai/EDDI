@@ -27,9 +27,10 @@ test-run stores built on it. The direct stores of plan A.2 and A.3 follow in lat
     lock even when the column exists. The probe resolves the table with `to_regclass`, through
     the `search_path` as the `ALTER` does, so a table in a later schema is not re-altered on
     every start. Each attempt runs in its own transaction under
-    `SET LOCAL lock_timeout = '5s'`, so the timeout does not stay on the pooled connection,
-    and a lock timeout is retried up to 5 times. Any other failure stops startup: every insert
-    names the column, so starting without it would only fail every write later.
+    `SET LOCAL lock_timeout = '2s'`, so the timeout does not stay on the pooled connection,
+    and a lock timeout is retried, 5 attempts in all, after a growing pause. Any other failure
+    is thrown: every insert names the column, so starting without it would only fail every
+    write later.
     A rollback or autocommit restore that fails as well is attached to the cause as a
     suppressed exception rather than replacing it.
 - All of them read the binding with `OrgContext.require()`, even when no predicate is added.
@@ -37,8 +38,8 @@ test-run stores built on it. The direct stores of plan A.2 and A.3 follow in lat
   mode, for reads as well as writes.
 - **`OrgLayout`** holds the marker state the helpers shape themselves by. `DataLayoutGuard`
   publishes the marker it read at startup.
-  - In multi mode the predicates are always strict. Multi mode refuses to start unless the
-    marker is `ENABLED`, so an unread marker fails closed.
+  - In multi mode the predicates are always strict, so an unread marker fails closed. No
+    release can start in multi mode yet: `OrgConfig` refuses it whatever the marker says.
   - In single mode an unread marker counts as `ABSENT`. Only `default` can be bound there, and
     a strict predicate would hide every document written before Phase 1.
   - It is not polled yet. No binary can move the marker until the enablement (Phase 3), which
@@ -54,8 +55,8 @@ test-run stores built on it. The direct stores of plan A.2 and A.3 follow in lat
   - appends the predicate to the `WHERE` clause of all 19 of its reads, updates and deletes;
   - from the marker on, adds `WHERE <table>.org_id = EXCLUDED.org_id` to its two
     `ON CONFLICT ... DO UPDATE` clauses. An upsert that collides with another org's row then
-    updates nothing, and `store` refuses it with a `[SECURITY]` error instead of overwriting
-    it. On MongoDB the same collision is a duplicate-key error.
+    updates nothing, and `store` refuses it instead of overwriting it, on both databases with
+    `OrgCollisionException` and a `[SECURITY]` log line.
 - **In-place updates do not stamp.** `setNumberField` and `setFieldsIf` (`$set`, `jsonb_set`)
   leave `orgId` as it is. A Mongo document written before Phase 1 and only updated in place
   since keeps no org until the enablement backfill (plan §5.3 step 1), which exists for

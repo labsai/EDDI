@@ -248,7 +248,7 @@ directory. `a.p` is short for `src/main/resources/application.properties`.
 
 | Aspect | Single mode (`eddi.org.mode=single`, **default**) | Multi mode (`eddi.org.mode=multi`) |
 |---|---|---|
-| Startup preconditions | none | Startup is **refused** unless all of these hold:<br>• the marker is `ENABLED`;<br>• `eddi.security.ssrf-protection.enabled=true`;<br>• `eddi.vault.master-key` is set;<br>• auth is on and `eddi.security.allow-unauthenticated` is not set;<br>• platform roles are configured (§9.3);<br>• no org role appears in `eddi.metrics.roles-allowed` or in any platform `quarkus.http.auth.policy.*`;<br>• a NATS signing key is set (if NATS is used);<br>• `eddi.org.multi.preview-acknowledged=true` (until the pentest);<br>• on Mongo: the guarded database and the read verifier are active (§8.5a) |
+| Startup preconditions | none | Startup is **refused** unless all of these hold:<br>• the marker is `ENABLED`;<br>• `eddi.security.ssrf-protection.enabled=true`;<br>• `eddi.vault.master-key` is set;<br>• auth is on and `eddi.security.allow-unauthenticated` is not set;<br>• platform roles are configured (§9.3);<br>• no org role appears in `eddi.metrics.roles-allowed` or in any platform `quarkus.http.auth.policy.*`;<br>• a NATS signing key is set (if NATS is used);<br>• `eddi.org.multi.preview-acknowledged=true` (until the pentest);<br>• on Mongo: the guarded database and the read verifier are active (§8.5a).<br>Until the enablement ships, `OrgConfig` refuses multi mode unconditionally. The step that lifts that refusal must first meet the code preconditions of §5.3 |
 | Org resolution | constant `default` | `OrgResolver` (§9.1) |
 | Unbound context | `default`, WARN once per call site, `eddi_org_context_fallback_total{site}` (stays 0 in CI) | `OrgContextMissingException` → 500 `[SECURITY]` |
 | Other orgs | Binding any org other than `default` throws, and org creation is refused | allowed |
@@ -266,7 +266,9 @@ directory. `a.p` is short for `src/main/resources/application.properties`.
   org throws, and org creation is refused.
 - **PostgreSQL, Phase 1:**
   - Add `org_id TEXT NOT NULL DEFAULT 'default'` with `ADD COLUMN IF NOT EXISTS`, under
-    `SET lock_timeout = '5s'` with retry.
+    `SET LOCAL lock_timeout = '2s'`, up to 5 attempts with growing, jittered pauses so that
+    the queries queued behind an attempt drain. The total stays below the minute other nodes
+    wait for the schema lock.
   - This is a metadata-only change on PG ≥ 11. It takes only a brief `ACCESS EXCLUSIVE`
     lock and rewrites nothing.
   - Old nodes in a rolling upgrade get the default from the column.
@@ -302,6 +304,14 @@ single mode**, where `eddi-admin` holds platform rights.
 - If NATS is used, a signing key is configured (§8.9). Without one the new rules stop
   unsigned sending at `SWITCHING` and cluster messages stop flowing, so enablement is
   **refused** until the key is set. Deployments without NATS skip this check.
+
+**Code preconditions.** Nothing at run time checks these, and `OrgConfig`'s refusal does not
+depend on them. The PR that lifts the refusal must:
+
+- check `OrgStoreAccessGuardTest.NOT_YET_ROUTED`: no store that holds org data may still be on
+  it, and every class that stays must be classified as platform or infrastructure in the
+  `OrgDataCatalog` (Appendix B);
+- have every cache of §8.6 that holds org data keyed by org, the ones above the stores included.
 
 **Steps** (each is idempotent and checkpointed in the migration log):
 
@@ -740,6 +750,11 @@ three things:
   - **org data:** the key includes `OrgKey<K>(OrgId, K)`. This is mandatory whenever the key
     is not a globally unique id (names, keys, aliases) and recommended always;
   - **platform data:** document why.
+- **Caches above a store count too.** Scoping the store does not help a value that is served
+  before the store is asked: `RestAgentTriggerStore` caches triggers by intent, and
+  `RestUserConversationStore` caches user conversations by intent and user. They use
+  `ICacheFactory`, so A.5 does not list them; A.5a does. This is a precondition of multi mode
+  (§5.3).
 - Credential-bearing caches are always org-keyed: `ChatModelRegistry`,
   `EmbeddingModelFactory`, `SecretResolver`, `ConnectionRegistry`.
 - A new `Caffeine.newBuilder()` outside the classified list fails the build.
@@ -1645,6 +1660,15 @@ Run the commands from `src/main/java/ai/labs/eddi/`.
 - modules/templating/impl/TemplatingEngine
 - secrets/SecretResolver
 - ui/{BrandedShellRenderer, BrandedSwaggerUiRoute}
+
+**A.5a Caches from `ICacheFactory`** — `grep -rl "ICacheFactory" --include=*.java .`, without the
+factory itself and `IA2ATaskStore`, which only mentions it (17):
+- conversations, groups and triggers: ConversationService, RestAgentTriggerStore,
+  RestUserConversationStore, PaginatedResponseStore
+- channels: ChannelTargetRouter, ObserveGate, DiscordGroupThreads, RestDiscordWebhook,
+  SlackEventHandler, RestTeamsWebhook, WebhookEventHandler
+- other: NonceCacheService, CachedA2ATaskStore, GdprComplianceService, TenantQuotaService,
+  ToolCacheService, RagIngestionService
 
 **A.6 `getDefaultTenantId()` call sites** (22). The 23rd grep hit is the declaration:
 - engine/groups/budget/TeamBudgetService

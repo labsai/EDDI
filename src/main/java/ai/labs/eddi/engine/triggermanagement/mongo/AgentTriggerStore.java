@@ -13,6 +13,8 @@ import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.triggermanagement.model.AgentTriggerConfiguration;
 import ai.labs.eddi.utils.RuntimeUtilities;
+import com.mongodb.ErrorCategory;
+import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
@@ -196,12 +198,25 @@ public class AgentTriggerStore implements IAgentTriggerStore {
 
             Document existing = collection.find(scoped(new Document(INTENT_FIELD, agentTriggerConfiguration.getIntent()))).first();
             if (existing != null) {
-                String message = "AgentTriggerConfiguration with intent=%s already exists";
-                message = String.format(message, agentTriggerConfiguration.getIntent());
-                throw new ResourceAlreadyExistsException(message);
+                throw alreadyExists(agentTriggerConfiguration.getIntent());
             }
 
-            collection.insertOne(stamped(createDocument(agentTriggerConfiguration)));
+            try {
+                collection.insertOne(stamped(createDocument(agentTriggerConfiguration)));
+            } catch (MongoWriteException e) {
+                // The read above and this insert are not atomic, and the read sees this org's
+                // triggers only: a concurrent create, or another org's trigger for the intent,
+                // is refused by the unique index. Answered as the read would have, so neither
+                // the driver's text nor the other org reaches the caller.
+                if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                    throw alreadyExists(agentTriggerConfiguration.getIntent());
+                }
+                throw e;
+            }
+        }
+
+        private static ResourceAlreadyExistsException alreadyExists(String intent) {
+            return new ResourceAlreadyExistsException(String.format("AgentTriggerConfiguration with intent=%s already exists", intent));
         }
 
         void deleteAgentTrigger(String intent) throws IResourceStore.ResourceNotFoundException {

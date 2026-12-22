@@ -195,6 +195,18 @@ class ConversationMemoryOrgIsolationTest extends MongoTestBase {
             // so the sweeps below are not empty by construction
             assertEquals(1, OrgContext.callAs(ACME, () -> store.endIdleConversations(Instant.now(), agentId, "idle", true)),
                     "acme's own sweep counts its idle conversation");
+            OrgContext.callAs(ACME, () -> {
+                assertEquals(Set.of(id, ended, paused), store.loadListingSummaries(List.of(id, ended, paused)).keySet(), "acme's listing summaries");
+                assertTrue(store.loadActiveConversationMemorySnapshot(agentId, null).stream().anyMatch(s -> id.equals(s.getConversationId())
+                        || id.equals(s.getId())), "acme's active snapshots");
+                assertFalse(store.loadOpenConversationActivity(agentId, null, null, 10).isEmpty(), "acme's open activity");
+                assertFalse(store.loadGenerationUpgradeCandidates(agentId, null, 99, null, 10).isEmpty(), "acme's upgrade candidates");
+                assertEquals(Map.of(1, 1L), store.countEndedGenerationUpgradeCandidates(agentId, null, 99), "acme's ended upgrade candidates");
+                assertEquals(1L, store.getActiveConversationCount(agentId, 1), "acme's active count");
+                assertEquals(1L, store.getActiveConversationCountsByGeneration(agentId).values().stream().mapToLong(Long::longValue).sum(),
+                        "acme's active counts by generation");
+                return null;
+            });
 
             OrgContext.callAs(BETA, () -> {
                 assertNull(store.loadConversationMemorySnapshot(id), "load");

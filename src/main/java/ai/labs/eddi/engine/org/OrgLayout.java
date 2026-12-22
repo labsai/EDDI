@@ -21,9 +21,11 @@ import java.util.Optional;
  * before any other startup observer runs. Until then the state is unknown, and
  * the rule is:
  * <ul>
- * <li>in {@link OrgMode#MULTI} the predicates are always strict. Multi mode
- * refuses to start unless the marker is {@code ENABLED}, so strict is the only
- * state it can legitimately run in, and an unread marker fails closed;</li>
+ * <li>in {@link OrgMode#MULTI} the predicates are always strict. No release can
+ * start in multi mode yet: {@link OrgConfig} refuses it whatever the marker
+ * says. Once the enablement ships it will need the marker to be
+ * {@code ENABLED}, so strict is the only state it can legitimately run in, and
+ * an unread marker fails closed;</li>
  * <li>in {@link OrgMode#SINGLE} an unread marker counts as {@code ABSENT}. Only
  * the default org can be bound there, so no predicate is needed for isolation,
  * and a strict one would hide every pre-Phase-1 document.</li>

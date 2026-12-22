@@ -12,6 +12,7 @@ import ai.labs.eddi.datastore.postgres.PostgresUserConversationStore;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.hitl.tools.mongo.HitlToolJournalStore;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.org.OrgTestLayout;
@@ -93,6 +94,17 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
             });
             assertEquals("acme", rawOrg(backend, "agenttriggers", "agent_triggers", "intent", intent));
 
+            // the intent is the user's choice, so another org gets the answer an own
+            // duplicate gets, word for word: it cannot tell that the intent exists
+            // elsewhere
+            String ownDuplicate = OrgContext.callAs(ACME, () -> assertThrows(IResourceStore.ResourceAlreadyExistsException.class,
+                    () -> store.createAgentTrigger(trigger(intent)))).getMessage();
+            var foreignDuplicate = OrgContext.callAs(BETA, () -> assertThrows(IResourceStore.ResourceAlreadyExistsException.class,
+                    () -> store.createAgentTrigger(trigger(intent)), "create"));
+            assertEquals(ownDuplicate, foreignDuplicate.getMessage());
+            assertNull(foreignDuplicate.getCause(), "nor does the driver's text come along");
+            assertEquals("acme", rawOrg(backend, "agenttriggers", "agent_triggers", "intent", intent), "a refused create changes nothing");
+
             OrgContext.callAs(BETA, () -> {
                 assertTrue(store.readAllAgentTriggers().stream().noneMatch(t -> intent.equals(t.getIntent())), "list");
                 assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.readAgentTrigger(intent), "read");
@@ -145,7 +157,14 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
             });
             assertEquals("acme", rawOrg(backend, "userconversations", "user_conversations", "intent", intent));
 
+            var another = new UserConversation(intent, userId, Deployment.Environment.production, "agent", UUID.randomUUID().toString());
+            String ownDuplicate = OrgContext.callAs(ACME, () -> assertThrows(IResourceStore.ResourceAlreadyExistsException.class,
+                    () -> store.createUserConversation(another))).getMessage();
             OrgContext.callAs(BETA, () -> {
+                var refused = assertThrows(IResourceStore.ResourceAlreadyExistsException.class, () -> store.createUserConversation(another),
+                        "create");
+                assertEquals(ownDuplicate, refused.getMessage(), "the same answer as for an own duplicate");
+                assertThrows(IResourceStore.ResourceStoreException.class, () -> store.createOrAdopt(another), "adopts none of acme's");
                 assertNull(store.readUserConversation(intent, userId), "read");
                 assertNull(store.readUserConversationFromPrimary(intent, userId), "read from the primary");
                 assertNull(store.readUserConversationByConversationId(conversationId), "read by conversation");
@@ -158,7 +177,8 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
             });
 
             OrgContext.callAs(ACME, () -> {
-                assertNotNull(store.readUserConversation(intent, userId), "still there for its own org");
+                assertEquals(conversationId, store.readUserConversation(intent, userId).getConversationId(), "still there for its own org");
+                assertEquals(conversationId, store.createOrAdopt(another).getConversationId(), "its own org adopts the stored mapping");
                 assertTrue(store.confirmThreadParticipation(intent, userId), "still a silent observer, which its own org can clear");
                 assertEquals(1, store.deleteAllForUser(userId), "and its own org can delete it");
                 return null;
@@ -184,6 +204,10 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
             assertEquals("acme", rawOrg(backend, "hitltoolexecutionjournal", "hitl_tool_execution_journal", "conversationId", conversationId));
 
             OrgContext.callAs(BETA, () -> {
+                // not "already claimed": no attempt of beta's ran, and false would say one did
+                var refused = assertThrows(OrgCollisionException.class,
+                        () -> store.tryClaim(conversationId, "epoch-1", "call-1", "beta's tool", "beta's approver"), "claim");
+                assertFalse(refused.getMessage().contains(conversationId), "the caller learns nothing about the held key: " + refused.getMessage());
                 assertTrue(store.find(conversationId, "epoch-1", "call-1").isEmpty(), "find");
                 store.markExecuted(conversationId, "epoch-1", "call-1", "beta's result");
                 assertEquals(0, store.deleteByConversationId(conversationId), "delete by conversation");
@@ -194,6 +218,8 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
                 var entry = store.find(conversationId, "epoch-1", "call-1").orElseThrow();
                 assertEquals(IHitlToolJournalStore.Status.EXECUTING, entry.status(), "another org could not complete it");
                 assertNull(entry.resultCapped());
+                assertEquals("tool", entry.toolName(), "nor claim it over");
+                assertFalse(store.tryClaim(conversationId, "epoch-1", "call-1", "tool", "approver"), "its own second claim is told it is taken");
                 assertEquals(1, store.deleteByConversationId(conversationId), "its own org can delete it");
                 return null;
             });

@@ -194,6 +194,39 @@ class PostgresAgentTriggerStoreUnitTest {
         assertThrows(IResourceStore.ResourceStoreException.class, () -> store.createAgentTrigger(config));
     }
 
+    /**
+     * A create that lands between the check and the insert: the primary key refuses
+     * ours, which is the answer the check would have given.
+     */
+    @Test
+    void createAgentTrigger_raceOnTheKey_throwsResourceAlreadyExistsException() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+        when(jsonSerialization.serialize(any())).thenReturn("{}");
+        when(preparedStatement.executeUpdate())
+                .thenThrow(new SQLException("duplicate key value violates unique constraint \"agent_triggers_pkey\"", "23505"));
+
+        AgentTriggerConfiguration config = new AgentTriggerConfiguration();
+        config.setIntent("taken");
+        var refused = assertThrows(IResourceStore.ResourceAlreadyExistsException.class, () -> store.createAgentTrigger(config));
+
+        assertEquals("AgentTriggerConfiguration with intent=taken already exists", refused.getMessage());
+        verify(resultSet).close();
+    }
+
+    @Test
+    void createAgentTrigger_anyOtherInsertFailure_staysAStoreFailure() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+        when(jsonSerialization.serialize(any())).thenReturn("{}");
+        when(preparedStatement.executeUpdate()).thenThrow(new SQLException("connection lost", "08006"));
+
+        AgentTriggerConfiguration config = new AgentTriggerConfiguration();
+        config.setIntent("greet");
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> store.createAgentTrigger(config));
+        verify(resultSet).close();
+    }
+
     // ─── deleteAgentTrigger ───
 
     @Test

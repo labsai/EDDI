@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.RatingConfig.Scale;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.engine.ratings.IConversationRatingStore;
 import ai.labs.eddi.engine.ratings.RatingStoreSupport;
@@ -178,8 +179,7 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
                     // An insert or an update always returns the row; only the conflict
                     // guard returns none, when the rated step's row is another org's.
                     if (org.active()) {
-                        throw new IllegalStateException("[SECURITY] the rating of conversation " + sanitize(rating.conversationId())
-                                + " step " + rating.stepIndex() + " belongs to another org; it was not overwritten");
+                        throw OrgCollisionException.refused("rating of conversation " + rating.conversationId() + " step " + rating.stepIndex());
                     }
                     throw new IllegalStateException("upsert returned no row");
                 }

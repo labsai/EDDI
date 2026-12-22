@@ -29,7 +29,7 @@ routes three stores on MongoDB and PostgreSQL:
 - **Upserts no longer overwrite another org's row.** The settings write, the image
   upsert and the variable upsert use `ON CONFLICT ... DO UPDATE` on keys that are still
   global, so each one carries `conflictGuard`, as in package 7d. A refused update
-  throws an `IllegalStateException` marked `[SECURITY]`. On MongoDB the scoped upsert
+  throws an `OrgCollisionException` and logs the refused key as `[SECURITY]`. On MongoDB the scoped upsert
   runs into the unique `_id` instead and throws a raw duplicate-key
   `MongoWriteException`.
 - **The brand's compare-and-set reports a lost race.** Another org's first write
@@ -59,9 +59,10 @@ routes three stores on MongoDB and PostgreSQL:
 
   All three need `OrgKey` keys in the cache step. The variable values also feed model
   configuration, and so the `ChatModelRegistry` caches, which §8.6 already lists as
-  credential-bearing. Multi mode stays off until that step lands.
-- **A refused write reaches the API untyped.** On PostgreSQL it is the `[SECURITY]`
-  `IllegalStateException`; on MongoDB it is the duplicate-key `MongoWriteException`.
+  credential-bearing. Multi mode must stay refused until that step lands; the plan lists it as a
+  precondition (§5.3), and nothing at run time checks it.
+- **A refused write reaches the API untyped.** On PostgreSQL it is the
+  `OrgCollisionException`; on MongoDB it is the duplicate-key `MongoWriteException`.
   Either way, `RestGlobalVariableStore` and `BrandingService.putAsset` most likely
   answer 500. A refused brand write is retried `ASSET_WRITE_ATTEMPTS` times before the
   service reports the conflict.

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.groups.budget;
 
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
@@ -113,8 +114,7 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
                 // An insert or an update always returns the row. Only the conflict guard
                 // returns none: the month's row is another org's, and it was not charged.
                 if (org.active()) {
-                    throw new IllegalStateException(
-                            "[SECURITY] the team budget " + groupId + " " + month + " belongs to another org; the spend was not recorded");
+                    throw OrgCollisionException.refused("spend of team budget " + groupId + " " + month);
                 }
                 return usd;
             }
@@ -300,8 +300,7 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
                 // the two cannot be told apart here, so this is no security alarm, and the
                 // caller reports the accounting as unavailable.
                 if (!rows.next()) {
-                    throw new SQLException("The team budget " + groupId + " " + month
-                            + " is not visible to this org: it is another org's, or it expired meanwhile");
+                    throw new SQLException("The team budget " + groupId + " " + month + " could not be locked: no readable row");
                 }
                 return toMonth(rows);
             }

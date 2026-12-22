@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.hitl.tools.mongo;
 
 import ai.labs.eddi.engine.org.OrgCollections;
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgLayout;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoWriteException;
@@ -242,6 +244,10 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
             return true;
         } catch (MongoWriteException e) {
             if (e.getError().getCode() == DUPLICATE_KEY_ERROR_CODE) {
+                if (OrgLayout.predicatesActive() && find(conversationId, pauseEpoch, callId).isEmpty()) {
+                    // The key is taken, but not by this org: no attempt of ours ran.
+                    throw OrgCollisionException.refused("HITL journal claim " + conversationId + "/" + pauseEpoch + "/" + callId);
+                }
                 LOGGER.infof("HITL tool journal: claim already exists for conversationId=%s pauseEpoch=%s callId=%s — not re-executing",
                         conversationId, pauseEpoch, callId);
                 return false;

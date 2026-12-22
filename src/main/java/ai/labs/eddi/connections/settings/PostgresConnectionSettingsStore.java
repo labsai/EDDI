@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.connections.settings;
 
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
@@ -149,8 +150,7 @@ public class PostgresConnectionSettingsStore implements IConnectionSettingsStore
             // the tenant's row is another org's: the conflict guard refused to overwrite
             // it.
             if (statement.executeUpdate() == 0 && org.active()) {
-                throw new IllegalStateException(
-                        "[SECURITY] the connection settings of tenant " + tenantId + " belong to another org; they were not overwritten");
+                throw OrgCollisionException.refused("connection settings of tenant " + tenantId);
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write connection settings for tenant " + tenantId, e);

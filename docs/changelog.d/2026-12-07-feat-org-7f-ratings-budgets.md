@@ -30,13 +30,13 @@ rating store and the team budget store on MongoDB and PostgreSQL.
 - **Upserts no longer change another org's row.** The rating upsert and the spend upsert
   end in `RETURNING`, so `conflictGuard` goes between the update list and the
   `RETURNING`. When the guard refuses, no row comes back.
-  - Each store turns that into an `IllegalStateException` marked `[SECURITY]`. Before
+  - Each store turns that into an `OrgCollisionException` and a `[SECURITY]` log line. Before
     this, the spend upsert would have reported the caller's own amount as the month's
     total.
   - On MongoDB, the upserts hit the unique key instead. The spend upsert then reports
     the accounting as unavailable.
   - The two backends' refusals reach `TeamSpendMeter.charge` differently:
-    - on PostgreSQL the `[SECURITY]` error drops the charge;
+    - on PostgreSQL the `OrgCollisionException` drops the charge;
     - on MongoDB the unavailable error keeps the charge pending and retries it.
     Either way the owner's month is untouched. A legitimate group id never collides
     across orgs, so this happens only when an org guesses another org's id.

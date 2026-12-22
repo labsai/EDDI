@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.connections.grants;
 
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgSql;
 import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.getUtc;
 import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.setUtc;
@@ -232,7 +233,8 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             // Before the marker an upsert always writes its row. After it, zero rows means
             // the key is another org's: the conflict guard refused to overwrite it.
             if (statement.executeUpdate() == 0 && org.active()) {
-                throw new IllegalStateException("[SECURITY] a connection grant with this key belongs to another org; it was not overwritten");
+                throw OrgCollisionException
+                        .refused("connection grant of connection " + grant.getConnectionName() + ", tenant " + grant.getTenantId());
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write connection grant", e);

@@ -12,6 +12,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.LongConsumer;
 import java.util.regex.Pattern;
 
 /**
@@ -46,11 +48,29 @@ public final class OrgSql {
     /** The column definition {@link #ensureOrgColumn} adds. */
     static final String COLUMN_DEFINITION = ORG_ID_COLUMN + " TEXT NOT NULL DEFAULT '" + OrgId.DEFAULT.value() + "'";
 
-    /** The {@code lock_timeout} of one attempt to add the column (plan §5.2). */
-    static final String LOCK_TIMEOUT = "5s";
+    /**
+     * The {@code lock_timeout} of one attempt to add the column (plan §5.2). While
+     * an attempt waits for its {@code ACCESS EXCLUSIVE} lock, every later query on
+     * the table queues behind it, so an attempt is short.
+     */
+    static final int LOCK_TIMEOUT_SECONDS = 2;
+    static final String LOCK_TIMEOUT = LOCK_TIMEOUT_SECONDS + "s";
     static final int MAX_ADD_COLUMN_ATTEMPTS = 5;
+    /**
+     * The first pause after a lock timeout; each further one doubles it, plus up to
+     * half again of jitter. The pauses let the queries queued behind the attempt
+     * drain, and the jitter keeps nodes that start together from retrying in
+     * lockstep. The worst case for one table is about 16 seconds, and a schema step
+     * adds the column to at most two tables: another node waits for that step at
+     * most one minute ({@code PostgresSchema}).
+     */
+    static final long FIRST_RETRY_PAUSE_MILLIS = 250;
     /** SQLSTATE {@code lock_not_available}: the lock timeout expired. */
     static final String LOCK_NOT_AVAILABLE = "55P03";
+    /** SQLSTATE {@code insufficient_privilege}: the role may not run the DDL. */
+    public static final String INSUFFICIENT_PRIVILEGE = "42501";
+    /** How {@link #ensureOrgColumn} pauses; tests replace it. */
+    static LongConsumer pause = OrgSql::sleep;
 
     private static final Pattern TABLE_NAME = Pattern.compile("[a-z_][a-z0-9_]*");
 
@@ -167,10 +187,12 @@ public final class OrgSql {
      * and later the change is metadata-only: it rewrites nothing and holds the lock
      * only briefly. Each attempt runs in its own transaction with
      * {@code SET LOCAL lock_timeout}, so the timeout does not stay on the pooled
-     * connection, and an attempt that times out on the lock is retried.
+     * connection. An attempt that times out on the lock is retried after a growing
+     * pause, in which the queries that queued behind it run.
      * <p>
      * Any other failure, and running out of attempts, is thrown: every insert names
-     * the column, so starting without it would only fail every write later.
+     * the column, so starting without it would only fail every write later. A role
+     * that may not alter the table is told what its owner has to run.
      *
      * @throws SQLException
      *             when the column could not be added
@@ -190,23 +212,61 @@ public final class OrgSql {
             for (int attempt = 1;; attempt++) {
                 try (Statement statement = connection.createStatement()) {
                     statement.execute("SET LOCAL lock_timeout = '" + LOCK_TIMEOUT + "'");
-                    statement.execute("ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS " + COLUMN_DEFINITION);
+                    statement.execute(addColumnStatement(table));
                     connection.commit();
                     LOGGER.infof("Added the %s column to %s", ORG_ID_COLUMN, table);
                     return;
                 } catch (SQLException e) {
                     rollbackKeeping(connection, e);
+                    if (INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+                        failure = notPermitted(table, e);
+                        throw failure;
+                    }
                     if (!LOCK_NOT_AVAILABLE.equals(e.getSQLState()) || attempt >= MAX_ADD_COLUMN_ATTEMPTS) {
                         failure = e;
                         throw e;
                     }
-                    LOGGER.warnf("Adding the %s column to %s timed out waiting for its lock (attempt %d of %d), retrying", ORG_ID_COLUMN,
-                            table, attempt, MAX_ADD_COLUMN_ATTEMPTS);
+                    long pauseMillis = retryPauseMillis(attempt);
+                    LOGGER.warnf("Adding the %s column to %s timed out waiting for its lock (attempt %d of %d), retrying in %d ms",
+                            ORG_ID_COLUMN, table, attempt, MAX_ADD_COLUMN_ATTEMPTS, pauseMillis);
+                    pause.accept(pauseMillis);
                 }
             }
         } finally {
             restoreAutoCommit(connection, autoCommit, failure);
         }
+    }
+
+    /**
+     * The pause after the {@code attempt}-th lock timeout: doubling, with jitter.
+     */
+    static long retryPauseMillis(int attempt) {
+        long base = FIRST_RETRY_PAUSE_MILLIS << Math.min(attempt - 1, 4);
+        return base + ThreadLocalRandom.current().nextLong(base / 2 + 1);
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** The statement that adds the column, as an operator can run it. */
+    public static String addColumnStatement(String table) {
+        return "ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS " + COLUMN_DEFINITION;
+    }
+
+    /**
+     * The role may read and write the table but not alter it: the column cannot be
+     * added from here. Says what to run, as the owner, instead of passing on the
+     * driver's bare refusal. Keeps the SQLSTATE and the refusal as the cause.
+     */
+    static SQLException notPermitted(String table, SQLException refusal) {
+        return new SQLException("The " + ORG_ID_COLUMN + " column is missing from table " + table
+                + " and this database role may not add it (" + refusal.getMessage() + "). As the table's owner, run: " + addColumnStatement(table),
+                refusal.getSQLState(), refusal);
     }
 
     /**

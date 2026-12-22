@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.engine.org.OrgSql;
 import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
@@ -306,11 +307,53 @@ public final class PostgresSchema {
                 throw failure;
             }
             if (!usable) {
-                throw failure;
+                throw namingMissingColumns(dataSource, tables, failure);
             }
             LOGGER.warnf("Creating the PostgreSQL schema for %s failed (%s), but tables %s and their columns exist; using them as they are", name,
                     failure.getMessage(), new TreeMap<>(tables).keySet());
         }
+    }
+
+    /**
+     * What to throw when the role may not run the DDL and a table that exists lacks
+     * columns: the server's own refusal ("permission denied for schema public")
+     * names neither the table nor what is missing, and the operator has to add the
+     * columns by hand. Any other failure is returned as it is, and so is one that
+     * already says it.
+     */
+    private static SQLException namingMissingColumns(DataSource dataSource, Map<String, List<String>> tables, SQLException failure) {
+        if (!OrgSql.INSUFFICIENT_PRIVILEGE.equals(failure.getSQLState())) {
+            return failure;
+        }
+        StringBuilder missing = new StringBuilder();
+        try {
+            for (Map.Entry<String, List<String>> table : new TreeMap<>(tables).entrySet()) {
+                if (!tableHasColumns(dataSource, table.getKey(), List.of())) {
+                    return failure; // no such table: the refusal is about creating it
+                }
+                List<String> columns = new ArrayList<>();
+                for (String column : table.getValue()) {
+                    if (!tableHasColumns(dataSource, table.getKey(), List.of(column))) {
+                        columns.add(column);
+                    }
+                }
+                if (columns.isEmpty()) {
+                    continue;
+                }
+                missing.append("Table ").append(table.getKey()).append(" lacks the column(s) ").append(String.join(", ", columns)).append(". ");
+                if (columns.contains(OrgSql.ORG_ID_COLUMN)) {
+                    missing.append("As the table's owner, run: ").append(OrgSql.addColumnStatement(table.getKey())).append(". ");
+                }
+            }
+        } catch (SQLException | RuntimeException probe) {
+            failure.addSuppressed(probe);
+            return failure;
+        }
+        if (missing.isEmpty()) {
+            return failure;
+        }
+        return new SQLException(missing + "This database role may not add them (" + failure.getMessage()
+                + "); see docs/upgrading-from-6.5.md", failure.getSQLState(), failure);
     }
 
     private static final Pattern ADDED_COLUMN = Pattern.compile("(?i)\\bADD\\s+COLUMN\\s+IF\\s+NOT\\s+EXISTS\\s+([a-z_][a-z0-9_]*)");

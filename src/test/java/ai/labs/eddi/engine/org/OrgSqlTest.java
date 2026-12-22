@@ -14,7 +14,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.LongConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,6 +41,8 @@ class OrgSqlTest {
 
     static final OrgId ACME = OrgId.of("acme");
 
+    private final LongConsumer realPause = OrgSql.pause;
+
     @BeforeEach
     void clearWarnedSites() {
         // capped and static: other test classes in the fork may have filled it
@@ -49,6 +53,7 @@ class OrgSqlTest {
     void reset() {
         OrgContext.configure(OrgMode.SINGLE, OrgContextObserver.NONE);
         OrgLayout.reset();
+        OrgSql.pause = realPause;
     }
 
     @Test
@@ -165,14 +170,16 @@ class OrgSqlTest {
 
         InOrder order = inOrder(connection, statement);
         order.verify(connection).setAutoCommit(false);
-        order.verify(statement).execute("SET LOCAL lock_timeout = '5s'");
+        order.verify(statement).execute("SET LOCAL lock_timeout = '" + OrgSql.LOCK_TIMEOUT_SECONDS + "s'");
         order.verify(statement).execute("ALTER TABLE resources ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default'");
         order.verify(connection).commit();
         order.verify(connection).setAutoCommit(true);
     }
 
     @Test
-    void aLockTimeoutIsRetriedAndThenGivesUp() throws Exception {
+    void aLockTimeoutIsRetriedAfterAGrowingPauseAndThenGivesUp() throws Exception {
+        List<Long> pauses = new ArrayList<>();
+        OrgSql.pause = pauses::add;
         Connection connection = connectionWithColumn(false);
         Statement statement = mock(Statement.class);
         when(connection.createStatement()).thenReturn(statement);
@@ -187,13 +194,42 @@ class OrgSqlTest {
         SQLException e = assertThrows(SQLException.class, () -> OrgSql.ensureOrgColumn(connection, "resources"));
 
         assertEquals(OrgSql.LOCK_NOT_AVAILABLE, e.getSQLState());
+        // the queries queued behind an attempt run in the pause after it, so there is
+        // one between any two attempts and none after the last
+        assertEquals(OrgSql.MAX_ADD_COLUMN_ATTEMPTS - 1, pauses.size(), "pauses: " + pauses);
+        for (int i = 1; i < pauses.size(); i++) {
+            assertTrue(pauses.get(i) > pauses.get(i - 1), "each pause is longer than the one before: " + pauses);
+        }
         verify(connection, times(OrgSql.MAX_ADD_COLUMN_ATTEMPTS)).rollback();
         verify(connection, never()).commit();
         verify(connection).setAutoCommit(true);
     }
 
+    /**
+     * A schema step adds the column to at most two tables, and the other nodes wait
+     * one minute for that step's advisory lock before their own start fails.
+     */
     @Test
-    void anyOtherFailureIsThrownAtOnce() throws Exception {
+    void theRetriesOfOneSchemaStepEndBeforeTheOtherNodesStopWaiting() {
+        long pauses = 0;
+        for (int attempt = 1; attempt < OrgSql.MAX_ADD_COLUMN_ATTEMPTS; attempt++) {
+            long base = OrgSql.FIRST_RETRY_PAUSE_MILLIS << (attempt - 1);
+            long longest = 0;
+            for (int i = 0; i < 1_000; i++) {
+                long pause = OrgSql.retryPauseMillis(attempt);
+                assertTrue(pause >= base && pause <= base + base / 2, "attempt " + attempt + " paused " + pause + " ms");
+                longest = Math.max(longest, pause);
+            }
+            assertTrue(longest > base, "the pause after attempt " + attempt + " has jitter");
+            pauses += base + base / 2;
+        }
+        long worstCaseMillis = 2 * (OrgSql.MAX_ADD_COLUMN_ATTEMPTS * OrgSql.LOCK_TIMEOUT_SECONDS * 1_000L + pauses);
+
+        assertTrue(worstCaseMillis < 40_000, "two tables take up to " + worstCaseMillis + " ms, too close to the 60 s the other nodes wait");
+    }
+
+    @Test
+    void aRoleThatMayNotAlterTheTableIsToldWhatToRun() throws Exception {
         Connection connection = connectionWithColumn(false);
         Statement statement = mock(Statement.class);
         when(connection.createStatement()).thenReturn(statement);
@@ -205,7 +241,29 @@ class OrgSqlTest {
             return false;
         });
 
-        assertSame(denied, assertThrows(SQLException.class, () -> OrgSql.ensureOrgColumn(connection, "resources")));
+        SQLException e = assertThrows(SQLException.class, () -> OrgSql.ensureOrgColumn(connection, "resources"));
+
+        assertTrue(e.getMessage().contains("org_id column is missing from table resources"), e.getMessage());
+        assertTrue(e.getMessage().contains("ALTER TABLE resources ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default'"), e.getMessage());
+        assertEquals("42501", e.getSQLState());
+        assertSame(denied, e.getCause());
+        verify(connection, times(1)).rollback();
+    }
+
+    @Test
+    void anyOtherFailureIsThrownAtOnce() throws Exception {
+        Connection connection = connectionWithColumn(false);
+        Statement statement = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(statement);
+        SQLException missing = new SQLException("relation \"resources\" does not exist", "42P01");
+        when(statement.execute(anyString())).thenAnswer(invocation -> {
+            if (invocation.<String>getArgument(0).startsWith("ALTER")) {
+                throw missing;
+            }
+            return false;
+        });
+
+        assertSame(missing, assertThrows(SQLException.class, () -> OrgSql.ensureOrgColumn(connection, "resources")));
         verify(connection, times(1)).rollback();
     }
 
@@ -215,12 +273,12 @@ class OrgSqlTest {
         when(connection.getAutoCommit()).thenReturn(true);
         Statement statement = mock(Statement.class);
         when(connection.createStatement()).thenReturn(statement);
-        SQLException denied = new SQLException("must be owner of table resources", "42501");
+        SQLException cause = new SQLException("relation \"resources\" does not exist", "42P01");
         SQLException rollbackFailed = new SQLException("connection lost", "08006");
         SQLException restoreFailed = new SQLException("connection lost", "08006");
         when(statement.execute(anyString())).thenAnswer(invocation -> {
             if (invocation.<String>getArgument(0).startsWith("ALTER")) {
-                throw denied;
+                throw cause;
             }
             return false;
         });
@@ -229,7 +287,7 @@ class OrgSqlTest {
 
         SQLException thrown = assertThrows(SQLException.class, () -> OrgSql.ensureOrgColumn(connection, "resources"));
 
-        assertSame(denied, thrown);
+        assertSame(cause, thrown);
         assertArrayEquals(new Throwable[]{rollbackFailed, restoreFailed}, thrown.getSuppressed());
     }
 

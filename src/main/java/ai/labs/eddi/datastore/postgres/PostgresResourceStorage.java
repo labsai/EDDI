@@ -9,6 +9,7 @@ import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.ISubstringSearchIndexing;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgSql;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -383,8 +384,7 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             // Before the marker an upsert always writes its row. After it, 0 rows means
             // the id is another org's: the conflict clause refused to overwrite it.
             if (ps.executeUpdate() == 0 && org.active()) {
-                throw new IllegalStateException("[SECURITY] resource " + pgResource.getId() + " of " + collectionName
-                        + " belongs to another org; it was not overwritten");
+                throw anotherOrgs("resource", pgResource.getId(), pgResource.getVersion());
             }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to store resource", e);
@@ -612,14 +612,23 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     @Override
     public void createNew(IResource<T> resource) {
         Resource pgResource = checkInternalResource(resource);
-        String sql = "INSERT INTO resources (id, collection_name, version, data, org_id) " + "VALUES (?::uuid, ?, ?, ?::jsonb, ?)";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "INSERT INTO resources (id, collection_name, version, data, org_id) " + "VALUES (?::uuid, ?, ?, ?::jsonb, ?)"
+                + (org.active() ? " ON CONFLICT (id, collection_name) DO NOTHING" : "");
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, pgResource.getId());
             ps.setString(2, collectionName);
             ps.setInt(3, pgResource.getVersion());
             ps.setString(4, pgResource.getJson());
             ps.setString(5, OrgSql.stampValue());
-            ps.executeUpdate();
+            // From the marker on a taken id inserts nothing instead of failing, so that one
+            // this org already uses can be told from one another org holds.
+            if (ps.executeUpdate() == 0 && org.active()) {
+                if (!currentRowExists(conn, pgResource.getId(), org)) {
+                    throw anotherOrgs("resource", pgResource.getId(), pgResource.getVersion());
+                }
+                throw new RuntimeException("Failed to create new resource: the id is already in use");
+            }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to create new resource", e);
         }
@@ -722,19 +731,20 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             throws IResourceStore.ResourceModifiedException {
         HistoryResource pgHistory = checkInternalHistoryResource(history);
         Resource pgResource = checkInternalResource(newResource);
+        OrgSql.Predicate org = OrgSql.predicate();
 
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
-                insertHistory(conn, pgHistory);
-                if (updateIfCurrentVersion(conn, pgResource, expectedCurrentVersion, OrgSql.predicate()) == 0) {
+                insertHistory(conn, pgHistory, org);
+                if (updateIfCurrentVersion(conn, pgResource, expectedCurrentVersion, org) == 0) {
                     conn.rollback();
                     throw new IResourceStore.ResourceModifiedException(
                             String.format("Resource was modified concurrently (id=%s, expected version=%d)",
                                     pgResource.getId(), expectedCurrentVersion));
                 }
                 conn.commit();
-            } catch (SQLException e) {
+            } catch (SQLException | OrgCollisionException e) {
                 conn.rollback();
                 throw e;
             }
@@ -795,10 +805,15 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
                     ps.setInt(3, pgHistory.getVersion());
                     ps.setString(4, pgHistory.getJson());
                     ps.setString(5, OrgSql.stampValue());
-                    ps.executeUpdate();
+                    // Before the marker the upsert always writes its row. After it, 0 rows means
+                    // another org's row holds the key: without the tombstone the delete above
+                    // must not commit either.
+                    if (ps.executeUpdate() == 0 && org.active()) {
+                        throw anotherOrgs("history row", pgHistory.getId(), pgHistory.getVersion());
+                    }
                 }
                 conn.commit();
-            } catch (SQLException e) {
+            } catch (SQLException | OrgCollisionException e) {
                 conn.rollback();
                 throw e;
             }
@@ -837,7 +852,13 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
     }
 
-    private void insertHistory(Connection conn, HistoryResource pgHistory) throws SQLException {
+    /**
+     * Archives the version unless its row is already there: another thread of the
+     * same org may have archived it, and the row is then the same. From the marker
+     * on, a key that another org's row holds is not that case — nothing was
+     * archived — and is refused.
+     */
+    private void insertHistory(Connection conn, HistoryResource pgHistory, OrgSql.Predicate org) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(INSERT_HISTORY_SQL)) {
             ps.setString(1, pgHistory.getId());
             ps.setString(2, collectionName);
@@ -845,8 +866,27 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             ps.setString(4, pgHistory.getJson());
             ps.setBoolean(5, pgHistory.isDeleted());
             ps.setString(6, OrgSql.stampValue());
-            ps.executeUpdate();
+            if (ps.executeUpdate() == 0 && org.active() && !historyRowExists(conn, pgHistory, org)) {
+                throw anotherOrgs("history row", pgHistory.getId(), pgHistory.getVersion());
+            }
         }
+    }
+
+    private boolean historyRowExists(Connection conn, HistoryResource pgHistory, OrgSql.Predicate org) throws SQLException {
+        try (PreparedStatement check = conn.prepareStatement(
+                "SELECT 1 FROM resources_history WHERE id = ?::uuid AND collection_name = ? AND version = ?" + org.sql())) {
+            check.setString(1, pgHistory.getId());
+            check.setString(2, collectionName);
+            check.setInt(3, pgHistory.getVersion());
+            org.bind(check, 4);
+            try (ResultSet rs = check.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private OrgCollisionException anotherOrgs(String record, String id, Integer version) {
+        return OrgCollisionException.refused(record + " " + id + " v" + version + " of " + collectionName);
     }
 
     private int updateIfCurrentVersion(Connection conn, Resource pgResource, int expectedCurrentVersion, OrgSql.Predicate org)
@@ -984,7 +1024,7 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     public void store(IHistoryResource<T> history) {
         HistoryResource pgHistory = checkInternalHistoryResource(history);
         try (Connection conn = dataSource.getConnection()) {
-            insertHistory(conn, pgHistory);
+            insertHistory(conn, pgHistory, OrgSql.predicate());
         } catch (SQLException e) {
             throw new RuntimeException("Failed to store history", e);
         }

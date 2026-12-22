@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security.spaces.settings;
 
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
@@ -125,8 +126,7 @@ public class PostgresWorkspaceSettingsStore implements IWorkspaceSettingsStore {
             // the tenant's row is another org's: the conflict guard refused to overwrite
             // it.
             if (statement.executeUpdate() == 0 && org.active()) {
-                throw new IllegalStateException(
-                        "[SECURITY] the workspace settings of tenant " + tenantId + " belong to another org; they were not overwritten");
+                throw OrgCollisionException.refused("workspace settings of tenant " + tenantId);
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write workspace settings for tenant " + tenantId, e);

@@ -29,6 +29,9 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
 
     private static final Logger LOGGER = Logger.getLogger(PostgresAgentTriggerStore.class);
 
+    /** Postgres SQLSTATE for a unique violation. */
+    static final String UNIQUE_VIOLATION = "23505";
+
     private static final String CREATE_TABLE = """
             CREATE TABLE IF NOT EXISTS agent_triggers (
                 intent VARCHAR(255) PRIMARY KEY,
@@ -133,8 +136,7 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
             org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    throw new IResourceStore.ResourceAlreadyExistsException(
-                            String.format("AgentTriggerConfiguration with intent=%s already exists", agentTriggerConfiguration.getIntent()));
+                    throw alreadyExists(agentTriggerConfiguration.getIntent());
                 }
             }
         } catch (IResourceStore.ResourceAlreadyExistsException e) {
@@ -149,9 +151,23 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
             ps.setString(2, jsonSerialization.serialize(agentTriggerConfiguration));
             ps.setString(3, OrgSql.stampValue());
             ps.executeUpdate();
+        } catch (SQLException e) {
+            // The check above and this insert are not atomic, and the check sees this org's
+            // triggers only: a concurrent create, or another org's trigger for the intent,
+            // is refused by the primary key. Answered as the check would have, so neither
+            // the driver's text nor the other org reaches the caller.
+            if (UNIQUE_VIOLATION.equals(e.getSQLState())) {
+                throw alreadyExists(agentTriggerConfiguration.getIntent());
+            }
+            throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
         }
+    }
+
+    private static IResourceStore.ResourceAlreadyExistsException alreadyExists(String intent) {
+        return new IResourceStore.ResourceAlreadyExistsException(
+                String.format("AgentTriggerConfiguration with intent=%s already exists", intent));
     }
 
     /**
