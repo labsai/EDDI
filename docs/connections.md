@@ -1637,3 +1637,4 @@ Three of those are worth knowing by name:
 - `mcpcalls` configurations — connecting to somebody else's MCP server, whose `apiKey` accepts a connection reference
 - [HITL](hitl.md) — approving a connection-backed call before it runs
 - [Google Workspace](google-workspace.md) — a worked `PER_USER` recipe: Gmail and Drive as LLM tools on each user's own account
+- [OneDrive tools](onedrive-tools.md) — the same pattern against Microsoft Graph: read-only file search on each user's own OneDrive
