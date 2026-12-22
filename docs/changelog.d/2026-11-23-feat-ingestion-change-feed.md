@@ -70,7 +70,7 @@ from the stored token and queue only what changed.
   the change's own deletions are queued (documents under a removed root or a new exclusion; the cursor
   now records root and excluded ids), and then the new scope is listed. A hash of formats, name
   patterns and `maxFileBytes` in the cursor triggers a listing when the filters change.
-- **The folder lookup is indexed:** `folder_ids TEXT[]` generated from the chain with a GIN index on
+- **The folder lookup is indexed:** a GIN expression index over the chain on
   PostgreSQL, and a `folderIds` array with a `{sourceId, folderIds}` index on MongoDB, migrated on
   start. A removed entry the source holds as a file skips the lookup.
 - **Smaller fixes:**
@@ -81,9 +81,18 @@ from the stored token and queue only what changed.
   - No second deletion for a row already gone.
   - A rebuilt store reports `RESET`.
 
-**Rolling upgrade.** Upgrade every node before the change feed runs. A node of the earlier build
-decodes a queued deletion (`{"a":"delete"}`) as an upsert, and its complete listings withdraw queued
-deletions.
+**Rolling upgrade.** Upgrade every node before any SharePoint or Google Drive run executes the new
+version's work. SharePoint runs queue deletions too, and a node of the earlier build decodes a
+queued deletion (`{"a":"delete"}`) as an upsert and its complete listings withdraw queued deletions.
+
+**Review round: cursors, queue collapse, PostgreSQL DDL.**
+
+- Drive stores a full listing as still owed and marks it done only after its reconciliation ran to
+  the end, including every miss reaching `tombstoneAfterMissedRuns`.
+- Every per-partition cursor clear a run makes is fenced on that run (`clearCursorOwnedBy`).
+- A document named twice in one page is judged by its last request in all stores.
+- A document whose superseded chunks could not be removed keeps its work queued.
+- The folder-id index is an expression index, so upgrading does not rewrite the document table.
 
 ### Tests
 
@@ -101,7 +110,7 @@ cursor moved before the work is queued — each fails its test. The listing-only
 The backfill frontier (§5.1) — a full listing that does not fit in one run's time budget still starts
 over — the `rag_ingestion_folders` index and `MAX_FOLDERS` 500 (§5.3, §5.7), scope-change `DELETE`
 rows instead of the immediate reconciliation S already does, and `maxFiles` on the feed. `documentsUnderFolder` is an indexed lookup (a GIN index on
-`folder_ids in PostgreSQL, `{sourceId, folderIds}` in MongoDB), run once per folder the feed decides. Unverified against Google: the status of an expired token (400/404/410 are all
+the folder chain in PostgreSQL, `{sourceId, folderIds}` in MongoDB), run once per folder the feed decides. Unverified against Google: the status of an expired token (400/404/410 are all
 treated as one) and the unit cost of `changes.list` (100 assumed). A folder
 reached only through a shortcut is judged by the path the listing took while its files stay put; a
 file inside it that moves is judged by its real ancestry.

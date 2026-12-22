@@ -85,7 +85,7 @@ class GoogleDriveChangeFeedTest {
         fake.file("f2", "travel.txt", "text/plain", "fa", "Travel is booked through the portal.");
         charged.clear();
         int before = fake.requests.size();
-        Context second = new Context(backfill.nextCursor());
+        Context second = new Context(backfill.settledCursor());
         DiscoveryResult feed = connector.discover(second);
 
         assertEquals(ChangeFeed.Status.APPLIED, feed.changeFeed().status());
@@ -114,7 +114,7 @@ class GoogleDriveChangeFeedTest {
                 .orElseThrow();
         fake.file("f4", "visas.txt", "text/plain", "fb", "Visas are applied for early.");
 
-        Context second = new Context(backfill.nextCursor());
+        Context second = new Context(backfill.settledCursor());
         connector.discover(second);
 
         WorkItem fed = second.accepted.get(0);
@@ -156,7 +156,7 @@ class GoogleDriveChangeFeedTest {
     void revokedCredentialFails() throws SourceException {
         DiscoveryResult backfill = connector.discover(new Context(null));
         fake.script("/drive/v3/changes?", FakeDrive.error(403, "insufficientPermissions", "Forbidden"));
-        Context second = new Context(backfill.nextCursor());
+        Context second = new Context(backfill.settledCursor());
 
         SourceException failure = assertThrows(SourceException.class,
                 () -> connector.discover(second));
@@ -173,7 +173,7 @@ class GoogleDriveChangeFeedTest {
         source.getGoogleDrive().setFolderIds(List.of("fb"));
         DiscoveryResult backfill = connector.discover(new Context(null));
         fake.trash("fa");
-        Context second = new Context(backfill.nextCursor());
+        Context second = new Context(backfill.settledCursor());
         second.known.add("f3");
 
         SourceException failure = assertThrows(SourceException.class, () -> connector.discover(second));

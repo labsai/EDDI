@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreException;
@@ -229,10 +230,6 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             // what each run did with the feed.
             "ALTER TABLE rag_ingestion_sources ADD COLUMN IF NOT EXISTS change_cursor TEXT",
             "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS folder_chain TEXT",
-            // The chain as an array, derived by the database itself so every row —
-            // existing ones included — has it; what the GIN index below serves.
-            "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS folder_ids TEXT[] "
-                    + "GENERATED ALWAYS AS (string_to_array(btrim(folder_chain, '/'), '/')) STORED",
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS change_feed VARCHAR(32)",
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS changes_seen INTEGER NOT NULL DEFAULT 0",
             // What a run did with media files.
@@ -265,8 +262,10 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
      * The documents under a folder, for a change feed's folder entry: containment
      * on the chain's ids rather than a pattern scan of every row of the source.
      */
-    private static final String CREATE_FOLDER_IDS_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_folder_ids "
-            + "ON rag_ingestion_documents USING GIN (folder_ids)";
+    private static final String FOLDER_IDS = "string_to_array(btrim(folder_chain, '/'), '/')";
+
+    private static final String CREATE_FOLDER_IDS_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_folder_chain "
+            + "ON rag_ingestion_documents USING GIN ((" + FOLDER_IDS + ")) WHERE folder_chain IS NOT NULL";
 
     /** The index this replaces, without the claim's tiebreak column. */
     private static final String DROP_OLD_WORK_DUE_INDEX = "DROP INDEX IF EXISTS idx_ingestion_work_due";
@@ -719,6 +718,47 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        // The run row is taken FOR SHARE first, so a reap either waits for the delete
+        // or has already made the run not RUNNING, and then nothing is deleted.
+        String fence = "SELECT 1 FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE";
+        String delete = "DELETE FROM rag_ingestion_cursors WHERE source_id = ? AND partition_id = ?";
+        try (Connection connection = connection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                boolean owned;
+                try (PreparedStatement statement = connection.prepareStatement(fence)) {
+                    statement.setString(1, runId);
+                    statement.setString(2, sourceId);
+                    try (ResultSet rows = statement.executeQuery()) {
+                        owned = rows.next();
+                    }
+                }
+                if (owned) {
+                    try (PreparedStatement statement = connection.prepareStatement(delete)) {
+                        statement.setString(1, sourceId);
+                        statement.setString(2, partitionId);
+                        statement.executeUpdate();
+                    }
+                }
+                connection.commit();
+                return owned;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a cursor", e);
+        }
+    }
+
+    @Override
     public void clearCursor(String sourceId, String partitionId) {
         String sql = "DELETE FROM rag_ingestion_cursors WHERE source_id = ? AND partition_id = ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -848,16 +888,16 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         if (folderId == null || folderId.isEmpty()) {
             return members;
         }
-        // Containment on the generated id array, which the GIN index serves; ids are
+        // Containment on the id array, which the expression index serves; ids are
         // compared whole, so no pattern escaping is needed.
         String sql = """
                 SELECT document_id, folder_chain, work_state, work_token FROM rag_ingestion_documents
-                 WHERE folder_ids @> ARRAY[?]::text[] AND source_id = ?
+                 WHERE folder_chain IS NOT NULL AND %s @> ARRAY[?]::text[] AND source_id = ?
                    AND (tombstoned = FALSE OR work_state IN ('PENDING', 'CLAIMED', 'POISON'))
                    AND document_id > ?
                  ORDER BY document_id
                  LIMIT ?
-                """;
+                """.formatted(FOLDER_IDS);
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, folderId);
             statement.setString(2, sourceId);
@@ -1586,6 +1626,12 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                         + " characters");
             }
         }
+        return IngestionWorkQueue.lastPerDocument(requests, latest -> enqueueDistinct(sourceId, runId, latest, now));
+    }
+
+    /** {@link #enqueueWork} for requests that name each document once. */
+    private List<EnqueueOutcome> enqueueDistinct(String sourceId, String runId, List<WorkRequest> requests,
+                                                 Instant now) {
         // Re-arm: a row this run owns without equal work gets the new version,
         // due now, with its attempts and error reset. The run stamp counts as
         // seeing it; the content hash and the tombstone are not touched. Equal work

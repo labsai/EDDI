@@ -420,6 +420,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+        IngestionRun run = runId == null ? null : runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        clearCursor(sourceId, partitionId);
+        return true;
+    }
+
+    @Override
     public synchronized void clearCursor(String sourceId, String partitionId) {
         Map<String, PartitionCursor> forSource = cursors.get(sourceId);
         if (forSource != null) {
@@ -856,11 +866,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             throw new IllegalArgumentException("At most " + MAX_ENQUEUE_BATCH + " documents are queued at a time");
         }
         enqueued.addAll(requests);
-        List<EnqueueOutcome> outcomes = new ArrayList<>();
-        for (WorkRequest request : requests) {
-            outcomes.add(enqueueOne(sourceId, runId, request, now));
-        }
-        return outcomes;
+        return IngestionWorkQueue.lastPerDocument(requests,
+                latest -> latest.stream().map(request -> enqueueOne(sourceId, runId, request, now)).toList());
     }
 
     private EnqueueOutcome enqueueOne(String sourceId, String runId, WorkRequest request, Instant now) {

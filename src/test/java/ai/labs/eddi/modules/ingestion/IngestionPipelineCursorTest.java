@@ -76,6 +76,22 @@ class IngestionPipelineCursorTest {
     private static class FaultyStore extends InMemoryIngestionStateStore {
         boolean failMarkTombstoned;
         boolean failActiveRun;
+        boolean failSeen;
+        /** A successor took the source over: the run's fenced clear matches nothing. */
+        boolean runLost;
+
+        @Override
+        public synchronized boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+            return !runLost && super.clearCursorOwnedBy(sourceId, partitionId, runId);
+        }
+
+        @Override
+        public synchronized void recordSeen(String sourceId, String documentId, String runId) {
+            if (failSeen) {
+                throw new IllegalStateException("state store unavailable");
+            }
+            super.recordSeen(sourceId, documentId, runId);
+        }
         /** The outstanding work rows of the source at each cursor save, in order. */
         final List<Long> outstandingAtSave = new ArrayList<>();
 
@@ -427,6 +443,29 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
+    @DisplayName("a change feed's cursor does not pass a document whose processing threw and was swallowed")
+    void aSwallowedItemErrorHoldsACommittedCursor() {
+        List<Boolean> committed = new ArrayList<>();
+        var connector = new Feed() {
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) {
+                try {
+                    context.accept(WorkItem.unchanged("a", context.partition()));
+                } catch (RuntimeException ignored) {
+                    // A lenient connector carries on.
+                }
+                committed.add(context.commitCursor("1"));
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null, null, null);
+            }
+        };
+        stateStore.failSeen = true;
+
+        run(connector, source());
+
+        assertEquals(List.of(false), committed);
+    }
+
+    @Test
     @DisplayName("a preview reads the stored cursor but never writes one")
     void previewWritesNoCursor() {
         var feed = new Feed().page("default", Entry.upsert("a"));
@@ -694,6 +733,20 @@ class IngestionPipelineCursorTest {
 
         assertNull(storedCursor("default"));
         assertEquals(1, meters.find("eddi.ingestion.cursor.held").counter().count());
+    }
+
+    @Test
+    @DisplayName("an oversized cursor from a run that lost the source leaves the successor's checkpoint")
+    void oversizedCursorOfALostRunClearsNothing() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.oversizedCursors = true;
+        feed.page("default", Entry.upsert("b"));
+        stateStore.runLost = true;
+
+        run(feed);
+
+        assertEquals("1", storedCursor("default"));
     }
 
     @Test

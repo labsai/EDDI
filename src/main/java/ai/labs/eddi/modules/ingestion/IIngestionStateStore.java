@@ -367,6 +367,15 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
     void clearCursor(String sourceId, String partitionId);
 
     /**
+     * {@link #clearCursor} for a run: fenced on {@code runId} as
+     * {@link #saveCursor} is, so a run reaped meanwhile cannot drop what its
+     * successor checkpointed.
+     *
+     * @return whether the run still owned the source
+     */
+    boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId);
+
+    /**
      * Forgets every cursor of a source — an operator reset, or anything that makes
      * the stored document state untrustworthy. Not fenced, like
      * {@link #clearCursor}. {@link #invalidateContent} and {@link #purgeSource}

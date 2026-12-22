@@ -81,6 +81,24 @@ class GoogleDriveChangeFeedPipelineTest {
         boolean completionFails;
         /** The fenced clear finds the run no longer owning the source. */
         boolean clearRefused;
+        /** The next absence reconciliation fails, as a database briefly would. */
+        boolean reconciliationFails;
+        /** Another run has taken the source over. */
+        boolean superseded;
+
+        @Override
+        public synchronized List<DocumentState> bumpAndFindMissing(String sourceId, String runId, int threshold) {
+            if (reconciliationFails) {
+                reconciliationFails = false;
+                throw new IngestionStateStoreException("the database went away", new RuntimeException());
+            }
+            return super.bumpAndFindMissing(sourceId, runId, threshold);
+        }
+
+        @Override
+        public synchronized Optional<IngestionRun> activeRun(String sourceId) {
+            return superseded ? Optional.empty() : super.activeRun(sourceId);
+        }
 
         @Override
         public synchronized boolean completeWork(String sourceId, String documentId, String claimer,
@@ -548,6 +566,86 @@ class GoogleDriveChangeFeedPipelineTest {
 
         assertTrue(cursor().isPresent());
         assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a listing whose reconciliation failed stays owed: the next run lists again and removes what is gone")
+    void aListingStaysOwedUntilItIsReconciled() {
+        backfill();
+        // Gone without the feed saying so, as when its token expired.
+        drive.expiredTokens.add(drive.currentToken());
+        drive.trash("s1");
+        stateStore.reconciliationFails = true;
+        run();
+        assertEquals("FAILED", lastRun().status().name());
+        assertTrue(live("s1"));
+
+        run();
+
+        assertFalse(live("s1"), "the next run listed again: " + lastRun().changeFeed());
+    }
+
+    @Test
+    @DisplayName("a removal that failed keeps the listing owed, and the next run removes the document")
+    void aFailedRemovalKeepsTheListingOwed() {
+        backfill();
+        drive.expiredTokens.add(drive.currentToken());
+        drive.trash("s1");
+        embeddingStore.withFailingRemoval();
+        run();
+        assertTrue(live("s1"), "the removal failed");
+        embeddingStore.withWorkingRemoval();
+
+        run();
+
+        assertFalse(live("s1"), "the next run listed again: " + lastRun().changeFeed());
+    }
+
+    @Test
+    @DisplayName("a document missed once keeps the listing owed until the missed-run threshold removes it")
+    void aMissBelowTheThresholdKeepsTheListingOwed() {
+        source.getSettings().setTombstoneAfterMissedRuns(2);
+        backfill();
+        drive.expiredTokens.add(drive.currentToken());
+        drive.trash("s1");
+        run();
+        assertTrue(live("s1"), "missed once");
+
+        run();
+
+        assertFalse(live("s1"), "listed again and missed twice: " + lastRun().changeFeed());
+        run();
+        assertEquals("APPLIED", lastRun().changeFeed(), "then the feed alone again");
+    }
+
+    @Test
+    @DisplayName("a run that lost its source before removing the superseded chunks leaves the work queued")
+    void aRunThatLostItsSourceMidDocumentKeepsTheWork() {
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 1,
+                Map.of("text/markdown", "Twenty-five days a year.".getBytes(StandardCharsets.UTF_8)));
+        run();
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 2,
+                Map.of("text/markdown", "Thirty days a year.".getBytes(StandardCharsets.UTF_8)));
+        embeddingStore.afterNextAdd(() -> stateStore.superseded = true);
+
+        run();
+
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a refused removal of a file that no longer has text leaves its work queued")
+    void aRefusedRemovalKeepsTheWork() {
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 1,
+                Map.of("text/markdown", "Twenty-five days a year.".getBytes(StandardCharsets.UTF_8)));
+        run();
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, "fSales", 2,
+                Map.of("text/markdown", new byte[0]));
+        embeddingStore.withRefusedRemoval();
+
+        run();
+
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), String.valueOf(lastRun()));
     }
 
     @Test
