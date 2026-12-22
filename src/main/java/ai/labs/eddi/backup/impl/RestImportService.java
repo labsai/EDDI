@@ -1753,9 +1753,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
                                   RestUpdate<T> restUpdate, RestUpdate<T> restoreUpdate, ImportTransaction transaction) {
         ImportTransaction.TrackedUpdate tracked = transaction.trackedUpdate(storeClass, localId);
-        // Without the version: one merge can update a resource twice, and that is
-        // still one document to repair.
-        transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri + localId));
         T previous = null;
         DocumentDescriptor previousDescriptor = null;
         if (tracked == null) {
@@ -1786,6 +1783,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (response == null || response.getStatus() != 200) {
             throw refusedUpdate(storeClass, localId, response);
         }
+        // Only for a write the store took: a refused snippet update costs that snippet
+        // alone and the import goes on. Without the version: one merge can update a
+        // resource twice, and that is still one document to repair.
+        transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri + localId));
         int newVersion = localVersion + 1;
         if (tracked != null) {
             tracked.latestImportedVersion = newVersion;
@@ -3127,10 +3128,15 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         }
 
                         // Create new snippet
-                        transaction.addFindings(redactedPlaceholders(snippet, Set.of(), snippetName));
                         Response createResp = restSnippetStore.createSnippet(snippet);
                         checkIfCreatedResponse(createResp);
                         recordCreatedSnippet(createResp, snippetName, transaction);
+                        // checkIfCreatedResponse only logs, so a refused create gets here.
+                        if (createResp.getStatus() == Response.Status.CREATED.getStatusCode()) {
+                            String createdSnippet = createResp.getHeaderString("X-Resource-URI");
+                            transaction.addFindings(redactedPlaceholders(snippet, Set.of(),
+                                    createdSnippet != null ? createdSnippet : snippetName));
+                        }
                         // Two archive files may carry one name: the second must meet the
                         // snippet just created, not create a duplicate of it.
                         rememberCreatedSnippet(existingSnippetsByName, snippetName, createResp);
@@ -3442,9 +3448,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             String matchedId = existingByName.remove(schedule.getName());
             // $.id is assigned here (or by the store), whatever the archive carried; an
             // export scrubs a schedule's UUID id to the placeholder, which is harmless.
-            // Schedule names are not unique, so the archive file is named as well.
-            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"),
-                    schedule.getName() + ", " + scheduleFilePath.getFileName()));
             ScheduleConfiguration overwritten = matchedId != null ? readScheduleForRollback(matchedId) : null;
             if (matchedId != null && overwritten != null) {
                 final String existingId = matchedId;
@@ -3460,6 +3463,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     transaction.recordCompensation(() -> deleteScheduleQuietly(createdId));
                 }
             }
+            // After the write. Schedule names are not unique, so the archive file and
+            // the id the schedule has here are named as well.
+            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"),
+                    schedule.getName() + ", " + scheduleFilePath.getFileName() + ", " + schedule.getId()));
             imported++;
         }
 
@@ -3761,7 +3768,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         /**
          * What the stores' save-time checks find in the documents this import writes
          * (they only log inside {@link LenientConfigWrite}), and the vault references
-         * this instance lacks — collected here, before each write, for the 201 body.
+         * this instance lacks, and the export placeholders in what was written, for the
+         * 201 body.
          */
         private final List<String> findings = new ArrayList<>();
 

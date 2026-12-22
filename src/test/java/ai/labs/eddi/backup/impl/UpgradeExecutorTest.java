@@ -13,6 +13,7 @@ import ai.labs.eddi.backup.model.ImportPreview.DiffAction;
 import ai.labs.eddi.backup.model.ImportPreview.ResourceDiff;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.apicalls.IApiCallsStore;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -287,7 +288,7 @@ class UpgradeExecutorTest {
         private static final String PLACEHOLDER = "${vault:REDACTED}";
 
         @Test
-        @DisplayName("an updated and a created snippet carrying the placeholder are each reported by name and id")
+        @DisplayName("an updated snippet is reported by name and target id, a created one by its new URI")
         void snippetWritesAreScanned() throws Exception {
             var updated = new SnippetSourceData("src-snp-1", "greeting", createSnippet("greeting", PLACEHOLDER));
             var created = new SnippetSourceData("src-snp-2", "farewell", createSnippet("farewell", PLACEHOLDER));
@@ -299,12 +300,140 @@ class UpgradeExecutorTest {
             diffs.add(new ResourceDiff("src-snp-2", "snippet", "farewell",
                     DiffAction.CREATE, null, null, null, null, null, -1));
             setupPreviewAndAgent("target-1", 1, diffs);
+            var createdUri = URI.create("eddi://ai.labs.snippet/snippetstore/snippets/cccccccccccccccccccccccc?version=1");
+            when(snippetStore.updateSnippet(eq("tgt-snp-1"), any(), any())).thenReturn(Response.ok().build());
+            when(snippetStore.createSnippet(any()))
+                    .thenReturn(Response.created(createdUri).header("X-Resource-URI", createdUri.toString()).build());
 
             var warnings = executor.executeUpgrade(source, "target-1", null, null).warnings();
 
             assertEquals(2, warnings.size(), warnings.toString());
             assertTrue(warnings.getFirst().endsWith("(greeting, tgt-snp-1)"), warnings.toString());
-            assertTrue(warnings.getLast().endsWith("(farewell, src-snp-2)"), warnings.toString());
+            assertTrue(warnings.getLast().endsWith("(" + createdUri + ")"), warnings.toString());
+        }
+
+        @Test
+        @DisplayName("two copies created from one source document are two warnings, each naming its own copy")
+        @SuppressWarnings("unchecked")
+        void copiesOfOneSourceDocumentAreNamedApart() throws Exception {
+            String sourceUri = "eddi://ai.labs.apicalls/apicallstore/apicalls/dddddddddddddddddddddddd?version=1";
+            var calls = new ApiCallsConfiguration();
+            calls.setTargetServerUrl("https://" + PLACEHOLDER);
+            var extension = new ExtensionSourceData("src-ext-1", "Calls", "httpcalls", "ai.labs.httpcalls", "{}");
+            var key = WorkflowExtensions.scan(callingWorkflow(sourceUri)).getFirst().key();
+            var first = new WorkflowSourceData("src-wf-1", "First", 0, callingWorkflow(sourceUri), Map.of(key, extension));
+            var second = new WorkflowSourceData("src-wf-2", "Second", 1, callingWorkflow(sourceUri), Map.of(key, extension));
+            var source = createSource(List.of(first, second), List.of());
+            List<ResourceDiff> diffs = new ArrayList<>();
+            diffs.add(agentDiff("src-1", "target-1", DiffAction.SKIP));
+            diffs.add(new ResourceDiff("src-wf-1", "workflow", "First", DiffAction.CREATE, null, null, null, null, null, 0));
+            diffs.add(new ResourceDiff("src-wf-2", "workflow", "Second", DiffAction.CREATE, null, null, null, null, null, 1));
+            setupPreviewAndAgent("target-1", 1, diffs);
+            when(jsonSerialization.deserialize(eq("{}"), eq(ApiCallsConfiguration.class))).thenReturn(calls);
+            when(jsonSerialization.deserialize(any(), eq(WorkflowConfiguration.class)))
+                    .thenAnswer(invocation -> callingWorkflow(sourceUri));
+
+            var callsStore = Mockito.mock(IApiCallsStore.class);
+            var firstCopy = resourceId("eeeeeeeeeeeeeeeeeeeeeeee");
+            var secondCopy = resourceId("ffffffffffffffffffffffff");
+            when(callsStore.create(any())).thenReturn(firstCopy, secondCopy);
+            var wfStore = Mockito.mock(IWorkflowStore.class);
+            var wfId = resourceId("aaaaaaaaaaaaaaaaaaaaaaaa");
+            when(wfStore.create(any())).thenReturn(wfId);
+
+            @SuppressWarnings("rawtypes")
+            MockedStatic<CDI> cdiMock = Mockito.mockStatic(CDI.class);
+            try (cdiMock) {
+                var cdi = Mockito.mock(CDI.class);
+                cdiMock.when(CDI::current).thenReturn(cdi);
+                var callsInstance = (Instance<IApiCallsStore>) Mockito.mock(Instance.class);
+                when(cdi.select(IApiCallsStore.class)).thenReturn(callsInstance);
+                when(callsInstance.get()).thenReturn(callsStore);
+                var wfInstance = (Instance<IWorkflowStore>) Mockito.mock(Instance.class);
+                when(cdi.select(IWorkflowStore.class)).thenReturn(wfInstance);
+                when(wfInstance.get()).thenReturn(wfStore);
+
+                var result = executor.executeUpgrade(source, "target-1", null, null);
+
+                var placeholders = result.warnings().stream().filter(warning -> warning.contains(PLACEHOLDER)).toList();
+                assertEquals(2, placeholders.size(), result.warnings().toString() + result.failures());
+                assertTrue(placeholders.getFirst().contains("/eeeeeeeeeeeeeeeeeeeeeeee?version=1"), placeholders.toString());
+                assertTrue(placeholders.getLast().contains("/ffffffffffffffffffffffff?version=1"), placeholders.toString());
+            }
+        }
+
+        private WorkflowConfiguration callingWorkflow(String extensionUri) {
+            var step = new WorkflowConfiguration.WorkflowStep();
+            step.setType(URI.create("eddi://ai.labs.httpcalls"));
+            step.setConfig(new HashMap<>(Map.of("uri", extensionUri)));
+            var workflow = new WorkflowConfiguration();
+            workflow.getWorkflowSteps().add(step);
+            return workflow;
+        }
+
+        private IResourceStore.IResourceId resourceId(String id) {
+            var resourceId = Mockito.mock(IResourceStore.IResourceId.class);
+            when(resourceId.getId()).thenReturn(id);
+            when(resourceId.getVersion()).thenReturn(1);
+            return resourceId;
+        }
+
+        @Test
+        @DisplayName("a refused write warns about nothing and is reported as a failure")
+        void refusedWritesLeaveNoWarning() throws Exception {
+            var updated = new SnippetSourceData("src-snp-1", "greeting", createSnippet("greeting", PLACEHOLDER));
+            var created = new SnippetSourceData("src-snp-2", "farewell", createSnippet("farewell", PLACEHOLDER));
+            var source = createSource(List.of(), List.of(updated, created));
+            List<ResourceDiff> diffs = new ArrayList<>();
+            diffs.add(agentDiff("src-1", "target-1", DiffAction.SKIP));
+            diffs.add(new ResourceDiff("src-snp-1", "snippet", "greeting",
+                    DiffAction.UPDATE, "tgt-snp-1", 2, "name", null, null, -1));
+            diffs.add(new ResourceDiff("src-snp-2", "snippet", "farewell",
+                    DiffAction.CREATE, null, null, null, null, null, -1));
+            setupPreviewAndAgent("target-1", 1, diffs);
+            when(snippetStore.updateSnippet(eq("tgt-snp-1"), any(), any())).thenReturn(Response.status(400).build());
+            when(snippetStore.createSnippet(any())).thenReturn(Response.status(400).build());
+
+            var result = executor.executeUpgrade(source, "target-1", null, null);
+
+            assertTrue(result.warnings().isEmpty(), result.warnings().toString());
+            assertEquals(2, result.failures().size(), result.failures().toString());
+        }
+
+        @Test
+        @DisplayName("a workflow the store refuses carries the save checks' findings in its failure, not in the warnings")
+        @SuppressWarnings("unchecked")
+        void refusedWorkflowKeepsItsFindingsInTheFailure() throws Exception {
+            var workflow = new WorkflowConfiguration();
+            var step = new WorkflowConfiguration.WorkflowStep();
+            step.setConfig(new HashMap<>(Map.of("note", PLACEHOLDER)));
+            workflow.getWorkflowSteps().add(step);
+            var source = createSource(List.of(new WorkflowSourceData("src-wf-1", "New Workflow", 0, workflow, Map.of())), List.of());
+            List<ResourceDiff> diffs = new ArrayList<>();
+            diffs.add(agentDiff("src-1", "target-1", DiffAction.SKIP));
+            diffs.add(new ResourceDiff("src-wf-1", "workflow", "New Workflow",
+                    DiffAction.CREATE, null, null, null, null, null, 0));
+            setupPreviewAndAgent("target-1", 1, diffs);
+            when(jsonSerialization.deserialize(any(), eq(WorkflowConfiguration.class))).thenReturn(workflow);
+            var wfStore = Mockito.mock(IWorkflowStore.class);
+            when(wfStore.create(any())).thenThrow(new IllegalStateException("disk full"));
+
+            @SuppressWarnings("rawtypes")
+            MockedStatic<CDI> cdiMock = Mockito.mockStatic(CDI.class);
+            try (cdiMock) {
+                var cdi = Mockito.mock(CDI.class);
+                cdiMock.when(CDI::current).thenReturn(cdi);
+                var wfInstance = (Instance<IWorkflowStore>) Mockito.mock(Instance.class);
+                when(cdi.select(IWorkflowStore.class)).thenReturn(wfInstance);
+                when(wfInstance.get()).thenReturn(wfStore);
+
+                var result = executor.executeUpgrade(source, "target-1", null, null);
+
+                assertTrue(result.warnings().isEmpty(), result.warnings().toString());
+                var reason = result.failures().getFirst().reason();
+                assertTrue(reason.contains("disk full"), reason);
+                assertTrue(reason.contains("workflowSteps[0].type is required"), reason);
+            }
         }
 
         @Test
@@ -345,7 +474,7 @@ class UpgradeExecutorTest {
 
                 var placeholders = result.warnings().stream().filter(warning -> warning.contains(PLACEHOLDER)).toList();
                 assertEquals(2, placeholders.size(), result.warnings().toString());
-                assertTrue(placeholders.getFirst().endsWith("(New Workflow, src-wf-1)"), placeholders.toString());
+                assertTrue(placeholders.getFirst().contains("/newwfid123456789012?version=1"), placeholders.toString());
                 assertTrue(placeholders.getLast().contains("AgentConfiguration"), placeholders.toString());
             }
         }

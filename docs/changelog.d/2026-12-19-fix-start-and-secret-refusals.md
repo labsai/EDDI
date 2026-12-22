@@ -23,7 +23,7 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
   agent. The provider-body redactor behaves as before, so that text still reads `$(details omitted)`; the
   server log has the full refusal. An MCP conversation tool answers an unwrapped configuration refusal
   with a generic sentence.
-- **Review follow-ups.** An import's `${vault:REDACTED}` warning names the document it is in, so two documents with the placeholder at one path each get a warning; an upgrade reports the placeholder for every document type it writes, not only LLM configurations and workflows; the export scrubber judges a string inside an array like a scalar under that name in its container (an array under `id` in a query-parameter map is no longer taken for a resource id).
+- **Review follow-ups.** An import's `${vault:REDACTED}` warning names the document it is in, so two documents with the placeholder at one path each get a warning; an upgrade reports the placeholder for every document type it writes, not only LLM configurations and workflows; the export scrubber judges a string inside an array like a scalar under that name in its container (an array under `id` in a query-parameter map is no longer taken for a resource id). Import and upgrade warn about a document only once it was written, naming a created one by its new URI (a schedule by name, file and id) and an updated one by the target id; a refused upgrade write is a failure only, with the save checks' findings in its reason.
 - **Start refusals no longer claim nothing was called.** A start refusal stops the turn at the secret, so an earlier task of the `CONVERSATION_START` turn may already have called an external service: the REST reference and the operator's guidance now say so (a 503 retry may repeat those calls). The export's `persistentConversationId` is documented as not transferable.
 - **A grant-append dry run reports the secret's `allowedHosts`.** `VaultGrantService.withGrant` used the
   constructor without hosts, so a dry run answered `allowedHosts: []` (= any host) for a host-restricted
@@ -66,6 +66,6 @@ entropy heuristic flags it outside an id field, so the test cannot pass on a low
 omits refusal detail), `VaultGrantServiceTest.dryRunKeepsAllowedHosts`,
 `DataLayoutGuardTest` (no read, no sleep on an unknown type), `RestImportServiceUnresolvableReferenceTest`
 (non-admin import of a scrubbed httpcall path), `ImportVaultReferencesTest`, `ChannelConnectorMigrationTest`,
-`RestTenantQuotaTest` (body through Jackson). Mutation check: nine mutants, one per fix, each killed by its
-test. The operator prompt-size test was not run locally (no
+`RestTenantQuotaTest` (body through Jackson). Mutation check of the first version: one mutant per fix, each killed by its
+test (the one for the withdrawn redactor change no longer applies). The operator prompt-size test was not run locally (no
 `node_modules` in the worktree); the prompt grew by about 130 characters.
