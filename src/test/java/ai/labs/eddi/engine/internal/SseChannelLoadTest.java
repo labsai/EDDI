@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.enterprise.inject.Vetoed;
 import jakarta.ws.rs.WebApplicationException;
@@ -390,16 +391,17 @@ class SseChannelLoadTest {
     }
 
     @Test
-    @DisplayName("the shutdown event is sent on Quarkus' ShutdownEvent, while HTTP still writes; @PreDestroy then adds nothing")
-    void shutdownIsAnnouncedOnTheShutdownEvent() {
+    @DisplayName("the shutdown event is sent on Quarkus' pre-shutdown event, while HTTP still writes; the later hooks add nothing")
+    void shutdownIsAnnouncedOnThePreShutdownEvent() {
         var sink = new FakeSse.Sink(false);
         open(sink, null).send("token", "a");
 
-        streams.onShutdown(new ShutdownEvent());
+        streams.onShutdownInitiated(new ShutdownDelayInitiatedEvent());
 
         assertEquals(1, sink.count("error"));
         assertTrue(sink.isClosed());
         assertEquals(0, streams.totalActive());
+        streams.onShutdown(new ShutdownEvent());
         streams.shutdown();
         assertEquals(1, sink.count("error"), "one shutdown event per stream");
     }

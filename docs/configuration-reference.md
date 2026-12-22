@@ -223,13 +223,16 @@ contract and the operator runbook are in [Clustering](clustering.md).
 ### Graceful shutdown
 
 Tuned for Kubernetes pod replacement (an upgrade, an eviction, a reschedule): EDDI reports itself
-not-ready first, waits for the load balancer to notice, then drains in-flight conversations.
+not-ready first, waits for the load balancer to notice, then drains in-flight conversations. The
+HTTP server keeps answering during both, so a turn that is running when SIGTERM arrives still
+delivers its reply.
 
 | Property | Default | Description |
 |---|---|---|
 | `eddi.shutdown.readiness-grace-seconds` | `3` | Time between failing readiness and starting the drain. Must exceed your ingress's health-check interval, or requests keep arriving mid-drain |
 | `eddi.shutdown.drain-timeout-seconds` | `20` | How long to wait for in-flight conversations before exiting anyway. Keep it below your orchestrator's `terminationGracePeriodSeconds` |
 | `eddi.shutdown.drain-poll-millis` | `100` | How often the drain re-checks for completion |
+| `quarkus.shutdown.timeout` | `1s` | After the drain, how long to wait for HTTP responses still being written. Counts against `terminationGracePeriodSeconds` as well |
 
 ### Streaming
 

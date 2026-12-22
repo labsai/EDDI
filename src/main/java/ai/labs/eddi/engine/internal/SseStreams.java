@@ -9,6 +9,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Priority;
@@ -400,10 +401,20 @@ public class SseStreams {
 
     /**
      * Announces the shutdown to every stream still open while the HTTP server can
-     * still write it. {@code @PreDestroy} runs after Quarkus closed the server, so
-     * the event sent from there never reached a client. Ordered after the
+     * still write it: Quarkus fires this event before it stops any service.
+     * {@link ShutdownEvent} and {@code @PreDestroy} come after it closed the
+     * server, so an event sent from there never reaches a client. Ordered after the
      * graceful-shutdown drain ({@code GracefulShutdownService}, default priority),
      * so streams whose turns finish during the drain end normally first.
+     */
+    void onShutdownInitiated(@Observes
+    @Priority(Interceptor.Priority.APPLICATION + 1000) ShutdownDelayInitiatedEvent event) {
+        announceShutdown();
+    }
+
+    /**
+     * Ends the streams {@link #onShutdownInitiated} did not see: one opened after
+     * it, or all of them in a build that does not fire that event.
      */
     void onShutdown(@Observes
     @Priority(Interceptor.Priority.APPLICATION + 1000) ShutdownEvent event) {
@@ -414,9 +425,9 @@ public class SseStreams {
      * Ends every stream still open when the application stops — each with one
      * {@code error} event ({@value #SERVER_SHUTDOWN_CODE}) first, so a client is
      * told instead of seeing a bare end of stream — and stops the disconnect pool.
-     * The streams were normally ended already by {@link #onShutdown}; a stream that
-     * claimed its terminal frame is left alone. The shared ticker thread is a
-     * daemon and ends by itself once idle.
+     * The streams were normally ended already by {@link #onShutdownInitiated}; a
+     * stream that claimed its terminal frame is left alone. The shared ticker
+     * thread is a daemon and ends by itself once idle.
      */
     @PreDestroy
     void shutdown() {

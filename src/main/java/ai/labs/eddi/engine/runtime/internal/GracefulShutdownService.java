@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -13,6 +14,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Graceful shutdown for conversation processing (B3).
@@ -121,6 +123,9 @@ public class GracefulShutdownService {
      */
     private volatile boolean readinessDown;
 
+    /** The shutdown runs once, whichever of the two events comes first. */
+    private final AtomicBoolean shutdownStarted = new AtomicBoolean();
+
     @Inject
     public GracefulShutdownService(IConversationCoordinator conversationCoordinator,
             @ConfigProperty(name = "eddi.shutdown.drain-timeout-seconds", defaultValue = DEFAULT_DRAIN_TIMEOUT_SECONDS) int drainTimeoutSeconds,
@@ -139,9 +144,9 @@ public class GracefulShutdownService {
     }
 
     /**
-     * @return {@code true} once the readiness grace after a {@link ShutdownEvent}
-     *         has passed. New conversation turns must be refused from this point
-     *         on. During the grace, readiness is already DOWN
+     * @return {@code true} once the readiness grace after the shutdown signal has
+     *         passed. New conversation turns must be refused from this point on.
+     *         During the grace, readiness is already DOWN
      *         ({@link #isReadinessDown()}) but turns still routed here are served.
      */
     public boolean isShuttingDown() {
@@ -149,16 +154,44 @@ public class GracefulShutdownService {
     }
 
     /**
-     * @return {@code true} from the moment a {@link ShutdownEvent} is observed:
+     * @return {@code true} from the moment the shutdown signal is observed:
      *         {@link ShutdownReadinessHealthCheck} reports DOWN.
      */
     public boolean isReadinessDown() {
         return readinessDown;
     }
 
+    /**
+     * The regular trigger. Quarkus fires this event before it stops any service and
+     * waits for its observers, so the HTTP server still answers during the
+     * readiness grace and the drain. It is only fired when the application was
+     * built with {@code quarkus.shutdown.delay-enabled=true}.
+     */
+    void onShutdownInitiated(@Observes ShutdownDelayInitiatedEvent event) {
+        shutDownOnce();
+    }
+
+    /**
+     * Fallback for a build without the event above. By now Quarkus has closed the
+     * HTTP server: running turns still finish and are stored, but their callers get
+     * no answer.
+     */
     void onShutdown(@Observes ShutdownEvent shutdownEvent) {
+        shutDownOnce();
+    }
+
+    /**
+     * Never throws: a failing observer would keep the later ones of the same event
+     * (the stream shutdown in {@code SseStreams}) from running.
+     */
+    private void shutDownOnce() {
+        if (!shutdownStarted.compareAndSet(false, true)) {
+            return;
+        }
         try {
             drain();
+        } catch (RuntimeException e) {
+            LOGGER.warn("Shutdown drain failed", e);
         } finally {
             completeShutdown();
         }

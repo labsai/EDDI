@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.microprofile.health.HealthCheckResponse;
@@ -12,8 +13,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.Reader;
 import java.lang.annotation.Annotation;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -172,9 +177,10 @@ class GracefulShutdownServiceTest {
         int graceSeconds = configuredDefault("eddi.shutdown.readiness-grace-seconds");
 
         assertTrue(drainSeconds > 0, "the shipped drain budget must actually drain something");
-        assertTrue(graceSeconds + drainSeconds <= MAX_SHUTDOWN_BUDGET_SECONDS,
-                "readiness grace (" + graceSeconds + " s) + drain (" + drainSeconds + " s) = "
-                        + (graceSeconds + drainSeconds) + " s must stay at or below " + MAX_SHUTDOWN_BUDGET_SECONDS
+        int totalSeconds = graceSeconds + drainSeconds + RESPONSE_TIMEOUT_SECONDS;
+        assertTrue(totalSeconds <= MAX_SHUTDOWN_BUDGET_SECONDS,
+                "readiness grace (" + graceSeconds + " s) + drain (" + drainSeconds + " s) + quarkus.shutdown.timeout = "
+                        + totalSeconds + " s must stay at or below " + MAX_SHUTDOWN_BUDGET_SECONDS
                         + " s so the rest of the Quarkus shutdown still fits inside the manifests' "
                         + MANIFEST_TERMINATION_GRACE_SECONDS + " s termination grace period");
     }
@@ -184,10 +190,13 @@ class GracefulShutdownServiceTest {
      */
     private static final int MANIFEST_TERMINATION_GRACE_SECONDS = 30;
 
+    /** {@code quarkus.shutdown.timeout} in application.properties. */
+    private static final int RESPONSE_TIMEOUT_SECONDS = 1;
+
     /**
-     * Ceiling for readiness-grace + drain: leaves 5 s of the grace period for the
-     * remainder of the Quarkus shutdown sequence (executor shutdown, Mongo client
-     * close, JVM exit).
+     * Ceiling for readiness-grace + drain + response timeout: leaves 5 s of the
+     * grace period for the remainder of the Quarkus shutdown sequence (executor
+     * shutdown, Mongo client close, JVM exit).
      */
     private static final int MAX_SHUTDOWN_BUDGET_SECONDS = MANIFEST_TERMINATION_GRACE_SECONDS - 5;
 
@@ -261,6 +270,42 @@ class GracefulShutdownServiceTest {
         shutdownService.onShutdown(new ShutdownEvent());
 
         assertTrue(shutdownService.isShuttingDown());
+    }
+
+    @Test
+    @Timeout(30)
+    @DisplayName("the pre-shutdown event runs the drain; the ShutdownEvent that follows does not run it again")
+    void preShutdownEventRunsTheDrainOnce() {
+        IConversationCoordinator coordinator = mock(IConversationCoordinator.class);
+        when(coordinator.getQueueDepths()).thenReturn(Map.of());
+        GracefulShutdownService shutdownService = service(coordinator, 20_000);
+
+        shutdownService.onShutdownInitiated(new ShutdownDelayInitiatedEvent());
+
+        assertTrue(shutdownService.isShuttingDown());
+        verify(coordinator).completeShutdown();
+
+        shutdownService.onShutdown(new ShutdownEvent());
+
+        verify(coordinator).beginShutdown();
+        verify(coordinator).completeShutdown();
+    }
+
+    /**
+     * Without the build-time switch Quarkus never fires the pre-shutdown event, and
+     * the drain silently falls back to running after the HTTP server has closed.
+     */
+    @Test
+    @DisplayName("application.properties enables the pre-shutdown event and leaves the wait to the drain")
+    void thePreShutdownEventIsEnabled() throws Exception {
+        Properties properties = new Properties();
+        try (Reader reader = Files.newBufferedReader(Path.of("src/main/resources/application.properties"))) {
+            properties.load(reader);
+        }
+
+        assertEquals("true", properties.getProperty("quarkus.shutdown.delay-enabled"));
+        assertNull(properties.getProperty("quarkus.shutdown.delay"), "a second wait after the drain would not fit the termination grace");
+        assertEquals("1s", properties.getProperty("quarkus.shutdown.timeout"), "counted in MAX_SHUTDOWN_BUDGET_SECONDS below");
     }
 
     /**
