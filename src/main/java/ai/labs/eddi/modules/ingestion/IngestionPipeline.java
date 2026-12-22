@@ -4551,6 +4551,7 @@ public class IngestionPipeline {
                 } else if (mode == Mode.INGEST) {
                     stateStore.recordSeen(sourceKey, documentId, runId);
                 }
+                recordInlineFolderChain(documentId, existing);
                 return;
             }
 
@@ -4642,12 +4643,25 @@ public class IngestionPipeline {
                 ingested++;
                 stateStore.recordIngested(sourceKey, documentId, changeKey, etag, lastModified, runId,
                         ContentHashes.citation(cap(title, MAX_TITLE_LENGTH), url, currentFolderIds));
+                recordInlineFolderChain(documentId, existing);
             }
 
             if (segments + discardedSegments >= source.settings().maxSegmentsPerRunOrDefault()) {
                 budgetExhausted = true;
                 LOGGER.warnf("Ingestion of source '%s' stopped at its segment budget (%d)",
                         LogSanitizer.sanitize(source.getName()), segments);
+            }
+        }
+
+        /**
+         * An item processed where it was found has no queued row that carried its
+         * folder chain, so it is written with the document: a folder that later leaves
+         * the scope finds it by that chain.
+         */
+        private void recordInlineFolderChain(String documentId, Optional<DocumentState> before) {
+            if (mode == Mode.INGEST && !draining && currentFolderIds != null
+                    && !currentFolderIds.equals(before.map(DocumentState::folderChain).orElse(null))) {
+                stateStore.recordFolderChain(sourceKey, documentId, runId, currentFolderIds);
             }
         }
 

@@ -491,7 +491,11 @@ final class DriveChangeFeed {
                     // it is in scope: the folder it left says nothing about it any more.
                     continue;
                 }
-                String rebased = now == null ? null : rebase(member.folderChain(), folderId, now);
+                // From where this run last placed it: the row does not show an earlier
+                // folder move yet, and rebasing the row's chain would undo that move.
+                String rebased = now == null
+                        ? null
+                        : rebase(movedTo != null ? movedTo : member.folderChain(), folderId, now);
                 if (now != null && rebased == null) {
                     continue;
                 }

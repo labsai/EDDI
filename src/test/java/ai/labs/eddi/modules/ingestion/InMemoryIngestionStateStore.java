@@ -519,6 +519,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             documents.remove(documentKey);
             fencingRunIds.remove(documentKey);
             fencingGenerations.remove(documentKey);
+            folderChains.remove(documentKey);
         }
         long claimGeneration = runGenerations.getOrDefault(claimId, 0L);
         runs.values().removeIf(run -> run.sourceId().equals(sourceId)
@@ -530,6 +531,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         // A cursor vouches for the state just purged: kept, the next run would resume a
         // change feed over an empty source and never list what came before it.
         cursors.remove(sourceId);
+        changeCursors.remove(sourceId);
         return PurgeOutcome.PURGED;
     }
 

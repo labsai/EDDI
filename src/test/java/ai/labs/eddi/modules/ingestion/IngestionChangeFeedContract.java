@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.FolderMember;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkClaim;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkRequest;
 import org.junit.jupiter.api.DisplayName;
@@ -112,6 +113,26 @@ public interface IngestionChangeFeedContract {
 
         assertTrue(store().changeCursor(FEED_SOURCE).isEmpty());
         assertEquals(Optional.of("token-other"), store().changeCursor(FEED_OTHER_SOURCE));
+    }
+
+    @Test
+    @DisplayName("purging a generation takes the change cursor and the purged rows' folder chains")
+    default void generationPurgeTakesTheCursorAndTheChains() {
+        String run = openRun(FEED_SOURCE);
+        store().recordIngested(FEED_SOURCE, "doc-a", "hash", null, null, run, null);
+        store().recordFolderChain(FEED_SOURCE, "doc-a", run, "/1sales/");
+        closeRun(run, FEED_SOURCE);
+        store().recordStateGeneration(FEED_SOURCE, new StateGeneration("gen-1", "sha256:a"));
+        assertTrue(store().recordChangeCursor(FEED_SOURCE, null, "token-1"));
+        String purge = openRun(FEED_SOURCE);
+
+        assertEquals(IIngestionStateStore.PurgeOutcome.PURGED,
+                store().purgeSourceGeneration(FEED_SOURCE, "gen-1", purge));
+
+        assertTrue(store().changeCursor(FEED_SOURCE).isEmpty());
+        store().recordIngested(FEED_SOURCE, "doc-a", "hash", null, null, purge, null);
+        assertTrue(store().lookup(FEED_SOURCE, "doc-a").orElseThrow().folderChain() == null,
+                "a document recreated after the purge has no chain from before it");
     }
 
     // === folder chains ===
